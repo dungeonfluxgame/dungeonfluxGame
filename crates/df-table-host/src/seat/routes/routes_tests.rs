@@ -744,3 +744,171 @@ async fn story_speaker_falls_back_to_someone_only_for_blank_or_opaque_unmapped_i
         ]
     );
 }
+
+#[tokio::test]
+async fn seat_view_populates_public_party_hero_profiles_and_omits_private_account_info() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use axum::http::{HeaderMap, HeaderValue};
+    use df_playground::pages::creation::HeroBackstory;
+    use df_playground::path::{PLAY_CREATION_SURPRISE, SEAT_KEY_HEADER};
+    use df_playground::seat::wire::hex_digits;
+
+    use crate::seat::book::{Book, Holder};
+    use crate::test_support::raw_exchange;
+
+    let running = start(&STARTER_FILES).await;
+    let state = Arc::clone(&running.state);
+
+    let phone_one = hex_digits(&[0x41; 32]);
+    let phone_two = hex_digits(&[0x42; 32]);
+    let phone_three = hex_digits(&[0x43; 32]);
+    let key_one = KeyHash::of(&phone_one);
+    let key_two = KeyHash::of(&phone_two);
+    let key_three = KeyHash::of(&phone_three);
+
+    // Fill a legal SRD level-1 Fighter build for Seat 1's locked/imported hero.
+    let mut base_seed = BTreeMap::new();
+    base_seed.insert("species".to_owned(), "human".to_owned());
+    base_seed.insert("class".to_owned(), "fighter".to_owned());
+    let base_picks = df_rules::hero::fill_build(&base_seed, &BTreeSet::new(), &mut |_| 0)
+        .expect("fills valid level-1 SRD build");
+
+    let (hero_one_id, hero_two_id) = {
+        let mut open = state.seats().open().await.expect("open books");
+        open.books()
+            .seat_with_account(&key_one, 1, "Host", "acct_secret_999".to_owned(), 10);
+        let hero_one = open
+            .books()
+            .add_hero(1, "Bram Ironwood", "human", "fighter")
+            .expect("add seat 1 hero");
+        open.books()
+            .lock_hero(hero_one.id, Some("bram-portrait.png".to_owned()), None)
+            .expect("lock seat 1 hero");
+        open.books()
+            .snapshot_base(hero_one.id, base_picks)
+            .expect("save seat 1 base picks");
+        open.books()
+            .set_backstory(
+                hero_one.id,
+                HeroBackstory {
+                    quick: "Veteran shield-bearer of the harbor watch.".to_owned(),
+                    details: "Carries a dented lantern from the siege of Old Quay.".to_owned(),
+                },
+            )
+            .expect("save seat 1 backstory");
+        open.books()
+            .choose_hero(&key_one, hero_one.id)
+            .expect("choose seat 1 hero");
+
+        open.books().seat(&key_two, 2, Holder::Guest, "Ally", 20);
+        let hero_two = open
+            .books()
+            .add_hero(2, "Lyra Quill", "elf", "ranger")
+            .expect("add seat 2 hero");
+        open.books()
+            .lock_hero(hero_two.id, Some("lyra-portrait.png".to_owned()), None)
+            .expect("lock seat 2 hero");
+        open.books()
+            .set_backstory(
+                hero_two.id,
+                HeroBackstory {
+                    quick: "Tracks river barges along the misty coast.".to_owned(),
+                    details: "Searches for her vanished guild mentor.".to_owned(),
+                },
+            )
+            .expect("save seat 2 backstory");
+        open.books()
+            .choose_hero(&key_two, hero_two.id)
+            .expect("choose seat 2 hero");
+
+        // Seat 3 has joined but is still choosing a hero (no hero chosen yet).
+        open.books()
+            .seat(&key_three, 3, Holder::Guest, "Newcomer", 30);
+
+        open.save(Book::Seats).await.expect("save seats");
+        open.save(Book::Heroes).await.expect("save heroes");
+        (hero_one.id, hero_two.id)
+    };
+
+    let engine = state.engine().expect("engine runs");
+    for seat in [1, 2, 3] {
+        crate::seat::table::sit_down(engine, seat)
+            .await
+            .expect("seats join lobby");
+    }
+
+    // Build Seat 2's hero via Surprise me so it enters `Reviewing` state with a live derived sheet.
+    let body = "{}";
+    let creation_req = format!(
+        "POST {PLAY_CREATION_SURPRISE} HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+         {SEAT_KEY_HEADER}: {phone_two}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let creation_res = raw_exchange(running.port, &creation_req).await;
+    assert!(
+        creation_res.starts_with("HTTP/1.1 200"),
+        "expected Seat 2 creation surprise 200 OK, got: {creation_res}"
+    );
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        SEAT_KEY_HEADER,
+        HeaderValue::from_str(&phone_one).expect("valid header"),
+    );
+    let view = super::build_seat_view(&state, &headers)
+        .await
+        .expect("builds seat view");
+
+    assert_eq!(
+        view.party_profiles.len(),
+        2,
+        "only seats with a chosen hero have public lobby profiles"
+    );
+    assert!(view.hero_profile(3, None).is_none());
+
+    let bram = view
+        .hero_profile(1, Some(hero_one_id))
+        .expect("seat 1 profile present from base_picks");
+    assert_eq!(bram.name, "Bram Ironwood");
+    assert_eq!(bram.portrait.as_deref(), Some("bram-portrait.png"));
+    assert!(bram.max_hp.is_some_and(|hp| hp > 0));
+    assert!(bram.armor_class.is_some_and(|ac| ac >= 10));
+    assert!(bram.initiative.is_some());
+    assert!(bram.speed_feet.is_some());
+    assert_eq!(bram.ability_scores.len(), 6);
+    assert!(bram.background.is_some());
+    assert!(!bram.skills.is_empty());
+    assert!(!bram.languages.is_empty());
+    assert!(!bram.equipment.is_empty());
+    assert_eq!(
+        bram.backstory_summary.as_deref(),
+        Some("Veteran shield-bearer of the harbor watch.")
+    );
+    assert_eq!(
+        bram.backstory_detail.as_deref(),
+        Some("Carries a dented lantern from the siege of Old Quay.")
+    );
+
+    let lyra = view
+        .hero_profile(2, Some(hero_two_id))
+        .expect("seat 2 profile present from live Reviewing creation state");
+    assert_eq!(lyra.name, "Lyra Quill");
+    assert_eq!(lyra.portrait.as_deref(), Some("lyra-portrait.png"));
+    assert!(lyra.max_hp.is_some_and(|hp| hp > 0));
+    assert!(lyra.armor_class.is_some_and(|ac| ac >= 10));
+    assert_eq!(lyra.ability_scores.len(), 6);
+    assert!(lyra.background.is_some());
+    assert!(!lyra.equipment.is_empty());
+    assert_eq!(
+        lyra.backstory_summary.as_deref(),
+        Some("Tracks river barges along the misty coast.")
+    );
+
+    // Audience safety: never expose private account IDs or seat keys in SeatView JSON.
+    let serialized = serde_json::to_string(&view).expect("serializes seat view");
+    assert!(!serialized.contains("acct_secret_999"), "{serialized}");
+    assert!(!serialized.contains(&phone_one), "{serialized}");
+    assert!(!serialized.contains(&phone_two), "{serialized}");
+}

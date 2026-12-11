@@ -134,7 +134,9 @@ pub(super) const STORYTELLER_TURN_INSTRUCTION: &str = concat!(
     "backstories not spoken aloud, or events that happened in another location before arrival. ",
     "Always populate scene_npcs with every notable NPC currently visible in the scene (each ",
     "with concise name, vivid visual look, and voice_gender of \"female\", \"male\", or ",
-    "\"neutral\"), or an empty array [] if no notable NPCs are visible. ",
+    "\"neutral\"), or an empty array [] if no notable NPCs are visible. Keep every NPC's visual ",
+    "gender presentation (woman/man) strictly consistent with their voice_gender across ",
+    "scene_npcs, room occupants, and scene_visual_prompt. ",
     "Enforce SRD 5.2.1 rules and grounded reality-gating: impossible, physics-breaking, or ",
     "instant-victory declarations (such as flying without magic, teleporting at will, conjuring ",
     "unlimited wealth, or defeating a foe without effort) must be refused in-fiction or converted ",
@@ -1305,25 +1307,106 @@ fn cue_change(character: &str, kind: CueKind) -> SceneChange {
     }
 }
 
+/// Highlights the speaking player hero on the shared TV plate and displays their anchored speaking
+/// bubble (or an accessibility speaker caption if the plate has not finished SAM3 scanning yet)
+/// so everyone at the table can see who spoke and what they said (`ALPHA-084`).
+pub(super) async fn present_player_speech(
+    app: &Arc<AppState>,
+    plate_slot: &PlateSlot,
+    seat: u64,
+    actor_name: &str,
+    line: &str,
+    keep_thinking: Option<&str>,
+) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let seat_persona = match app.seats().open().await {
+        Ok(mut open) => open
+            .books()
+            .records()
+            .iter()
+            .find(|record| record.seat == seat)
+            .and_then(|record| {
+                record
+                    .persona
+                    .clone()
+                    .or_else(|| record.hero.map(|hero_id| format!("hero-{hero_id}")))
+            }),
+        Err(_) => None,
+    };
+    let region_match = seat_persona
+        .as_deref()
+        .and_then(|persona| plate_slot.find_speaker_region(persona))
+        .or_else(|| plate_slot.find_speaker_region(actor_name));
+
+    let mut changes = Vec::new();
+    let mut shot = None;
+    let mut speaking_region = None;
+
+    if let Some((region_label, others, media)) = region_match {
+        let speaker_shot = crate::cast::routes::speaker_shot(app, &region_label, trimmed).await;
+        app.narration_rest().cancel();
+        changes.push(SceneChange::ClearNarration {});
+        for other in others {
+            if keep_thinking != Some(other.as_str()) {
+                changes.push(cue_change(&other, CueKind::Quiet));
+            }
+        }
+        changes.extend(speaker_shot.change());
+        changes.push(cue_change(
+            &region_label,
+            CueKind::Speaking {
+                line: trimmed.to_owned(),
+            },
+        ));
+        shot = Some(speaker_shot);
+        app.record_line(format!(
+            "NARRATIVE player_highlight speaker={actor_name:?} region={region_label} \
+             media={media} chars={}",
+            trimmed.chars().count()
+        ));
+        speaking_region = Some(region_label);
+    } else {
+        app.narration_rest().cancel();
+        changes.push(SceneChange::Narration {
+            text: Some(trimmed.to_owned()),
+            speaker: Edit::Set(actor_name.to_owned()),
+            badge: Edit::Set(Glyph::Star),
+            continue_label: Edit::Keep,
+            voice: None,
+            placement: None,
+            progress: Edit::Keep,
+        });
+        app.record_line(format!(
+            "NARRATIVE player_speech_caption speaker={actor_name:?} chars={}",
+            trimmed.chars().count()
+        ));
+    }
+
+    let applied = crate::playground::apply_scene_changes(app, changes).await;
+    if let Some(speaker_shot) = shot
+        && let Ok(reply) = applied
+    {
+        speaker_shot.applied(app, reply.revision);
+        app.on_character_speaking();
+    }
+    speaking_region
+}
+
 /// Resolves an anchored SAM3 region label that should display `CueKind::Thinking` while the
-/// Storyteller generates the turn's reply (`ALPHA-057`). Uses only structured `action_target` or
-/// `last_npc_speaker` anchored on the current location's plate — never keyword matching.
+/// Storyteller generates the turn's reply (`ALPHA-057`, `ALPHA-083`). Only returns a pre-turn
+/// thinking target when the player explicitly targeted that character (`action_target`); never
+/// speculatively pops a thinking bubble over `last_npc_speaker` during unrelated turns.
 pub(super) fn resolve_thinking_region(
     plate_slot: &PlateSlot,
     action_target: Option<&str>,
-    last_npc_speaker: Option<&str>,
-    current_location: &str,
+    _last_npc_speaker: Option<&str>,
+    _current_location: &str,
 ) -> Option<String> {
     if let Some(target) = action_target.map(str::trim).filter(|text| !text.is_empty())
         && let Some((label, _, _)) = plate_slot.find_speaker_region(target)
-    {
-        return Some(label);
-    }
-    if let Some(speaker) = last_npc_speaker
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        && plate_slot.continuity_base_for(current_location).is_some()
-        && let Some((label, _, _)) = plate_slot.find_speaker_region(speaker)
     {
         return Some(label);
     }
@@ -1501,7 +1584,18 @@ async fn process_player_turn(
         state.last_npc_speaker.as_deref(),
         &state.current_location,
     );
-    if let Some(region_label) = &thinking_region {
+    let player_speaking_region = present_player_speech(
+        app,
+        plate_slot,
+        action.seat,
+        actor_name,
+        &action.text,
+        thinking_region.as_deref(),
+    )
+    .await;
+    if let Some(region_label) = &thinking_region
+        && player_speaking_region.as_deref() != Some(region_label.as_str())
+    {
         let _ =
             crate::playground::apply_scene_change(app, cue_change(region_label, CueKind::Thinking))
                 .await;
@@ -1519,12 +1613,20 @@ async fn process_player_turn(
                 action_text: &action.text,
                 action_target: action.target.as_deref(),
                 thinking_region,
+                player_speaking_region,
                 plate_slot,
                 npc_followup,
             };
             apply_storyteller_turn(app, state, turn, delivery).await;
         }
         Err(failure) => {
+            if let Some(region_label) = &player_speaking_region {
+                let _ = crate::playground::apply_scene_change(
+                    app,
+                    cue_change(region_label, CueKind::Quiet),
+                )
+                .await;
+            }
             if let Some(region_label) = &thinking_region {
                 let _ = crate::playground::apply_scene_change(
                     app,
@@ -1830,6 +1932,7 @@ struct TurnDelivery<'a> {
     action_text: &'a str,
     action_target: Option<&'a str>,
     thinking_region: Option<String>,
+    player_speaking_region: Option<String>,
     plate_slot: &'a Arc<PlateSlot>,
     npc_followup: &'a Arc<Mutex<Option<JoinHandle<()>>>>,
 }
@@ -1848,7 +1951,8 @@ async fn apply_storyteller_turn(
         action_kind,
         action_text,
         action_target,
-        thinking_region,
+        mut thinking_region,
+        player_speaking_region,
         plate_slot,
         npc_followup,
     } = delivery;
@@ -2106,9 +2210,22 @@ async fn apply_storyteller_turn(
         effective_npc_speech.as_ref(),
     );
 
-    // Layer B epistemic NPC isolation (`ALPHA-069`): re-author spoken NPC lines with a bounded
-    // NPC-only call whose facts contain ONLY current-room visible state and same-place witnessed
-    // beats, making cross-location or pocketed-item leaks structurally impossible.
+    // Layer B epistemic NPC isolation (`ALPHA-069`, `ALPHA-083`): now that the Storyteller has
+    // confirmed which NPC (if any) is replying, show `CueKind::Thinking` ONLY on that confirmed
+    // anchored NPC while their bounded dialogue + TTS synthesize.
+    if let Some(npc) = effective_npc_speech.as_ref()
+        && let Some((label, _, _)) = plate_slot.find_speaker_region(&npc.speaker)
+        && thinking_region.as_deref() != Some(label.as_str())
+    {
+        if let Some(prev) = thinking_region.take() {
+            let _ =
+                crate::playground::apply_scene_change(app, cue_change(&prev, CueKind::Quiet)).await;
+        }
+        let _ =
+            crate::playground::apply_scene_change(app, cue_change(&label, CueKind::Thinking)).await;
+        app.record_line(format!("NARRATIVE npc_thinking region={label}"));
+        thinking_region = Some(label);
+    }
     if let Some(npc) = effective_npc_speech.as_mut()
         && app.text().is_some()
     {
@@ -2281,6 +2398,14 @@ async fn apply_storyteller_turn(
             progress: Edit::Keep,
         },
     ];
+    if let Some(player_label) = &player_speaking_region {
+        let same_speaker = region_match
+            .as_ref()
+            .is_some_and(|(label, _, _)| label == player_label);
+        if !same_speaker {
+            changes.push(cue_change(player_label, CueKind::Quiet));
+        }
+    }
     if let Some(thought_label) = &thinking_region {
         let same_speaker = region_match
             .as_ref()

@@ -48,9 +48,15 @@ pub struct BuildOption {
     #[serde(default)]
     pub not_in_play: Option<String>,
     /// One line the host words about the option, for a choice that needs more than its name: a
-    /// spell's level, school and what it does, a weapon's mastery.
+    /// background's backstory meaning, a spell's level/school/summary, a weapon's mastery, a feat
+    /// or fighting style's effect.
     #[serde(default)]
     pub detail: Option<String>,
+    /// Structured mechanical impact lines (newline-separated `Key: Value` pairs) showing what
+    /// choosing this option grants or changes (for example a background's origin feat, abilities,
+    /// skills, tool proficiency, and starting gear).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impact: Option<String>,
 }
 
 /// One group of choices the build asks for: its slots and its options.

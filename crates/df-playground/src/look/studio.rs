@@ -20,16 +20,17 @@ use crate::phone_kit::shell::{ButtonKind, ButtonSpec, PillTone};
 
 /// The prefix of every look studio action.
 const PREFIX: &str = "look:";
-/// The id of the details box, read when Read details or See my hero / Show the changes is tapped.
+/// Legacy id of the details box; kept so `combine_refine_prompt` and browser field reads never
+/// drop typed text if any caller still supplies it alongside `REFINE_PROMPT_FIELD_ID`.
 pub const WORDS_FIELD_ID: &str = "ph-look-words";
-/// The id of the custom appearance / refinement prompt box, read when See my hero or Show the
-/// changes is tapped.
+/// The id of the look studio's single description / portrait-refinement box, read when Auto-fill
+/// traits, See my hero, or Show the changes is tapped.
 pub const REFINE_PROMPT_FIELD_ID: &str = "ph-look-refine-prompt";
 /// The id of the new hero's name field, read when Start is tapped.
 pub const NAME_FIELD_ID: &str = "ph-look-name";
 
-/// Combines custom appearance text from the refine prompt box and the "Details in your words" box
-/// so tapping See my hero or Show the changes never silently drops what the player typed.
+/// Combines custom appearance text from the look description / refine prompt box (and any legacy
+/// details box value) so tapping See my hero or Show the changes never silently drops typed text.
 pub fn combine_refine_prompt(refine_prompt: Option<&str>, words: Option<&str>) -> Option<String> {
     let refine = refine_prompt.map(str::trim).filter(|text| !text.is_empty());
     let details = words.map(str::trim).filter(|text| !text.is_empty());
@@ -68,6 +69,8 @@ pub enum LookTap {
     ViewNext,
     ViewPrevious,
     ViewClose,
+    /// Toggle the collapsible secondary-actions drawer in the dock.
+    ToggleActions,
     /// Back to the player's heroes.
     Done,
     /// Play the locked-in hero at the seat: to the lobby in one tap.
@@ -91,6 +94,7 @@ impl LookTap {
             Self::Species(id) => format!("species:{id}"),
             Self::Class(id) => format!("class:{id}"),
             Self::Start => "start".to_owned(),
+            Self::ToggleActions => "actions".to_owned(),
             Self::Done => "done".to_owned(),
             Self::TakeSeat(hero) => format!("take-seat:{hero}"),
             Self::View(picture) => format!("view:{picture}"),
@@ -125,6 +129,7 @@ impl LookTap {
             ("species", id) if !id.is_empty() => Some(Self::Species(id.to_owned())),
             ("class", id) if !id.is_empty() => Some(Self::Class(id.to_owned())),
             ("start", "") => Some(Self::Start),
+            ("actions", "") => Some(Self::ToggleActions),
             ("done", "") => Some(Self::Done),
             ("take-seat", hero) => hero.parse().ok().map(Self::TakeSeat),
             ("view", picture) if !picture.is_empty() => Some(Self::View(picture.to_owned())),
@@ -175,6 +180,8 @@ pub struct LookPage {
     pub fresh: bool,
     /// The picture open full screen, by its name in the media library.
     pub viewing: Option<String>,
+    /// Whether the secondary-actions drawer above the compact dock bar is expanded.
+    pub actions_open: bool,
 }
 
 /// The number the player knows version `id` by: its place among this hero's versions, from 1.
@@ -306,12 +313,18 @@ fn control_block(draft: &LookDraft, control: &LookControl) -> Block {
     }
 }
 
-/// What the look studio page shows: its blocks, in order, and the buttons of its dock.
+/// What the look studio page shows: its blocks, in order, its compact dock bar, and any secondary
+/// actions housed in the collapsible drawer above the dock.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LookScreen {
     pub heading: String,
     pub blocks: Vec<Block>,
+    /// Primary buttons always visible in the compact bottom bar.
     pub buttons: Vec<ButtonSpec>,
+    /// Secondary actions revealed when the dock's actions drawer is toggled open.
+    pub drawer_buttons: Vec<ButtonSpec>,
+    /// Whether the secondary-actions drawer is currently expanded.
+    pub drawer_open: bool,
     /// The picture open full screen over the page, when one is.
     pub viewer: Option<LookViewer>,
 }
@@ -420,7 +433,10 @@ impl LookPage {
                 self.draft.details.remove(*index);
             }
             LookTap::Species(id) => self.species = Some(id.clone()),
-            LookTap::View(picture) => self.viewing = Some(picture.clone()),
+            LookTap::View(picture) => {
+                self.viewing = Some(picture.clone());
+                self.actions_open = false;
+            }
             LookTap::ViewNext | LookTap::ViewPrevious => {
                 let step = if *tap == LookTap::ViewNext { 1 } else { -1 };
                 let Some(picture) = self.stepped(step) else {
@@ -429,6 +445,7 @@ impl LookPage {
                 self.viewing = Some(picture);
             }
             LookTap::ViewClose => self.viewing = None,
+            LookTap::ToggleActions => self.actions_open = !self.actions_open,
             LookTap::Class(id) => self.class = Some(id.clone()),
             _ => return false,
         }
@@ -536,6 +553,8 @@ impl LookPage {
                     Some(&LookTap::Done),
                 ),
             ],
+            drawer_buttons: Vec::new(),
+            drawer_open: false,
         }
     }
 
@@ -625,46 +644,22 @@ impl LookPage {
         })
     }
 
-    fn details_blocks(&self) -> Vec<Block> {
-        let mut blocks = vec![Block::Field {
-            label: "Details in your words".to_owned(),
-            value: String::new(),
-            placeholder: "A scar across the left cheek, three silver earrings".to_owned(),
-            message: Some(
-                concat!(
-                    "Tap Read details to turn these into chips, ",
-                    "or tap See my hero / Show the changes to include them directly."
-                )
-                .to_owned(),
-            ),
-            tall: true,
-            id: Some(WORDS_FIELD_ID.to_owned()),
-        }];
-        if !self.draft.details.is_empty() {
-            blocks.push(Block::Chips {
-                label: "Details".to_owned(),
-                chips: self
-                    .draft
-                    .details
-                    .iter()
-                    .enumerate()
-                    .map(|(index, detail)| Chip {
-                        text: detail.what.clone(),
-                        selected: true,
-                        removable: true,
-                        action: Some(LookTap::RemoveDetail(index).action()),
-                    })
-                    .collect(),
-            });
-        }
-        blocks.push(Block::Buttons {
-            buttons: vec![button(
-                "Read details",
-                ButtonKind::Secondary,
-                (!self.sending).then_some(&LookTap::ReadDetails),
-            )],
-        });
-        blocks
+    fn detail_chips_block(&self) -> Option<Block> {
+        (!self.draft.details.is_empty()).then(|| Block::Chips {
+            label: "Detail chips".to_owned(),
+            chips: self
+                .draft
+                .details
+                .iter()
+                .enumerate()
+                .map(|(index, detail)| Chip {
+                    text: detail.what.clone(),
+                    selected: true,
+                    removable: true,
+                    action: Some(LookTap::RemoveDetail(index).action()),
+                })
+                .collect(),
+        })
     }
 
     fn studio_screen(
@@ -686,67 +681,100 @@ impl LookPage {
         blocks.extend(Self::strip(studio));
         if !matches!(phase, LookPhase::Refining(_) | LookPhase::Comparing(_)) {
             let anew = studio.kept.is_none() || self.fresh;
-            let (label, placeholder, message) = if anew {
-                (
-                    "Custom appearance instructions (optional)",
-                    concat!(
-                        "Describe your hero in your own words — e.g. glowing blue eyes, ",
-                        "silver-blue robes, wooden staff, braided hair"
+            if anew {
+                blocks.push(Block::Field {
+                    label: "Describe your hero's look".to_owned(),
+                    value: String::new(),
+                    placeholder: concat!(
+                        "Face, clothing, vibe, scars, accessories — ",
+                        "e.g. braided silver hair, weathered cloak, warm smile"
+                    )
+                    .to_owned(),
+                    message: Some(
+                        concat!(
+                            "Type anything you want — face, clothing, vibe, scars, accessories. ",
+                            "Sent directly when you tap See my hero. ",
+                            "(Optional: tap Auto-fill traits below to also update the chips.)"
+                        )
+                        .to_owned(),
                     ),
-                    "Included directly when you tap See my hero.",
-                )
+                    tall: true,
+                    id: Some(REFINE_PROMPT_FIELD_ID.to_owned()),
+                });
+                blocks.extend(self.detail_chips_block());
+                blocks.push(Block::Buttons {
+                    buttons: vec![button(
+                        "Auto-fill traits",
+                        ButtonKind::Secondary,
+                        (!self.sending).then_some(&LookTap::ReadDetails),
+                    )],
+                });
+                if !controls.controls.is_empty() {
+                    blocks.push(Block::Caption {
+                        text: "Fine-tune traits (optional)".to_owned(),
+                    });
+                    blocks.extend(
+                        controls
+                            .controls
+                            .iter()
+                            .map(|control| control_block(&self.draft, control)),
+                    );
+                }
             } else {
-                (
-                    "Refine this portrait (custom prompt)",
-                    concat!(
-                        "Describe any change to edit this image — ",
-                        "e.g. glowing blue eyes, silver-blue robes, wooden staff"
+                blocks.push(Block::Field {
+                    label: "What should change on this picture?".to_owned(),
+                    value: String::new(),
+                    placeholder: "Give them a braided beard, warmer smile, weathered cloak..."
+                        .to_owned(),
+                    message: Some(
+                        "Edits your current portrait directly when you tap Show the changes."
+                            .to_owned(),
                     ),
-                    concat!(
-                        "Uses your current portrait as the reference image ",
-                        "when you tap Show the changes."
-                    ),
-                )
-            };
-            blocks.push(Block::Field {
-                label: label.to_owned(),
-                value: String::new(),
-                placeholder: placeholder.to_owned(),
-                message: Some(message.to_owned()),
-                tall: true,
-                id: Some(REFINE_PROMPT_FIELD_ID.to_owned()),
-            });
+                    tall: true,
+                    id: Some(REFINE_PROMPT_FIELD_ID.to_owned()),
+                });
+                if !controls.controls.is_empty() || !self.draft.details.is_empty() {
+                    blocks.push(Block::Caption {
+                        text: "Optional: adjust base traits".to_owned(),
+                    });
+                    blocks.extend(
+                        controls
+                            .controls
+                            .iter()
+                            .map(|control| control_block(&self.draft, control)),
+                    );
+                    blocks.extend(self.detail_chips_block());
+                }
+            }
         }
-        blocks.extend(
-            controls
-                .controls
-                .iter()
-                .map(|control| control_block(&self.draft, control)),
-        );
-        blocks.extend(self.details_blocks());
         let free = !self.sending;
-        let buttons = match phase {
-            LookPhase::Comparing(fresh) => vec![
-                button(
-                    "Keep it",
-                    ButtonKind::Primary,
-                    free.then_some(&LookTap::Keep(fresh)),
-                ),
-                button(
-                    if studio.kept.is_some() {
-                        "Keep the old one"
-                    } else {
-                        "Try again"
-                    },
-                    ButtonKind::Secondary,
-                    free.then_some(&LookTap::KeepOld(fresh)),
-                ),
-                button("Back", ButtonKind::Secondary, Some(&LookTap::Done)),
-            ],
-            LookPhase::Refining(_) => vec![
-                button("Making your look...", ButtonKind::Primary, None),
-                button("Back", ButtonKind::Secondary, Some(&LookTap::Done)),
-            ],
+        let (buttons, drawer_buttons) = match phase {
+            LookPhase::Comparing(fresh) => (
+                vec![
+                    button(
+                        "Keep it",
+                        ButtonKind::Primary,
+                        free.then_some(&LookTap::Keep(fresh)),
+                    ),
+                    button(
+                        if studio.kept.is_some() {
+                            "Keep the old one"
+                        } else {
+                            "Try again"
+                        },
+                        ButtonKind::Secondary,
+                        free.then_some(&LookTap::KeepOld(fresh)),
+                    ),
+                ],
+                vec![button("Back", ButtonKind::Secondary, Some(&LookTap::Done))],
+            ),
+            LookPhase::Refining(_) => (
+                vec![
+                    button("Making your look...", ButtonKind::Primary, None),
+                    button("Back", ButtonKind::Secondary, Some(&LookTap::Done)),
+                ],
+                Vec::new(),
+            ),
             _ => {
                 let anew = studio.kept.is_none() || self.fresh;
                 let failed = newest(studio)
@@ -768,27 +796,32 @@ impl LookPage {
                     (free && studio.no_picture.is_none()).then_some(&LookTap::Refine),
                 );
                 see.reason = studio.no_picture.map(no_picture_reason);
-                vec![
-                    see,
-                    button(
-                        if studio.kept.is_none() {
-                            "Roll a hero"
-                        } else {
-                            "Roll new"
-                        },
-                        ButtonKind::Secondary,
-                        free.then_some(&LookTap::Roll),
-                    ),
-                    lock,
-                    button("Back", ButtonKind::Secondary, Some(&LookTap::Done)),
-                ]
+                (
+                    vec![see],
+                    vec![
+                        button(
+                            if studio.kept.is_none() {
+                                "Roll a hero"
+                            } else {
+                                "Roll new"
+                            },
+                            ButtonKind::Secondary,
+                            free.then_some(&LookTap::Roll),
+                        ),
+                        lock,
+                        button("Back", ButtonKind::Secondary, Some(&LookTap::Done)),
+                    ],
+                )
             }
         };
+        let drawer_open = !drawer_buttons.is_empty() && self.actions_open;
         LookScreen {
             viewer: None,
             heading: "Your look".to_owned(),
             blocks,
             buttons,
+            drawer_buttons,
+            drawer_open,
         }
     }
 
@@ -873,6 +906,8 @@ impl LookPage {
                 ],
                 _ => vec![button("Back to my heroes", ButtonKind::Primary, None)],
             },
+            drawer_buttons: Vec::new(),
+            drawer_open: false,
         }
     }
 
@@ -1013,6 +1048,8 @@ impl LookPage {
                 .chain(self.notice_block())
                 .collect(),
                 buttons: vec![button("Back", ButtonKind::Secondary, Some(&LookTap::Done))],
+                drawer_buttons: Vec::new(),
+                drawer_open: false,
             },
         }
     }

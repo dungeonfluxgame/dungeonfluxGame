@@ -1661,6 +1661,8 @@ async fn on_tap(tap: SeatTap) {
             with_seat(|page| page.name = None);
             apply(SeatEvent::CloseHeroPanel);
         }
+        SeatTap::InspectHero(hero) => apply(SeatEvent::InspectHero(hero)),
+        SeatTap::CloseHeroInspect => apply(SeatEvent::CloseHeroInspect),
         SeatTap::ImportHero => {
             let code = typed_name().unwrap_or_default();
             if code.trim().is_empty() {

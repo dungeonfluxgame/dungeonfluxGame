@@ -205,6 +205,10 @@ pub enum SeatEvent {
     OpenHeroImport,
     /// Return from the hero management or import panel to browsing saved heroes.
     CloseHeroPanel,
+    /// Open the public hero profile inspector for a seated party hero while waiting in the lobby.
+    InspectHero(u64),
+    /// Close the lobby hero profile inspector and return to the waiting table view.
+    CloseHeroInspect,
 }
 
 /// What the page asks the host for in the current state.
@@ -239,6 +243,8 @@ pub struct SeatMachine {
     switching_hero: bool,
     /// Active sub-panel inside `ChooseHero` (browse list, single-hero manage, or passport import).
     hero_panel: HeroPickerPanel,
+    /// Hero id currently open in the lobby waiting screen's public profile inspector.
+    inspecting_hero: Option<u64>,
 }
 
 impl Default for SeatMachine {
@@ -255,6 +261,7 @@ impl Default for SeatMachine {
             is_host: false,
             switching_hero: false,
             hero_panel: HeroPickerPanel::Browse,
+            inspecting_hero: None,
         }
     }
 }
@@ -310,6 +317,11 @@ impl SeatMachine {
         self.hero_panel
     }
 
+    /// The hero id currently open in the lobby waiting screen's profile inspector, if any.
+    pub fn inspecting_hero(&self) -> Option<u64> {
+        self.inspecting_hero
+    }
+
     /// What the page asks the host for now, if anything.
     pub fn poll(&self) -> Option<SeatPoll> {
         match self.state() {
@@ -327,6 +339,9 @@ impl SeatMachine {
         self.table = None;
         if !matches!(state, SeatState::ChooseHero { .. }) {
             self.hero_panel = HeroPickerPanel::Browse;
+        }
+        if !matches!(state, SeatState::Seated { .. }) {
+            self.inspecting_hero = None;
         }
         self.state = state;
         true
@@ -461,8 +476,40 @@ impl SeatMachine {
                 self.settings = shown;
                 true
             }
+            (
+                SeatState::Seated {
+                    view: Some(view), ..
+                },
+                SeatEvent::InspectHero(hero_id),
+            ) if view.stage != wire::TableStage::Playing
+                && view.story.is_none()
+                && view
+                    .party_profiles
+                    .iter()
+                    .any(|profile| profile.hero_id == hero_id) =>
+            {
+                self.inspecting_hero = Some(hero_id);
+                true
+            }
+            (SeatState::Seated { .. }, SeatEvent::CloseHeroInspect | SeatEvent::Back)
+                if self.inspecting_hero.is_some() =>
+            {
+                self.inspecting_hero = None;
+                true
+            }
             (SeatState::Seated { seat, .. }, SeatEvent::ViewLoaded(view)) => {
                 self.is_host = view.is_host;
+                let playing = view.stage == wire::TableStage::Playing || view.story.is_some();
+                if playing {
+                    self.inspecting_hero = None;
+                } else if let Some(hero_id) = self.inspecting_hero
+                    && !view
+                        .party_profiles
+                        .iter()
+                        .any(|profile| profile.hero_id == hero_id)
+                {
+                    self.inspecting_hero = None;
+                }
                 self.state = SeatState::Seated {
                     seat,
                     view: Some(view),

@@ -6,10 +6,11 @@ use crate::look::studio::{LookViewer, ViewItem};
 use crate::look::wire::PackStatus;
 use crate::phone_kit::act::ActionCard;
 use crate::phone_kit::glyph::PhoneGlyph;
+use crate::phone_kit::page::{Block, Row, Stat};
 use crate::phone_kit::shell::{ButtonKind, EmptyState, LoadingState, PhoneHeader, Pill, PillTone};
 use crate::seat::wire::{
-    DayEnd, HeroCard, HostChoice, HostStep, LobbyStep, RoomState, SeatCard, SeatView, StoryState,
-    TableHero, TablePlayer, TableStage, TvScreen,
+    DayEnd, HeroCard, HostChoice, HostStep, LobbyStep, RoomState, SeatCard, SeatHeroProfile,
+    SeatView, StoryState, TableHero, TablePlayer, TableStage, TvScreen,
 };
 use crate::seat::{HeroPickerPanel, RefusedReason, SeatMachine, SeatState};
 
@@ -78,6 +79,10 @@ pub enum SeatTap {
     /// Contribute `amount_cents` from this player's account balance to the shared session pool
     /// (`PLAY_SEAT_POOL_CONTRIBUTE`). Available to every seated player (host and non-host).
     ContributePool(u64),
+    /// Inspect one seated party hero's public profile while waiting in the lobby.
+    InspectHero(u64),
+    /// Close the lobby hero profile inspector and return to the waiting table view.
+    CloseHeroInspect,
 }
 
 const TAP_PREFIX: &str = "seat:";
@@ -122,6 +127,8 @@ impl SeatTap {
             Self::DeleteHero(id) => format!("hero-delete-{id}"),
             Self::LinkHeroAccount(id) => format!("hero-account-{id}"),
             Self::ContributePool(cents) => format!("pool-add-{cents}"),
+            Self::InspectHero(id) => format!("hero-inspect-{id}"),
+            Self::CloseHeroInspect => "hero-inspect-close".to_owned(),
         };
         format!("{TAP_PREFIX}{word}")
     }
@@ -152,6 +159,7 @@ impl SeatTap {
             "hero-import-open" => Some(Self::OpenHeroImport),
             "hero-panel-close" => Some(Self::CloseHeroPanel),
             "hero-import" => Some(Self::ImportHero),
+            "hero-inspect-close" => Some(Self::CloseHeroInspect),
             _ => numbered("friend-pick-")
                 .map(Self::PickFriend)
                 .or_else(|| numbered("hero-manage-").map(Self::OpenHeroManage))
@@ -159,6 +167,7 @@ impl SeatTap {
                 .or_else(|| numbered("hero-rename-").map(Self::RenameHero))
                 .or_else(|| numbered("hero-delete-").map(Self::DeleteHero))
                 .or_else(|| numbered("hero-account-").map(Self::LinkHeroAccount))
+                .or_else(|| numbered("hero-inspect-").map(Self::InspectHero))
                 .or_else(|| numbered("pool-add-").map(Self::ContributePool))
                 .or_else(|| numbered("hero-").map(Self::PlayHero))
                 .or_else(|| {
@@ -249,6 +258,10 @@ pub struct JoinScreen {
     /// The host's sentence for a refusal of this screen.
     pub notice: Option<Pill>,
     pub buttons: Vec<JoinButton>,
+    /// Prominent back/navigation button shown at the very top of the scrolling body, when needed.
+    pub top_button: Option<JoinButton>,
+    /// Phone kit page blocks (stat tiles, ability scores, sheet detail rows) shown in the body.
+    pub blocks: Vec<Block>,
     /// The player's own hero, large, on the lobby screen.
     pub showcase: Option<Showcase>,
     /// The other players at the table, as small cards.
@@ -269,15 +282,22 @@ pub struct Showcase {
     pub making: bool,
     /// What a tap on the picture asks for: it opens full screen.
     pub action: Option<String>,
+    /// Optional tap to open this hero's public profile inspector while waiting in the lobby.
+    pub inspect: Option<SeatTap>,
 }
 
-/// Another player at the table: their hero's picture, their name and their ready state.
+/// Another player at the table: their hero's picture, their name, ready state, and optional tap
+/// to inspect their public hero profile while waiting in the lobby.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableCard {
     pub name: String,
     pub picture: Option<String>,
     pub ready: bool,
     pub away: bool,
+    /// Subtle affordance under the status (`"Tap to view"` or `"Choosing a hero..."`).
+    pub hint: Option<String>,
+    /// Tap opening the seated hero's public profile inspector, or `None` while choosing.
+    pub tap: Option<SeatTap>,
 }
 
 /// A tap of the lobby's full-screen viewer.
@@ -378,13 +398,17 @@ pub fn hero_header(view: &SeatView) -> Option<HeroHeader> {
 }
 
 fn showcase(view: &SeatView) -> Option<Showcase> {
-    let hero = own_hero(view)?;
+    let own = view.players.iter().find(|player| player.you)?;
+    let hero = own.hero.as_ref()?;
     let picture = hero
         .pack
         .ready
         .picture()
         .map(str::to_owned)
         .or_else(|| hero.portrait.clone());
+    let inspect = view
+        .hero_profile(own.seat, Some(hero.id))
+        .map(|profile| SeatTap::InspectHero(profile.hero_id));
     Some(Showcase {
         action: picture
             .clone()
@@ -394,34 +418,63 @@ fn showcase(view: &SeatView) -> Option<Showcase> {
         build: build_line(&hero.species, &hero.class),
         ready: view.ready,
         making: hero.pack.ready == PackStatus::Pending,
+        inspect,
     })
 }
 
-fn table_cards(view: &SeatView) -> Vec<TableCard> {
+fn table_cards(view: &SeatView, exclude_hero: Option<u64>) -> Vec<TableCard> {
     view.players
         .iter()
         .filter(|player| !player.you)
-        .map(|player| TableCard {
-            name: player
-                .hero
-                .as_ref()
-                .map_or_else(|| player.name.clone(), |hero| hero.name.clone()),
-            picture: player.hero.as_ref().and_then(|hero| {
-                hero.pack
-                    .headshot
-                    .picture()
-                    .map(str::to_owned)
-                    .or_else(|| hero.portrait.clone())
-            }),
-            ready: player.ready,
-            away: !player.present,
+        .filter(|player| {
+            exclude_hero.is_none_or(|id| player.hero.as_ref().map(|hero| hero.id) != Some(id))
+        })
+        .map(|player| {
+            let hero_id = player.hero.as_ref().map(|hero| hero.id);
+            let tap = view
+                .hero_profile(player.seat, hero_id)
+                .map(|profile| SeatTap::InspectHero(profile.hero_id));
+            let hint = if tap.is_some() {
+                Some("Tap to view".to_owned())
+            } else if player.present && player.hero.is_none() {
+                Some("Choosing a hero...".to_owned())
+            } else {
+                None
+            };
+            TableCard {
+                name: player
+                    .hero
+                    .as_ref()
+                    .map_or_else(|| player.name.clone(), |hero| hero.name.clone()),
+                picture: player.hero.as_ref().and_then(|hero| {
+                    hero.pack
+                        .headshot
+                        .picture()
+                        .map(str::to_owned)
+                        .or_else(|| hero.portrait.clone())
+                }),
+                ready: player.ready,
+                away: !player.present,
+                hint,
+                tap,
+            }
         })
         .collect()
 }
 
-/// The lobby's viewer on `picture`, one of the pictures of the player's own hero.
+/// The lobby's viewer on `picture`, one of the pictures of the player's own hero or a seated
+/// party-mate's hero.
 pub fn lobby_viewer(view: &SeatView, picture: &str) -> Option<LookViewer> {
-    let pictures = hero_pictures(own_hero(view)?);
+    let pictures = own_hero(view)
+        .map(hero_pictures)
+        .filter(|list| list.iter().any(|(known, _)| known == picture))
+        .or_else(|| {
+            view.players
+                .iter()
+                .filter_map(|player| player.hero.as_ref())
+                .map(hero_pictures)
+                .find(|list| list.iter().any(|(known, _)| known == picture))
+        })?;
     let index = pictures.iter().position(|(known, _)| known == picture)?;
     let step = |at: Option<usize>| {
         at.and_then(|at| pictures.get(at))
@@ -1077,6 +1130,228 @@ fn waiting_for_host(view: &SeatView) -> String {
     }
 }
 
+fn signed(value: i64) -> String {
+    format!("{value:+}")
+}
+
+fn info_row(label: &str, value: String, because: Option<String>) -> Row {
+    Row {
+        label: label.to_owned(),
+        value: Some(value),
+        because,
+        change: None,
+        mark: None,
+        picture: None,
+        action: None,
+    }
+}
+
+fn inspect_hero_screen(
+    machine: &SeatMachine,
+    seat: &SeatCard,
+    view: &SeatView,
+    profile: &SeatHeroProfile,
+) -> JoinScreen {
+    let player = view.players.iter().find(|player| {
+        (profile.seat != 0 && player.seat == profile.seat)
+            || player.hero.as_ref().map(|hero| hero.id) == Some(profile.hero_id)
+    });
+    let ready = player.is_some_and(|player| player.ready);
+    let away = player.is_some_and(|player| !player.present);
+    let picture = profile.portrait.clone().or_else(|| {
+        player.and_then(|player| {
+            player.hero.as_ref().and_then(|hero| {
+                hero.pack
+                    .ready
+                    .picture()
+                    .or_else(|| hero.pack.portrait.picture())
+                    .or(hero.portrait.as_deref())
+                    .or_else(|| hero.pack.headshot.picture())
+                    .map(str::to_owned)
+            })
+        })
+    });
+    let status = if away {
+        Pill {
+            text: "Away".to_owned(),
+            tone: PillTone::Neutral,
+            glyph: None,
+        }
+    } else if ready {
+        Pill {
+            text: "Ready".to_owned(),
+            tone: PillTone::Good,
+            glyph: None,
+        }
+    } else {
+        Pill {
+            text: "Not ready".to_owned(),
+            tone: PillTone::Warn,
+            glyph: None,
+        }
+    };
+    let build = format!(
+        "{} · Level {}",
+        build_line(&profile.species, &profile.class),
+        profile.level.max(1)
+    );
+    let mut blocks = vec![Block::Stats {
+        stats: vec![
+            Stat {
+                label: "HP".to_owned(),
+                value: profile
+                    .max_hp
+                    .map_or_else(|| "—".to_owned(), |hp| hp.to_string()),
+                sub: None,
+                spent: false,
+            },
+            Stat {
+                label: "AC".to_owned(),
+                value: profile
+                    .armor_class
+                    .map_or_else(|| "—".to_owned(), |ac| ac.to_string()),
+                sub: profile.armor_note.clone(),
+                spent: false,
+            },
+            Stat {
+                label: "Initiative".to_owned(),
+                value: profile
+                    .initiative
+                    .map_or_else(|| "—".to_owned(), |init| signed(i64::from(init))),
+                sub: None,
+                spent: false,
+            },
+            Stat {
+                label: "Speed".to_owned(),
+                value: profile
+                    .speed_feet
+                    .map_or_else(|| "—".to_owned(), |feet| format!("{feet} ft")),
+                sub: None,
+                spent: false,
+            },
+        ],
+    }];
+    blocks.push(Block::Caption {
+        text: "Ability scores".to_owned(),
+    });
+    if profile.ability_scores.is_empty() {
+        blocks.push(Block::Rows {
+            rows: vec![info_row(
+                "Build in progress",
+                "Stats will appear once this hero finishes their build.".to_owned(),
+                None,
+            )],
+        });
+    } else {
+        blocks.push(Block::Stats {
+            stats: profile
+                .ability_scores
+                .iter()
+                .map(|ability| Stat {
+                    label: ability.key.clone(),
+                    value: ability.score.to_string(),
+                    sub: Some(signed(i64::from(ability.modifier))),
+                    spent: false,
+                })
+                .collect(),
+        });
+    }
+    blocks.push(Block::Caption {
+        text: "Background".to_owned(),
+    });
+    let mut background_rows = vec![info_row(
+        "Background",
+        profile
+            .background
+            .clone()
+            .unwrap_or_else(|| "Not chosen yet".to_owned()),
+        (!profile.origin_feats.is_empty())
+            .then(|| format!("Origin feat: {}", profile.origin_feats.join(", "))),
+    )];
+    if let Some(outlook) = &profile.outlook {
+        background_rows.push(info_row("Outlook", outlook.clone(), None));
+    }
+    blocks.push(Block::Rows {
+        rows: background_rows,
+    });
+    blocks.push(Block::Caption {
+        text: "Backstory".to_owned(),
+    });
+    let mut backstory_rows = Vec::new();
+    if let Some(summary) = &profile.backstory_summary {
+        backstory_rows.push(info_row("Summary", summary.clone(), None));
+    }
+    if let Some(detail) = &profile.backstory_detail {
+        backstory_rows.push(info_row("Story", detail.clone(), None));
+    }
+    if backstory_rows.is_empty() {
+        backstory_rows.push(info_row(
+            "Backstory",
+            "No backstory written yet.".to_owned(),
+            None,
+        ));
+    }
+    blocks.push(Block::Rows {
+        rows: backstory_rows,
+    });
+    blocks.push(Block::Caption {
+        text: "Skills, languages & gear".to_owned(),
+    });
+    let mut detail_rows = vec![info_row(
+        "Trained skills",
+        if profile.skills.is_empty() {
+            "None listed yet".to_owned()
+        } else {
+            profile.skills.join(", ")
+        },
+        None,
+    )];
+    if !profile.languages.is_empty() {
+        detail_rows.push(info_row("Languages", profile.languages.join(", "), None));
+    }
+    detail_rows.push(info_row(
+        "Gear",
+        if profile.equipment.is_empty() {
+            "Starting gear pending".to_owned()
+        } else {
+            profile.equipment.join(", ")
+        },
+        None,
+    ));
+    blocks.push(Block::Rows { rows: detail_rows });
+    let back_top = button(
+        "Back to table",
+        ButtonKind::Secondary,
+        SeatTap::CloseHeroInspect,
+    );
+    let back_bottom = button(
+        "Back to table",
+        ButtonKind::Primary,
+        SeatTap::CloseHeroInspect,
+    );
+    JoinScreen {
+        header: Some(seat_header(machine, seat)),
+        status: Some(status),
+        top_button: Some(back_top),
+        showcase: Some(Showcase {
+            action: picture
+                .clone()
+                .map(|picture| LobbyTap::View(picture).action()),
+            picture,
+            name: profile.name.clone(),
+            build,
+            ready,
+            making: false,
+            inspect: None,
+        }),
+        blocks,
+        table: table_cards(view, Some(profile.hero_id)),
+        notice: problem(machine),
+        buttons: vec![back_bottom],
+        ..JoinScreen::default()
+    }
+}
+
 fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Option<JoinScreen> {
     let Some(view) = view else {
         return Some(JoinScreen {
@@ -1094,6 +1369,14 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
     }
     if view.tv_screen == TvScreen::Home {
         return Some(home_screen(machine, seat, view));
+    }
+    if let Some(hero_id) = machine.inspecting_hero()
+        && let Some(profile) = view
+            .party_profiles
+            .iter()
+            .find(|profile| profile.hero_id == hero_id)
+    {
+        return Some(inspect_hero_screen(machine, seat, view, profile));
     }
     // When a run just finished and this player has a pending end-of-run chronicle decision,
     // surface the memory preview + Keep / "It never happened" choice right at the top.
@@ -1202,7 +1485,7 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
             ));
         }
     }
-    let mut lead = if view.is_host && view.story_state == StoryState::Plotting {
+    let lead = if view.is_host && view.story_state == StoryState::Plotting {
         format!(
             "{} The story is still being written.",
             lobby_lead(&view.players)
@@ -1212,10 +1495,6 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
     } else {
         format!("{} {}.", lobby_lead(&view.players), waiting_for_host(view))
     };
-    if let Some(pool) = &view.session_pool {
-        let balance = crate::pages::screens::format_pool_balance(pool.balance_micro_usd);
-        lead.push_str(&format!(" Session pool: {balance}."));
-    }
     Some(JoinScreen {
         header: Some(seat_header(machine, seat)),
         status: Some(if view.ready {
@@ -1234,7 +1513,7 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
         heading: Some("At the table".to_owned()),
         lead: Some(lead),
         showcase: showcase(view),
-        table: table_cards(view),
+        table: table_cards(view, None),
         // How the last day ended stays in view at the table until the next day starts; a start
         // that failed says why.
         notice: problem(machine).or_else(|| {

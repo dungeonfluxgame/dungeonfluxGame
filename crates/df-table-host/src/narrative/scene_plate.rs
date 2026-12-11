@@ -818,6 +818,24 @@ pub(super) fn build_turn_plate_prompt(
     append_tail_preserving_heroes_and_closing(&body, heroes, &style)
 }
 
+/// Prefixes an NPC's visual description with an explicit gender presentation (`woman` / `man`)
+/// derived strictly from `voice_gender` so the image generator and SAM3 identification stay
+/// consistent with the cast voice (`ALPHA-085`).
+pub(super) fn gendered_npc_look(look: &str, voice_gender: Option<&str>) -> String {
+    let trimmed = look.trim();
+    let label = match voice_gender.map(str::trim) {
+        Some(g) if g.eq_ignore_ascii_case("female") => Some("woman"),
+        Some(g) if g.eq_ignore_ascii_case("male") => Some("man"),
+        _ => None,
+    };
+    match (label, trimmed.is_empty()) {
+        (Some(presentation), true) => format!("a {presentation}"),
+        (Some(presentation), false) => format!("{presentation}, {trimmed}"),
+        (None, true) => "a figure".to_owned(),
+        (None, false) => trimmed.to_owned(),
+    }
+}
+
 /// Deterministically builds a scene-plate prompt grounded in a place's locked [`RoomBlueprint`],
 /// persistent [`RoomState`], and active [`CameraShot`] (`ALPHA-062`, `ALPHA-063`, `ALPHA-068`,
 /// `ALPHA-071`):
@@ -936,11 +954,7 @@ pub(super) fn build_room_plate_prompt(
             .occupants
             .iter()
             .map(|occ| {
-                let look = if occ.look.trim().is_empty() {
-                    "a figure"
-                } else {
-                    occ.look.trim()
-                };
+                let look = gendered_npc_look(&occ.look, occ.voice_gender.as_deref());
                 let anchor = zone_label(&occ.zone_id);
                 let activity = occ.activity.trim();
                 if activity.is_empty() {
@@ -1490,7 +1504,7 @@ pub(super) fn build_identify_candidates(
         {
             continue;
         }
-        let description = (!npc.look.trim().is_empty()).then(|| npc.look.trim().to_owned());
+        let description = Some(gendered_npc_look(&npc.look, Some(npc.voice_gender.key())));
         candidates.push(CharacterRequest {
             name: slug,
             display_name: Some(trimmed_name.to_owned()),

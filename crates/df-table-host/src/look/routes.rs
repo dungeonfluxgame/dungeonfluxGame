@@ -702,4 +702,41 @@ mod tests {
             "start_studio must install check_rolls for production roll support"
         );
     }
+
+    #[tokio::test]
+    async fn image_refused_route_answer_returns_422_actionable_copy_and_logs_refusal() {
+        use axum::body::to_bytes;
+        use axum::http::StatusCode;
+
+        use crate::look::request::{LOOK_IMAGE_REFUSED_MESSAGE, LookError};
+
+        let running = start(&STARTER_FILES).await;
+        let response = super::answer::<serde_json::Value>(
+            &running.state,
+            "refine",
+            Err(LookError::ImageRefused),
+        );
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = to_bytes(response.into_body(), 16 * 1024)
+            .await
+            .expect("reads response body");
+        let payload: serde_json::Value =
+            serde_json::from_slice(&body).expect("parses JSON response");
+        assert_eq!(payload["outcome"], "rejected");
+        assert_eq!(payload["error"]["error"], "image_refused");
+        assert_eq!(payload["message"], LOOK_IMAGE_REFUSED_MESSAGE);
+        let lines: Vec<String> = running
+            .state
+            .log()
+            .newest(64)
+            .iter()
+            .map(|event| event.text.clone())
+            .collect();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "LOOK refused route=refine error=image_refused"),
+            "expected refusal audit line in {lines:?}"
+        );
+    }
 }

@@ -359,6 +359,76 @@ pub struct TableHero {
     pub pack: HeroPack,
 }
 
+/// One ability score of a seated party hero's public lobby profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatHeroAbility {
+    /// Short key (`"STR"`, `"DEX"`, `"CON"`, `"INT"`, `"WIS"`, `"CHA"`).
+    pub key: String,
+    pub score: u8,
+    pub modifier: i8,
+}
+
+/// Audience-safe public character sheet summary for a seated party hero in the lobby waiting
+/// screen: portrait, core combat stats, ability scores, background, outlook, skills, languages,
+/// gear, and public backstory. Never carries private account IDs, emails, keys, or secret notes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatHeroProfile {
+    /// Seat number holding this hero (`1..=6`; `0` when omitted by older fixtures).
+    #[serde(default)]
+    pub seat: u64,
+    /// Hero library id.
+    pub hero_id: u64,
+    pub name: String,
+    pub species: String,
+    pub class: String,
+    pub level: u8,
+    /// Public portrait filename in the media library, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portrait: Option<String>,
+    /// Derived maximum Hit Points, when a legal build exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_hp: Option<u32>,
+    /// Derived Armor Class, when a legal build exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub armor_class: Option<i16>,
+    /// Short note explaining Armor Class (for example, `"Chain Mail + Shield"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub armor_note: Option<String>,
+    /// Derived Initiative modifier, when a legal build exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initiative: Option<i16>,
+    /// Derived walking speed in feet, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_feet: Option<u16>,
+    /// Core ability scores (`STR` through `CHA`) with modifiers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ability_scores: Vec<SeatHeroAbility>,
+    /// Background name, when chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    /// Origin feats granted by background or species.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub origin_feats: Vec<String>,
+    /// Alignment or outlook, when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outlook: Option<String>,
+    /// Proficient skills formatted with their check bonuses (for example, `"Perception +4"`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+    /// Languages the hero speaks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<String>,
+    /// Starting kit and key carried gear summary.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub equipment: Vec<String>,
+    /// Public quick-hit backstory summary, when written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backstory_summary: Option<String>,
+    /// Public detailed backstory, when written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backstory_detail: Option<String>,
+}
+
 /// A player who holds a seat, as the seat's view lists them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TablePlayer {
@@ -465,6 +535,26 @@ pub struct SeatView {
     /// Shared session pool balance and spend summary visible to every seated player.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_pool: Option<SessionPoolSummary>,
+    /// Audience-safe public hero profiles for seated heroes while waiting in the lobby.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub party_profiles: Vec<SeatHeroProfile>,
+}
+
+impl SeatView {
+    /// Returns the public lobby hero profile matching `seat` (when non-zero), falling back to
+    /// `hero_id`.
+    pub fn hero_profile(&self, seat: u64, hero_id: Option<u64>) -> Option<&SeatHeroProfile> {
+        self.party_profiles
+            .iter()
+            .find(|profile| seat != 0 && profile.seat == seat)
+            .or_else(|| {
+                hero_id.and_then(|id| {
+                    self.party_profiles
+                        .iter()
+                        .find(|profile| profile.hero_id == id)
+                })
+            })
+    }
 }
 
 /// Compact summary of the shared session pool carried on [`SeatView`].

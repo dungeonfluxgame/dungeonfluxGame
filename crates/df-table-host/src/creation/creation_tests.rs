@@ -1227,3 +1227,286 @@ async fn creation_backstory_generate_caps_prompt_and_rate_limits_per_seat() {
         "{throttled}"
     );
 }
+
+#[test]
+fn every_srd_background_exposes_story_description_and_mechanical_impact_without_pi() {
+    let table = built_fighter();
+    let view = creation_view(table.seat(seat(1)));
+    let bg_group = view
+        .groups
+        .iter()
+        .find(|group| group.id == "background")
+        .expect("background group");
+    assert_eq!(bg_group.options.len(), 4);
+    for option in &bg_group.options {
+        let detail = option
+            .detail
+            .as_deref()
+            .unwrap_or_else(|| panic!("missing story description for {}", option.id));
+        assert!(
+            detail.len() >= 30,
+            "description too short for {}: {detail}",
+            option.id
+        );
+        let impact = option
+            .impact
+            .as_deref()
+            .unwrap_or_else(|| panic!("missing mechanical impact for {}", option.id));
+        for required in [
+            "Origin Feat:",
+            "Abilities:",
+            "Skills:",
+            "Tool:",
+            "Starting Gear:",
+        ] {
+            assert!(
+                impact.contains(required),
+                "{} missing {required} in impact: {impact}",
+                option.id
+            );
+        }
+        let lower = format!("{detail} {impact}").to_ascii_lowercase();
+        for banned in [
+            "forgotten realms",
+            "waterdeep",
+            "baldur",
+            "dungeon master",
+            "d&d",
+        ] {
+            assert!(
+                !lower.contains(banned),
+                "disallowed term {banned} in {}: {lower}",
+                option.id
+            );
+        }
+    }
+    // Fighting styles and Human Versatile origin feats also carry descriptions.
+    for group_id in ["fighting-style", "versatile"] {
+        let group = view
+            .groups
+            .iter()
+            .find(|group| group.id == group_id)
+            .unwrap_or_else(|| panic!("missing group {group_id}"));
+        for option in &group.options {
+            assert!(
+                option.detail.as_deref().is_some_and(|d| !d.is_empty()),
+                "missing detail for {group_id}/{}",
+                option.id
+            );
+        }
+    }
+}
+
+#[test]
+fn ability_method_point_buy_over_budget_and_standard_array_round_trip_never_lock_out() {
+    let mut table = built_fighter();
+    let mut lines = Vec::new();
+    let pick = |slot: &str, option: &str| BuildChoose {
+        picks: vec![BuildPick {
+            slot: slot.to_owned(),
+            option: option.to_owned(),
+        }],
+        clear: Vec::new(),
+    };
+
+    // 1. Switch from Standard Array (27 pts spent) to Point Buy.
+    super::desk::apply_choose(
+        &mut table,
+        seat(1),
+        &pick("ability-method", "point-buy"),
+        &mut lines,
+    )
+    .expect("switches to point-buy");
+    assert_eq!(
+        table.seat(seat(1)).expect("seat").state,
+        SeatCreationState::Reviewing
+    );
+
+    // 2. Raise Dexterity from 14 -> 15 BEFORE lowering anything else (29/27 pts): allowed as
+    // Drafting so the button never bounces back, while Submit remains blocked.
+    super::desk::apply_choose(&mut table, seat(1), &pick("dexterity", "15"), &mut lines)
+        .expect("raises dex over point-buy budget while drafting");
+    assert_eq!(
+        table.seat(seat(1)).expect("seat").state,
+        SeatCreationState::Drafting
+    );
+    assert!(table.submit(seat(1)).is_err(), "over-budget cannot submit");
+
+    // 3. Lower Intelligence from 8? Already 8; lower Charisma from 12 -> 10 (back to 27/27).
+    super::desk::apply_choose(&mut table, seat(1), &pick("charisma", "10"), &mut lines)
+        .expect("lowers charisma back within budget");
+    assert_eq!(
+        table.seat(seat(1)).expect("seat").state,
+        SeatCreationState::Reviewing
+    );
+
+    // 4. Switch from non-standard Point Buy (15, 15, 13, 8, 10, 10) back to Standard Array:
+    // cleanly remaps to [15, 14, 13, 12, 10, 8] without PickRefused.
+    super::desk::apply_choose(
+        &mut table,
+        seat(1),
+        &pick("ability-method", "standard-array"),
+        &mut lines,
+    )
+    .expect("switches back to standard-array cleanly");
+    assert_eq!(
+        table.seat(seat(1)).expect("seat").state,
+        SeatCreationState::Reviewing
+    );
+
+    // 5. Clear +2 increase, switch to one-each, then back to two-and-one: always recovers cleanly.
+    super::desk::apply_choose(
+        &mut table,
+        seat(1),
+        &BuildChoose {
+            picks: Vec::new(),
+            clear: vec!["increase-two".to_owned()],
+        },
+        &mut lines,
+    )
+    .expect("clears increase-two");
+    super::desk::apply_choose(
+        &mut table,
+        seat(1),
+        &pick("ability-increase", "one-each"),
+        &mut lines,
+    )
+    .expect("switches to one-each");
+    assert_eq!(
+        table.seat(seat(1)).expect("seat").state,
+        SeatCreationState::Reviewing
+    );
+    super::desk::apply_choose(
+        &mut table,
+        seat(1),
+        &pick("ability-increase", "two-and-one"),
+        &mut lines,
+    )
+    .expect("switches back to two-and-one");
+    assert_eq!(
+        table.seat(seat(1)).expect("seat").state,
+        SeatCreationState::Reviewing
+    );
+}
+
+#[test]
+fn switching_backgrounds_reconciles_conflicting_skills_feats_and_increases() {
+    let mut table = built_fighter();
+    let mut lines = Vec::new();
+    let pick = |slot: &str, option: &str| BuildChoose {
+        picks: vec![BuildPick {
+            slot: slot.to_owned(),
+            option: option.to_owned(),
+        }],
+        clear: Vec::new(),
+    };
+    // Give the Fighter `history` (conflicts with Sage) and `versatile = alert` (conflicts with
+    // Criminal, already set in FIGHTER_PICKS).
+    super::desk::apply_choose(
+        &mut table,
+        seat(1),
+        &pick("class-skill-1", "history"),
+        &mut lines,
+    )
+    .expect("picks history");
+
+    for next in ["sage", "criminal", "acolyte", "soldier", "sage"] {
+        super::desk::apply_choose(&mut table, seat(1), &pick("background", next), &mut lines)
+            .unwrap_or_else(|err| panic!("failed switching background to {next}: {err}"));
+        let seat_state = table.seat(seat(1)).expect("seat");
+        assert_eq!(
+            seat_state.state,
+            SeatCreationState::Reviewing,
+            "background {next} left incomplete: {:?}",
+            seat_state.derivation
+        );
+        assert_eq!(
+            seat_state
+                .draft
+                .picks()
+                .get("background")
+                .map(String::as_str),
+            Some(next)
+        );
+    }
+}
+
+#[tokio::test]
+async fn backstory_save_edit_and_subsequent_build_choose_preserve_backstory_on_response() {
+    use df_playground::pages::creation::BackstorySave;
+
+    use crate::seat::book::Holder;
+    use crate::seat::key::KeyHash;
+    use crate::test_support::{STARTER_FILES, start};
+
+    let running = start(&STARTER_FILES).await;
+    let app = &running.state;
+    let key = KeyHash::of("seat-key-backstory-roundtrip");
+    {
+        let mut open = app.seats().open().await.expect("opens book");
+        open.books().seat(&key, 1, Holder::Guest, "Kael", 10);
+        let hero_id = open
+            .books()
+            .add_hero(1, "Kael", "human", "fighter")
+            .expect("adds hero")
+            .id;
+        open.books().lock_hero(hero_id, None, None).expect("locks");
+        open.books().choose_hero(&key, hero_id).expect("chooses");
+        open.save(crate::seat::book::Book::Seats).await.unwrap();
+        open.save(crate::seat::book::Book::Heroes).await.unwrap();
+    }
+
+    // Begin build.
+    let started = super::desk::choose(app, 1, BuildChoose::default())
+        .await
+        .expect("begins build");
+    assert_eq!(started.state, BuildState::Reviewing);
+
+    // Save backstory v1, then edit and save v2.
+    let v1 = super::desk::save_backstory(
+        app,
+        1,
+        BackstorySave {
+            quick: "First draft quick hit.".to_owned(),
+            details: "First draft manual details.".to_owned(),
+        },
+    )
+    .await
+    .expect("saves backstory v1");
+    assert_eq!(v1.backstory.quick, "First draft quick hit.");
+
+    let v2 = super::desk::save_backstory(
+        app,
+        1,
+        BackstorySave {
+            quick: "Revised quick hit after editing.".to_owned(),
+            details: "Expanded manual details.".to_owned(),
+        },
+    )
+    .await
+    .expect("saves backstory v2");
+    assert_eq!(v2.backstory.quick, "Revised quick hit after editing.");
+    assert_eq!(v2.backstory.details, "Expanded manual details.");
+
+    // Subsequent choose (e.g. changing background) MUST return the enriched view with backstory
+    // intact rather than blanking it.
+    let after_pick = super::desk::choose(
+        app,
+        1,
+        BuildChoose {
+            picks: vec![BuildPick {
+                slot: "background".to_owned(),
+                option: "sage".to_owned(),
+            }],
+            clear: Vec::new(),
+        },
+    )
+    .await
+    .expect("switches background after backstory save");
+    assert_eq!(after_pick.state, BuildState::Reviewing);
+    assert_eq!(
+        after_pick.backstory.quick,
+        "Revised quick hit after editing."
+    );
+    assert_eq!(after_pick.backstory.details, "Expanded manual details.");
+}

@@ -27,7 +27,7 @@
 #     DF_ALLOW_NO_IMAGEGEN=true|false
 #
 #   Voice / STT, music, sessions & billing:
-#     DF_TTS_SPEED=1.2
+#     DF_TTS_SPEED=1.08
 #     DF_ADVENTURE_MUSIC_PREPARE=true|false
 #     DF_TEMPO_PAUSE_CREATION=false|true
 #     DF_ELEVENLABS_ZRM=true|false

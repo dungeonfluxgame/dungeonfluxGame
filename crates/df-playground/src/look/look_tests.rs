@@ -106,6 +106,7 @@ mod studio_page {
             LookTap::Species("elf".to_owned()),
             LookTap::Class("wizard".to_owned()),
             LookTap::Start,
+            LookTap::ToggleActions,
             LookTap::Done,
             LookTap::TakeSeat(7),
             LookTap::View("look-1-v2.png".to_owned()),
@@ -124,10 +125,10 @@ mod studio_page {
         let mut none = page(None, Vec::new());
         let lock = |page: &LookPage| {
             page.screen()
-                .buttons
+                .drawer_buttons
                 .into_iter()
                 .find(|button| button.label == "Lock in")
-                .expect("the studio has Lock in")
+                .expect("the studio drawer has Lock in")
         };
         // With a picture possible, Lock in waits for a kept picture and says so.
         assert!(lock(&none).action.is_none());
@@ -364,7 +365,7 @@ mod studio_page {
         }));
 
         let editing = page(None, Vec::new());
-        assert!(editing.screen().buttons.iter().any(|button| {
+        assert!(editing.screen().drawer_buttons.iter().any(|button| {
             button.label == "Back" && button.action == Some(LookTap::Done.action())
         }));
 
@@ -375,43 +376,124 @@ mod studio_page {
                 version(2, VersionState::Ready),
             ],
         );
-        assert!(comparing.screen().buttons.iter().any(|button| {
+        assert!(comparing.screen().drawer_buttons.iter().any(|button| {
             button.label == "Back" && button.action == Some(LookTap::Done.action())
         }));
     }
 
     #[test]
-    fn refine_captures_custom_text_from_either_or_both_look_studio_fields() {
-        use crate::look::studio::{REFINE_PROMPT_FIELD_ID, WORDS_FIELD_ID, combine_refine_prompt};
-        let initial = page(None, Vec::new());
-        // Both custom appearance fields are rendered on the initial look screen.
+    fn studio_renders_one_clear_description_field_in_initial_and_refine_states() {
+        use crate::look::studio::{REFINE_PROMPT_FIELD_ID, combine_refine_prompt};
+        use crate::look::wire::{ControlKind, LookControl, LookOption};
+
+        let sample_control = || LookControl {
+            id: "hair_colour".to_owned(),
+            label: "Hair colour".to_owned(),
+            kind: ControlKind::Chip {
+                options: vec![LookOption {
+                    id: "silver".to_owned(),
+                    label: "Silver".to_owned(),
+                    colour: None,
+                }],
+            },
+            default: super::ControlValue::Choice("silver".to_owned()),
+        };
+
+        // Initial creation: exactly one description box paired with Auto-fill traits.
+        let mut initial = page(None, Vec::new());
+        initial.controls.as_mut().unwrap().controls = vec![sample_control()];
         let initial_screen = initial.screen();
-        let field_ids: Vec<&str> = initial_screen
+        let initial_fields: Vec<(&str, Option<&str>, Option<&str>)> = initial_screen
             .blocks
             .iter()
             .filter_map(|block| match block {
-                Block::Field { id: Some(id), .. } => Some(id.as_str()),
+                Block::Field {
+                    label, id, message, ..
+                } => Some((label.as_str(), id.as_deref(), message.as_deref())),
                 _ => None,
             })
             .collect();
-        assert!(field_ids.contains(&REFINE_PROMPT_FIELD_ID));
-        assert!(field_ids.contains(&WORDS_FIELD_ID));
+        assert_eq!(initial_fields.len(), 1);
+        assert_eq!(initial_fields[0].0, "Describe your hero's look");
+        assert_eq!(initial_fields[0].1, Some(REFINE_PROMPT_FIELD_ID));
+        assert!(
+            initial_fields[0]
+                .2
+                .is_some_and(|msg| msg.contains("See my hero") && msg.contains("Auto-fill traits"))
+        );
+        assert!(initial_screen.blocks.iter().any(|block| match block {
+            Block::Buttons { buttons } => buttons.iter().any(|btn| {
+                btn.label == "Auto-fill traits" && btn.action == Some(LookTap::ReadDetails.action())
+            }),
+            _ => false,
+        }));
 
-        // Text typed only in "Details in your words" is never silently dropped.
-        let from_words = initial.refine_ask(Some("   "), Some("silver hair and amber eyes"));
-        assert_eq!(from_words.kept, None);
+        // Kept portrait (refine state): exactly one portrait-edit box and clearly labeled traits.
+        let mut kept_page = page(Some(1), vec![version(1, VersionState::Ready)]);
+        kept_page.controls.as_mut().unwrap().controls = vec![sample_control()];
+        let refine_screen = kept_page.screen();
+        let refine_fields: Vec<(&str, Option<&str>, Option<&str>)> = refine_screen
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Field {
+                    label, id, message, ..
+                } => Some((label.as_str(), id.as_deref(), message.as_deref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(refine_fields.len(), 1);
+        assert_eq!(refine_fields[0].0, "What should change on this picture?");
+        assert_eq!(refine_fields[0].1, Some(REFINE_PROMPT_FIELD_ID));
+        assert!(
+            refine_fields[0]
+                .2
+                .is_some_and(|msg| msg.contains("Show the changes"))
+        );
+        assert!(refine_screen.blocks.iter().any(|block| matches!(
+            block,
+            Block::Caption { text } if text == "Optional: adjust base traits"
+        )));
+        assert!(!refine_screen.blocks.iter().any(|block| matches!(
+            block,
+            Block::Buttons { buttons }
+                if buttons.iter().any(|btn| btn.action == Some(LookTap::ReadDetails.action()))
+        )));
+
+        // Comparing and Refining hide free-text editing boxes so review stays uncluttered.
+        let comparing = page(
+            Some(1),
+            vec![
+                version(1, VersionState::Ready),
+                version(2, VersionState::Ready),
+            ],
+        );
+        assert!(
+            !comparing
+                .screen()
+                .blocks
+                .iter()
+                .any(|block| matches!(block, Block::Field { .. }))
+        );
+
+        // ALPHA-015 forwarding: typed text is always carried faithfully in refine_ask.
+        let from_initial = initial.refine_ask(Some("silver hair and amber eyes"), None);
+        assert_eq!(from_initial.kept, None);
         assert_eq!(
-            from_words.prompt.as_deref(),
+            from_initial.prompt.as_deref(),
             Some("silver hair and amber eyes")
         );
 
-        // Text typed in the refine prompt box is sent on tune-ups with the kept version.
-        let kept_page = page(Some(1), vec![version(1, VersionState::Ready)]);
+        let from_words_fallback = initial.refine_ask(Some("   "), Some("weathered green cloak"));
+        assert_eq!(
+            from_words_fallback.prompt.as_deref(),
+            Some("weathered green cloak")
+        );
+
         let from_refine = kept_page.refine_ask(Some("add a brass spyglass"), Some(""));
         assert_eq!(from_refine.kept, Some(1));
         assert_eq!(from_refine.prompt.as_deref(), Some("add a brass spyglass"));
 
-        // Text in both boxes is combined cleanly; identical text is not duplicated.
         let combined = kept_page.refine_ask(
             Some("silver-blue robes"),
             Some("scar across the left cheek"),
@@ -425,6 +507,75 @@ mod studio_page {
             Some("glowing eyes")
         );
         assert_eq!(combine_refine_prompt(Some("  "), None), None);
+    }
+
+    #[test]
+    fn action_drawer_starts_collapsed_toggles_secondary_actions_and_keeps_review_compact() {
+        // Initial editing: compact 1-row bar with primary CTA only; drawer starts collapsed.
+        let mut editing = page(None, Vec::new());
+        let collapsed = editing.screen();
+        assert!(!collapsed.drawer_open);
+        assert_eq!(collapsed.buttons.len(), 1);
+        assert_eq!(collapsed.buttons[0].label, "See my hero");
+        let drawer_labels: Vec<&str> = collapsed
+            .drawer_buttons
+            .iter()
+            .map(|btn| btn.label.as_str())
+            .collect();
+        assert_eq!(drawer_labels, vec!["Roll a hero", "Lock in", "Back"]);
+
+        // Tapping the toggle opens the drawer with Roll, Lock in, and Back.
+        assert!(editing.apply_local(&LookTap::ToggleActions));
+        let opened = editing.screen();
+        assert!(opened.drawer_open);
+        assert_eq!(opened.drawer_buttons.len(), 3);
+
+        // Tapping the toggle again collapses it cleanly.
+        assert!(editing.apply_local(&LookTap::ToggleActions));
+        assert!(!editing.screen().drawer_open);
+
+        // Kept portrait editing: primary CTA is Show the changes, drawer has Roll new / Lock in.
+        let mut kept = page(Some(1), vec![version(1, VersionState::Ready)]);
+        assert!(!kept.screen().drawer_open);
+        assert_eq!(kept.screen().buttons.len(), 1);
+        assert_eq!(kept.screen().buttons[0].label, "Show the changes");
+        assert!(kept.apply_local(&LookTap::ToggleActions));
+        assert!(kept.screen().drawer_open);
+        // Opening a picture full screen also collapses the drawer.
+        assert!(kept.apply_local(&LookTap::View("look-1-v1.png".to_owned())));
+        assert!(!kept.screen().drawer_open);
+
+        // Preview review (first portrait): Keep it + Try again in compact 1-row bar, Back tucked.
+        let mut first_preview = page(None, vec![version(1, VersionState::Ready)]);
+        let review = first_preview.screen();
+        assert!(!review.drawer_open);
+        let bar_labels: Vec<&str> = review
+            .buttons
+            .iter()
+            .map(|btn| btn.label.as_str())
+            .collect();
+        assert_eq!(bar_labels, vec!["Keep it", "Try again"]);
+        assert_eq!(review.drawer_buttons.len(), 1);
+        assert_eq!(review.drawer_buttons[0].label, "Back");
+        assert!(first_preview.apply_local(&LookTap::ToggleActions));
+        assert!(first_preview.screen().drawer_open);
+
+        // Preview review (refining kept portrait): Keep it + Keep the old one in compact row.
+        let comparing = page(
+            Some(1),
+            vec![
+                version(1, VersionState::Ready),
+                version(2, VersionState::Ready),
+            ],
+        );
+        let compare_screen = comparing.screen();
+        let compare_labels: Vec<&str> = compare_screen
+            .buttons
+            .iter()
+            .map(|btn| btn.label.as_str())
+            .collect();
+        assert_eq!(compare_labels, vec!["Keep it", "Keep the old one"]);
+        assert!(!compare_screen.drawer_open);
     }
 }
 

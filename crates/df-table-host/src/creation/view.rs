@@ -13,8 +13,8 @@ use df_playground::pages::wire::{
     SheetSpell, SheetSpellcasting, SheetUses,
 };
 use df_rules::hero::{
-    HeroSheet, HeroVitals, OfferStatus, SpellSource, Spellcasting, because, build_groups,
-    hero_offers, option_detail,
+    HeroBackground, HeroSheet, HeroVitals, OfferStatus, SpellSource, Spellcasting, because,
+    build_groups, hero_offers, option_detail, option_id,
 };
 use df_rules::roll::{Ability, Skill};
 use df_table::creation::{Derivation, SeatCreation, SeatCreationState};
@@ -270,6 +270,145 @@ fn design_notes() -> Vec<(String, String)> {
         .collect()
 }
 
+/// Evocative, original SRD 5.2.1 backstory description explaining who a background represents
+/// and what it means for a hero's past.
+fn background_description(background: HeroBackground) -> &'static str {
+    match background {
+        HeroBackground::Acolyte => {
+            "Devoted to a temple or sacred order, shaped by daily rites, quiet study, and \
+             faithful service — a past rooted in sanctuary, vows, and spiritual duty."
+        }
+        HeroBackground::Criminal => {
+            "Hardened by life on the wrong side of the law, surviving on streetwise grit, quick \
+             hands, and underworld contacts — a past of daring jobs and close escapes."
+        }
+        HeroBackground::Sage => {
+            "Spent years among dusty archives, forgotten manuscripts, and arcane research — a \
+             past driven by curiosity, scholarly mentorship, and unanswered mysteries."
+        }
+        HeroBackground::Soldier => {
+            "Forged by military drills, watch duty, and battlefield camaraderie — a past of \
+             discipline, sworn banners, and hard-earned tactical instincts."
+        }
+        _ => "Shaped by an earlier trade and way of life before setting out to adventure.",
+    }
+}
+
+fn background_of(id: &str) -> Option<HeroBackground> {
+    HeroBackground::from_key(&id.replace('-', "_"))
+}
+
+/// Live-derived SRD 5.2.1 mechanical summary of what choosing `background` grants and updates
+/// (Origin Feat, Ability Score options, Skills, Tool proficiency, and Starting Gear / Gold).
+fn background_impact(background: HeroBackground) -> Option<String> {
+    let srd = background.srd()?;
+    let feat = match srd.feat_list {
+        Some(list) => format!("{} ({list})", srd.feat.title()),
+        None => srd.feat.title().to_owned(),
+    };
+    let abilities = srd
+        .abilities
+        .iter()
+        .map(|ability| titled(ability.key()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let skills = srd
+        .skills
+        .iter()
+        .map(|skill| titled(skill.key()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let probe =
+        std::collections::BTreeMap::from([("background".to_owned(), option_id(background.key()))]);
+    let probe_groups = build_groups(&probe);
+    let tool = if probe_groups.iter().any(|group| group.id == "gaming-set") {
+        "Gaming Set (your choice)"
+    } else {
+        match background {
+            HeroBackground::Acolyte | HeroBackground::Sage => "Calligrapher's Supplies",
+            HeroBackground::Criminal => "Thieves' Tools",
+            _ => "Background tool proficiency",
+        }
+    };
+    let gold_choice = probe_groups
+        .iter()
+        .find(|group| group.id == "background-equipment")
+        .and_then(|group| group.options.iter().find(|opt| opt.id == "b"))
+        .map(|opt| opt.label.strip_prefix("B: ").unwrap_or(&opt.label))
+        .unwrap_or("50 GP");
+    let gear = format!("{} (or {gold_choice})", srd.kit.summary());
+    Some(
+        [
+            format!("Origin Feat: {feat}"),
+            format!("Abilities: {abilities}"),
+            format!("Skills: {skills}"),
+            format!("Tool: {tool}"),
+            format!("Starting Gear: {gear}"),
+        ]
+        .join("\n"),
+    )
+}
+
+/// Enriched one-line description for a build option: delegates to `df_rules::hero::option_detail`,
+/// and adds SRD 5.2.1 backstory/mechanical descriptions for backgrounds, origin feats, and
+/// fighting styles so players understand what every choice means before picking it.
+fn enriched_detail(group_id: &str, option_id: &str) -> Option<String> {
+    if let Some(detail) = option_detail(group_id, option_id) {
+        return Some(detail);
+    }
+    match group_id {
+        "background" => {
+            background_of(option_id).map(|background| background_description(background).to_owned())
+        }
+        "versatile" => Some(
+            match option_id {
+                "alert" => {
+                    "Add your Proficiency Bonus to Initiative and swap Initiative with a willing \
+                     ally at the start of combat."
+                }
+                "magic-initiate" => {
+                    "Learn two cantrips and one level 1 spell from the Cleric, Druid, or Wizard \
+                     list; cast the level 1 spell once per Long Rest without a slot."
+                }
+                "savage-attacker" => {
+                    "Once per turn when you hit with a weapon, roll its damage dice twice and use \
+                     either roll."
+                }
+                "skilled" => "Gain proficiency in any combination of three skills or tools.",
+                _ => return None,
+            }
+            .to_owned(),
+        ),
+        "fighting-style" => Some(
+            match option_id {
+                "archery" => "+2 bonus to attack rolls you make with Ranged weapons.",
+                "defense" => {
+                    "+1 bonus to Armor Class while you are wearing Light, Medium, or Heavy armor."
+                }
+                "great-weapon-fighting" => {
+                    "Treat a 1 or 2 on a damage die as a 3 when attacking with a Two-Handed or \
+                     Versatile melee weapon held in two hands."
+                }
+                "two-weapon-fighting" => {
+                    "Add your ability modifier to the damage of the extra Light weapon attack."
+                }
+                _ => return None,
+            }
+            .to_owned(),
+        ),
+        _ => None,
+    }
+}
+
+/// Structured mechanical impact lines for an option, when the choice bundles several grants.
+fn enriched_impact(group_id: &str, option_id: &str) -> Option<String> {
+    if group_id != "background" {
+        return None;
+    }
+    let background = background_of(option_id)?;
+    background_impact(background)
+}
+
 /// The seat's build as its phone is shown it; an empty draft for a seat not in creation yet.
 pub fn creation_view(creation: Option<&SeatCreation>) -> CreationView {
     let Some(creation) = creation else {
@@ -292,7 +431,8 @@ pub fn creation_view(creation: Option<&SeatCreation>) -> CreationView {
                                 && matches!(group.id.as_str(), "species" | "class" | "background")
                         })
                         .map(|(_, note)| note.clone()),
-                    detail: option_detail(&group.id, &option.id),
+                    detail: enriched_detail(&group.id, &option.id),
+                    impact: enriched_impact(&group.id, &option.id),
                     id: option.id,
                     label: option.label,
                 })

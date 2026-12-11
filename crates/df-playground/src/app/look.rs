@@ -19,6 +19,7 @@ use crate::dom::{append, clear, js_message};
 use crate::limits::{SEAT_POLL_MS, WORK_REQUEST_TIMEOUT_MS};
 use crate::look::studio::{
     LookPage, LookPhase, LookTap, NAME_FIELD_ID, REFINE_PROMPT_FIELD_ID, WORDS_FIELD_ID,
+    combine_refine_prompt,
 };
 use crate::look::wire::{
     LookAgainAsk, LookControls, LookDetails, LookDetailsAsk, LookDraft, LookErrorKind, LookLockAsk,
@@ -155,7 +156,13 @@ async fn refresh() {
     if let Ok(studio) = get::<LookStudioView>(PLAY_LOOK).await
         && read(|page| page.studio.as_ref() != Some(&studio))
     {
-        change(|page| page.studio = Some(studio));
+        change(|page| {
+            let before = page.phase();
+            page.studio = Some(studio);
+            if page.phase() != before {
+                page.actions_open = false;
+            }
+        });
     }
 }
 
@@ -242,15 +249,24 @@ fn set_field(id: &str, text: &str) {
     );
 }
 
+/// Reads custom appearance text from the studio's single description field (and any legacy
+/// details field if present) so Auto-fill traits and Refine never drop typed instructions.
+fn description_text() -> Option<String> {
+    let refine_prompt = field_value(REFINE_PROMPT_FIELD_ID);
+    let words = field_value(WORDS_FIELD_ID);
+    combine_refine_prompt(refine_prompt.as_deref(), words.as_deref())
+}
+
 /// Sends what a tap asks of the host, then sets the page from the answer.
 async fn ask(tap: LookTap) {
     change(|page| {
         page.sending = true;
         page.notice = None;
+        page.actions_open = false;
     });
     match tap {
         LookTap::ReadDetails => {
-            let words = field_value(WORDS_FIELD_ID).unwrap_or_default();
+            let words = description_text().unwrap_or_default();
             let read =
                 value(post::<_, LookDetails>(PLAY_LOOK_DETAILS, &LookDetailsAsk { words }).await)
                     .await;
@@ -259,6 +275,7 @@ async fn ask(tap: LookTap) {
                     page.apply_details(read);
                     keep_draft(page);
                 });
+                set_field(REFINE_PROMPT_FIELD_ID, "");
                 set_field(WORDS_FIELD_ID, "");
             }
         }
@@ -354,6 +371,7 @@ async fn settle(answer: Answer<LookStudioView>, draft_of: Option<u64>) {
             keep_draft(page);
         }
         page.studio = Some(studio);
+        page.actions_open = false;
     });
 }
 
@@ -373,10 +391,8 @@ pub(super) fn on_action(action: &str) -> bool {
     let Some(tap) = LookTap::from_action(action) else {
         return false;
     };
-    // An empty details box asks nothing: details are never required.
-    if tap == LookTap::ReadDetails
-        && field_value(WORDS_FIELD_ID).is_none_or(|words| words.trim().is_empty())
-    {
+    // An empty description box asks nothing: auto-filling traits is always optional.
+    if tap == LookTap::ReadDetails && description_text().is_none() {
         return true;
     }
     if let LookTap::TakeSeat(hero) = tap {

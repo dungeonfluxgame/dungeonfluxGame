@@ -15,7 +15,7 @@ use std::cell::RefCell;
 
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::spawn_local;
-use web_sys::{Element, HtmlInputElement};
+use web_sys::{Element, HtmlElement, HtmlInputElement};
 
 use super::seat::{act, outcome, player_words, refusal_words, seat_call, seat_error, seat_view};
 use super::state::try_with_app;
@@ -24,7 +24,11 @@ use crate::composer::Target;
 use crate::limits::WORK_REQUEST_TIMEOUT_MS;
 use crate::media::{MediaKind, media_kind};
 use crate::net::{Call, CallError, NetError};
-use crate::pages::build::{BuildInput, BuildTap, BuildUi, build_panels};
+use crate::pages::build::{
+    ACCOUNT_FIELD_ID, BACKSTORY_DETAILS_FIELD_ID, BACKSTORY_PROMPT_FIELD_ID,
+    BACKSTORY_QUICK_FIELD_ID, BackstoryDraft, BuildBusyAction, BuildInput, BuildPart, BuildTap,
+    BuildUi, build_panels,
+};
 use crate::pages::creation::{
     BuildChoose, BuildPick, BuildState, BuildStep, CreationErrorKind, CreationView,
 };
@@ -759,12 +763,19 @@ pub(super) fn dispatch(action: &str) -> bool {
 }
 
 /// The seat's hero build after Lock in (`pages::build`): its last answer, what the phone has open,
-/// and whether the build was asked to begin.
+/// monotonic mutation epoch, in-flight request count, and whether a poll updated while typing.
 #[derive(Default)]
 struct Build {
     view: Option<CreationView>,
     ui: BuildUi,
     asked_to_begin: bool,
+    /// Monotonic counter bumped on every local mutation or hero reset so stale poll responses
+    /// never overwrite fresher server replies.
+    epoch: u64,
+    /// Number of build requests currently in flight; `ui.busy` is derived from `in_flight > 0`.
+    in_flight: u32,
+    /// A background poll updated `view` while the player was focused inside a build text field.
+    stale: bool,
 }
 
 thread_local! {
@@ -777,6 +788,54 @@ fn with_build<T>(act: impl FnOnce(&mut Build) -> T) -> T {
 
 /// The attribute the build's screen carries, so a redraw knows whether it is the one on the layer.
 const BUILD_MARK: &str = "data-build";
+
+/// Whether the player is currently focused inside one of the build screen's text fields.
+fn typing_in_build() -> bool {
+    let focused = crate::dom::document()
+        .ok()
+        .and_then(|document| document.active_element())
+        .map(|element| element.id());
+    focused.is_some_and(|id| {
+        matches!(
+            id.as_str(),
+            BACKSTORY_PROMPT_FIELD_ID
+                | BACKSTORY_QUICK_FIELD_ID
+                | BACKSTORY_DETAILS_FIELD_ID
+                | ACCOUNT_FIELD_ID
+        )
+    })
+}
+
+/// Captures any live text currently typed into the backstory fields into `build.ui.backstory_draft`
+/// so a redraw never discards unsaved typing.
+fn snapshot_backstory_fields(build: &mut Build) {
+    if build.ui.part != Some(BuildPart::Backstory) {
+        return;
+    }
+    if let Some(prompt) = read_field_opt(BACKSTORY_PROMPT_FIELD_ID) {
+        build.ui.backstory_draft.prompt = prompt;
+    }
+    let server_quick = build
+        .view
+        .as_ref()
+        .map(|view| view.backstory.quick.as_str())
+        .unwrap_or("");
+    if let Some(quick) = read_field_opt(BACKSTORY_QUICK_FIELD_ID) {
+        if quick != server_quick || build.ui.backstory_draft.quick.is_some() {
+            build.ui.backstory_draft.quick = Some(quick);
+        }
+    }
+    let server_details = build
+        .view
+        .as_ref()
+        .map(|view| view.backstory.details.as_str())
+        .unwrap_or("");
+    if let Some(details) = read_field_opt(BACKSTORY_DETAILS_FIELD_ID) {
+        if details != server_details || build.ui.backstory_draft.details.is_some() {
+            build.ui.backstory_draft.details = Some(details);
+        }
+    }
+}
 
 /// Whether the seat builds a hero: its look is locked in, it plays no character, and the table
 /// still gathers in the lobby.
@@ -800,28 +859,43 @@ pub(super) fn shows_build(seat: &SeatCard, view: &SeatView) -> bool {
 
 /// Draws the build into `layer`, over the room's picture `scene`, unless the same screen is up.
 pub(super) fn draw_build(layer: &Element, scene: Option<&str>) -> Result<(), JsValue> {
+    let shown = layer.query_selector(&format!("[{BUILD_MARK}]"))?;
     let panels = with_build(|build| {
+        if shown.is_some() {
+            snapshot_backstory_fields(build);
+        }
+        build.stale = false;
         build_panels(&BuildInput {
             view: build.view.as_ref(),
             ui: &build.ui,
             scene,
         })
     });
-    let shown = layer.query_selector(&format!("[{BUILD_MARK}]"))?;
     if shown.is_some() && LAST_BUILD.with(|last| last.borrow().as_ref() == Some(&panels)) {
         return Ok(());
     }
+    let document = crate::dom::document()?;
+    let focused_id = document
+        .active_element()
+        .filter(|active| layer.contains(Some(active)))
+        .map(|active| active.id())
+        .filter(|id| !id.is_empty());
     let scrolled = layer
         .query_selector(".ph-body")?
         .filter(|_| shown.is_some())
         .map(|body| body.scroll_top());
-    let document = crate::dom::document()?;
     let screen = crate::phone_kit::draw::docked_screen(&document, &panels, "")?;
     screen.set_attribute(BUILD_MARK, "")?;
     crate::dom::clear(layer);
     crate::dom::append(layer, &screen)?;
     if let (Some(top), Some(body)) = (scrolled, layer.query_selector(".ph-body")?) {
         body.set_scroll_top(top);
+    }
+    if let Some(id) = focused_id
+        && let Some(element) = document.get_element_by_id(&id)
+        && let Ok(html) = element.dyn_into::<HtmlElement>()
+    {
+        html.focus().ok();
     }
     LAST_BUILD.with(|last| *last.borrow_mut() = Some(panels));
     Ok(())
@@ -832,11 +906,48 @@ thread_local! {
     static LAST_BUILD: RefCell<Option<PhonePanels>> = const { RefCell::new(None) };
 }
 
+/// Begins a guarded build mutation, bumping the epoch and marking `busy`; returns `false` if
+/// another build mutation is already in flight so rapid taps never race.
+fn begin_build_request(action: BuildBusyAction) -> bool {
+    let started = with_build(|build| {
+        if build.in_flight > 0 {
+            return false;
+        }
+        snapshot_backstory_fields(build);
+        build.epoch = build.epoch.wrapping_add(1);
+        build.in_flight = 1;
+        build.ui.busy = true;
+        build.ui.busy_action = Some(action);
+        build.ui.problem = None;
+        build.ui.notice = None;
+        true
+    });
+    if started {
+        super::seat::redraw();
+    }
+    started
+}
+
+/// Finishes an in-flight build mutation, guaranteeing `in_flight` and `busy` always reset.
+fn finish_build_request(build: &mut Build) {
+    build.in_flight = build.in_flight.saturating_sub(1);
+    build.ui.busy = build.in_flight > 0;
+    if !build.ui.busy {
+        build.ui.busy_action = None;
+    }
+}
+
 /// Keeps a creation route's answer, or why it was refused; draws the join layer again.
-fn settle_build(answer: Result<CreationView, CallError<CreationErrorKind>>) {
+fn settle_build(
+    answer: Result<CreationView, CallError<CreationErrorKind>>,
+    on_success: impl FnOnce(&mut Build),
+) {
     let problem = match answer {
         Ok(view) => {
-            with_build(|build| build.view = Some(view));
+            with_build(|build| {
+                build.view = Some(view);
+                on_success(build);
+            });
             None
         }
         // A refused pick says which pick and why, in the rules' own sentence.
@@ -854,14 +965,22 @@ fn settle_build(answer: Result<CreationView, CallError<CreationErrorKind>>) {
     };
     with_build(|build| {
         build.ui.problem = problem;
-        build.ui.busy = false;
+        if build.ui.problem.is_some() {
+            build.ui.notice = None;
+        }
+        finish_build_request(build);
     });
+    LAST_BUILD.with(|last| *last.borrow_mut() = None);
     super::seat::redraw();
 }
 
 /// Asks the host for the seat's build beside its view, and begins it once (a quick hero, every
 /// slot chosen at random) when it has not begun.
 pub(super) async fn poll_build() {
+    let Some(start_epoch) = with_build(|build| (build.in_flight == 0).then_some(build.epoch))
+    else {
+        return;
+    };
     let answer = seat_call::<CreationView, CreationErrorKind>(Call::get(PLAY_CREATION)).await;
     let view = match answer {
         Ok(view) => view,
@@ -877,18 +996,26 @@ pub(super) async fn poll_build() {
         }
         Err(_) => return,
     };
+    // Discard stale poll responses if any local mutation started or finished while we awaited.
+    let still_current = with_build(|build| build.epoch == start_epoch && build.in_flight == 0);
+    if !still_current {
+        return;
+    }
     // A build that has begun lets the next one begin too: after a change of hero, or at the next
     // start, the host shows the seat's build as not begun again.
     if view.hero.is_some() {
         with_build(|build| build.asked_to_begin = false);
     }
     let begin = view.hero.is_none() && !with_build(|build| build.asked_to_begin);
-    let changed = with_build(|build| {
+    let (changed, stale) = with_build(|build| {
         let changed = build.view.as_ref() != Some(&view);
         build.view = Some(view);
-        changed
+        (changed, build.stale)
     });
     if begin {
+        if !begin_build_request(BuildBusyAction::Other) {
+            return;
+        }
         with_build(|build| build.asked_to_begin = true);
         let request = Call::post(PLAY_CREATION_CHOOSE, &BuildChoose::default());
         let answer = seat_call(request).await;
@@ -896,42 +1023,51 @@ pub(super) async fn poll_build() {
             // Asked again at the next poll.
             with_build(|build| build.asked_to_begin = false);
         }
-        settle_build(answer);
+        settle_build(answer, |_| {});
         return;
     }
-    if changed {
-        super::seat::redraw();
+    if changed || stale {
+        if typing_in_build() {
+            with_build(|build| build.stale = true);
+        } else {
+            super::seat::redraw();
+        }
     }
 }
 
 async fn on_build_tap(tap: BuildTap) {
-    let request = match tap {
+    match tap {
         BuildTap::Open(part) => {
             with_build(|build| {
+                if build.ui.part == Some(BuildPart::Backstory) && part != Some(BuildPart::Backstory)
+                {
+                    build.ui.backstory_draft = BackstoryDraft::default();
+                }
                 build.ui.part = part;
                 build.ui.problem = None;
+                build.ui.notice = None;
             });
             LAST_BUILD.with(|last| *last.borrow_mut() = None);
             super::seat::redraw();
             return;
         }
-        BuildTap::Pick { set, clear } => Call::post(
-            PLAY_CREATION_CHOOSE,
-            &BuildChoose {
-                picks: set
-                    .into_iter()
-                    .map(|(slot, option)| BuildPick { slot, option })
-                    .collect(),
-                clear,
-            },
-        ),
-        BuildTap::Surprise => Call::post(PLAY_CREATION_SURPRISE, &BuildStep {}),
-        BuildTap::EditLook => {
+        BuildTap::SwitchHero => {
             with_build(|build| {
-                build.ui.busy = true;
-                build.ui.problem = None;
+                build.epoch = build.epoch.wrapping_add(1);
+                build.in_flight = 0;
+                build.asked_to_begin = false;
+                build.stale = false;
+                build.view = None;
+                build.ui = BuildUi::default();
             });
-            super::seat::redraw();
+            LAST_BUILD.with(|last| *last.borrow_mut() = None);
+            super::seat::switch_hero();
+            return;
+        }
+        BuildTap::EditLook => {
+            if !begin_build_request(BuildBusyAction::Other) {
+                return;
+            }
             let answer = seat_call::<
                 crate::look::wire::LookStudioView,
                 crate::look::wire::LookErrorKind,
@@ -940,14 +1076,22 @@ async fn on_build_tap(tap: BuildTap) {
                 &crate::look::wire::LookReopenAsk {},
             ))
             .await;
-            with_build(|build| build.ui.busy = false);
             match answer {
                 Ok(_) => {
+                    with_build(|build| {
+                        build.epoch = build.epoch.wrapping_add(1);
+                        build.in_flight = 0;
+                        build.asked_to_begin = false;
+                        build.stale = false;
+                        build.view = None;
+                        build.ui = BuildUi::default();
+                    });
                     LAST_BUILD.with(|last| *last.borrow_mut() = None);
                     super::seat::reopen_look();
                 }
                 Err(CallError::Refused(rejection)) => {
                     with_build(|build| {
+                        finish_build_request(build);
                         build.ui.problem = Some(if rejection.message.is_empty() {
                             "Could not reopen the look studio right now.".to_owned()
                         } else {
@@ -958,6 +1102,7 @@ async fn on_build_tap(tap: BuildTap) {
                 }
                 Err(_) => {
                     with_build(|build| {
+                        finish_build_request(build);
                         build.ui.problem = Some("The host could not be reached.".to_owned());
                     });
                     super::seat::redraw();
@@ -965,51 +1110,10 @@ async fn on_build_tap(tap: BuildTap) {
             }
             return;
         }
-        BuildTap::SwitchHero => {
-            with_build(|build| {
-                build.ui.part = None;
-                build.ui.problem = None;
-            });
-            LAST_BUILD.with(|last| *last.borrow_mut() = None);
-            super::seat::switch_hero();
-            return;
-        }
-        BuildTap::SaveBackstory => {
-            let quick = backstory_field(crate::pages::build::BACKSTORY_QUICK_FIELD_ID);
-            let details = backstory_field(crate::pages::build::BACKSTORY_DETAILS_FIELD_ID);
-            Call::post(
-                crate::path::PLAY_CREATION_BACKSTORY,
-                &crate::pages::creation::BackstorySave { quick, details },
-            )
-        }
-        BuildTap::GenerateBackstory => {
-            let prompt = backstory_field(crate::pages::build::BACKSTORY_PROMPT_FIELD_ID);
-            let prompt = (!prompt.trim().is_empty()).then_some(prompt);
-            Call::post(
-                crate::path::PLAY_CREATION_BACKSTORY_GENERATE,
-                &crate::pages::creation::BackstoryGenerate { prompt },
-            )
-            .within(crate::limits::WORK_REQUEST_TIMEOUT_MS)
-        }
-        BuildTap::ResetBackstory => {
-            Call::post(crate::path::PLAY_CREATION_BACKSTORY_RESET, &BuildStep {})
-        }
-        BuildTap::PromoteBackstory => {
-            Call::post(crate::path::PLAY_CREATION_BACKSTORY_PROMOTE, &BuildStep {})
-        }
-        BuildTap::ResetHeroToBase => {
-            Call::post(crate::path::PLAY_CREATION_HERO_RESET, &BuildStep {})
-        }
-        BuildTap::LinkAccount => {
-            let account_id = backstory_field(crate::pages::build::ACCOUNT_FIELD_ID);
-            Call::post(
-                crate::path::PLAY_CREATION_ACCOUNT,
-                &crate::pages::creation::AccountLinkAsk { account_id },
-            )
-        }
         BuildTap::GeneratePack => {
-            with_build(|build| build.ui.busy = true);
-            super::seat::redraw();
+            if !begin_build_request(BuildBusyAction::Other) {
+                return;
+            }
             let _ =
                 seat_call::<Vec<crate::look::wire::PackItem>, crate::look::wire::LookErrorKind>(
                     Call::post(
@@ -1018,50 +1122,172 @@ async fn on_build_tap(tap: BuildTap) {
                     ),
                 )
                 .await;
-            with_build(|build| build.ui.busy = false);
-            reread_build().await;
+            let refreshed =
+                seat_call::<CreationView, CreationErrorKind>(Call::get(PLAY_CREATION)).await;
+            with_build(|build| {
+                if let Ok(view) = refreshed {
+                    build.view = Some(view);
+                }
+                finish_build_request(build);
+            });
+            LAST_BUILD.with(|last| *last.borrow_mut() = None);
+            super::seat::redraw();
+            return;
+        }
+        BuildTap::SaveBackstory => {
+            let quick = backstory_field(BACKSTORY_QUICK_FIELD_ID);
+            let details = backstory_field(BACKSTORY_DETAILS_FIELD_ID);
+            if !begin_build_request(BuildBusyAction::SaveBackstory) {
+                return;
+            }
+            let request = Call::post(
+                crate::path::PLAY_CREATION_BACKSTORY,
+                &crate::pages::creation::BackstorySave { quick, details },
+            );
+            let answered = seat_call(request).await;
+            settle_build(answered, |build| {
+                build.ui.backstory_draft.quick = None;
+                build.ui.backstory_draft.details = None;
+                build.ui.notice = Some("Backstory saved.".to_owned());
+            });
+            return;
+        }
+        BuildTap::GenerateBackstory => {
+            let prompt_raw = backstory_field(BACKSTORY_PROMPT_FIELD_ID);
+            let dom_details = read_field_opt(BACKSTORY_DETAILS_FIELD_ID);
+            let had_unsaved_details = with_build(|build| {
+                let server_details = build
+                    .view
+                    .as_ref()
+                    .map(|view| view.backstory.details.as_str())
+                    .unwrap_or("");
+                dom_details
+                    .as_deref()
+                    .is_some_and(|typed| typed != server_details)
+            });
+            if !begin_build_request(BuildBusyAction::GenerateBackstory) {
+                return;
+            }
+            let prompt = (!prompt_raw.trim().is_empty()).then_some(prompt_raw);
+            let request = Call::post(
+                crate::path::PLAY_CREATION_BACKSTORY_GENERATE,
+                &crate::pages::creation::BackstoryGenerate { prompt },
+            )
+            .within(crate::limits::WORK_REQUEST_TIMEOUT_MS);
+            let answered = seat_call(request).await;
+            settle_build(answered, |build| {
+                build.ui.backstory_draft.quick = None;
+                if !had_unsaved_details {
+                    build.ui.backstory_draft.details = None;
+                }
+                build.ui.notice = Some("Quick-hit backstory generated.".to_owned());
+            });
+            return;
+        }
+        BuildTap::ResetBackstory => {
+            if !begin_build_request(BuildBusyAction::Other) {
+                return;
+            }
+            let request = Call::post(crate::path::PLAY_CREATION_BACKSTORY_RESET, &BuildStep {});
+            let answered = seat_call(request).await;
+            settle_build(answered, |build| {
+                build.ui.backstory_draft = BackstoryDraft::default();
+                build.ui.notice = Some("Backstory reset to your saved base.".to_owned());
+            });
+            return;
+        }
+        BuildTap::PromoteBackstory => {
+            if !begin_build_request(BuildBusyAction::Other) {
+                return;
+            }
+            let request = Call::post(crate::path::PLAY_CREATION_BACKSTORY_PROMOTE, &BuildStep {});
+            let answered = seat_call(request).await;
+            settle_build(answered, |build| {
+                build.ui.backstory_draft = BackstoryDraft::default();
+                build.ui.notice =
+                    Some("Saved as your base backstory for future campaigns.".to_owned());
+            });
+            return;
+        }
+        BuildTap::ResetHeroToBase => {
+            if !begin_build_request(BuildBusyAction::Other) {
+                return;
+            }
+            let request = Call::post(crate::path::PLAY_CREATION_HERO_RESET, &BuildStep {});
+            let answered = seat_call(request).await;
+            settle_build(answered, |build| {
+                build.ui.backstory_draft = BackstoryDraft::default();
+                build.ui.notice = Some("Hero reset to saved base snapshot.".to_owned());
+            });
+            return;
+        }
+        BuildTap::LinkAccount => {
+            let account_id = backstory_field(ACCOUNT_FIELD_ID);
+            if !begin_build_request(BuildBusyAction::Other) {
+                return;
+            }
+            let request = Call::post(
+                crate::path::PLAY_CREATION_ACCOUNT,
+                &crate::pages::creation::AccountLinkAsk { account_id },
+            );
+            let answered = seat_call(request).await;
+            settle_build(answered, |build| {
+                build.ui.notice = Some("Account link updated.".to_owned());
+            });
+            return;
+        }
+        BuildTap::Pick { set, clear } => {
+            if !begin_build_request(BuildBusyAction::Other) {
+                return;
+            }
+            let request = Call::post(
+                PLAY_CREATION_CHOOSE,
+                &BuildChoose {
+                    picks: set
+                        .into_iter()
+                        .map(|(slot, option)| BuildPick { slot, option })
+                        .collect(),
+                    clear,
+                },
+            );
+            let answered = seat_call(request).await;
+            settle_build(answered, |_| {});
+            return;
+        }
+        BuildTap::Surprise => {
+            if !begin_build_request(BuildBusyAction::Other) {
+                return;
+            }
+            let request = Call::post(PLAY_CREATION_SURPRISE, &BuildStep {});
+            let answered = seat_call(request).await;
+            settle_build(answered, |_| {});
             return;
         }
         BuildTap::Submit => {
+            if !begin_build_request(BuildBusyAction::Other) {
+                return;
+            }
             with_build(|build| build.ui.part = None);
-            Call::post(PLAY_CREATION_SUBMIT, &BuildStep {})
+            let request = Call::post(PLAY_CREATION_SUBMIT, &BuildStep {});
+            let answered = seat_call(request).await;
+            settle_build(answered, |_| {});
+            return;
         }
-    };
-    with_build(|build| build.ui.busy = true);
-    super::seat::redraw();
-    let answered = seat_call(request).await;
-    let taken = answered.is_ok();
-    settle_build(answered);
-    if taken {
-        reread_build().await;
     }
+}
+
+/// Reads an input or textarea by DOM id if it is currently mounted.
+fn read_field_opt(id: &str) -> Option<String> {
+    let document = crate::dom::document().ok()?;
+    let element = document.get_element_by_id(id)?;
+    js_sys::Reflect::get(&element, &JsValue::from_str("value"))
+        .ok()
+        .and_then(|value| value.as_string())
 }
 
 /// Reads a backstory input or textarea by DOM id.
 fn backstory_field(id: &str) -> String {
-    let Ok(document) = crate::dom::document() else {
-        return String::new();
-    };
-    let Some(element) = document.get_element_by_id(id) else {
-        return String::new();
-    };
-    js_sys::Reflect::get(&element, &JsValue::from_str("value"))
-        .ok()
-        .and_then(|value| value.as_string())
-        .unwrap_or_default()
-}
-
-/// Reads the seat's build again and draws the build screen anew from it, as a fresh load does:
-/// after a pick or a take back the host may have changed more than the answer said (it fills what
-/// is left open), and every tap on the screen must come from what the host holds now.
-async fn reread_build() {
-    let Ok(view) = seat_call::<CreationView, CreationErrorKind>(Call::get(PLAY_CREATION)).await
-    else {
-        return;
-    };
-    with_build(|build| build.view = Some(view));
-    LAST_BUILD.with(|last| *last.borrow_mut() = None);
-    super::seat::redraw();
+    read_field_opt(id).unwrap_or_default()
 }
 
 /// Asks the table to roll `check` from the Roll page, as the seat, and shows the answer: the roll,

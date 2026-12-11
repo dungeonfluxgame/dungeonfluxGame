@@ -13,6 +13,7 @@ fn option(id: &str, label: &str) -> BuildOption {
         label: label.to_owned(),
         not_in_play: None,
         detail: None,
+        impact: None,
     }
 }
 
@@ -1224,4 +1225,356 @@ fn campaign_backstory_diff_offers_reset_and_promote_and_review_shows_account_and
         block,
         Block::Notice { text, .. } if text.contains("cam@dungeonflux.com") && text.contains("rev 2")
     )));
+}
+
+#[test]
+fn single_slot_radio_groups_never_clear_on_retap_and_always_allow_switching() {
+    let mut view = view();
+    view.groups.push(group(
+        "ability-method",
+        &["ability-method"],
+        vec![
+            option("standard-array", "Standard Array"),
+            option("point-buy", "Point Buy"),
+        ],
+    ));
+    view.groups.push(group(
+        "ability-increase",
+        &["ability-increase"],
+        vec![
+            option("two-and-one", "+2 and +1"),
+            option("one-each", "+1 to all three"),
+        ],
+    ));
+    view.picks
+        .insert("ability-increase".to_owned(), "two-and-one".to_owned());
+
+    let blocks = panels_of(
+        &view,
+        &BuildUi {
+            part: Some(BuildPart::Abilities),
+            ..BuildUi::default()
+        },
+    );
+    let method_chips = chips(&blocks, "ability-method");
+    assert!(method_chips[0].selected);
+    assert!(!method_chips[0].removable);
+    // Re-tapping Standard Array keeps it (never sends clear: ["ability-method"]).
+    assert_eq!(
+        method_chips[0].action,
+        Some(
+            BuildTap::Pick {
+                set: vec![("ability-method".to_owned(), "standard-array".to_owned())],
+                clear: Vec::new(),
+            }
+            .action()
+        )
+    );
+    // Tapping Point Buy switches cleanly.
+    assert_eq!(
+        method_chips[1].action,
+        Some(
+            BuildTap::Pick {
+                set: vec![("ability-method".to_owned(), "point-buy".to_owned())],
+                clear: Vec::new(),
+            }
+            .action()
+        )
+    );
+
+    let inc_mode_chips = chips(&blocks, "ability-increase");
+    assert_eq!(
+        inc_mode_chips[0].action,
+        Some(
+            BuildTap::Pick {
+                set: vec![("ability-increase".to_owned(), "two-and-one".to_owned())],
+                clear: Vec::new(),
+            }
+            .action()
+        )
+    );
+    assert_eq!(
+        inc_mode_chips[1].action,
+        Some(
+            BuildTap::Pick {
+                set: vec![("ability-increase".to_owned(), "one-each".to_owned())],
+                clear: Vec::new(),
+            }
+            .action()
+        )
+    );
+}
+
+#[test]
+fn ability_increases_keep_all_three_chips_responsive_when_full() {
+    let mut view = view();
+    view.picks
+        .insert("increase-two".to_owned(), "strength".to_owned());
+    view.picks
+        .insert("increase-one".to_owned(), "constitution".to_owned());
+    view.groups.push(BuildGroup {
+        label: "Increase one by 2 and another by 1".to_owned(),
+        ..group(
+            "increases",
+            &["increase-two", "increase-one"],
+            vec![
+                option("strength", "Strength"),
+                option("dexterity", "Dexterity"),
+                option("constitution", "Constitution"),
+            ],
+        )
+    });
+
+    let blocks = panels_of(
+        &view,
+        &BuildUi {
+            part: Some(BuildPart::Abilities),
+            ..BuildUi::default()
+        },
+    );
+    let inc_chips = chips(&blocks, "Increase one by 2");
+    assert_eq!(inc_chips.len(), 3);
+    // Chosen +2 chip frees increase-two and shows removable affordance.
+    assert!(inc_chips[0].selected && inc_chips[0].removable);
+    assert_eq!(
+        inc_chips[0].action,
+        Some(
+            BuildTap::Pick {
+                set: Vec::new(),
+                clear: vec!["increase-two".to_owned()],
+            }
+            .action()
+        )
+    );
+    // Unchosen 3rd ability is NEVER a dead button: tapping it rotates it into +1.
+    assert!(!inc_chips[1].selected);
+    assert_eq!(
+        inc_chips[1].action,
+        Some(
+            BuildTap::Pick {
+                set: vec![("increase-one".to_owned(), "dexterity".to_owned())],
+                clear: Vec::new(),
+            }
+            .action()
+        )
+    );
+    // Chosen +1 chip frees increase-one.
+    assert!(inc_chips[2].selected && inc_chips[2].removable);
+    assert_eq!(
+        inc_chips[2].action,
+        Some(
+            BuildTap::Pick {
+                set: Vec::new(),
+                clear: vec!["increase-one".to_owned()],
+            }
+            .action()
+        )
+    );
+}
+
+#[test]
+fn standard_array_handles_unassigned_slot_without_creating_duplicate_score() {
+    let mut view = view();
+    view.picks.remove("strength");
+    view.picks.insert("dexterity".to_owned(), "14".to_owned());
+    let blocks = panels_of(
+        &view,
+        &BuildUi {
+            part: Some(BuildPart::Abilities),
+            ..BuildUi::default()
+        },
+    );
+    let str_chips = chips(&blocks, "Strength");
+    // Tapping 14 (currently held by Dexterity) while Strength is empty moves 15 to Dexterity.
+    assert_eq!(
+        str_chips[1].action,
+        Some(
+            BuildTap::Pick {
+                set: vec![
+                    ("strength".to_owned(), "14".to_owned()),
+                    ("dexterity".to_owned(), "15".to_owned()),
+                ],
+                clear: Vec::new(),
+            }
+            .action()
+        )
+    );
+}
+
+#[test]
+fn backstory_editor_preserves_unsaved_drafts_across_busy_and_error_redraws() {
+    use super::build::{
+        BACKSTORY_DETAILS_FIELD_ID, BACKSTORY_PROMPT_FIELD_ID, BACKSTORY_QUICK_FIELD_ID,
+        BackstoryDraft, BuildBusyAction,
+    };
+    let mut view = view();
+    view.backstory = super::creation::HeroBackstory {
+        quick: "Old server quick hit.".to_owned(),
+        details: "Old server details.".to_owned(),
+    };
+    let ui = BuildUi {
+        part: Some(BuildPart::Backstory),
+        busy: true,
+        busy_action: Some(BuildBusyAction::SaveBackstory),
+        problem: None,
+        notice: None,
+        backstory_draft: BackstoryDraft {
+            prompt: "ex-guard seeking redemption".to_owned(),
+            quick: Some("Edited quick hit not yet saved.".to_owned()),
+            details: Some("Edited manual details not yet saved.".to_owned()),
+        },
+    };
+    let busy_panels = build_panels(&BuildInput {
+        view: Some(&view),
+        ui: &ui,
+        scene: None,
+    });
+    let fields: Vec<(&str, &str)> = busy_panels
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Field { id, value, .. } => Some((id.as_deref().unwrap_or(""), value.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert!(fields.contains(&(BACKSTORY_PROMPT_FIELD_ID, "ex-guard seeking redemption")));
+    assert!(fields.contains(&(BACKSTORY_QUICK_FIELD_ID, "Edited quick hit not yet saved.")));
+    assert!(fields.contains(&(
+        BACKSTORY_DETAILS_FIELD_ID,
+        "Edited manual details not yet saved."
+    )));
+    // Accurate busy label for save, and buttons disabled only while busy.
+    assert_eq!(busy_panels.buttons[0].label, "Saving...");
+    assert!(!busy_panels.buttons[0].enabled);
+    assert!(!busy_panels.buttons[1].enabled);
+
+    // After settling (or error), all three dock buttons re-enable and drafts survive an error.
+    let err_ui = BuildUi {
+        busy: false,
+        busy_action: None,
+        problem: Some("The table could not be reached. Try again.".to_owned()),
+        ..ui
+    };
+    let settled = build_panels(&BuildInput {
+        view: Some(&view),
+        ui: &err_ui,
+        scene: None,
+    });
+    assert!(settled.buttons.iter().all(|btn| btn.enabled));
+    assert_eq!(settled.buttons[0].label, "Save backstory");
+    assert_eq!(settled.buttons[1].label, "Reroll quick hit");
+}
+
+#[test]
+fn background_screen_shows_story_description_mechanical_impact_and_backstory_link() {
+    let mut view = view();
+    view.groups[0] = BuildGroup {
+        options: vec![
+            BuildOption {
+                detail: Some(
+                    "Forged by military drills, watch duty, and battlefield camaraderie."
+                        .to_owned(),
+                ),
+                impact: Some(
+                    "Origin Feat: Savage Attacker\nAbilities: Strength, Dexterity, Constitution\n\
+                     Skills: Athletics, Intimidation\nTool: Gaming Set (your choice)\n\
+                     Starting Gear: Spear, Shortbow, 14 GP (or 50 GP)"
+                        .to_owned(),
+                ),
+                ..option("soldier", "Soldier")
+            },
+            BuildOption {
+                detail: Some(
+                    "Spent years among dusty archives and forgotten manuscripts.".to_owned(),
+                ),
+                impact: Some(
+                    "Origin Feat: Magic Initiate (Wizard)\nAbilities: Constitution, Intelligence, \
+                     Wisdom\nSkills: Arcana, History\nTool: Calligrapher's Supplies\n\
+                     Starting Gear: Quarterstaff, Book (history), 8 GP (or 50 GP)"
+                        .to_owned(),
+                ),
+                ..option("sage", "Sage")
+            },
+        ],
+        ..group("background", &["background"], Vec::new())
+    };
+
+    let panels = build_panels(&BuildInput {
+        view: Some(&view),
+        ui: &BuildUi {
+            part: Some(BuildPart::Background),
+            ..BuildUi::default()
+        },
+        scene: None,
+    });
+    let cards = panels
+        .blocks
+        .iter()
+        .find_map(|block| match block {
+            Block::Cards { cards, .. } => Some(cards),
+            _ => None,
+        })
+        .expect("background cards");
+    assert_eq!(cards.len(), 2);
+    // Every background card includes its backstory flavor and key feat/skills headline.
+    assert!(
+        cards[0]
+            .sub
+            .as_deref()
+            .is_some_and(|s| s.contains("military drills") && s.contains("Savage Attacker"))
+    );
+    assert!(
+        cards[1]
+            .sub
+            .as_deref()
+            .is_some_and(|s| s.contains("dusty archives") && s.contains("Arcana, History"))
+    );
+    assert_eq!(
+        cards[0].mark.as_ref().map(|mark| mark.text.as_str()),
+        Some("Chosen")
+    );
+    // Selected background breakdown rows explain backstory meaning + mechanical impact.
+    let rows = panels
+        .blocks
+        .iter()
+        .find_map(|block| match block {
+            Block::Rows { rows } => Some(rows),
+            _ => None,
+        })
+        .expect("selected background detail rows");
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].label.contains("Soldier"));
+    assert_eq!(
+        rows[0].action,
+        Some(BuildTap::Open(Some(BuildPart::Backstory)).action())
+    );
+    assert!(
+        rows[1]
+            .value
+            .as_deref()
+            .is_some_and(|v| v.contains("Origin Feat: Savage Attacker")
+                && v.contains("Skills: Athletics, Intimidation")
+                && v.contains("Starting Gear:"))
+    );
+
+    // Review screen also shows the chosen background's story description.
+    let review = build_panels(&BuildInput {
+        view: Some(&view),
+        ui: &BuildUi::default(),
+        scene: None,
+    });
+    let bg_row = review
+        .blocks
+        .iter()
+        .find_map(|block| match block {
+            Block::Rows { rows } => rows.iter().find(|row| row.label == "Background"),
+            _ => None,
+        })
+        .expect("background review row");
+    assert!(
+        bg_row
+            .because
+            .as_deref()
+            .is_some_and(|text| text.contains("military drills"))
+    );
 }

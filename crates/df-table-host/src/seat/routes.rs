@@ -36,8 +36,8 @@ use df_playground::seat::wire::{
     HeroImportRequest, HeroPassportReply, HeroRenameRequest, HeroesReply, HostChoice,
     HostClaimReply, HostClaimRequest, JoinRequest, JoinStatus, LobbyStep, PoolContributeRequest,
     RoomPrivacyReply, RoomPrivacyRequest, RoomReply, RoomState, SayKind, SeatAction, SeatCard,
-    SeatIntentReply, SeatOutcome, SeatStory, SeatStt, SeatView, SessionPoolSummary,
-    SessionPoolView, StoryLine, TableHero, TablePlayer, TableStage, TvScreen,
+    SeatHeroAbility, SeatHeroProfile, SeatIntentReply, SeatOutcome, SeatStory, SeatStt, SeatView,
+    SessionPoolSummary, SessionPoolView, StoryLine, TableHero, TablePlayer, TableStage, TvScreen,
 };
 use df_rules::local_journey::valid_character_name;
 use df_table::lobby::LobbyAction;
@@ -801,6 +801,176 @@ fn heroes_from_books(books: &Books, records: &[SeatRecord]) -> Vec<Option<TableH
         .collect()
 }
 
+/// Audience-safe facts read under the seat book lock to build each seated hero's public lobby
+/// profile without exposing private account IDs, keys, or host notes.
+struct HeroProfileSeed {
+    seat: u64,
+    hero_id: u64,
+    name: String,
+    species: String,
+    class: String,
+    portrait: Option<String>,
+    backstory: df_playground::pages::creation::HeroBackstory,
+    base_picks: BTreeMap<String, String>,
+    carry_over_items: Vec<df_playground::seat::wire::CarriedItem>,
+}
+
+fn title_slug(id: &str) -> String {
+    id.split(['-', '_'])
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn trimmed_option(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn profile_seeds_from_books(books: &Books, records: &[SeatRecord]) -> Vec<HeroProfileSeed> {
+    records
+        .iter()
+        .filter_map(|record| {
+            let hero = books.hero(record.hero?)?;
+            let portrait = hero
+                .pack
+                .ready
+                .picture()
+                .or_else(|| hero.pack.portrait.picture())
+                .or(hero.portrait.as_deref())
+                .or_else(|| hero.pack.headshot.picture())
+                .map(str::to_owned);
+            Some(HeroProfileSeed {
+                seat: record.seat,
+                hero_id: hero.id,
+                name: hero.name.clone(),
+                species: hero.species.clone(),
+                class: hero.class.clone(),
+                portrait,
+                backstory: hero.backstory.clone(),
+                base_picks: hero.base_picks.clone(),
+                carry_over_items: hero.carry_over.items.clone(),
+            })
+        })
+        .collect()
+}
+
+fn build_hero_profile(
+    seed: HeroProfileSeed,
+    sheet: Option<df_playground::pages::wire::HeroSheetView>,
+) -> SeatHeroProfile {
+    let mut equipment = sheet
+        .as_ref()
+        .map(|sheet| sheet.equipment.clone())
+        .unwrap_or_default();
+    for item in seed.carry_over_items {
+        let label = if item.qty > 1 {
+            format!("{} ×{}", item.name, item.qty)
+        } else {
+            item.name
+        };
+        if !equipment.iter().any(|existing| existing == &label) {
+            equipment.push(label);
+        }
+    }
+    let skills = sheet
+        .as_ref()
+        .map(|sheet| {
+            sheet
+                .skills
+                .iter()
+                .filter(|skill| skill.source.is_some() || skill.expertise)
+                .map(|skill| {
+                    let suffix = if skill.expertise { " (Expertise)" } else { "" };
+                    format!("{} {:+}{suffix}", skill.name, skill.bonus)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let ability_scores = sheet
+        .as_ref()
+        .map(|sheet| {
+            sheet
+                .abilities
+                .iter()
+                .map(|ability| SeatHeroAbility {
+                    key: ability.key.to_uppercase(),
+                    score: ability.score,
+                    modifier: ability.modifier,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    SeatHeroProfile {
+        seat: seed.seat,
+        hero_id: seed.hero_id,
+        name: seed.name,
+        species: sheet
+            .as_ref()
+            .and_then(|sheet| trimmed_option(&sheet.species))
+            .unwrap_or_else(|| title_slug(&seed.species)),
+        class: sheet
+            .as_ref()
+            .and_then(|sheet| trimmed_option(&sheet.class))
+            .unwrap_or_else(|| title_slug(&seed.class)),
+        level: sheet.as_ref().map_or(1, |sheet| sheet.level),
+        portrait: seed.portrait,
+        max_hp: sheet.as_ref().map(|sheet| sheet.hit_points),
+        armor_class: sheet.as_ref().map(|sheet| sheet.armor_class),
+        armor_note: sheet
+            .as_ref()
+            .and_then(|sheet| trimmed_option(&sheet.armor_note)),
+        initiative: sheet.as_ref().map(|sheet| sheet.initiative),
+        speed_feet: sheet.as_ref().and_then(|sheet| sheet.speed_feet),
+        ability_scores,
+        background: sheet
+            .as_ref()
+            .and_then(|sheet| trimmed_option(&sheet.background)),
+        origin_feats: sheet
+            .as_ref()
+            .map(|sheet| sheet.feats.clone())
+            .unwrap_or_default(),
+        outlook: sheet
+            .as_ref()
+            .and_then(|sheet| trimmed_option(&sheet.alignment)),
+        skills,
+        languages: sheet
+            .as_ref()
+            .map(|sheet| sheet.languages.clone())
+            .unwrap_or_default(),
+        equipment,
+        backstory_summary: trimmed_option(&seed.backstory.quick),
+        backstory_detail: trimmed_option(&seed.backstory.details),
+    }
+}
+
+/// Builds audience-safe public hero profiles for every seated hero while the lobby gathers,
+/// reading live creation sheets (`Reviewing` / `Ready`) and falling back to saved `base_picks`
+/// for locked or imported heroes.
+async fn party_profiles(state: &AppState, seeds: Vec<HeroProfileSeed>) -> Vec<SeatHeroProfile> {
+    futures_util::future::join_all(seeds.into_iter().map(|seed| async move {
+        let sheet = match crate::creation::hero_sheet(state, seed.seat).await {
+            Ok(Some(sheet)) => Some(sheet),
+            _ if !seed.base_picks.is_empty() => df_rules::hero::derive_hero(
+                &format!("hero-{}", seed.hero_id),
+                &seed.name,
+                &seed.base_picks,
+            )
+            .ok()
+            .map(|derived| crate::creation::sheet_view(&derived)),
+            _ => None,
+        };
+        build_hero_profile(seed, sheet)
+    }))
+    .await
+}
+
 /// The hero each of `records` plays, from the hero library, with its pack.
 async fn table_heroes(
     state: &AppState,
@@ -833,11 +1003,12 @@ pub(crate) async fn build_seat_view(
         let ask = state.seats().talk().ask_of(seat).cloned();
         let asked_seat = state.seats().talk().single_asked_seat();
         let answered = state.seats().talk().answered_of(seat).cloned();
-        let (records, heroes, active_hero, answered_by) = {
+        let (records, heroes, profile_seeds, active_hero, answered_by) = {
             let mut open = state.seats().open().await?;
             let books = open.books();
             let records = books.records().to_vec();
             let heroes = heroes_from_books(books, &records);
+            let profile_seeds = profile_seeds_from_books(books, &records);
             let active_hero = if ask.is_none() {
                 match asked_seat {
                     Some(other) if other != seat => Some(seat_hero_name(books, other)),
@@ -852,7 +1023,7 @@ pub(crate) async fn build_seat_view(
                 hero: seat_hero_name(books, answered.seat),
                 said: answered.said,
             });
-            (records, heroes, active_hero, answered_by)
+            (records, heroes, profile_seeds, active_hero, answered_by)
         };
         let engine = state.engine()?;
         let (view, players) = tokio::try_join!(
@@ -864,6 +1035,12 @@ pub(crate) async fn build_seat_view(
             },
             table_players_with_heroes(state, &records, heroes, Some(&key)),
         )?;
+        let gathering = table::is_gathering(&view);
+        let party_profiles = if gathering {
+            party_profiles(state, profile_seeds).await
+        } else {
+            Vec::new()
+        };
         let host = state.seats().host_seat();
         let is_host = host == Some(seat);
         let host_name = host.and_then(|host| {
@@ -973,6 +1150,7 @@ pub(crate) async fn build_seat_view(
                     enforced: summary.enforced,
                 }
             }),
+            party_profiles,
         })
     }
     .await;

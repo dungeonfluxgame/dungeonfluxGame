@@ -130,6 +130,7 @@ fn seated_view(ready: bool) -> SeatView {
         active_battle: None,
         pending_chronicle: None,
         session_pool: None,
+        party_profiles: Vec::new(),
     }
 }
 

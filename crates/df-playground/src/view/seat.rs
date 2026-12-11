@@ -6,8 +6,8 @@
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
-use crate::dom::{append, element, set_action, text_element};
-use crate::phone_kit::draw::{act as kit_act, regions, shell as kit_shell};
+use crate::dom::{append, element, set_action, set_style, text_element};
+use crate::phone_kit::draw::{act as kit_act, page as kit_page, regions, shell as kit_shell};
 use crate::phone_kit::shell::{ButtonSpec, Pill, PillTone};
 use crate::seat::play::SeatAct;
 use crate::seat::screen::{
@@ -312,11 +312,24 @@ fn showcase(document: &Document, hero: &Showcase) -> Result<Element, JsValue> {
         }
     };
     append(&caption, &kit_shell::pill(document, &pill)?)?;
+    if let Some(tap) = hero.inspect {
+        let inspect = text_element(
+            document,
+            "button",
+            "ph-btn ph-btn-secondary ph-btn-small",
+            "View sheet",
+        )?;
+        inspect.set_attribute("type", "button")?;
+        inspect.set_attribute("aria-label", &format!("Inspect {}", hero.name))?;
+        set_action(&inspect, &tap.action())?;
+        append(&caption, &inspect)?;
+    }
     append(&card, &caption)?;
     Ok(card)
 }
 
 /// The other players at the table, small: picture, name and ready state; away players dimmed.
+/// Seated players with a chosen hero render as accessible buttons that open their public profile.
 fn table(document: &Document, cards: &[TableCard]) -> Result<Element, JsValue> {
     let row = element(document, "div", "ph-table-cards")?;
     for player in cards {
@@ -327,7 +340,19 @@ fn table(document: &Document, cards: &[TableCard]) -> Result<Element, JsValue> {
         if player.away {
             class.push_str(" ph-table-away");
         }
-        let card = element(document, "div", &class)?;
+        let card = if let Some(tap) = player.tap {
+            let button = element(document, "button", &class)?;
+            button.set_attribute("type", "button")?;
+            button.set_attribute("aria-label", &format!("Inspect {}", player.name))?;
+            set_style(
+                &button,
+                "border:0;color:inherit;cursor:pointer;width:100%;font:inherit;",
+            )?;
+            set_action(&button, &tap.action())?;
+            button
+        } else {
+            element(document, "div", &class)?
+        };
         match photo(
             document,
             "ph-table-image",
@@ -353,6 +378,12 @@ fn table(document: &Document, cards: &[TableCard]) -> Result<Element, JsValue> {
             &card,
             &text_element(document, "span", "ph-table-state", state)?,
         )?;
+        if let Some(hint) = &player.hint {
+            append(
+                &card,
+                &text_element(document, "span", "ph-table-state", hint)?,
+            )?;
+        }
         append(&row, &card)?;
     }
     Ok(row)
@@ -360,6 +391,9 @@ fn table(document: &Document, cards: &[TableCard]) -> Result<Element, JsValue> {
 
 fn body(document: &Document, screen: &JoinScreen) -> Result<Element, JsValue> {
     let body = element(document, "main", "ph-body ph-join-body")?;
+    if let Some(top) = &screen.top_button {
+        append(&body, &button(document, top)?)?;
+    }
     if let Some(banner) = &screen.room {
         append(&body, &room(document, banner)?)?;
     }
@@ -377,6 +411,9 @@ fn body(document: &Document, screen: &JoinScreen) -> Result<Element, JsValue> {
     }
     if let Some(notice) = &screen.notice {
         append(&body, &kit_shell::status(document, notice)?)?;
+    }
+    for item in &screen.blocks {
+        append(&body, &kit_page::block(document, item)?)?;
     }
     if !screen.cards.is_empty() {
         let cards = element(document, "div", "ph-cards ph-join-cards")?;

@@ -8,7 +8,7 @@
 //! two; a multi-slot choice (skills, languages) fills its first empty slot. Every number shown is
 //! the host's.
 
-use super::creation::{BuildGroup, BuildState, CreationView};
+use super::creation::{BuildGroup, BuildOption, BuildState, CreationView};
 use super::wire::HeroSheetView;
 use crate::phone_kit::PhonePanels;
 use crate::phone_kit::page::{Block, Chip, Mark, PickCard, Row, Stat};
@@ -198,13 +198,33 @@ impl BuildTap {
     }
 }
 
-/// What the phone keeps of the build screens: the part open, whether a step is on its way and the
-/// last refusal.
+/// Local draft text for the backstory editor so redraws, busy states, errors, and background
+/// polls never wipe what the player is typing or just typed.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BackstoryDraft {
+    pub prompt: String,
+    pub quick: Option<String>,
+    pub details: Option<String>,
+}
+
+/// Which long-running backstory action is currently in flight, so button labels stay accurate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildBusyAction {
+    SaveBackstory,
+    GenerateBackstory,
+    Other,
+}
+
+/// What the phone keeps of the build screens: the part open, whether a step is on its way, the
+/// last refusal or confirmation notice, and unsaved backstory drafts.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BuildUi {
     pub part: Option<BuildPart>,
     pub busy: bool,
+    pub busy_action: Option<BuildBusyAction>,
     pub problem: Option<String>,
+    pub notice: Option<String>,
+    pub backstory_draft: BackstoryDraft,
 }
 
 /// Everything the build screens are drawn from.
@@ -306,11 +326,13 @@ pub fn build_panels(input: &BuildInput<'_>) -> PhonePanels {
     let mut blocks = Vec::new();
     if let Some(problem) = &input.ui.problem {
         blocks.push(notice(PillTone::Warn, problem));
+    } else if let Some(info) = &input.ui.notice {
+        blocks.push(notice(PillTone::Good, info));
     }
     let buttons = match input.ui.part {
         None => review(view, input.ui, &mut blocks),
         Some(BuildPart::Backstory) => backstory_blocks(view, input.ui, &mut blocks),
-        Some(part) => part_blocks(view, part, &mut blocks),
+        Some(part) => part_blocks(view, input.ui, part, &mut blocks),
     };
     PhonePanels {
         scene: input.scene.map(str::to_owned),
@@ -472,6 +494,14 @@ fn scores_line(sheet: Option<&HeroSheetView>) -> String {
     )
 }
 
+/// The currently selected option of `group_id`, when the group has a single slot and a pick.
+fn selected_option<'v>(view: &'v CreationView, group_id: &str) -> Option<&'v BuildOption> {
+    let found = group(view, group_id)?;
+    let slot = found.slots.first()?;
+    let chosen = view.picks.get(slot)?;
+    found.options.iter().find(|option| &option.id == chosen)
+}
+
 /// The review sheet: the numbers, each part as a line to change, what is not in play yet, and
 /// sticky Surprise me and I'm ready buttons.
 fn review(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) -> Vec<ButtonSpec> {
@@ -504,12 +534,15 @@ fn review(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) -> Vec<But
     for issue in &view.issues {
         blocks.push(notice(PillTone::Warn, issue));
     }
+    let background_because = selected_option(view, "background")
+        .and_then(|option| option.detail.as_deref())
+        .unwrap_or("Where your hero comes from: skills, a tool, a feat and gear.");
     let mut rows = vec![
         review_row(
             view,
             BuildPart::Background,
             background_line(view),
-            "Where your hero comes from: skills, a tool, a feat and gear.",
+            background_because,
         ),
         review_row(
             view,
@@ -574,8 +607,20 @@ fn review(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) -> Vec<But
         }
     }
     let ready = view.state == BuildState::Reviewing && !ui.busy;
+    let ready_reason = if ui.busy {
+        Some("Updating your hero...".to_owned())
+    } else if view.state != BuildState::Reviewing {
+        view.issues
+            .first()
+            .cloned()
+            .or_else(|| Some("Finish any choices marked To choose before readying up.".to_owned()))
+    } else {
+        None
+    };
+    let mut ready_button = button("I'm ready", ButtonKind::Primary, &BuildTap::Submit, ready);
+    ready_button.reason = ready_reason;
     vec![
-        button("I'm ready", ButtonKind::Primary, &BuildTap::Submit, ready),
+        ready_button,
         button(
             "Surprise me",
             ButtonKind::Secondary,
@@ -634,9 +679,26 @@ fn backstory_blocks(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) 
             .to_owned(),
         ),
     });
+    if let Some(bg) = selected_option(view, "background") {
+        let context = match &bg.detail {
+            Some(detail) => format!("Background — {}: {detail}", bg.label),
+            None => format!("Background: {}", bg.label),
+        };
+        blocks.push(notice(PillTone::Neutral, &context));
+    }
+    let quick_value = ui
+        .backstory_draft
+        .quick
+        .clone()
+        .unwrap_or_else(|| view.backstory.quick.clone());
+    let details_value = ui
+        .backstory_draft
+        .details
+        .clone()
+        .unwrap_or_else(|| view.backstory.details.clone());
     blocks.push(Block::Field {
         label: "Quick generation prompt (optional)".to_owned(),
-        value: String::new(),
+        value: ui.backstory_draft.prompt.clone(),
         placeholder: concat!(
             "Steer the quick generator — e.g. orphan who stole a spellbook from a noble, ",
             "dry humor, owes a debt"
@@ -651,7 +713,7 @@ fn backstory_blocks(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) 
     });
     blocks.push(Block::Field {
         label: "Quick-hit backstory".to_owned(),
-        value: view.backstory.quick.clone(),
+        value: quick_value.clone(),
         placeholder: "2-3 punchy sentences introducing your hero — generated or written by you."
             .to_owned(),
         message: Some(
@@ -663,7 +725,7 @@ fn backstory_blocks(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) 
     });
     blocks.push(Block::Field {
         label: "Detailed backstory (manual)".to_owned(),
-        value: view.backstory.details.clone(),
+        value: details_value,
         placeholder: concat!(
             "Write their fuller story: origin, personality, quirks, bonds, flaws, ",
             "and what drives them."
@@ -699,9 +761,11 @@ fn backstory_blocks(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) 
             ],
         });
     }
+    let saving = ui.busy && ui.busy_action == Some(BuildBusyAction::SaveBackstory);
+    let generating = ui.busy && ui.busy_action == Some(BuildBusyAction::GenerateBackstory);
     vec![
         button(
-            if ui.busy {
+            if saving {
                 "Saving..."
             } else {
                 "Save backstory"
@@ -711,9 +775,11 @@ fn backstory_blocks(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) 
             !ui.busy,
         ),
         button(
-            if ui.busy {
+            if generating {
+                "Generating..."
+            } else if ui.busy {
                 "Working..."
-            } else if view.backstory.quick.trim().is_empty() {
+            } else if quick_value.trim().is_empty() {
                 "Generate quick hit"
             } else {
                 "Reroll quick hit"
@@ -854,12 +920,107 @@ fn stat(label: &str, value: String, sub: Option<String>) -> Stat {
     }
 }
 
+/// Compact subtitle for a card option: shows design-only note if present, otherwise a concise
+/// description (and for backgrounds, appends the feat and skills headline from `impact`).
+fn card_sub(group: &BuildGroup, option: &BuildOption) -> Option<String> {
+    if let Some(note) = &option.not_in_play {
+        return Some(note.clone());
+    }
+    let detail = option.detail.as_deref();
+    if group.id == "background" {
+        let mut headline = Vec::new();
+        if let Some(impact) = &option.impact {
+            for line in impact.lines() {
+                if let Some(feat) = line.strip_prefix("Origin Feat: ") {
+                    headline.push(format!("Feat: {feat}"));
+                } else if let Some(skills) = line.strip_prefix("Skills: ") {
+                    headline.push(format!("Skills: {skills}"));
+                }
+            }
+        }
+        return match (detail, headline.is_empty()) {
+            (Some(desc), false) => Some(format!("{desc} — {}", headline.join(" · "))),
+            (Some(desc), true) => Some(desc.to_owned()),
+            (None, false) => Some(headline.join(" · ")),
+            (None, true) => None,
+        };
+    }
+    detail.map(str::to_owned)
+}
+
+/// Renders the chosen background's story meaning and structured mechanical breakdown right below
+/// the background picker cards so the player sees immediately what changing background means for
+/// their character's backstory, feat, abilities, skills, tool, and starting gear.
+fn background_detail_blocks(view: &CreationView, group: &BuildGroup, blocks: &mut Vec<Block>) {
+    let Some(slot) = group.slots.first() else {
+        return;
+    };
+    let Some(chosen_id) = view.picks.get(slot) else {
+        return;
+    };
+    let Some(chosen) = group.options.iter().find(|opt| &opt.id == chosen_id) else {
+        return;
+    };
+    if chosen.detail.is_none() && chosen.impact.is_none() {
+        return;
+    }
+    let mut rows = Vec::new();
+    if let Some(detail) = &chosen.detail {
+        rows.push(Row {
+            label: format!("{} — what this means for your story", chosen.label),
+            value: Some(detail.clone()),
+            because: Some(
+                "Shapes who your hero was before adventuring. Pairs with your Backstory page."
+                    .to_owned(),
+            ),
+            change: Some("Edit backstory".to_owned()),
+            mark: None,
+            picture: None,
+            action: Some(BuildTap::Open(Some(BuildPart::Backstory)).action()),
+        });
+    }
+    if let Some(impact) = &chosen.impact {
+        rows.push(Row {
+            label: format!("{} — what you get & what changes", chosen.label),
+            value: Some(impact.clone()),
+            because: Some(
+                "Switching background updates your origin feat, ability increase options, \
+                 background skills, tool proficiency, and starting gear."
+                    .to_owned(),
+            ),
+            change: None,
+            mark: None,
+            picture: None,
+            action: None,
+        });
+    }
+    if !rows.is_empty() {
+        blocks.push(Block::Rows { rows });
+    }
+}
+
 /// A part: each of its groups as cards (one pick of few, long choices) or chips, with a sticky
 /// Back to my hero button in the dock.
-fn part_blocks(view: &CreationView, part: BuildPart, blocks: &mut Vec<Block>) -> Vec<ButtonSpec> {
+fn part_blocks(
+    view: &CreationView,
+    ui: &BuildUi,
+    part: BuildPart,
+    blocks: &mut Vec<Block>,
+) -> Vec<ButtonSpec> {
+    let caption = match part {
+        BuildPart::Background => {
+            "Who your hero was before adventuring — sets their origin feat, ability bonuses, \
+             trained skills, tool, and starting gear."
+        }
+        BuildPart::Abilities => {
+            "Switch freely between Standard Array and Point Buy, swap scores, and set your \
+             background bonuses."
+        }
+        _ => "Pick what you like; whatever you leave is chosen for you.",
+    };
     blocks.push(Block::Heading {
         text: part.title().to_owned(),
-        caption: Some("Pick what you like; whatever you leave is chosen for you.".to_owned()),
+        caption: Some(caption.to_owned()),
     });
     for group in view
         .groups
@@ -880,30 +1041,46 @@ fn part_blocks(view: &CreationView, part: BuildPart, blocks: &mut Vec<Block>) ->
                 cards: group
                     .options
                     .iter()
-                    .map(|option| PickCard {
-                        title: option.label.clone(),
-                        sub: option.not_in_play.clone(),
-                        picture: None,
-                        glyph: None,
-                        mark: option.not_in_play.as_ref().map(|_| Mark {
-                            text: "Not in play yet".to_owned(),
-                            tone: PillTone::Neutral,
-                        }),
-                        rarity: None,
-                        selected: view.picks.get(&group.slots[0]) == Some(&option.id),
-                        off: false,
-                        action: Some(
-                            BuildTap::Pick {
-                                set: vec![(group.slots[0].clone(), option.id.clone())],
-                                clear: Vec::new(),
-                            }
-                            .action(),
-                        ),
-                        crop: None,
+                    .map(|option| {
+                        let selected = view.picks.get(&group.slots[0]) == Some(&option.id);
+                        let mark = option
+                            .not_in_play
+                            .as_ref()
+                            .map(|_| Mark {
+                                text: "Not in play yet".to_owned(),
+                                tone: PillTone::Neutral,
+                            })
+                            .or_else(|| {
+                                selected.then(|| Mark {
+                                    text: "Chosen".to_owned(),
+                                    tone: PillTone::Good,
+                                })
+                            });
+                        PickCard {
+                            title: option.label.clone(),
+                            sub: card_sub(group, option),
+                            picture: None,
+                            glyph: None,
+                            mark,
+                            rarity: None,
+                            selected,
+                            off: false,
+                            action: Some(
+                                BuildTap::Pick {
+                                    set: vec![(group.slots[0].clone(), option.id.clone())],
+                                    clear: Vec::new(),
+                                }
+                                .action(),
+                            ),
+                            crop: None,
+                        }
                     })
                     .collect(),
                 small: false,
             });
+            if group.id == "background" {
+                background_detail_blocks(view, group, blocks);
+            }
         } else if group.options.iter().any(|option| option.detail.is_some()) {
             blocks.push(Block::Caption {
                 text: pick_label(view, group),
@@ -917,7 +1094,7 @@ fn part_blocks(view: &CreationView, part: BuildPart, blocks: &mut Vec<Block>) ->
         "Back to my hero",
         ButtonKind::Secondary,
         &BuildTap::Open(None),
-        true,
+        !ui.busy,
     )]
 }
 
@@ -934,11 +1111,27 @@ fn is_card_group(group: &BuildGroup) -> bool {
         )
 }
 
-/// The tap on `option` of a group of picks, if any, and whether it is chosen. A tap on a chosen
-/// option takes back exactly its slot. On another, it fills the first empty slot; a group of one
-/// slot is a single choice, so its tap replaces the pick. A group of more slots that is full
-/// offers no tap on an unchosen option: one must be taken back first, never replaced unseen.
+/// The tap on `option` of a group of picks, if any, and whether it is chosen.
+///
+/// - Single-slot groups (`slots.len() == 1`) behave as radio choices: tapping another option
+///   replaces the slot directly, and tapping the already-selected option keeps it instead of
+///   clearing a required choice and hiding dependent groups (such as `ability-method` or
+///   `ability-increase`).
+/// - Background `+2` / `+1` increases (`increases`): tapping a chosen ability takes back its slot
+///   (`+2` or `+1`), tapping an unchosen ability fills any free slot, and when both slots are full
+///   tapping the third ability rotates it into `+1` so no button is ever dead.
+/// - Other multi-slot groups (skills, languages, spells, masteries): tapping a chosen option takes
+///   back its slot; tapping an unchosen option fills the first empty slot; when full, an unchosen
+///   option has no tap until one is taken back so nothing is replaced unseen.
 fn pick_tap(view: &CreationView, group: &BuildGroup, option: &str) -> (Option<BuildTap>, bool) {
+    if let [only] = group.slots.as_slice() {
+        let chosen = view.picks.get(only).map(String::as_str) == Some(option);
+        let pick = BuildTap::Pick {
+            set: vec![(only.clone(), option.to_owned())],
+            clear: Vec::new(),
+        };
+        return (Some(pick), chosen);
+    }
     let held = group
         .slots
         .iter()
@@ -950,15 +1143,29 @@ fn pick_tap(view: &CreationView, group: &BuildGroup, option: &str) -> (Option<Bu
         };
         return (Some(take_back), true);
     }
-    let free = match group.slots.as_slice() {
-        [only] => Some(only),
-        slots => slots.iter().find(|slot| !view.picks.contains_key(*slot)),
-    };
-    let fill = free.map(|slot| BuildTap::Pick {
-        set: vec![(slot.clone(), option.to_owned())],
-        clear: Vec::new(),
-    });
-    (fill, false)
+    if let Some(free) = group
+        .slots
+        .iter()
+        .find(|slot| !view.picks.contains_key(*slot))
+    {
+        return (
+            Some(BuildTap::Pick {
+                set: vec![(free.clone(), option.to_owned())],
+                clear: Vec::new(),
+            }),
+            false,
+        );
+    }
+    if group.id == INCREASES {
+        return (
+            Some(BuildTap::Pick {
+                set: vec![(INCREASE_ONE.to_owned(), option.to_owned())],
+                clear: Vec::new(),
+            }),
+            false,
+        );
+    }
+    (None, false)
 }
 
 /// The label of a group of picks: for more than one, how many of them are chosen, and how to change
@@ -975,6 +1182,12 @@ fn pick_label(view: &CreationView, group: &BuildGroup) -> String {
         .count();
     if chosen < count {
         format!("{}: {chosen} of {count} chosen", group.label)
+    } else if group.id == INCREASES {
+        format!(
+            "{}: {count} of {count} chosen — tap a chosen ability to free +2/+1, or tap another \
+             for +1",
+            group.label
+        )
     } else {
         format!(
             "{}: {count} of {count} chosen — take one back to change",
@@ -986,6 +1199,7 @@ fn pick_label(view: &CreationView, group: &BuildGroup) -> String {
 /// A choice as chips. For Background ability increases (`+2` / `+1`), chosen chips show which
 /// bonus they hold so the player can see and change `+2` vs `+1` directly.
 fn chips_block(view: &CreationView, group: &BuildGroup) -> Block {
+    let multi_slot = group.slots.len() > 1;
     let chips = group
         .options
         .iter()
@@ -1005,7 +1219,7 @@ fn chips_block(view: &CreationView, group: &BuildGroup) -> Block {
             Chip {
                 text,
                 selected: chosen,
-                removable: false,
+                removable: chosen && multi_slot,
                 action: tap.map(|tap| tap.action()),
             }
         })
@@ -1019,11 +1233,13 @@ fn chips_block(view: &CreationView, group: &BuildGroup) -> Block {
 /// A choice whose options need more than a name (spells, weapon masteries), one to a line: the
 /// name, the host's line about it and whether it is chosen.
 fn rows_block(view: &CreationView, group: &BuildGroup) -> Block {
+    let single_slot = group.slots.len() == 1;
     let rows = group
         .options
         .iter()
         .map(|option| {
             let (tap, chosen) = pick_tap(view, group, &option.id);
+            let tap = if single_slot && chosen { None } else { tap };
             let mark = if chosen {
                 Some(Mark {
                     text: "Chosen".to_owned(),
@@ -1106,14 +1322,26 @@ fn score_blocks(view: &CreationView, group: &BuildGroup, blocks: &mut Vec<Block>
             .iter()
             .map(|option| {
                 let mut set = vec![(slot.clone(), option.id.clone())];
+                let mut clear = Vec::new();
                 if swaps
                     && let Some(other) = group
                         .slots
                         .iter()
                         .find(|other| *other != slot && view.picks.get(*other) == Some(&option.id))
-                    && let Some(mine) = current
                 {
-                    set.push((other.clone(), mine.clone()));
+                    if let Some(mine) = current {
+                        set.push((other.clone(), mine.clone()));
+                    } else if let Some(unused) = group.options.iter().find(|candidate| {
+                        candidate.id != option.id
+                            && !group
+                                .slots
+                                .iter()
+                                .any(|s| view.picks.get(s) == Some(&candidate.id))
+                    }) {
+                        set.push((other.clone(), unused.id.clone()));
+                    } else {
+                        clear.push(other.clone());
+                    }
                 }
                 let text = if point_buy && let Some(cost) = point_buy_cost(&option.id) {
                     format!("{} ({cost}pt)", option.label)
@@ -1124,13 +1352,7 @@ fn score_blocks(view: &CreationView, group: &BuildGroup, blocks: &mut Vec<Block>
                     text,
                     selected: current == Some(&option.id),
                     removable: false,
-                    action: Some(
-                        BuildTap::Pick {
-                            set,
-                            clear: Vec::new(),
-                        }
-                        .action(),
-                    ),
+                    action: Some(BuildTap::Pick { set, clear }.action()),
                 }
             })
             .collect();

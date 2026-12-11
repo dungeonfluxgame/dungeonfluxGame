@@ -26,10 +26,10 @@ use df_rules::local_journey::valid_character_name;
 use df_table::ports::Clock;
 
 use super::catalog::{PublicHero, Studio, read_studio};
-use super::jev::{DetailsRead, held, judge_look, read_details};
+use super::jev::{DetailsRead, LookJudgement, held, judge_look, read_details};
 use super::request::{
     DraftCause, FramePoses, HeroBind, HeroLook, LookError, PoseCandidates, PoseCandidatesAsk,
-    PoseChoose, PoseView, PosesView,
+    PoseChoose, PoseView, PosesView, is_image_refusal,
 };
 
 /// Put after the lock-in sheet's prompt, before the kept look's details: the three-view template
@@ -139,11 +139,10 @@ fn invalid_request(error: GenerateRequestError) -> LookError {
 
 /// The closed failure of a picture the image service did not store.
 pub(crate) fn failure_of(error: &GenerateError) -> PictureFailure {
+    if is_image_refusal(error) {
+        return PictureFailure::Held;
+    }
     match error {
-        GenerateError::Backend {
-            backend: crate::imagegen::BackendError::ModerationBlocked,
-            ..
-        } => PictureFailure::Held,
         GenerateError::InvalidBody(_)
         | GenerateError::InvalidRequest(_)
         | GenerateError::NameBusy { .. }
@@ -765,7 +764,7 @@ impl LookStudio {
             seat,
             kept,
             locking,
-            wait,
+            ..
         } = call;
         let studio = Self::studio(app).await?;
         // A control the player left unset is rolled, and the version's draft shows what it was.
@@ -790,24 +789,28 @@ impl LookStudio {
                 parent_of(record, kept)
             })
             .await?;
-        let plan = plan_version_with_pose(
+        let trimmed_custom = custom_prompt.map(str::trim).filter(|text| !text.is_empty());
+        let mut plan = plan_version_with_pose(
             &studio,
             &hero.public,
             draft,
             parent,
             &base_pose,
             reused_medium,
-            custom_prompt,
+            trimmed_custom,
         )?;
         // Checked once before Jev is asked, so a request the image service cannot take costs no
         // reading; the stand-in name is replaced by the version's below.
         plan.request(&studio, "look-check")?;
         let mut judged = studio.description(&hero.public, &plan.draft)?;
-        if let Some(extra) = custom_prompt.map(str::trim).filter(|text| !text.is_empty()) {
+        if let Some(extra) = trimmed_custom {
             judged.push_str(". ");
             judged.push_str(extra);
         }
-        let category = judge_look(&self.text, &judged).await?;
+        let LookJudgement {
+            category,
+            safe_visual_prompt,
+        } = judge_look(&self.text, &judged, trimmed_custom).await?;
         if let Some(cause) = held(category) {
             app.record_line(format!(
                 "LOOK held seat={seat} category={} cause={}",
@@ -815,6 +818,35 @@ impl LookStudio {
                 cause.key()
             ));
             return Err(LookError::Held { cause });
+        }
+        if let Some(translated) = safe_visual_prompt.as_deref() {
+            let original_chars = trimmed_custom.unwrap_or(&judged).chars().count();
+            let translated_chars = translated.chars().count();
+            app.record_line_and_echo(format!(
+                "LOOK trait_translated seat={seat} original_chars={original_chars} \
+                 translated_chars={translated_chars}"
+            ));
+            plan = if trimmed_custom.is_some() {
+                plan_version_with_pose(
+                    &studio,
+                    &hero.public,
+                    plan.draft,
+                    plan.parent,
+                    &base_pose,
+                    reused_medium,
+                    Some(translated),
+                )?
+            } else if plan.parent.is_none() {
+                plan.prompt = studio.first_prompt_for_frame(translated, frame, reused_medium);
+                plan
+            } else {
+                let prompt_changes = vec![format!(
+                    "Apply this requested visual change prominently and visibly: {translated}"
+                )];
+                plan.prompt = format!("{}{CUSTOM_EDIT_TAIL}", studio.edit_prompt(&prompt_changes));
+                plan
+            };
+            plan.request(&studio, "look-check")?;
         }
         let pending = self
             .with_record(app, seat, |record| {
@@ -837,20 +869,24 @@ impl LookStudio {
             })
             .await?;
         let request = plan.request(&studio, &version_name(seat, pending.id))?;
-        self.render(app, seat, pending, request, category, wait)
-            .await
+        self.render(app, pending, request, category, call).await
     }
 
     /// Starts the picture of `pending` and a follower that records its end.
     async fn render(
         self: &Arc<Self>,
         app: &Arc<AppState>,
-        seat: u64,
         pending: LookVersion,
         request: ImageRequest,
         category: CreatorCategory,
-        wait: bool,
+        call: VersionCall,
     ) -> Result<LookVersion, LookError> {
+        let VersionCall {
+            seat,
+            locking,
+            wait,
+            ..
+        } = call;
         let started_at = tokio::time::Instant::now();
         let started = match self.generator.start(app, request).await {
             Ok(started) => started,
@@ -869,6 +905,9 @@ impl LookStudio {
                 ) {
                     return Err(LookError::InsufficientPool);
                 }
+                if is_image_refusal(&error) {
+                    return Err(LookError::ImageRefused);
+                }
                 return Err(LookError::Generate { cause: error });
             }
         };
@@ -877,14 +916,28 @@ impl LookStudio {
         let owner = Arc::clone(app);
         let version = pending.clone();
         let follower = tokio::spawn(async move {
-            let end = picture_of(started.finished.await);
+            let outcome = started.finished.await;
+            let refused = matches!(
+                &outcome,
+                Ok(Err(error))
+                    | Ok(Ok(JobView {
+                        state: JobState::Failed { error, .. },
+                        ..
+                    })) if is_image_refusal(error)
+            );
+            let end = picture_of(outcome);
             let took_ms = df_types::saturating_millis(started_at.elapsed());
             let end = end.map_err(|cause| VersionState::Failed { cause });
             let settled = studio
                 .settle(&owner, seat, &version, end, took_ms, category)
                 .await;
+            let reply = if refused && !locking {
+                Err(LookError::ImageRefused)
+            } else {
+                settled
+            };
             // A caller that stopped waiting only stopped waiting; the record holds the end.
-            let _ = answer.send(settled);
+            let _ = answer.send(reply);
         });
         self.keep(follower);
         if !wait {
@@ -1600,12 +1653,27 @@ impl LookStudio {
             }
             None => format!("{}, a {} {}", record.name, record.species, record.class),
         };
-        let category = judge_look(&self.text, &description)
+        let LookJudgement {
+            category,
+            safe_visual_prompt,
+        } = judge_look(&self.text, &description, None)
             .await
             .map_err(|_| PictureFailure::Backend)?;
         if held(category).is_some() {
             return Err(PictureFailure::Held);
         }
+        let description = match safe_visual_prompt {
+            Some(translated) => {
+                app.record_line_and_echo(format!(
+                    "LOOK trait_translated hero={} original_chars={} translated_chars={}",
+                    record.id,
+                    description.chars().count(),
+                    translated.chars().count()
+                ));
+                translated
+            }
+            None => description,
+        };
         let frame = studio.frame_of(&record.species).ok();
         let pose = match frame {
             Some(frame) => Self::poses_now(app).await.ok().and_then(|poses| {

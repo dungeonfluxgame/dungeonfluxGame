@@ -1617,3 +1617,546 @@ async fn post_sheet_pack_runs_in_parallel_and_ensure_reference_pack_waits_withou
         "post-sheet pack items must overlap concurrently"
     );
 }
+
+#[test]
+fn category_schema_and_parser_handle_safe_visual_prompt_and_null_cleanly() {
+    use df_imagery::CreatorCategory;
+
+    use super::jev::{
+        CATEGORY_INSTRUCTION, LookJudgement, category_facts, category_schema, parse_category,
+    };
+
+    let schema = category_schema();
+    assert_eq!(
+        schema["required"],
+        json!(["category", "safe_visual_prompt"])
+    );
+    assert_eq!(
+        schema["properties"]["safe_visual_prompt"]["type"],
+        json!(["string", "null"])
+    );
+    for phrase in [
+        "safe_visual_prompt",
+        "copyrighted",
+        "set safe_visual_prompt to null",
+    ] {
+        assert!(
+            CATEGORY_INSTRUCTION.contains(phrase),
+            "{phrase} missing from CATEGORY_INSTRUCTION"
+        );
+    }
+
+    let facts = category_facts("species human, class bard", Some("  looks like Rihanna  "));
+    assert_eq!(facts["custom_prompt"], json!("looks like Rihanna"));
+    assert_eq!(
+        category_facts("species human, class bard", Some("   "))["custom_prompt"],
+        json!(null)
+    );
+
+    assert_eq!(
+        parse_category(&json!({
+            "category": "general",
+            "safe_visual_prompt": "  warm bronze skin, dark wavy hair  "
+        })),
+        Ok(LookJudgement {
+            category: CreatorCategory::General,
+            safe_visual_prompt: Some("warm bronze skin, dark wavy hair".to_owned()),
+        })
+    );
+    assert_eq!(
+        parse_category(&json!({
+            "category": "general",
+            "safe_visual_prompt": null
+        })),
+        Ok(LookJudgement {
+            category: CreatorCategory::General,
+            safe_visual_prompt: None,
+        })
+    );
+    assert_eq!(
+        parse_category(&json!({
+            "category": "general",
+            "safe_visual_prompt": "   "
+        })),
+        Ok(LookJudgement {
+            category: CreatorCategory::General,
+            safe_visual_prompt: None,
+        })
+    );
+    assert_eq!(
+        parse_category(&json!({ "category": "general" })),
+        Ok(LookJudgement {
+            category: CreatorCategory::General,
+            safe_visual_prompt: None,
+        })
+    );
+    assert!(matches!(
+        parse_category(&json!({
+            "category": "general",
+            "safe_visual_prompt": 42
+        })),
+        Err(AnswerCause::Malformed { .. })
+    ));
+}
+
+#[tokio::test]
+async fn safe_visual_prompt_translates_celebrity_inspiration_and_passes_safe_words_verbatim() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use df_ai::text::{TextOutcome, TextReceipt};
+    use df_ai::text_fixture::ScriptedBackend;
+    use df_playground::look::wire::{BodyFrame, LookRefineAsk};
+
+    use super::request::FramePoses;
+    use super::store::write_poses;
+    use crate::text::{BackendChoice, TextRuntime};
+
+    let tiny_png: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    struct RecordingImageBackend {
+        png: Vec<u8>,
+        prompts: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl crate::imagegen::backend::ImageBackend for RecordingImageBackend {
+        fn name(&self) -> &'static str {
+            "recording-test"
+        }
+
+        fn check(&self) -> Result<(), crate::imagegen::backend::BackendError> {
+            Ok(())
+        }
+
+        fn generate<'a>(
+            &'a self,
+            request: &'a crate::imagegen::BackendRequest,
+            _deadline: Duration,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<crate::imagegen::GeneratedImage, crate::imagegen::backend::BackendError>,
+        > {
+            let png = self.png.clone();
+            self.prompts.lock().unwrap().push(request.text.clone());
+            Box::pin(async move {
+                Ok(crate::imagegen::GeneratedImage {
+                    sha256_hex: df_imagery::oneshot_segment::picture_sha256(&png),
+                    bytes: png,
+                    mime: "image/png".to_owned(),
+                    width_px: 1,
+                    height_px: 1,
+                    duration: Duration::from_millis(5),
+                    input_tokens: None,
+                    output_tokens: None,
+                    cleanup: None,
+                })
+            })
+        }
+    }
+
+    let running = start(&STARTER_FILES).await;
+    let state = &running.state;
+    let key = KeyHash::of("seat-key-for-safe-visual-prompt-test");
+    {
+        let mut open = state.seats().open().await.unwrap();
+        open.books().seat(&key, 1, Holder::Guest, "Ann", 0);
+        let card = open.books().add_hero(1, "Lyra", "human", "bard").unwrap();
+        open.books().choose_hero(&key, card.id).unwrap();
+    }
+    let media = crate::media_library::media_directory(state.playground().files());
+    std::fs::create_dir_all(&media).unwrap();
+    std::fs::write(media.join("pose-medium-1.png"), &tiny_png).unwrap();
+    let mut poses = super::request::PosesView::default();
+    poses.frames.insert(
+        BodyFrame::Medium,
+        FramePoses {
+            base: Some("pose-medium-1.png".to_owned()),
+            ..FramePoses::default()
+        },
+    );
+    write_poses(state.playground().files().assets(), &poses).unwrap();
+
+    let translated_initial = "warm bronze skin, high sculpted cheekbones, almond hazel-green \
+                              eyes, glossy dark wavy hair, sleek dark leather armor";
+    let translated_edit = "long thick natural dark dreadlocks falling past the shoulders and a \
+                           warm relaxed smile";
+    let calls = Arc::new(AtomicUsize::new(0));
+    let script = Arc::new(ScriptedBackend::new(
+        vec![
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "category": "general",
+                "safe_visual_prompt": translated_initial
+            }))),
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "category": "general",
+                "safe_visual_prompt": translated_edit
+            }))),
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "category": "general",
+                "safe_visual_prompt": null
+            }))),
+        ],
+        calls,
+    ));
+    let text = Arc::new(TextRuntime::new(
+        BackendChoice::Scripted(script, Some("gpt-6-luna".to_owned())),
+        Arc::new(|_| {}),
+    ));
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let backend = Arc::new(RecordingImageBackend {
+        png: tiny_png,
+        prompts: Arc::clone(&prompts),
+    });
+    let generator = Arc::new(crate::imagegen::ImageGenerator::new(backend));
+    let studio = Arc::new(super::studio::LookStudio::new(generator, text));
+
+    // 1. Initial "See my hero" with celebrity inspiration -> translated traits sent, name stripped.
+    let initial_custom = "looks like Rihanna in dark leather armor";
+    let v1 = studio
+        .refine(
+            state,
+            1,
+            LookRefineAsk {
+                draft: LookDraft::default(),
+                kept: None,
+                prompt: Some(initial_custom.to_owned()),
+            },
+            true,
+        )
+        .await
+        .expect("initial refine with translated safe traits succeeds");
+    assert_eq!(v1.state, VersionState::Ready);
+    studio
+        .keep_version(state, 1, v1.id)
+        .await
+        .expect("keeps v1");
+
+    // 2. Tune-up "Show the changes" with celebrity hairstyle -> translated traits sent.
+    let edit_custom = "add a Bob Marley hairstyle and warm smile";
+    let v2 = studio
+        .refine(
+            state,
+            1,
+            LookRefineAsk {
+                draft: v1.draft.clone(),
+                kept: Some(v1.id),
+                prompt: Some(edit_custom.to_owned()),
+            },
+            true,
+        )
+        .await
+        .expect("edit refine with translated safe traits succeeds");
+    assert_eq!(v2.state, VersionState::Ready);
+
+    // 3. Tune-up with safe description -> safe_visual_prompt is null, original passes verbatim.
+    let verbatim = "braided silver beard and sapphire cloak";
+    let v3 = studio
+        .refine(
+            state,
+            1,
+            LookRefineAsk {
+                draft: v1.draft,
+                kept: Some(v1.id),
+                prompt: Some(verbatim.to_owned()),
+            },
+            true,
+        )
+        .await
+        .expect("edit refine with safe prompt passes verbatim");
+    assert_eq!(v3.state, VersionState::Ready);
+
+    let captured = prompts.lock().unwrap().clone();
+    assert_eq!(captured.len(), 3);
+    assert!(
+        captured[0].contains(translated_initial),
+        "initial prompt must use translated traits: {}",
+        captured[0]
+    );
+    assert!(
+        !captured[0].contains("Rihanna"),
+        "celebrity name must not reach image generator: {}",
+        captured[0]
+    );
+    assert!(
+        captured[1].contains(translated_edit),
+        "edit prompt must use translated traits: {}",
+        captured[1]
+    );
+    assert!(
+        !captured[1].contains("Bob Marley"),
+        "celebrity name must not reach image generator on edit: {}",
+        captured[1]
+    );
+    assert!(
+        captured[2].contains(verbatim),
+        "safe prompt must pass through verbatim: {}",
+        captured[2]
+    );
+
+    let translated_logs: Vec<String> = state
+        .log()
+        .newest(256)
+        .iter()
+        .map(|event| event.text.clone())
+        .filter(|line| line.starts_with("LOOK trait_translated "))
+        .collect();
+    assert_eq!(
+        translated_logs.len(),
+        2,
+        "only translated prompts should emit LOOK trait_translated: {translated_logs:?}"
+    );
+    assert!(
+        translated_logs.iter().any(|line| {
+            line == &format!(
+                "LOOK trait_translated seat=1 original_chars={} translated_chars={}",
+                initial_custom.chars().count(),
+                translated_initial.chars().count()
+            )
+        }),
+        "{translated_logs:?}"
+    );
+    assert!(
+        translated_logs.iter().any(|line| {
+            line == &format!(
+                "LOOK trait_translated seat=1 original_chars={} translated_chars={}",
+                edit_custom.chars().count(),
+                translated_edit.chars().count()
+            )
+        }),
+        "{translated_logs:?}"
+    );
+}
+
+#[tokio::test]
+async fn image_generator_refusal_maps_to_actionable_error_and_leaves_seat_retryable() {
+    use std::collections::VecDeque;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use axum::http::StatusCode;
+    use df_ai::text::{TextOutcome, TextReceipt};
+    use df_ai::text_fixture::ScriptedBackend;
+    use df_playground::look::wire::{BodyFrame, LookRefineAsk};
+
+    use super::request::{FramePoses, LOOK_IMAGE_REFUSED_MESSAGE};
+    use super::store::write_poses;
+    use crate::dev_http::RouteError;
+    use crate::imagegen::{BackendError, GenerateError};
+    use crate::text::{BackendChoice, TextRuntime};
+
+    let tiny_png: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    struct ScriptedImageBackend {
+        outcomes: Mutex<VecDeque<Result<Vec<u8>, BackendError>>>,
+    }
+
+    impl crate::imagegen::backend::ImageBackend for ScriptedImageBackend {
+        fn name(&self) -> &'static str {
+            "scripted-refusal-test"
+        }
+
+        fn check(&self) -> Result<(), BackendError> {
+            Ok(())
+        }
+
+        fn generate<'a>(
+            &'a self,
+            _request: &'a crate::imagegen::BackendRequest,
+            _deadline: Duration,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<crate::imagegen::GeneratedImage, BackendError>,
+        > {
+            let next = self
+                .outcomes
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("scripted image outcome");
+            Box::pin(async move {
+                let png = next?;
+                Ok(crate::imagegen::GeneratedImage {
+                    sha256_hex: df_imagery::oneshot_segment::picture_sha256(&png),
+                    bytes: png,
+                    mime: "image/png".to_owned(),
+                    width_px: 1,
+                    height_px: 1,
+                    duration: Duration::from_millis(5),
+                    input_tokens: None,
+                    output_tokens: None,
+                    cleanup: None,
+                })
+            })
+        }
+    }
+
+    // Verify GenerateError::Backend(Refused) distinguishes content refusals from auth failures.
+    let item_failed = LookError::Generate {
+        cause: GenerateError::Backend {
+            job: Some(13),
+            backend: BackendError::Refused {
+                detail: "generation_failed:item_status:failed".to_owned(),
+            },
+        },
+    };
+    assert_eq!(item_failed.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(item_failed.to_string(), LOOK_IMAGE_REFUSED_MESSAGE);
+    let auth_failed = LookError::Generate {
+        cause: GenerateError::Backend {
+            job: Some(14),
+            backend: BackendError::Refused {
+                detail: "rpc_refused:unauthorized".to_owned(),
+            },
+        },
+    };
+    assert_eq!(auth_failed.status(), StatusCode::BAD_GATEWAY);
+    assert_ne!(auth_failed.to_string(), LOOK_IMAGE_REFUSED_MESSAGE);
+
+    let running = start(&STARTER_FILES).await;
+    let state = &running.state;
+    let key = KeyHash::of("seat-key-for-image-refusal-test");
+    {
+        let mut open = state.seats().open().await.unwrap();
+        open.books().seat(&key, 1, Holder::Guest, "Ann", 0);
+        let card = open.books().add_hero(1, "Bram", "human", "rogue").unwrap();
+        open.books().choose_hero(&key, card.id).unwrap();
+    }
+    let media = crate::media_library::media_directory(state.playground().files());
+    std::fs::create_dir_all(&media).unwrap();
+    std::fs::write(media.join("pose-medium-1.png"), &tiny_png).unwrap();
+    let mut poses = super::request::PosesView::default();
+    poses.frames.insert(
+        BodyFrame::Medium,
+        FramePoses {
+            base: Some("pose-medium-1.png".to_owned()),
+            ..FramePoses::default()
+        },
+    );
+    write_poses(state.playground().files().assets(), &poses).unwrap();
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let script = Arc::new(ScriptedBackend::new(
+        vec![
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "category": "general",
+                "safe_visual_prompt": null
+            }))),
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "category": "general",
+                "safe_visual_prompt": null
+            }))),
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "category": "general",
+                "safe_visual_prompt": null
+            }))),
+        ],
+        calls,
+    ));
+    let text = Arc::new(TextRuntime::new(
+        BackendChoice::Scripted(script, Some("gpt-6-luna".to_owned())),
+        Arc::new(|_| {}),
+    ));
+    let backend = Arc::new(ScriptedImageBackend {
+        outcomes: Mutex::new(VecDeque::from([
+            Err(BackendError::Refused {
+                detail: "generation_failed:item_status:failed".to_owned(),
+            }),
+            Err(BackendError::ModerationBlocked),
+            Ok(tiny_png),
+        ])),
+    });
+    let generator = Arc::new(crate::imagegen::ImageGenerator::new(backend));
+    let studio = Arc::new(super::studio::LookStudio::new(generator, text));
+
+    // Attempt 1: Codex CLI `generation_failed:item_status:failed` refusal.
+    let err1 = studio
+        .refine(
+            state,
+            1,
+            LookRefineAsk {
+                draft: LookDraft::default(),
+                kept: None,
+                prompt: Some("first attempt".to_owned()),
+            },
+            true,
+        )
+        .await
+        .expect_err("codex item_status:failed refusal must surface LookError::ImageRefused");
+    assert_eq!(err1, LookError::ImageRefused);
+    assert_eq!(err1.key(), "image_refused");
+    assert_eq!(err1.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(err1.to_string(), LOOK_IMAGE_REFUSED_MESSAGE);
+    assert!(!err1.to_string().contains("something went wrong"));
+
+    // Seat must be cleanly settled (not stuck in Pending) and unlocked.
+    let view_after_1 = studio.view(state, 1).await.unwrap();
+    assert!(view_after_1.lock.is_none());
+    assert_eq!(view_after_1.versions.len(), 1);
+    assert_eq!(
+        view_after_1.versions[0].state,
+        VersionState::Failed {
+            cause: PictureFailure::Held,
+        }
+    );
+
+    // Attempt 2: Direct provider ModerationBlocked refusal.
+    let err2 = studio
+        .refine(
+            state,
+            1,
+            LookRefineAsk {
+                draft: LookDraft::default(),
+                kept: None,
+                prompt: Some("second attempt".to_owned()),
+            },
+            true,
+        )
+        .await
+        .expect_err("moderation refusal must surface LookError::ImageRefused");
+    assert_eq!(err2, LookError::ImageRefused);
+    assert_eq!(err2.to_string(), LOOK_IMAGE_REFUSED_MESSAGE);
+
+    // Attempt 3: Immediate retry with plain visual traits succeeds cleanly.
+    let retry = studio
+        .refine(
+            state,
+            1,
+            LookRefineAsk {
+                draft: LookDraft::default(),
+                kept: None,
+                prompt: Some("warm brown skin, curly dark hair, emerald cloak".to_owned()),
+            },
+            true,
+        )
+        .await
+        .expect("seat must remain immediately retryable after refusals");
+    assert_eq!(retry.state, VersionState::Ready);
+    assert!(retry.picture.is_some());
+
+    let lines: Vec<String> = state
+        .log()
+        .newest(256)
+        .iter()
+        .map(|event| event.text.clone())
+        .collect();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("LOOK failed seat=1 version=1 stage=refine cause=held ")),
+        "refusal should log cause=held rather than cause=backend: {lines:?}"
+    );
+}

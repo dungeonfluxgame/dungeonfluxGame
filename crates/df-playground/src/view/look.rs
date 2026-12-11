@@ -6,7 +6,7 @@ use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
 use crate::dom::{append, element, set_action, text_element};
-use crate::look::studio::{LookScreen, LookViewer};
+use crate::look::studio::{LookScreen, LookTap, LookViewer};
 use crate::phone_kit::draw::{glyph, page, regions, set_scene, shell};
 use crate::phone_kit::glyph::PhoneGlyph;
 use crate::phone_kit::shell::PhoneHeader;
@@ -100,6 +100,42 @@ pub fn viewer(document: &Document, viewer: &LookViewer) -> Result<Element, JsVal
     Ok(overlay)
 }
 
+/// The element id of the collapsible secondary-actions drawer above the look studio dock.
+const DRAWER_ID: &str = "ph-look-drawer";
+
+/// The toggle button that expands or collapses the secondary-actions drawer above the dock.
+fn actions_toggle(
+    document: &Document,
+    open: bool,
+    compact_label: bool,
+) -> Result<Element, JsValue> {
+    let class = if open {
+        "ph-btn ph-btn-secondary ph-look-toggle ph-lit"
+    } else {
+        "ph-btn ph-btn-secondary ph-look-toggle"
+    };
+    let label = match (compact_label, open) {
+        (true, false) => "More \u{25b4}",
+        (true, true) => "More \u{25be}",
+        (false, false) => "Actions \u{25b4}",
+        (false, true) => "Actions \u{25be}",
+    };
+    let button = text_element(document, "button", class, label)?;
+    button.set_attribute("type", "button")?;
+    button.set_attribute("aria-expanded", if open { "true" } else { "false" })?;
+    button.set_attribute("aria-controls", DRAWER_ID)?;
+    button.set_attribute(
+        "aria-label",
+        if open {
+            "Hide extra actions"
+        } else {
+            "Show extra actions"
+        },
+    )?;
+    set_action(&button, &LookTap::ToggleActions.action())?;
+    Ok(button)
+}
+
 /// The look studio page, with `scene` behind it.
 pub fn build(
     document: &Document,
@@ -115,10 +151,40 @@ pub fn build(
     for block in &screen.blocks {
         append(&body, &page::block(document, block)?)?;
     }
-    let dock = element(document, "div", "ph-dock ph-join-dock")?;
-    for spec in &screen.buttons {
-        append(&dock, &shell::button(document, spec)?)?;
+    let has_drawer = !screen.drawer_buttons.is_empty();
+    let drawer_open = has_drawer && screen.drawer_open;
+    let dock_class = if drawer_open {
+        "ph-dock ph-look-dock ph-look-dock-open"
+    } else {
+        "ph-dock ph-look-dock"
+    };
+    let dock = element(document, "div", dock_class)?;
+    if drawer_open {
+        let drawer = element(document, "div", "ph-look-drawer")?;
+        drawer.set_attribute("id", DRAWER_ID)?;
+        drawer.set_attribute("role", "region")?;
+        drawer.set_attribute("aria-label", "Extra actions")?;
+        for spec in &screen.drawer_buttons {
+            append(&drawer, &shell::button(document, spec)?)?;
+        }
+        append(&dock, &drawer)?;
     }
+    let bar_class = if has_drawer && screen.buttons.len() > 1 {
+        "ph-look-dock-bar ph-look-dock-bar-multi"
+    } else {
+        "ph-look-dock-bar"
+    };
+    let bar = element(document, "div", bar_class)?;
+    for spec in &screen.buttons {
+        append(&bar, &shell::button(document, spec)?)?;
+    }
+    if has_drawer {
+        append(
+            &bar,
+            &actions_toggle(document, drawer_open, screen.buttons.len() > 1)?,
+        )?;
+    }
+    append(&dock, &bar)?;
     let drawn = regions(
         document,
         "ph-live ph-look",
@@ -128,6 +194,12 @@ pub fn build(
         &body,
         &dock,
     )?;
+    if drawer_open {
+        let scrim = element(document, "div", "ph-look-drawer-scrim")?;
+        scrim.set_attribute("aria-hidden", "true")?;
+        set_action(&scrim, &LookTap::ToggleActions.action())?;
+        append(&drawn, &scrim)?;
+    }
     if let Some(open) = &screen.viewer {
         append(&drawn, &viewer(document, open)?)?;
     }

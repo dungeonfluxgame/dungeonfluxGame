@@ -398,6 +398,7 @@ mod screens {
             active_battle: None,
             pending_chronicle: None,
             session_pool: None,
+            party_profiles: Vec::new(),
         }
     }
 
@@ -443,6 +444,8 @@ mod screens {
             SeatTap::DeleteHero(4),
             SeatTap::LinkHeroAccount(4),
             SeatTap::ContributePool(500),
+            SeatTap::InspectHero(4),
+            SeatTap::CloseHeroInspect,
         ] {
             assert_eq!(SeatTap::from_action(&tap.action()), Some(tap), "{tap:?}");
         }
@@ -450,7 +453,7 @@ mod screens {
     }
 
     #[test]
-    fn lobby_shows_session_pool_balance_and_contribute_button_for_every_player() {
+    fn lobby_keeps_at_the_table_lead_clean_and_offers_contribute_button_for_every_player() {
         for is_host in [true, false] {
             let mut machine = seated();
             let mut view = lobby_view(false);
@@ -468,8 +471,8 @@ mod screens {
                 screen
                     .lead
                     .as_deref()
-                    .is_some_and(|lead| lead.contains("Session pool: $12.50.")),
-                "expected session pool balance in lead, got {:?}",
+                    .is_some_and(|lead| !lead.contains("Session pool:")),
+                "At the table lead must omit Session pool balance copy, got {:?}",
                 screen.lead
             );
             assert!(
@@ -1000,6 +1003,181 @@ mod screens {
         assert_eq!(taps, vec![SeatTap::EnterCode, SeatTap::ScanQr]);
         assert_eq!(screen.buttons[1].label, "Scan QR code");
     }
+
+    #[test]
+    fn lobby_party_inspector_opens_persists_across_polls_and_clears_when_play_starts() {
+        use crate::phone_kit::page::Block;
+        use crate::seat::wire::{SeatHeroAbility, SeatHeroProfile, TableHero};
+
+        let sample_profile = |hp: u32| SeatHeroProfile {
+            seat: 2,
+            hero_id: 9,
+            name: "Lyra Quill".to_owned(),
+            species: "Elf".to_owned(),
+            class: "Ranger".to_owned(),
+            level: 1,
+            portrait: Some("lyra-ready.png".to_owned()),
+            max_hp: Some(hp),
+            armor_class: Some(15),
+            armor_note: Some("Studded Leather".to_owned()),
+            initiative: Some(3),
+            speed_feet: Some(30),
+            ability_scores: vec![
+                SeatHeroAbility {
+                    key: "STR".to_owned(),
+                    score: 10,
+                    modifier: 0,
+                },
+                SeatHeroAbility {
+                    key: "DEX".to_owned(),
+                    score: 16,
+                    modifier: 3,
+                },
+                SeatHeroAbility {
+                    key: "CON".to_owned(),
+                    score: 14,
+                    modifier: 2,
+                },
+                SeatHeroAbility {
+                    key: "INT".to_owned(),
+                    score: 12,
+                    modifier: 1,
+                },
+                SeatHeroAbility {
+                    key: "WIS".to_owned(),
+                    score: 14,
+                    modifier: 2,
+                },
+                SeatHeroAbility {
+                    key: "CHA".to_owned(),
+                    score: 8,
+                    modifier: -1,
+                },
+            ],
+            background: Some("Guide".to_owned()),
+            origin_feats: vec!["Magic Initiate (Druid)".to_owned()],
+            outlook: Some("Neutral Good".to_owned()),
+            skills: vec!["Perception +4".to_owned(), "Stealth +5".to_owned()],
+            languages: vec!["Common".to_owned(), "Elvish".to_owned()],
+            equipment: vec!["Longbow".to_owned(), "Studded Leather Armor".to_owned()],
+            backstory_summary: Some("Tracks river barges along the misty coast.".to_owned()),
+            backstory_detail: Some(
+                "Left the Watchtower Guild to search for her missing lantern master.".to_owned(),
+            ),
+        };
+
+        let make_view = |hp: u32, stage: TableStage| {
+            let mut view = lobby_view(false);
+            view.stage = stage;
+            view.players[0].seat = 1;
+            view.players[1].seat = 2;
+            view.players[1].hero = Some(TableHero {
+                id: 9,
+                name: "Lyra Quill".to_owned(),
+                species: "elf".to_owned(),
+                class: "ranger".to_owned(),
+                portrait: Some("lyra-ready.png".to_owned()),
+                pack: HeroPack::default(),
+            });
+            view.players[2].seat = 3;
+            view.players[2].present = true;
+            view.players[2].hero = None;
+            view.party_profiles = if stage == TableStage::Gathering {
+                vec![sample_profile(hp)]
+            } else {
+                Vec::new()
+            };
+            view
+        };
+
+        let mut machine = seated();
+        machine.apply(SeatEvent::ViewLoaded(Box::new(make_view(
+            12,
+            TableStage::Gathering,
+        ))));
+        let table = screen_of(&machine).expect("waiting lobby screen");
+        assert_eq!(table.table[0].name, "Lyra Quill");
+        assert_eq!(table.table[0].tap, Some(SeatTap::InspectHero(9)));
+        assert_eq!(table.table[0].hint.as_deref(), Some("Tap to view"));
+        assert_eq!(table.table[1].tap, None);
+        assert_eq!(table.table[1].hint.as_deref(), Some("Choosing a hero..."));
+
+        // Tapping a seated hero opens the inspector with portrait, stats, background, backstory.
+        assert!(machine.apply(SeatEvent::InspectHero(9)));
+        assert_eq!(machine.inspecting_hero(), Some(9));
+        let inspector = screen_of(&machine).expect("hero inspector screen");
+        assert_eq!(
+            inspector.top_button.as_ref().map(|b| b.tap),
+            Some(SeatTap::CloseHeroInspect)
+        );
+        assert_eq!(
+            inspector.buttons.iter().map(|b| b.tap).collect::<Vec<_>>(),
+            vec![SeatTap::CloseHeroInspect]
+        );
+        let showcase = inspector.showcase.as_ref().expect("inspected hero header");
+        assert_eq!(showcase.name, "Lyra Quill");
+        assert_eq!(showcase.picture.as_deref(), Some("lyra-ready.png"));
+        assert!(showcase.build.contains("Elf") && showcase.build.contains("Ranger"));
+
+        let rendered_text = format!("{:?}", inspector.blocks);
+        for expected in [
+            "12",
+            "15",
+            "+3",
+            "30 ft",
+            "DEX",
+            "Guide",
+            "Magic Initiate (Druid)",
+            "Tracks river barges along the misty coast.",
+            "Left the Watchtower Guild to search for her missing lantern master.",
+            "Perception +4",
+            "Longbow",
+        ] {
+            assert!(
+                rendered_text.contains(expected),
+                "expected inspector to contain `{expected}`, got: {rendered_text}"
+            );
+        }
+        assert!(
+            inspector
+                .blocks
+                .iter()
+                .any(|block| matches!(block, Block::Stats { stats } if stats.len() == 4))
+        );
+        assert!(
+            inspector
+                .blocks
+                .iter()
+                .any(|block| matches!(block, Block::Stats { stats } if stats.len() == 6))
+        );
+
+        // Polling refresh in the lobby keeps the inspector open and updates live values.
+        assert!(machine.apply(SeatEvent::ViewLoaded(Box::new(make_view(
+            14,
+            TableStage::Gathering,
+        )))));
+        assert_eq!(machine.inspecting_hero(), Some(9));
+        let refreshed = screen_of(&machine).expect("refreshed inspector");
+        assert!(format!("{:?}", refreshed.blocks).contains("\"14\""));
+
+        // Clicking "Back to table" returns cleanly to the waiting screen.
+        assert!(machine.apply(SeatEvent::CloseHeroInspect));
+        assert_eq!(machine.inspecting_hero(), None);
+        assert_eq!(
+            screen_of(&machine).and_then(|s| s.heading).as_deref(),
+            Some("At the table")
+        );
+
+        // Re-open inspector, then transition to live play: inspector clears cleanly.
+        assert!(machine.apply(SeatEvent::InspectHero(9)));
+        assert_eq!(machine.inspecting_hero(), Some(9));
+        assert!(machine.apply(SeatEvent::ViewLoaded(Box::new(make_view(
+            14,
+            TableStage::Playing,
+        )))));
+        assert_eq!(machine.inspecting_hero(), None);
+        assert_eq!(screen_of(&machine), None);
+    }
 }
 
 #[cfg(debug_assertions)]
@@ -1098,6 +1276,7 @@ mod play {
             active_battle: None,
             pending_chronicle: None,
             session_pool: None,
+            party_profiles: Vec::new(),
         }
     }
 
@@ -1374,6 +1553,7 @@ mod hero_header {
             active_battle: None,
             pending_chronicle: None,
             session_pool: None,
+            party_profiles: Vec::new(),
         }
     }
 

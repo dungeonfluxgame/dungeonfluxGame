@@ -19,6 +19,52 @@ use crate::text::{ModelCause, ServiceReason, TextServiceCause};
 /// The answer of a look studio route.
 pub type LookReply<T> = DevReply<T, LookError>;
 
+/// Player-facing message when the upstream image generator declines a description (celebrity
+/// likeness, copyrighted character, or safety filter).
+pub const LOOK_IMAGE_REFUSED_MESSAGE: &str = concat!(
+    "The picture generator declined that description — real celebrity names, copyrighted ",
+    "characters, or safety-flagged phrasing can trigger a block. Try describing the look in ",
+    "plain visual traits (skin tone, features, hair, and outfit) instead."
+);
+
+/// Whether a sanitized upstream backend refusal detail represents a content, likeness, or safety
+/// decline rather than an authentication or configuration outage.
+pub(crate) fn is_refusal_detail(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    if lower.contains("auth")
+        || lower.contains("login")
+        || lower.contains("expired")
+        || lower.contains("unauthorized")
+        || lower.contains("401")
+        || lower.contains("403")
+    {
+        return false;
+    }
+    lower.contains("item_status:failed")
+        || lower.contains("generation_failed")
+        || lower.contains("moderation")
+        || lower.contains("safety")
+        || lower.contains("policy")
+        || lower.contains("blocked")
+        || lower.contains("refused")
+}
+
+/// Whether `error` represents an upstream image-generator refusal (moderation block or provider
+/// refusal detail such as Codex CLI `generation_failed:item_status:failed`).
+pub(crate) fn is_image_refusal(error: &GenerateError) -> bool {
+    match error {
+        GenerateError::Backend {
+            backend: crate::imagegen::BackendError::ModerationBlocked,
+            ..
+        } => true,
+        GenerateError::Backend {
+            backend: crate::imagegen::BackendError::Refused { detail },
+            ..
+        } => is_refusal_detail(detail),
+        _ => false,
+    }
+}
+
 /// What is wrong with the studio file (`catalog`), found when it is read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "problem", rename_all = "snake_case")]
@@ -245,6 +291,8 @@ pub enum LookError {
     Held {
         cause: HeldCause,
     },
+    /// The upstream image generator declined the description (likeness, IP, or safety filter).
+    ImageRefused,
     /// The phone's kept version is not the one the studio keeps now.
     KeptChanged {
         kept: Option<u64>,
@@ -320,7 +368,7 @@ impl LookError {
             Self::TextService { .. } | Self::InsufficientPool => LookErrorKind::TextService,
             Self::AnswerRefused { .. } => LookErrorKind::AnswerRefused,
             Self::InvalidOperationKey { .. } => LookErrorKind::InvalidOperationKey,
-            Self::Held { .. } => LookErrorKind::Held,
+            Self::Held { .. } | Self::ImageRefused => LookErrorKind::Held,
             Self::KeptChanged { .. } => LookErrorKind::KeptChanged,
             Self::NothingChanged { .. } => LookErrorKind::NothingChanged,
             Self::UnknownVersion { .. } => LookErrorKind::UnknownVersion,
@@ -362,6 +410,7 @@ impl LookError {
             Self::AnswerRefused { .. } => "answer_refused",
             Self::InvalidOperationKey => "invalid_operation_key",
             Self::Held { .. } => "held",
+            Self::ImageRefused => "image_refused",
             Self::KeptChanged { .. } => "kept_changed",
             Self::NothingChanged => "nothing_changed",
             Self::UnknownVersion { .. } => "unknown_version",
@@ -455,6 +504,7 @@ impl fmt::Display for LookError {
             Self::Held { .. } => {
                 formatter.write_str("this look cannot be pictured; change the description")
             }
+            Self::ImageRefused => formatter.write_str(LOOK_IMAGE_REFUSED_MESSAGE),
             Self::KeptChanged { .. } => {
                 formatter.write_str("the kept version changed; refresh and try again")
             }
@@ -486,6 +536,13 @@ impl fmt::Display for LookError {
                         ..
                     },
             } => formatter.write_str(crate::imagegen::IMAGEGEN_MODERATION_REFUSED_MESSAGE),
+            Self::Generate {
+                cause:
+                    GenerateError::Backend {
+                        backend: crate::imagegen::BackendError::Refused { detail },
+                        ..
+                    },
+            } if is_refusal_detail(detail) => formatter.write_str(LOOK_IMAGE_REFUSED_MESSAGE),
             Self::Generate { .. } => {
                 formatter.write_str("the picture could not be made just now; try again")
             }
@@ -535,10 +592,11 @@ impl RouteError for LookError {
             | Self::NotKeepable { .. }
             | Self::Locked { .. }
             | Self::LockBusy => StatusCode::CONFLICT,
-            Self::Held { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Held { .. } | Self::ImageRefused => StatusCode::UNPROCESSABLE_ENTITY,
             Self::InsufficientPool => StatusCode::PAYMENT_REQUIRED,
             Self::TextServiceMissing { .. } | Self::StudioClosed => StatusCode::SERVICE_UNAVAILABLE,
             Self::TextService { .. } | Self::AnswerRefused { .. } => StatusCode::BAD_GATEWAY,
+            Self::Generate { cause } if is_image_refusal(cause) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Generate { cause } => cause.status(),
             Self::StudioUnreadable { .. }
             | Self::StudioInvalid { .. }

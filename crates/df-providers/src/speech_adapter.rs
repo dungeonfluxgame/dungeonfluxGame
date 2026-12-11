@@ -32,10 +32,10 @@ const ELEVEN_BASE: &str = "https://api.elevenlabs.io";
 /// Environment variable opting into ElevenLabs Zero Retention Mode (`enable_logging=false`).
 /// Defaults to `false` because ElevenLabs restricts ZRM to Enterprise/trial tiers (HTTP 403).
 const ELEVENLABS_ZRM_ENV: &str = "DF_ELEVENLABS_ZRM";
-/// Environment variable controlling ElevenLabs TTS speaking speed (`0.7..=1.2`, default `1.2`).
+/// Environment variable controlling ElevenLabs TTS speaking speed (`0.7..=1.2`, default `1.08`).
 const ELEVENLABS_TTS_SPEED_ENV: &str = "DF_TTS_SPEED";
-/// Default ElevenLabs TTS speaking speed (+20% for brisk, engaging tabletop pacing).
-const DEFAULT_ELEVENLABS_TTS_SPEED: f32 = 1.2;
+/// Default ElevenLabs TTS speaking speed (`1.08` — 10% calmer than `1.2` for natural pacing).
+const DEFAULT_ELEVENLABS_TTS_SPEED: f32 = 1.08;
 /// Lowest speaking speed accepted by ElevenLabs `/v1/text-to-speech/:voice/stream`.
 const MINIMUM_ELEVENLABS_TTS_SPEED: f32 = 0.7;
 /// Highest speaking speed accepted by ElevenLabs `/v1/text-to-speech/:voice/stream`.
@@ -648,9 +648,9 @@ fn tts_speed_json_number(speed: f32) -> f64 {
 }
 
 impl NativeSpeechProvider {
-    /// Environment variable controlling ElevenLabs TTS speaking speed (`0.7..=1.2`, default `1.2`).
+    /// Env var controlling ElevenLabs TTS speaking speed (`0.7..=1.2`, default `1.08`).
     pub const TTS_SPEED_ENV: &'static str = ELEVENLABS_TTS_SPEED_ENV;
-    /// Default ElevenLabs TTS speaking speed (`1.2`, +20%).
+    /// Default ElevenLabs TTS speaking speed (`1.08`).
     pub const DEFAULT_TTS_SPEED: f32 = DEFAULT_ELEVENLABS_TTS_SPEED;
     /// Minimum supported ElevenLabs TTS speaking speed (`0.7`).
     pub const MINIMUM_TTS_SPEED: f32 = MINIMUM_ELEVENLABS_TTS_SPEED;
@@ -658,7 +658,7 @@ impl NativeSpeechProvider {
     pub const MAXIMUM_TTS_SPEED: f32 = MAXIMUM_ELEVENLABS_TTS_SPEED;
 
     /// Parses an optional `DF_TTS_SPEED` string, clamping finite values to `0.7..=1.2` and falling
-    /// back to [`Self::DEFAULT_TTS_SPEED`] (`1.2`) when unset, unparseable, or non-finite.
+    /// back to [`Self::DEFAULT_TTS_SPEED`] (`1.08`) when unset, unparseable, or non-finite.
     pub fn parse_tts_speed(value: Option<&str>) -> f32 {
         value
             .map(str::trim)
@@ -707,7 +707,7 @@ impl NativeSpeechProvider {
     }
 
     /// Explicitly overrides ElevenLabs TTS speaking speed (clamped to `0.7..=1.2`; non-finite
-    /// values fall back to `1.2`) instead of reading [`Self::TTS_SPEED_ENV`].
+    /// values fall back to `1.08`) instead of reading [`Self::TTS_SPEED_ENV`].
     #[must_use]
     pub fn with_tts_speed(mut self, speed: f32) -> Self {
         self.tts_speed = Some(sanitize_tts_speed(speed));
@@ -2004,14 +2004,14 @@ mod tests {
     }
 
     #[test]
-    fn tts_speed_defaults_to_1_2_clamps_to_elevenlabs_bounds_and_falls_back_on_invalid() {
-        assert!((NativeSpeechProvider::parse_tts_speed(None) - 1.2).abs() < f32::EPSILON);
-        assert!((NativeSpeechProvider::parse_tts_speed(Some("")) - 1.2).abs() < f32::EPSILON);
-        assert!((NativeSpeechProvider::parse_tts_speed(Some("  ")) - 1.2).abs() < f32::EPSILON);
-        assert!((NativeSpeechProvider::parse_tts_speed(Some("fast")) - 1.2).abs() < f32::EPSILON);
-        assert!((NativeSpeechProvider::parse_tts_speed(Some("NaN")) - 1.2).abs() < f32::EPSILON);
-        assert!((NativeSpeechProvider::parse_tts_speed(Some("inf")) - 1.2).abs() < f32::EPSILON);
-        assert!((NativeSpeechProvider::parse_tts_speed(Some("-inf")) - 1.2).abs() < f32::EPSILON);
+    fn tts_speed_defaults_to_1_08_clamps_to_elevenlabs_bounds_and_falls_back_on_invalid() {
+        assert!((NativeSpeechProvider::parse_tts_speed(None) - 1.08).abs() < f32::EPSILON);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some("")) - 1.08).abs() < f32::EPSILON);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some("  ")) - 1.08).abs() < f32::EPSILON);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some("fast")) - 1.08).abs() < f32::EPSILON);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some("NaN")) - 1.08).abs() < f32::EPSILON);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some("inf")) - 1.08).abs() < f32::EPSILON);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some("-inf")) - 1.08).abs() < f32::EPSILON);
         assert!((NativeSpeechProvider::parse_tts_speed(Some("0.2")) - 0.7).abs() < f32::EPSILON);
         assert!((NativeSpeechProvider::parse_tts_speed(Some("-1.0")) - 0.7).abs() < f32::EPSILON);
         assert!((NativeSpeechProvider::parse_tts_speed(Some("0.7")) - 0.7).abs() < f32::EPSILON);
@@ -2021,7 +2021,7 @@ mod tests {
         assert!((NativeSpeechProvider::parse_tts_speed(Some("1.8")) - 1.2).abs() < f32::EPSILON);
         assert_eq!(tts_speed_json_number(1.2), 1.2);
         assert_eq!(tts_speed_json_number(0.7), 0.7);
-        assert_eq!(tts_speed_json_number(f32::NAN), 1.2);
+        assert_eq!(tts_speed_json_number(f32::NAN), 1.08);
     }
 
     async fn capture_request_body(
@@ -2123,12 +2123,12 @@ mod tests {
         .unwrap();
 
         for (configured, expected_speed) in [
-            (None, 1.2),
+            (None, 1.08),
             (Some(0.85), 0.85),
             (Some(1.0), 1.0),
             (Some(0.3), 0.7),
             (Some(1.9), 1.2),
-            (Some(f32::NAN), 1.2),
+            (Some(f32::NAN), 1.08),
         ] {
             let (addr, handle) = capture_request_body("audio/mpeg", b"ID3-audio".to_vec()).await;
             let mut provider = NativeSpeechProvider::new(

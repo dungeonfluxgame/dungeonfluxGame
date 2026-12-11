@@ -622,6 +622,92 @@
   --ph-cut: 12px; padding: 10px 14px; font-size: 15px;
 }
 .ph-join-dock:empty { display: none; }
+/* Look studio: compact 1-row bottom dock with a collapsible secondary-actions drawer. */
+.ph-look-dock {
+  position: relative;
+  z-index: 5;
+  padding: 10px 12px max(10px, env(safe-area-inset-bottom));
+  background: linear-gradient(180deg, #05070f00, #05070fe6 18px);
+}
+.ph-look-dock-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.ph-look-dock-bar > .ph-button-wrap {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.ph-look-dock-bar .ph-btn {
+  --ph-cut: 12px;
+  min-height: 46px;
+  padding: 8px 14px;
+  font-size: 15px;
+}
+.ph-look-dock-bar-multi > .ph-button-wrap:first-child {
+  flex: 0.9 1 0;
+}
+.ph-look-dock-bar-multi > .ph-button-wrap:nth-child(2) {
+  flex: 1.25 1 0;
+}
+.ph-look-dock-bar-multi .ph-btn {
+  padding: 8px 10px;
+  font-size: 14px;
+}
+.ph-look-toggle {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 46px;
+  min-height: 46px;
+  padding: 8px 14px;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.ph-look-dock-bar-multi .ph-look-toggle {
+  padding: 8px 12px;
+}
+.ph-look-drawer {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: calc(100% + 8px);
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: #080c16f2;
+  border: 1px solid #a9c6f066;
+  border-radius: 14px;
+  box-shadow: 0 -8px 26px #000000b0, 0 0 12px #9fc4f030;
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  animation: ph-rise .22s ease-out;
+}
+.ph-look-drawer .ph-btn {
+  --ph-cut: 12px;
+  min-height: 46px;
+  padding: 8px 16px;
+  font-size: 15px;
+}
+.ph-look-drawer-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  background: #05070f73;
+}
+.ph-look .ph-button-row .ph-btn {
+  --ph-cut: 12px;
+  min-height: 44px;
+  padding: 8px 16px;
+  font-size: 15px;
+}
+@media (max-width: 360px) {
+  .ph-look-dock { padding: 8px 10px max(8px, env(safe-area-inset-bottom)); }
+  .ph-look-dock-bar { gap: 6px; }
+  .ph-look-dock-bar-multi .ph-btn,
+  .ph-look-dock-bar-multi .ph-look-toggle { padding: 8px 8px; font-size: 13px; }
+}
 /* A seat that plays a character: what the table asks it, above its suggested lines. */
 .ph-seat-ask { display: flex; flex-direction: column; gap: 10px; }
 .ph-seat-ask > .ph-status { padding: 0; }

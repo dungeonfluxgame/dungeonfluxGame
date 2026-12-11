@@ -17,7 +17,8 @@ use super::turn_loop::{
     ArrivalMode, INSUFFICIENT_POOL_NOTICE, NPC_DIALOGUE_INSTRUCTION, NpcEpistemicContext,
     NpcSpeech, PartyHeroSnapshot, STORYTELLER_TURN_INSTRUCTION, SceneNpc, VoiceGender,
     build_npc_epistemic_facts, enforce_arrival_staging, npc_dialogue_schema, parse_turn_response,
-    present_npc_speech, resolve_thinking_region, should_defer_arrival_npc, storyteller_turn_schema,
+    present_npc_speech, present_player_speech, resolve_thinking_region, should_defer_arrival_npc,
+    storyteller_turn_schema,
 };
 use super::*;
 use crate::event_log::EventLog;
@@ -1290,7 +1291,7 @@ async fn free_roam_scene_npcs_populate_identify_candidates_and_match_speaker_reg
     assert_eq!(candidates[1].display_name.as_deref(), Some("Nella Vance"));
     assert_eq!(
         candidates[1].description.as_deref(),
-        Some("warm tavern keeper in a linen apron with braided dark hair")
+        Some("woman, warm tavern keeper in a linen apron with braided dark hair")
     );
     assert_eq!(candidates[2].name, "old_garrick");
 
@@ -1491,14 +1492,15 @@ async fn anchored_npc_speech_uses_sam3_bubble_and_clears_narration_box() {
     .await
     .expect("seed backdrop and narration");
 
-    // Thinking target resolves from structured action.target OR active last_npc_speaker.
+    // Thinking target resolves ONLY from explicit structured action.target — never speculatively
+    // from `last_npc_speaker` when the player isn't addressing that NPC (`ALPHA-083`).
     assert_eq!(
         resolve_thinking_region(&slot, Some("Nella"), None, "Wayfarer's Rest").as_deref(),
         Some("nella")
     );
     assert_eq!(
-        resolve_thinking_region(&slot, None, Some("Nella"), "Wayfarer's Rest").as_deref(),
-        Some("nella")
+        resolve_thinking_region(&slot, None, Some("Nella"), "Wayfarer's Rest"),
+        None
     );
     assert_eq!(
         resolve_thinking_region(&slot, None, Some("Nella"), "Different Room"),
@@ -2701,4 +2703,161 @@ fn camera_shot_schema_clock_rotation_and_focal_length_injection() {
             "edit prompt for {shot:?} must explicitly re-frame with {focal}: {edited}"
         );
     }
+}
+
+#[tokio::test]
+async fn present_player_speech_highlights_anchored_hero_and_falls_back_to_caption() {
+    let (_dir, app) = build_test_app();
+    let slot = scene_plate::PlateSlot::new();
+
+    // Without an anchored SAM3 layout yet, accessibility caption must still show who spoke.
+    let region = present_player_speech(
+        &app,
+        &slot,
+        1,
+        "Kaelen",
+        "Hold the lantern higher by the door.",
+        None,
+    )
+    .await;
+    assert_eq!(region, None);
+    let snap = app.playground().snapshot();
+    let Edit::Set(narration) = snap.scene.narration else {
+        panic!("expected fallback accessibility narration caption");
+    };
+    assert_eq!(narration.speaker.as_deref(), Some("Kaelen"));
+    assert_eq!(narration.text, "Hold the lantern higher by the door.");
+
+    // With an anchored SAM3 hero region, the speaking hero highlights with Speaking bubble.
+    let layout = sample_layout(
+        "tv-lobby-hall.png",
+        &[
+            ("r00000001", "hero-1", "Kaelen"),
+            ("r00000002", "sela_rook", "Sela Rook"),
+        ],
+    );
+    slot.seed_restored(
+        "Wayfarer's Rest".to_owned(),
+        "tv-lobby-hall.png".to_owned(),
+        Some(layout.clone()),
+    );
+    crate::playground::apply_scene_change(
+        &app,
+        SceneChange::Image {
+            slot: ImageSlot::TvBackdrop,
+            media: "tv-lobby-hall.png".to_owned(),
+            caption: None,
+            rotation_degrees: 0,
+            slide: None,
+            layout: Some(layout),
+            plate: PlateKind::Room,
+        },
+    )
+    .await
+    .expect("seed backdrop with layout");
+
+    let anchored = present_player_speech(
+        &app,
+        &slot,
+        1,
+        "Kaelen",
+        "We saw the lantern flicker down Market Lane.",
+        None,
+    )
+    .await;
+    assert_eq!(anchored.as_deref(), Some("hero-1"));
+    let snap2 = app.playground().snapshot();
+    assert!(
+        !matches!(snap2.scene.narration, Edit::Set(_)),
+        "DM narration must clear before showing the anchored player speech bubble"
+    );
+    let Edit::Set(roleplay) = snap2.scene.roleplay else {
+        panic!("expected roleplay overlay set with anchored player SAM3 bubble");
+    };
+    assert!(
+        roleplay.bubbles.iter().any(|bubble| {
+            bubble.line == "We saw the lantern flicker down Market Lane." && bubble.anchor.is_some()
+        }),
+        "speaking player hero must receive a SAM3-anchored speaking bubble: {:?}",
+        roleplay.bubbles
+    );
+}
+
+#[test]
+fn room_plate_and_sam_candidates_enforce_npc_gender_presentation_matching_voice_gender() {
+    use crate::world::atlas::{
+        PartyStaging, RoomBlueprint, RoomOccupant, RoomState, RoomZone, ScreenPosition,
+    };
+
+    let (_dir, app) = build_test_app();
+    let blueprint = RoomBlueprint {
+        architecture: "Timber tavern hall.".to_owned(),
+        lighting: "Warm candlelight.".to_owned(),
+        palette: "Dark oak.".to_owned(),
+        entry_threshold: "Front doorway.".to_owned(),
+        zones: vec![RoomZone {
+            id: "bar".to_owned(),
+            name: "Oak Bar".to_owned(),
+            screen_position: ScreenPosition::Right,
+            description: "Long oak bar.".to_owned(),
+        }],
+    };
+    let room_state = RoomState {
+        party_staging: PartyStaging::Threshold {
+            entrance: "Front doorway.".to_owned(),
+        },
+        occupants: vec![
+            RoomOccupant {
+                name: "Sela Rook".to_owned(),
+                look: "weathered dock-watch courier in wool cloak".to_owned(),
+                voice_gender: Some("female".to_owned()),
+                zone_id: "bar".to_owned(),
+                activity: "checking a manifest".to_owned(),
+            },
+            RoomOccupant {
+                name: "Bram Hale".to_owned(),
+                look: "tall lantern-keeper in oiled coat".to_owned(),
+                voice_gender: Some("male".to_owned()),
+                zone_id: "bar".to_owned(),
+                activity: "trimming a wick".to_owned(),
+            },
+        ],
+        state_changes: Vec::new(),
+    };
+
+    let prompt = scene_plate::build_room_plate_prompt(
+        "Wayfarer's Rest",
+        &blueprint,
+        &room_state,
+        "Quiet conversation.",
+        &[],
+        false,
+        scene_plate::CameraShot::TwoShot,
+    );
+    assert!(
+        prompt.contains("woman, weathered dock-watch courier in wool cloak"),
+        "female voice_gender occupant must explicitly prompt woman presentation: {prompt}"
+    );
+    assert!(
+        prompt.contains("man, tall lantern-keeper in oiled coat"),
+        "male voice_gender occupant must explicitly prompt man presentation: {prompt}"
+    );
+
+    let candidates = scene_plate::build_identify_candidates(
+        &app,
+        &[],
+        &[SceneNpc {
+            name: "Sela Rook".to_owned(),
+            look: "weathered dock-watch courier in wool cloak".to_owned(),
+            voice_gender: VoiceGender::Female,
+        }],
+    );
+    let sela = candidates
+        .iter()
+        .find(|candidate| candidate.name == "sela_rook")
+        .expect("sela_rook SAM candidate");
+    assert_eq!(
+        sela.description.as_deref(),
+        Some("woman, weathered dock-watch courier in wool cloak")
+    );
 }
