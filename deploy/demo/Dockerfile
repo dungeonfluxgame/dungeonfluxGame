@@ -7,7 +7,9 @@ ENV CARGO_TARGET_DIR=/src/target
 RUN rustup target add wasm32-unknown-unknown && \
     apt-get update && apt-get install -y --no-install-recommends \
       binutils \
+      clang \
       cmake \
+      libclang-dev \
       python3 && \
     rm -rf /var/lib/apt/lists/*
 
