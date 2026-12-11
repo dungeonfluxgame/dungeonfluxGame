@@ -588,7 +588,9 @@ async fn story_transcript_preserves_real_speaker_names_and_resolves_persona_ids(
             .books()
             .add_hero(1, "Kaelen", "human", "fighter")
             .expect("add kaelen");
-        let _ = open.books().choose_hero(&key_one, kaelen.id);
+        open.books()
+            .choose_hero(&key_one, kaelen.id)
+            .expect("choose kaelen");
         open.books()
             .bind_persona(1, Some(&format!("hero-{}", kaelen.id)))
             .expect("bind seat 1 persona");
@@ -598,7 +600,9 @@ async fn story_transcript_preserves_real_speaker_names_and_resolves_persona_ids(
             .books()
             .add_hero(2, "Bob Marley", "human", "bard")
             .expect("add bob");
-        let _ = open.books().choose_hero(&key_two, bob.id);
+        open.books()
+            .choose_hero(&key_two, bob.id)
+            .expect("choose bob");
         open.books()
             .bind_persona(2, Some(&format!("hero-{}", bob.id)))
             .expect("bind seat 2 persona");
@@ -911,4 +915,291 @@ async fn seat_view_populates_public_party_hero_profiles_and_omits_private_accoun
     assert!(!serialized.contains("acct_secret_999"), "{serialized}");
     assert!(!serialized.contains(&phone_one), "{serialized}");
     assert!(!serialized.contains(&phone_two), "{serialized}");
+}
+
+#[tokio::test]
+async fn say_accepts_live_atlas_npcs_and_party_heroes_by_id_or_name_and_tracks_room_moves() {
+    use df_playground::path::{PLAY_SEAT_ACTION, SEAT_KEY_HEADER};
+    use df_playground::seat::wire::{AskKind, SayKind, hex_digits};
+
+    use crate::seat::book::{Book, Holder};
+    use crate::seat::talk::{Asking, InboxEntry};
+    use crate::test_support::raw_exchange;
+    use crate::world::atlas::{
+        CompassDir, DiscoveryState, EdgeKind, EdgeState, FREE_ROAM_START_ID, PartyStaging,
+        PlaceKind, PlaceScale, RoomBlueprint, RoomOccupant, RoomState, RoomZone, ScreenPosition,
+        SeedLink, SeedPlace, SpatialUpdate, WorldAtlas,
+    };
+
+    let running = start(&STARTER_FILES).await;
+    let state = Arc::clone(&running.state);
+
+    let phone_one = hex_digits(&[0x61; 32]);
+    let phone_two = hex_digits(&[0x62; 32]);
+    let key_one = KeyHash::of(&phone_one);
+    let key_two = KeyHash::of(&phone_two);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock")
+        .as_millis() as u64;
+    let bob_persona = {
+        let mut open = state.seats().open().await.expect("open books");
+        open.books()
+            .seat(&key_one, 1, Holder::Guest, "Player 1", now_ms);
+        let kaelen = open
+            .books()
+            .add_hero(1, "Kaelen", "human", "fighter")
+            .expect("add kaelen");
+        open.books()
+            .choose_hero(&key_one, kaelen.id)
+            .expect("choose kaelen");
+        open.books()
+            .bind_persona(1, Some(&format!("hero-{}", kaelen.id)))
+            .expect("bind seat 1 persona");
+
+        open.books()
+            .seat(&key_two, 2, Holder::Guest, "Player 2", now_ms);
+        let bob = open
+            .books()
+            .add_hero(2, "Bob Marley", "human", "bard")
+            .expect("add bob");
+        open.books()
+            .choose_hero(&key_two, bob.id)
+            .expect("choose bob");
+        let bob_persona = format!("hero-{}", bob.id);
+        open.books()
+            .bind_persona(2, Some(&bob_persona))
+            .expect("bind seat 2 persona");
+
+        open.save(Book::Seats).await.expect("save seats");
+        open.save(Book::Heroes).await.expect("save heroes");
+        bob_persona
+    };
+
+    let mut atlas = WorldAtlas::seed_from_named_places(
+        "free_roam_region",
+        "Lantern Crossroads",
+        FREE_ROAM_START_ID,
+        "Lantern Crossroads",
+        &[
+            SeedPlace {
+                id: FREE_ROAM_START_ID.to_owned(),
+                name: "Lantern Crossroads".to_owned(),
+                parent_id: None,
+                scale: PlaceScale::Site,
+                kind: PlaceKind::Street,
+                visibility: Some(DiscoveryState::Visited),
+                summary: "Cobbled square.".to_owned(),
+                links: vec![SeedLink {
+                    to: "wayfarers_rest".to_owned(),
+                    label: "Tavern door".to_owned(),
+                    kind: EdgeKind::Door,
+                    compass: Some(CompassDir::W),
+                    state: EdgeState::Open,
+                    lock_reason: None,
+                    travel_minutes: 1,
+                    bidirectional: true,
+                }],
+                battle_level: None,
+            },
+            SeedPlace {
+                id: "wayfarers_rest".to_owned(),
+                name: "Wayfarer's Rest".to_owned(),
+                parent_id: None,
+                scale: PlaceScale::Site,
+                kind: PlaceKind::Tavern,
+                visibility: Some(DiscoveryState::Seen),
+                summary: "Warm tavern.".to_owned(),
+                links: Vec::new(),
+                battle_level: None,
+            },
+        ],
+    )
+    .expect("seed atlas");
+    atlas
+        .install_room_blueprint(
+            FREE_ROAM_START_ID,
+            RoomBlueprint {
+                architecture: "Cobbled square.".to_owned(),
+                lighting: "Brass lamps.".to_owned(),
+                palette: "Warm ochre.".to_owned(),
+                entry_threshold: "South gate.".to_owned(),
+                zones: vec![RoomZone {
+                    id: "desk".to_owned(),
+                    name: "Guild Desk".to_owned(),
+                    screen_position: ScreenPosition::Left,
+                    description: "Posting desk.".to_owned(),
+                }],
+            },
+            RoomState {
+                party_staging: PartyStaging::Threshold {
+                    entrance: "South gate.".to_owned(),
+                },
+                occupants: vec![RoomOccupant {
+                    name: "Guild Clerk".to_owned(),
+                    look: "Half-elf clerk.".to_owned(),
+                    voice_gender: Some("female".to_owned()),
+                    zone_id: "desk".to_owned(),
+                    activity: "sorting ledgers".to_owned(),
+                }],
+                state_changes: Vec::new(),
+            },
+        )
+        .expect("install room 1");
+    atlas
+        .install_room_blueprint(
+            "wayfarers_rest",
+            RoomBlueprint {
+                architecture: "Timber tavern.".to_owned(),
+                lighting: "Hearthlight.".to_owned(),
+                palette: "Amber.".to_owned(),
+                entry_threshold: "Oak door.".to_owned(),
+                zones: vec![RoomZone {
+                    id: "bar".to_owned(),
+                    name: "Bar".to_owned(),
+                    screen_position: ScreenPosition::Center,
+                    description: "Oak bar.".to_owned(),
+                }],
+            },
+            RoomState {
+                party_staging: PartyStaging::Threshold {
+                    entrance: "Oak door.".to_owned(),
+                },
+                occupants: vec![RoomOccupant {
+                    name: "Mera Flint".to_owned(),
+                    look: "Innkeeper.".to_owned(),
+                    voice_gender: Some("female".to_owned()),
+                    zone_id: "bar".to_owned(),
+                    activity: "wiping glasses".to_owned(),
+                }],
+                state_changes: Vec::new(),
+            },
+        )
+        .expect("install room 2");
+    state.narrative().set_atlas(atlas);
+
+    let post_action = |body: &str| {
+        let phone = phone_one.clone();
+        let port = running.port;
+        let payload = body.to_owned();
+        async move {
+            let req = format!(
+                "POST {PLAY_SEAT_ACTION} HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+                 {SEAT_KEY_HEADER}: {phone}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            raw_exchange(port, &req).await
+        }
+    };
+
+    // 1. Talk targeting Guild Clerk by slug ID succeeds (200 OK) and passes clean target.
+    let by_id = post_action(
+        r#"{"action":"talk","said":1,"text":"Any open guild work?","to":"guild_clerk"}"#,
+    )
+    .await;
+    assert!(
+        by_id.starts_with("HTTP/1.1 200"),
+        "expected 200 OK: {by_id}"
+    );
+    match state.seats().talk().take_line(&[1]).expect("talk queued").1 {
+        InboxEntry::Line(line) => {
+            assert_eq!(line.kind, SayKind::Talk);
+            assert_eq!(line.to.as_deref(), Some("Guild Clerk"));
+        }
+        other => panic!("expected line, got {other:?}"),
+    }
+
+    // 2. Answer targeting Guild Clerk by display name succeeds (200 OK).
+    let ask_id = state.seats().talk().ask(
+        &[1],
+        Asking {
+            kind: AskKind::Line,
+            prompt: "What do you do?".to_owned(),
+            cards: Vec::new(),
+            note: None,
+        },
+    );
+    let by_name = post_action(&format!(
+        r#"{{"action":"answer","said":2,"ask":{ask_id},"text":"Sign us up.","to":"Guild Clerk"}}"#
+    ))
+    .await;
+    assert!(
+        by_name.starts_with("HTTP/1.1 200"),
+        "expected 200 OK: {by_name}"
+    );
+    match state
+        .seats()
+        .talk()
+        .take_line(&[1])
+        .expect("answer queued")
+        .1
+    {
+        InboxEntry::Line(line) => {
+            assert_eq!(line.kind, SayKind::Answer);
+            assert_eq!(line.to.as_deref(), Some("Guild Clerk"));
+        }
+        other => panic!("expected line, got {other:?}"),
+    }
+
+    // 3. Talk targeting another seated party hero resolves cleanly to "Bob Marley".
+    let to_party = post_action(&format!(
+        r#"{{"action":"talk","said":3,"text":"Play us something lively.","to":"{bob_persona}"}}"#
+    ))
+    .await;
+    assert!(
+        to_party.starts_with("HTTP/1.1 200"),
+        "expected 200 OK: {to_party}"
+    );
+    match state.seats().talk().take_line(&[1]).expect("party talk").1 {
+        InboxEntry::Line(line) => {
+            assert_eq!(line.to.as_deref(), Some("Bob Marley"));
+        }
+        other => panic!("expected line, got {other:?}"),
+    }
+
+    // 4. After moving to Wayfarer's Rest, Guild Clerk is rejected and Mera Flint succeeds.
+    let outcome = state.narrative().with_atlas_mut(|atlas| {
+        atlas
+            .apply_spatial_update(
+                SpatialUpdate::MoveToKnown {
+                    place_id: "wayfarers_rest".to_owned(),
+                    edge_id: None,
+                },
+                &[],
+                &[],
+            )
+            .expect("moved")
+    });
+    assert!(outcome.moved, "expected atlas move: {outcome:?}");
+
+    let left_behind = post_action(
+        r#"{"action":"talk","said":4,"text":"Are you still there?","to":"guild_clerk"}"#,
+    )
+    .await;
+    assert!(
+        left_behind.starts_with("HTTP/1.1 404") && left_behind.contains("unknown_listener"),
+        "occupant left in old room must be rejected: {left_behind}"
+    );
+
+    let new_room = post_action(
+        r#"{"action":"talk","said":5,"text":"Two mugs of cider, please.","to":"mera_flint"}"#,
+    )
+    .await;
+    assert!(
+        new_room.starts_with("HTTP/1.1 200"),
+        "new room occupant must be accepted: {new_room}"
+    );
+    match state
+        .seats()
+        .talk()
+        .take_line(&[1])
+        .expect("new room talk")
+        .1
+    {
+        InboxEntry::Line(line) => {
+            assert_eq!(line.to.as_deref(), Some("Mera Flint"));
+        }
+        other => panic!("expected line, got {other:?}"),
+    }
 }

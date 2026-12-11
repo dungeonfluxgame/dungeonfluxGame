@@ -1159,8 +1159,10 @@ mod tests {
                 }],
                 active_ask_prompt: Some("Where do you go next?".to_owned()),
                 active_ask_note: None,
+                active_cards: Vec::new(),
                 world_atlas: None,
                 witnessed_beats: Vec::new(),
+                story_leads: Vec::new(),
                 last_camera_shot: None,
             },
         );

@@ -132,25 +132,55 @@ fn compute_presentation_step(
         .round() as u64;
         (intensity, inertia, fatigue_permille)
     };
+    let target_permille = i64::from(input.target_permille);
     let impulse_attenuation_permille =
         1000 - fatigue_permille * u64::from(policy.fatigue_attenuation_permille) / 1000;
-    let impulse_permille = if input.impulse_permille > 0 {
-        i64::from(input.impulse_permille) * impulse_attenuation_permille as i64 / 1000
+    let raw_impulse = i64::from(input.impulse_permille);
+    let mut charged_positive = false;
+    // Mood-band impulses (push <= target) aim directly for `target_permille`. Momentary spike
+    // impulses (push > target, such as free-roam arrivals above a low rest base) may rise up to
+    // `target + push`, but still cool toward `target_permille` if the tempo is already above that
+    // ceiling.
+    let positive_ceiling = if raw_impulse <= target_permille {
+        target_permille
     } else {
-        i64::from(input.impulse_permille)
+        (target_permille + raw_impulse).min(1000)
     };
-    if input.release {
+    if raw_impulse > 0 && intensity > positive_ceiling {
+        // A lower-target mood impulse must cool the tempo toward its target with falling momentum
+        // rather than adding positive energy on top of an already-hot intensity.
+        let gap = intensity - target_permille;
+        let pull = gap.min(raw_impulse.max((gap + 1) / 2));
         inertia = inertia.min(0);
-    }
-    // Release cannot undershoot the newly selected calm/rest base and build back upward.
-    let minimum_intensity_permille = if input.release {
-        i64::from(input.target_permille)
+        intensity = (intensity - pull).clamp(target_permille, 1000);
+        inertia = (inertia - pull).clamp(-1000, 1000);
+    } else if raw_impulse < 0 && input.release && intensity > target_permille {
+        // Release pulls at least half the remaining gap toward the calm target without undershoot.
+        let gap = intensity - target_permille;
+        let pull = gap.min(raw_impulse.abs().max((gap + 1) / 2));
+        inertia = inertia.min(0);
+        intensity = (intensity - pull).clamp(target_permille, 1000);
+        inertia = (inertia - pull).clamp(-1000, 1000);
+    } else if raw_impulse > 0 {
+        let attenuated = raw_impulse * impulse_attenuation_permille as i64 / 1000;
+        let push = attenuated.min(positive_ceiling - intensity);
+        if input.release {
+            inertia = inertia.min(0);
+        }
+        charged_positive = push > 0;
+        let minimum_intensity_permille = if input.release { target_permille } else { 0 };
+        intensity = (intensity + push).clamp(minimum_intensity_permille, 1000);
+        inertia = (inertia + push).clamp(-1000, 1000);
     } else {
-        0
-    };
-    intensity = (intensity + impulse_permille).clamp(minimum_intensity_permille, 1000);
-    inertia = (inertia + impulse_permille).clamp(-1000, 1000);
-    let next_fatigue_permille = if impulse_permille > 0 {
+        if input.release {
+            inertia = inertia.min(0);
+        }
+        // Release cannot undershoot the newly selected calm/rest base and build back upward.
+        let minimum_intensity_permille = if input.release { target_permille } else { 0 };
+        intensity = (intensity + raw_impulse).clamp(minimum_intensity_permille, 1000);
+        inertia = (inertia + raw_impulse).clamp(-1000, 1000);
+    }
+    let next_fatigue_permille = if charged_positive {
         fatigue_permille
             .saturating_add(u64::from(policy.fatigue_charge_permille))
             .min(1000)
@@ -340,7 +370,7 @@ mod tests {
     #[test]
     fn repeated_positive_impulses_fatigue_but_release_remains_effective() {
         let input = PresentationInput {
-            target_permille: 100,
+            target_permille: 400,
             impulse_permille: 100,
             release: false,
         };
@@ -349,21 +379,219 @@ mod tests {
         let first =
             advance_presentation(&initial, TempoPhase::Calm, 100, 0, input, policy()).unwrap();
         let second =
-            advance_presentation(&first.state, first.phase, 100, 0, input, policy()).unwrap();
+            advance_presentation(&first.state, first.phase, 400, 0, input, policy()).unwrap();
+        assert!(second.state.intensity > first.state.intensity);
         assert!(second.state.intensity - first.state.intensity < 100);
         let release = advance_presentation(
             &second.state,
             second.phase,
-            100,
+            400,
             0,
             PresentationInput {
+                target_permille: 100,
                 impulse_permille: -100,
                 release: true,
-                ..input
             },
             policy(),
         )
         .unwrap();
         assert_eq!(release.state.intensity, second.state.intensity - 100);
+    }
+
+    #[test]
+    fn lower_target_mood_impulses_cool_intensity_and_never_peg_at_maximum() {
+        let adventure_policy = PresentationPolicy {
+            inertia_half_life_millis: 16_000,
+            decay_half_life_millis: 60_000,
+            fatigue_half_life_millis: 120_000,
+            fatigue_charge_permille: 120,
+            fatigue_attenuation_permille: 300,
+            thresholds: [180, 440, 720],
+            hysteresis_permille: 40,
+        };
+        let mut hot = state();
+        hot.intensity = 950;
+        hot.inertia = 500;
+
+        let mystery = advance_presentation(
+            &hot,
+            TempoPhase::Peak,
+            840,
+            0,
+            PresentationInput {
+                target_permille: 360,
+                impulse_permille: 300,
+                release: false,
+            },
+            adventure_policy,
+        )
+        .unwrap();
+        assert!(
+            mystery.state.intensity < hot.intensity,
+            "mystery must cool intensity from {}, got {}",
+            hot.intensity,
+            mystery.state.intensity
+        );
+        assert!(mystery.state.intensity >= 360);
+        assert!(
+            mystery.state.inertia < 0,
+            "cooling must set negative inertia, got {}",
+            mystery.state.inertia
+        );
+
+        let scene_change = advance_presentation(
+            &hot,
+            TempoPhase::Peak,
+            840,
+            0,
+            PresentationInput {
+                target_permille: 180,
+                impulse_permille: 140,
+                release: false,
+            },
+            adventure_policy,
+        )
+        .unwrap();
+        assert!(
+            scene_change.state.intensity < hot.intensity,
+            "scene_change must cool intensity from {}, got {}",
+            hot.intensity,
+            scene_change.state.intensity
+        );
+        assert!(scene_change.state.intensity >= 180);
+        assert!(scene_change.state.inertia < 0);
+
+        // Even starting pegged at 1000, a lower-target impulse strictly drops intensity.
+        let mut pegged = hot;
+        pegged.intensity = 1000;
+        let cooled = advance_presentation(
+            &pegged,
+            TempoPhase::Peak,
+            840,
+            0,
+            PresentationInput {
+                target_permille: 360,
+                impulse_permille: 300,
+                release: false,
+            },
+            adventure_policy,
+        )
+        .unwrap();
+        assert!(cooled.state.intensity < 1000);
+        assert!(cooled.state.inertia < 0);
+    }
+
+    #[test]
+    fn repeated_mystery_and_scene_change_transition_out_of_tension_without_whipsaw() {
+        use crate::cue::{
+            CueChoice, CueCondition, CueRules, Momentum, Playing, RecentCondition, decide,
+        };
+        use crate::run::TempoRun;
+
+        let adventure_policy = PresentationPolicy {
+            inertia_half_life_millis: 16_000,
+            decay_half_life_millis: 60_000,
+            fatigue_half_life_millis: 120_000,
+            fatigue_charge_permille: 120,
+            fatigue_attenuation_permille: 300,
+            thresholds: [180, 440, 720],
+            hysteresis_permille: 40,
+        };
+        let policy_ref = ContentReference {
+            package: df_types::RevisionLabel::new(Some("tempo")).unwrap(),
+            entry: df_types::RevisionLabel::new(Some("adventure")).unwrap(),
+        };
+        let conditions = [
+            // 0: action
+            CueCondition {
+                intensity_min: Some(660),
+                recent: Some(RecentCondition {
+                    kinds: vec!["combat_start".to_owned(), "danger".to_owned()],
+                    within_ms: 300_000,
+                }),
+                ..CueCondition::default()
+            },
+            // 1: tension
+            CueCondition {
+                intensity_min: Some(420),
+                recent: Some(RecentCondition {
+                    kinds: vec![
+                        "tension".to_owned(),
+                        "danger".to_owned(),
+                        "combat_start".to_owned(),
+                    ],
+                    within_ms: 300_000,
+                }),
+                ..CueCondition::default()
+            },
+            // 2: mystery
+            CueCondition {
+                intensity_min: Some(220),
+                recent: Some(RecentCondition {
+                    kinds: vec!["mystery".to_owned()],
+                    within_ms: 300_000,
+                }),
+                ..CueCondition::default()
+            },
+            // 3: exploration
+            CueCondition {
+                intensity_min: Some(140),
+                recent: Some(RecentCondition {
+                    kinds: vec!["exploration".to_owned(), "scene_change".to_owned()],
+                    within_ms: 300_000,
+                }),
+                ..CueCondition::default()
+            },
+            // 4: tavern_calm (base)
+            CueCondition::default(),
+        ];
+        let rules = CueRules {
+            min_dwell_ms: 15_000,
+            hold_margin_permille: 45,
+        };
+        let ready = [true; 5];
+        let interrupts = [false; 5];
+
+        let mut run = TempoRun::new(adventure_policy, 35, 100, policy_ref, 0).unwrap();
+        run.impulse("combat_start", 850, false, 840, 1_000).unwrap();
+        assert!(run.intensity() >= 900);
+        let mut playing = Some(Playing {
+            index: 0,
+            since_ms: 1_000,
+        });
+
+        // Turn 1 after combat: mystery cools intensity down with falling momentum.
+        let before = run.intensity();
+        run.impulse("mystery", 300, false, 360, 20_000).unwrap();
+        assert!(run.intensity() < before);
+        let m1 = run.moment(20_000);
+        assert_eq!(m1.momentum, Momentum::Falling);
+        let d1 = decide(&conditions, 4, rules, &m1, playing, &ready, &interrupts);
+        if let CueChoice::Switch(_) = d1.choice {
+            playing = Some(Playing {
+                index: d1.wanted,
+                since_ms: 20_000,
+            });
+        }
+
+        // Turn 2 (15s later): another mystery reaches target=360 and leaves tension for mystery.
+        run.impulse("mystery", 300, false, 360, 35_000).unwrap();
+        assert_eq!(run.intensity(), 360);
+        let m2 = run.moment(35_000);
+        let d2 = decide(&conditions, 4, rules, &m2, playing, &ready, &interrupts);
+        assert_eq!(d2.wanted, 2, "wanted mystery");
+        assert!(matches!(d2.choice, CueChoice::Switch(_)));
+        playing = Some(Playing {
+            index: d2.wanted,
+            since_ms: 35_000,
+        });
+
+        // Turn 3 (15s later): a third mystery stays cleanly in mystery and never whipsaws back.
+        run.impulse("mystery", 300, false, 360, 50_000).unwrap();
+        assert!(run.intensity() <= 360);
+        let m3 = run.moment(50_000);
+        let d3 = decide(&conditions, 4, rules, &m3, playing, &ready, &interrupts);
+        assert_eq!(d3.wanted, 2, "must not whipsaw back into tension");
+        assert!(matches!(d3.choice, CueChoice::Keep(_)));
     }
 }

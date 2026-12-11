@@ -322,6 +322,48 @@ impl SeatMachine {
         self.inspecting_hero
     }
 
+    /// Whether the active lobby screen is a host chooser sub-step (New Adventure / Story /
+    /// Review / Continue) whose Back action sends `HostChoice::Back` to the host.
+    pub fn back_uses_host_choice(&self) -> bool {
+        if self.inspecting_hero.is_some() {
+            return false;
+        }
+        matches!(
+            self.state,
+            SeatState::ChooseHero { .. } | SeatState::Seated { .. }
+        ) && self.view().is_some_and(|view| {
+            view.is_host
+                && view.stage != wire::TableStage::Playing
+                && view.story.is_none()
+                && view.host_step != wire::HostStep::Menu
+        })
+    }
+
+    /// Whether the current lobby/setup state is a sub-view with an in-app Back target.
+    pub fn can_go_back(&self) -> bool {
+        if self.back_uses_host_choice() {
+            return true;
+        }
+        match &self.state {
+            SeatState::Guest
+            | SeatState::Friend
+            | SeatState::SigningIn { .. }
+            | SeatState::Creation { .. } => true,
+            SeatState::ChooseHero { seat, .. } => {
+                self.hero_panel != HeroPickerPanel::Browse
+                    || (seat.hero.is_some() && (seat.hero_locked || seat.plays.is_some()))
+            }
+            SeatState::Seated {
+                view: Some(view), ..
+            } => {
+                view.stage != wire::TableStage::Playing
+                    && view.story.is_none()
+                    && self.inspecting_hero.is_some()
+            }
+            _ => false,
+        }
+    }
+
     /// What the page asks the host for now, if anything.
     pub fn poll(&self) -> Option<SeatPoll> {
         match self.state() {

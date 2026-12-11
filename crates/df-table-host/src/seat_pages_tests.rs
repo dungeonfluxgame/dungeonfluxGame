@@ -321,3 +321,351 @@ fn atlas_projection_strips_hidden_nodes_and_edges_and_maps_visible_metadata() {
         Some("Rumored to shelter smugglers.")
     );
 }
+
+#[cfg(feature = "dev-surfaces")]
+#[tokio::test]
+async fn free_roam_seat_pages_populates_talk_to_from_atlas_sam3_and_party_and_updates_on_move() {
+    use std::sync::Arc;
+
+    use axum::extract::State;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+    use df_playground::fixture::PlateKind;
+    use df_playground::pages::wire::SeatPages;
+    use df_playground::path::SEAT_KEY_HEADER;
+    use df_playground::scene::{ImageSlot, SceneChange};
+    use df_playground::seat::wire::hex_digits;
+    use df_scene_layout::{PictureBinding, RegionGeometry, RegionId, SceneLayout, SceneRegion};
+    use serde_json::Value;
+
+    use crate::seat::book::{Book, Holder};
+    use crate::seat::key::KeyHash;
+    use crate::test_support::{STARTER_FILES, start};
+    use crate::world::atlas::{
+        CompassDir, DiscoveryState, EdgeKind, EdgeState, FREE_ROAM_START_ID, PartyStaging,
+        PlaceKind, PlaceScale, RoomBlueprint, RoomOccupant, RoomState, RoomZone, ScreenPosition,
+        SeedLink, SeedPlace, SpatialUpdate, WorldAtlas,
+    };
+
+    let running = start(&STARTER_FILES).await;
+    let state = Arc::clone(&running.state);
+
+    let phone_one = hex_digits(&[0x51; 32]);
+    let phone_two = hex_digits(&[0x52; 32]);
+    let key_one = KeyHash::of(&phone_one);
+    let key_two = KeyHash::of(&phone_two);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock")
+        .as_millis() as u64;
+    let (kaelen_persona, bob_persona) = {
+        let mut open = state.seats().open().await.expect("open books");
+        open.books()
+            .seat(&key_one, 1, Holder::Guest, "Player 1", now_ms);
+        let kaelen = open
+            .books()
+            .add_hero(1, "Kaelen", "human", "fighter")
+            .expect("add kaelen");
+        open.books()
+            .choose_hero(&key_one, kaelen.id)
+            .expect("choose kaelen");
+        let kaelen_persona = format!("hero-{}", kaelen.id);
+        open.books()
+            .bind_persona(1, Some(&kaelen_persona))
+            .expect("bind seat 1 persona");
+
+        open.books()
+            .seat(&key_two, 2, Holder::Guest, "Player 2", now_ms);
+        let bob = open
+            .books()
+            .add_hero(2, "Bob Marley", "human", "bard")
+            .expect("add bob");
+        open.books()
+            .choose_hero(&key_two, bob.id)
+            .expect("choose bob");
+        let bob_persona = format!("hero-{}", bob.id);
+        open.books()
+            .bind_persona(2, Some(&bob_persona))
+            .expect("bind seat 2 persona");
+
+        open.save(Book::Seats).await.expect("save seats");
+        open.save(Book::Heroes).await.expect("save heroes");
+        (kaelen_persona, bob_persona)
+    };
+
+    let mut atlas = WorldAtlas::seed_from_named_places(
+        "free_roam_region",
+        "Lantern Crossroads",
+        FREE_ROAM_START_ID,
+        "Lantern Crossroads",
+        &[
+            SeedPlace {
+                id: FREE_ROAM_START_ID.to_owned(),
+                name: "Lantern Crossroads".to_owned(),
+                parent_id: None,
+                scale: PlaceScale::Site,
+                kind: PlaceKind::Street,
+                visibility: Some(DiscoveryState::Visited),
+                summary: "Cobbled square beneath brass lamps.".to_owned(),
+                links: vec![SeedLink {
+                    to: "wayfarers_rest".to_owned(),
+                    label: "Tavern door".to_owned(),
+                    kind: EdgeKind::Door,
+                    compass: Some(CompassDir::W),
+                    state: EdgeState::Open,
+                    lock_reason: None,
+                    travel_minutes: 1,
+                    bidirectional: true,
+                }],
+                battle_level: None,
+            },
+            SeedPlace {
+                id: "wayfarers_rest".to_owned(),
+                name: "Wayfarer's Rest".to_owned(),
+                parent_id: None,
+                scale: PlaceScale::Site,
+                kind: PlaceKind::Tavern,
+                visibility: Some(DiscoveryState::Seen),
+                summary: "Warm timber tavern.".to_owned(),
+                links: Vec::new(),
+                battle_level: None,
+            },
+        ],
+    )
+    .expect("seed atlas");
+    atlas
+        .install_room_blueprint(
+            FREE_ROAM_START_ID,
+            RoomBlueprint {
+                architecture: "Cobbled square framed by timber guildhalls.".to_owned(),
+                lighting: "Amber brass lanterns.".to_owned(),
+                palette: "Warm ochre and slate.".to_owned(),
+                entry_threshold: "South archway.".to_owned(),
+                zones: vec![RoomZone {
+                    id: "guild_desk".to_owned(),
+                    name: "Guild Posting Desk".to_owned(),
+                    screen_position: ScreenPosition::Left,
+                    description: "Brass-rimmed notice desk.".to_owned(),
+                }],
+            },
+            RoomState {
+                party_staging: PartyStaging::Threshold {
+                    entrance: "South archway.".to_owned(),
+                },
+                occupants: vec![
+                    RoomOccupant {
+                        name: "Guild Clerk".to_owned(),
+                        look: "Ink-stained half-elf in a brass-buttoned vest.".to_owned(),
+                        voice_gender: Some("female".to_owned()),
+                        zone_id: "guild_desk".to_owned(),
+                        activity: "sorting guild charters".to_owned(),
+                    },
+                    RoomOccupant {
+                        name: "Sela Rook".to_owned(),
+                        look: "Weathered scout leaning on a spear.".to_owned(),
+                        voice_gender: Some("female".to_owned()),
+                        zone_id: "guild_desk".to_owned(),
+                        activity: "watching the square".to_owned(),
+                    },
+                ],
+                state_changes: Vec::new(),
+            },
+        )
+        .expect("install room 1 blueprint");
+    atlas
+        .record_plate(FREE_ROAM_START_ID, "plate-crossroads.png", true, 1)
+        .expect("record room 1 plate");
+    atlas
+        .install_room_blueprint(
+            "wayfarers_rest",
+            RoomBlueprint {
+                architecture: "Low-beamed common room with a stone hearth.".to_owned(),
+                lighting: "Crackling hearthfire.".to_owned(),
+                palette: "Amber and pine.".to_owned(),
+                entry_threshold: "Oak tavern door.".to_owned(),
+                zones: vec![RoomZone {
+                    id: "bar_counter".to_owned(),
+                    name: "Oak Bar".to_owned(),
+                    screen_position: ScreenPosition::Center,
+                    description: "Polished oak bar.".to_owned(),
+                }],
+            },
+            RoomState {
+                party_staging: PartyStaging::Threshold {
+                    entrance: "Oak tavern door.".to_owned(),
+                },
+                occupants: vec![RoomOccupant {
+                    name: "Mera Flint".to_owned(),
+                    look: "Broad-shouldered innkeeper with rolled sleeves.".to_owned(),
+                    voice_gender: Some("female".to_owned()),
+                    zone_id: "bar_counter".to_owned(),
+                    activity: "polishing pewter tankards".to_owned(),
+                }],
+                state_changes: Vec::new(),
+            },
+        )
+        .expect("install room 2 blueprint");
+    state.narrative().set_atlas(atlas);
+
+    // Attach a SAM3 backdrop for Room 1 containing a duplicate ("Guild Clerk"), a SAM3-only NPC
+    // ("Orin Vale"), and Seat 1's own hero ("hero-1" / "Kaelen").
+    let region = |id: &str, left: u16, label: &str, display: &str| {
+        SceneRegion::new(
+            RegionId::new(id).unwrap(),
+            RegionGeometry {
+                left_permille: left,
+                top_permille: 120,
+                right_permille: left + 160,
+                bottom_permille: 620,
+                head_x_permille: left + 80,
+                head_y_permille: 170,
+            },
+            960,
+        )
+        .unwrap()
+        .with_label(Some(label.to_owned()))
+        .with_display_name(Some(display.to_owned()))
+    };
+    let layout = SceneLayout::new(
+        PictureBinding {
+            name: "plate-crossroads.png".to_owned(),
+            sha256: "cd".repeat(32),
+            width_px: 1280,
+            height_px: 720,
+        },
+        "sam-3.1",
+        "person",
+        vec![
+            region("r00000001", 100, "guild_clerk", "Guild Clerk"),
+            region("r00000002", 320, "orin_vale", "Orin Vale"),
+            region("r00000003", 540, &kaelen_persona, "Kaelen"),
+        ],
+    );
+    let fixtures_dir = state.playground().files().assets().join("fixtures");
+    std::fs::create_dir_all(&fixtures_dir).expect("create fixtures dir");
+    std::fs::write(
+        fixtures_dir.join("painters_day.json"),
+        r#"{
+            "name": "Test",
+            "description": "Test fixture",
+            "tv": {
+                "place": "",
+                "status": {"kind": "ok"},
+                "caption": null,
+                "backdrop": null,
+                "card": null,
+                "pills": {"logo": "inline"},
+                "party": [],
+                "seats": null,
+                "roleplay": {"title": null, "bubbles": [], "caption": null},
+                "elements": []
+            },
+            "phone": {
+                "hero": "Kaelen",
+                "goal": null,
+                "status": {"kind": "ok"},
+                "narration": [],
+                "suggested": [],
+                "groups": [],
+                "unavailable": [],
+                "note": null,
+                "image": null
+            }
+        }"#,
+    )
+    .expect("write test fixture");
+    crate::playground::go_fixture(&state, "painters_day.json")
+        .await
+        .expect("load fixture before backdrop");
+    let media_dir = crate::media_library::media_directory(state.playground().files());
+    std::fs::create_dir_all(&media_dir).expect("create media dir");
+    std::fs::write(media_dir.join("plate-crossroads.png"), b"\x89PNG\r\n\x1a\n")
+        .expect("write test plate");
+    crate::playground::apply_scene_changes(
+        &state,
+        vec![SceneChange::Image {
+            slot: ImageSlot::TvBackdrop,
+            media: "plate-crossroads.png".to_owned(),
+            caption: None,
+            rotation_degrees: 0,
+            slide: None,
+            layout: Some(layout),
+            plate: PlateKind::Room,
+        }],
+    )
+    .await
+    .expect("apply backdrop with sam3 layout");
+
+    let mut headers_one = HeaderMap::new();
+    headers_one.insert(
+        SEAT_KEY_HEADER,
+        HeaderValue::from_str(&phone_one).expect("valid header"),
+    );
+
+    let fetch_pages = |headers: HeaderMap| {
+        let state = Arc::clone(&state);
+        async move {
+            let response = crate::seat_pages::pages(State(state), headers).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("reads body");
+            let json: Value = serde_json::from_slice(&bytes).expect("json");
+            serde_json::from_value::<SeatPages>(json["value"].clone()).expect("seat pages")
+        }
+    };
+
+    let room1_pages = fetch_pages(headers_one.clone()).await;
+    let names: Vec<&str> = room1_pages.people.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec!["Guild Clerk", "Orin Vale", "Sela Rook", "Bob Marley"],
+        "Seat 1 Talk-to must include Atlas NPCs, SAM3 NPCs, and other party heroes without self"
+    );
+    assert!(
+        room1_pages
+            .people
+            .iter()
+            .all(|p| p.name != "Kaelen" && p.id != kaelen_persona),
+        "caller's own hero must be excluded: {:?}",
+        room1_pages.people
+    );
+    assert_eq!(room1_pages.people[0].id, "guild_clerk");
+    assert_eq!(
+        room1_pages.people[0].about.as_deref(),
+        Some("sorting guild charters")
+    );
+    assert_eq!(room1_pages.people[3].id, bob_persona);
+    assert_eq!(
+        room1_pages.people[3].about.as_deref(),
+        Some("Human \u{00b7} Bard")
+    );
+
+    // Move to Wayfarer's Rest while the TV still shows Room 1's old plate: Talk-to must switch
+    // immediately to Room 2's occupants + party heroes, dropping Room 1's NPCs.
+    let outcome = state.narrative().with_atlas_mut(|atlas| {
+        atlas
+            .apply_spatial_update(
+                SpatialUpdate::MoveToKnown {
+                    place_id: "wayfarers_rest".to_owned(),
+                    edge_id: None,
+                },
+                &[],
+                &[],
+            )
+            .expect("moved to wayfarers_rest")
+    });
+    assert!(outcome.moved, "expected atlas move: {outcome:?}");
+
+    let room2_pages = fetch_pages(headers_one).await;
+    let room2_names: Vec<&str> = room2_pages.people.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(
+        room2_names,
+        vec!["Mera Flint", "Bob Marley"],
+        "moving rooms must immediately drop prior room's occupants and stale SAM3 NPCs"
+    );
+    assert_eq!(room2_pages.people[0].id, "mera_flint");
+    assert_eq!(
+        room2_pages.people[0].about.as_deref(),
+        Some("polishing pewter tankards")
+    );
+}

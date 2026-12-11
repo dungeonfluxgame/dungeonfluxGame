@@ -40,9 +40,7 @@ use df_playground::scene::SceneChange;
 use df_types::saturating_millis;
 
 use super::cue::{Choice, Playing, decide};
-use super::limits::{
-    FADE_STEPS, ORDER_QUEUE_CAPACITY, PAUSE_MUSIC_CREATION_DEFAULT, PAUSE_MUSIC_CREATION_ENV,
-};
+use super::limits::{ORDER_QUEUE_CAPACITY, PAUSE_MUSIC_CREATION_DEFAULT, PAUSE_MUSIC_CREATION_ENV};
 use super::request::{
     CreationPauseRequest, CreationPauseView, DecisionAction, DecisionReason, DecisionView,
     ImpulseRequest, PlayingView, PrepareReport, PrepareStatus, Prepared, RecentView, TableLoaded,
@@ -92,44 +90,21 @@ pub(super) struct FadeStep {
     pub(super) wait_ms: u64,
 }
 
-/// The volume changes that take the music from `from` to `to_file` at `to_volume`. The page plays
-/// one track at a time, so the old track dips out in steps, the new one starts quietly and rises:
-/// `crossfade_ms` is the whole of it. The same track, or no crossfade, is one change.
+/// Returns the single scene switch that hands `to_file` at `to_volume` to the client.
+///
+/// The browser's dual-deck equal-power crossfader handles smooth track transitions directly, so
+/// the host emits one clean scene revision instead of stair-stepping volume changes across polls.
 pub(super) fn fade_plan(
-    from: Option<&Audible>,
+    _from: Option<&Audible>,
     to_file: &str,
     to_volume: u8,
-    crossfade_ms: u32,
+    _crossfade_ms: u32,
 ) -> Vec<FadeStep> {
-    let level = |volume: u8, step: u32| {
-        u8::try_from(u32::from(volume) * step / FADE_STEPS).unwrap_or(volume)
-    };
-    let step = |file: &str, volume_percent: u8| FadeStep {
-        file: file.to_owned(),
-        volume_percent,
+    vec![FadeStep {
+        file: to_file.to_owned(),
+        volume_percent: to_volume,
         wait_ms: 0,
-    };
-    if crossfade_ms == 0 || from.is_some_and(|audible| audible.file == to_file) {
-        return vec![step(to_file, to_volume)];
-    }
-    let mut steps = Vec::new();
-    if let Some(audible) = from {
-        for dip in (1..FADE_STEPS).rev() {
-            let volume = level(audible.volume_percent, dip);
-            if volume > 0 {
-                steps.push(step(&audible.file, volume));
-            }
-        }
-    }
-    let quiet = level(to_volume, 1).max(u8::from(to_volume > 0));
-    steps.push(step(to_file, quiet));
-    steps.extend((2..=FADE_STEPS).map(|rise| step(to_file, level(to_volume, rise))));
-    let wait_ms = u64::from(crossfade_ms) / u64::try_from(steps.len()).unwrap_or(1);
-    let last = steps.len().saturating_sub(1);
-    for fade in steps.iter_mut().take(last) {
-        fade.wait_ms = wait_ms;
-    }
-    steps
+    }]
 }
 
 /// A track change the director ordered.

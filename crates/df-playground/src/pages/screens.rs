@@ -20,6 +20,8 @@ use crate::seat::wire::{HostChoice, LobbyStep, SeatView, StoryLine};
 use crate::sound_plan::MUTE_TOGGLE_ACTION;
 use crate::speaker_card::Portrait;
 
+/// The live phone's Story tab (Adventure Journal & Current Thread).
+pub const STORY_PAGE: &str = "story";
 /// The page of what the character carries.
 pub const BAG_PAGE: &str = "bag";
 pub const TALK_PAGE: &str = "talk";
@@ -32,6 +34,12 @@ pub const LOOK_PAGE: &str = "look";
 pub const GALLERY_PAGE: &str = "gallery";
 /// In-app credits and legal attribution page (SRD 5.2.1 CC-BY-4.0), reached from "More".
 pub const CREDITS_PAGE: &str = "credits";
+/// Maximum entries kept in the mobile in-app navigation back stack.
+pub const NAV_HISTORY_MAX: usize = 20;
+/// Maximum number of recent Storyteller beats distilled in the Adventure Journal recap.
+const JOURNAL_MAX_BEATS: usize = 5;
+/// Distance from the bottom of the Talk transcript (in px) still treated as pinned to latest.
+pub const TALK_SCROLL_SLACK_PX: i32 = 48;
 /// The page of one item: `item-<id>`.
 const ITEM_PREFIX: &str = "item-";
 /// The page of one painting: `painting-<id>`.
@@ -57,6 +65,156 @@ pub fn painting_page(id: &str) -> String {
 /// The page of the shop `id`.
 pub fn shop_page(id: &str) -> String {
     format!("{SHOP_PREFIX}{id}")
+}
+
+/// Bounded in-app mobile navigation history stack for live-play tabs and sub-pages.
+///
+/// Tracks the active page key, deduplicates consecutive identical states, caps retained back
+/// entries at `max_entries` (default [`NAV_HISTORY_MAX`]), and pops cleanly on Back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NavHistory {
+    current: String,
+    back: Vec<String>,
+    max_entries: usize,
+}
+
+impl Default for NavHistory {
+    fn default() -> Self {
+        Self::new(STORY_PAGE)
+    }
+}
+
+impl NavHistory {
+    /// Creates a new history stack rooted at `root` with the default cap ([`NAV_HISTORY_MAX`]).
+    pub fn new(root: &str) -> Self {
+        Self::with_capacity(root, NAV_HISTORY_MAX)
+    }
+
+    /// Creates a new history stack rooted at `root` retaining at most `max_entries` back items.
+    pub fn with_capacity(root: &str, max_entries: usize) -> Self {
+        Self {
+            current: root.to_owned(),
+            back: Vec::new(),
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    /// The currently active page key.
+    pub fn current(&self) -> &str {
+        &self.current
+    }
+
+    /// Whether there is at least one earlier page to pop back to.
+    pub fn can_go_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    /// Number of retained entries in the back stack.
+    pub fn depth(&self) -> usize {
+        self.back.len()
+    }
+
+    /// Records a forward transition to `page`. Ignores empty or identical consecutive states.
+    pub fn visit(&mut self, page: &str) -> bool {
+        if page.is_empty() || page == self.current {
+            return false;
+        }
+        let previous = std::mem::replace(&mut self.current, page.to_owned());
+        if self.back.last().map(String::as_str) != Some(previous.as_str()) {
+            self.back.push(previous);
+            while self.back.len() > self.max_entries {
+                self.back.remove(0);
+            }
+        }
+        true
+    }
+
+    /// Pops the most recent earlier page and makes it current; returns `None` at the root.
+    pub fn pop(&mut self) -> Option<String> {
+        let previous = self.back.pop()?;
+        self.current = previous.clone();
+        Some(previous)
+    }
+
+    /// Resets the active page to `root` and clears the back stack.
+    pub fn reset(&mut self, root: &str) {
+        self.current = root.to_owned();
+        self.back.clear();
+    }
+}
+
+/// Scroll decision for the Talk transcript container after a render or tab switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TalkScrollAction {
+    /// Not on the Talk page; leave scroll untouched.
+    None,
+    /// Scroll the Talk transcript to its newest line at the bottom.
+    ScrollToBottom {
+        /// Also reset the outer Talk panel scroll to top so the transcript sits in view.
+        reset_page_top: bool,
+    },
+    /// User deliberately scrolled up into older history; preserve their scroll offset.
+    Restore(i32),
+}
+
+/// Tracks Talk transcript scroll pinning across tab switches and live redraws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TalkScrollState {
+    on_talk: bool,
+    pinned_to_bottom: bool,
+    saved_scroll_top: i32,
+}
+
+impl Default for TalkScrollState {
+    fn default() -> Self {
+        Self {
+            on_talk: false,
+            pinned_to_bottom: true,
+            saved_scroll_top: 0,
+        }
+    }
+}
+
+impl TalkScrollState {
+    /// Updates scroll pinning from a scroll event on the Talk transcript container.
+    pub fn on_scroll(&mut self, scroll_top: i32, scroll_height: i32, client_height: i32) {
+        if client_height <= 0 {
+            return;
+        }
+        let gap = scroll_height
+            .saturating_sub(scroll_top)
+            .saturating_sub(client_height);
+        self.pinned_to_bottom = gap <= TALK_SCROLL_SLACK_PX;
+        self.saved_scroll_top = scroll_top.max(0);
+    }
+
+    /// Re-pins the Talk transcript to the bottom (for example after sending a new message).
+    pub fn pin_to_bottom(&mut self) {
+        self.pinned_to_bottom = true;
+    }
+
+    /// Decides how the Talk transcript should scroll for the currently active page.
+    pub fn sync_page(&mut self, is_talk: bool) -> TalkScrollAction {
+        if !is_talk {
+            self.on_talk = false;
+            return TalkScrollAction::None;
+        }
+        let entered = !self.on_talk;
+        self.on_talk = true;
+        if entered {
+            self.pinned_to_bottom = true;
+            return TalkScrollAction::ScrollToBottom {
+                reset_page_top: true,
+            };
+        }
+        if self.pinned_to_bottom {
+            TalkScrollAction::ScrollToBottom {
+                reset_page_top: false,
+            }
+        } else {
+            TalkScrollAction::Restore(self.saved_scroll_top)
+        }
+    }
 }
 
 /// What the table waits on from this seat now: its open question (the prompt) and the roll it
@@ -230,6 +388,12 @@ pub enum PageTap {
         item: String,
         qty: u32,
     },
+    /// Step back one entry on the live phone's bounded in-app navigation history stack.
+    NavBack,
+    /// Open Talk addressed directly to the person `id` (from the Story Adventure Journal).
+    TalkWith(String),
+    /// Open the Living Atlas map with place `id` selected (from the Story Adventure Journal).
+    OpenPlace(String),
     /// Cast the spell `spell` (its id) at `level` (0 for a cantrip), as a ritual when `ritual`.
     Cast {
         spell: String,
@@ -269,6 +433,9 @@ impl PageTap {
             Self::CloseClue => "close-clue".to_owned(),
             Self::ShowClue(id) => format!("show-clue-{id}"),
             Self::TakeClueOff => "take-clue-off".to_owned(),
+            Self::NavBack => "nav-back".to_owned(),
+            Self::TalkWith(id) => format!("talk-with-{id}"),
+            Self::OpenPlace(id) => format!("open-place-{id}"),
             // Ids are lowercase letters, digits, `_` and `-`: the dot cannot be in one.
             Self::Buy { shop, item, qty } => format!("buy-{qty}-{shop}.{item}"),
             Self::Cast {
@@ -304,6 +471,7 @@ impl PageTap {
             "speaking-off" => Some(Self::Speaking(false)),
             "close-clue" => Some(Self::CloseClue),
             "take-clue-off" => Some(Self::TakeClueOff),
+            "nav-back" => Some(Self::NavBack),
             _ => index("say-")
                 .map(Self::Say)
                 .or_else(|| {
@@ -316,6 +484,8 @@ impl PageTap {
                         .and_then(NotesFilter::from_key)
                         .map(Self::Filter)
                 })
+                .or_else(|| id("talk-with-").map(Self::TalkWith))
+                .or_else(|| id("open-place-").map(Self::OpenPlace))
                 .or_else(|| id("to-").map(|id| Self::Address(Some(id))))
                 .or_else(|| id("refused-").map(Self::Refused))
                 .or_else(|| id("place-").map(Self::SelectPlace))
@@ -899,7 +1069,7 @@ fn speaker_of(input: &PagesInput<'_>, line: &StoryLine) -> (String, BubbleTone) 
     // The host labels each speaker by the name the hero knows them by.
     match &line.speaker {
         Some(label) => (label.clone(), BubbleTone::Npc),
-        None => ("The story".to_owned(), BubbleTone::Narrator),
+        None => ("Storyteller".to_owned(), BubbleTone::Narrator),
     }
 }
 
@@ -1708,7 +1878,7 @@ fn painting(input: &PagesInput<'_>, id: &str) -> PhonePanels {
                 ButtonKind::Secondary,
                 page_action(GALLERY_PAGE),
             ),
-            button("Back", ButtonKind::Secondary, page_action("back")),
+            button("Back", ButtonKind::Secondary, PageTap::NavBack.action()),
         ],
     });
     blocks(page)
@@ -1836,6 +2006,288 @@ pub fn credits_page() -> PhonePanels {
         Block::Paragraph {
             text: crate::copy::SRD_5_2_1_ATTRIBUTION.to_owned(),
         },
-        back_button("Back", "back"),
+        Block::Buttons {
+            buttons: vec![button(
+                "Back",
+                ButtonKind::Secondary,
+                PageTap::NavBack.action(),
+            )],
+        },
     ])
+}
+
+/// Live data feeding the Story tab's spoiler-free Adventure Journal & Leads Summary.
+#[derive(Debug, Clone, Copy)]
+pub struct StoryJournalInput<'a> {
+    pub view: &'a SeatView,
+    pub pages: Option<&'a SeatPages>,
+}
+
+/// Filters chronological story lines down to Storyteller narration beats only (never player
+/// chatter or NPC dialogue).
+pub fn storyteller_beats(lines: &[StoryLine]) -> Vec<&StoryLine> {
+    lines
+        .iter()
+        .filter(|line| line.speaker.is_none() && !line.you && !line.text.trim().is_empty())
+        .collect()
+}
+
+/// Builds the spoiler-free Adventure Journal shown on the Story tab:
+/// 1. Where you are & What's unfolding now (current location, active prompt or latest hook),
+/// 2. Open leads from discovered/visited atlas nodes,
+/// 3. Story so far (latest Storyteller narration beats, newest highlighted, plus Talk link),
+/// 4. People here, Things in sight, and Discovered places (linking straight to Talk/Look/Map).
+pub fn story_journal_panels(input: &StoryJournalInput<'_>) -> PhonePanels {
+    let view = input.view;
+    let pages = input.pages;
+    let story = view.story.as_deref();
+    let active_place = pages.and_then(|pages| pages.places.iter().find(|place| place.here));
+    let location = story
+        .and_then(|story| story.place.as_deref())
+        .or_else(|| pages.and_then(|pages| pages.place.as_deref()))
+        .or_else(|| active_place.map(|place| place.name.as_str()));
+
+    let mut page: Vec<Block> = Vec::new();
+
+    // 1. Where you are & What's unfolding now.
+    let location_title = location.unwrap_or("Adventure Journal");
+    let location_caption = match active_place.and_then(|place| place.visibility.as_deref()) {
+        Some(vis) if !vis.is_empty() => {
+            format!("Adventure Journal · Where you are ({vis})")
+        }
+        _ => "Adventure Journal · Where you are".to_owned(),
+    };
+    page.push(heading(location_title, Some(location_caption)));
+
+    let lines = story.map_or(&[][..], |story| story.lines.as_slice());
+    let beats = storyteller_beats(lines);
+
+    let mut now_rows: Vec<Row> = Vec::new();
+    if let Some(place) = active_place
+        && let Some(summary) = place.summary.as_deref().filter(|s| !s.trim().is_empty())
+    {
+        now_rows.push(Row {
+            label: "Current scene".to_owned(),
+            value: Some(summary.to_owned()),
+            because: None,
+            change: Some("Map".to_owned()),
+            mark: Some(Mark {
+                text: "Here".to_owned(),
+                tone: PillTone::Accent,
+            }),
+            picture: place.plate.clone(),
+            action: Some(PageTap::OpenPlace(place.id.clone()).action()),
+        });
+    }
+
+    if let Some(ask) = &view.ask {
+        now_rows.push(Row {
+            label: "Unfolding now".to_owned(),
+            value: Some(ask.prompt.clone()),
+            because: ask.note.clone(),
+            change: Some("Act".to_owned()),
+            mark: Some(Mark {
+                text: "Your turn".to_owned(),
+                tone: PillTone::Accent,
+            }),
+            picture: None,
+            action: Some(page_action("act")),
+        });
+    } else if let Some(end) = view.day_end {
+        let (said, next) = end.player_words();
+        now_rows.push(Row {
+            label: "Unfolding now".to_owned(),
+            value: Some(said.to_owned()),
+            because: Some(next.to_owned()),
+            change: None,
+            mark: None,
+            picture: None,
+            action: None,
+        });
+    } else if let Some(other) = &view.active_hero {
+        let hook = beats.last().map_or_else(
+            || format!("{other} is taking their turn."),
+            |b| b.text.clone(),
+        );
+        now_rows.push(Row {
+            label: "Unfolding now".to_owned(),
+            value: Some(hook),
+            because: Some(format!("Waiting on {other}")),
+            change: None,
+            mark: Some(Mark {
+                text: "In play".to_owned(),
+                tone: PillTone::Neutral,
+            }),
+            picture: None,
+            action: None,
+        });
+    } else if let Some(latest) = beats.last() {
+        now_rows.push(Row {
+            label: "Current hook".to_owned(),
+            value: Some(latest.text.clone()),
+            because: None,
+            change: None,
+            mark: Some(Mark {
+                text: "Latest".to_owned(),
+                tone: PillTone::Accent,
+            }),
+            picture: None,
+            action: None,
+        });
+    }
+
+    if !now_rows.is_empty() {
+        page.push(Block::Rows { rows: now_rows });
+    }
+
+    // Open leads from visited/discovered atlas nodes (already redacted server-side until visited).
+    if let Some(pages) = pages {
+        let lead_rows: Vec<Row> = pages
+            .places
+            .iter()
+            .filter(|place| !place.open_hooks.is_empty())
+            .map(|place| Row {
+                label: place.name.clone(),
+                value: Some(place.open_hooks.join("\n")),
+                because: place.here.then(|| "Current location".to_owned()),
+                change: Some("Map".to_owned()),
+                mark: Some(Mark {
+                    text: "Lead".to_owned(),
+                    tone: PillTone::Warn,
+                }),
+                picture: None,
+                action: Some(PageTap::OpenPlace(place.id.clone()).action()),
+            })
+            .collect();
+        if !lead_rows.is_empty() {
+            page.push(heading("Current leads", None));
+            page.push(Block::Rows { rows: lead_rows });
+        }
+    }
+
+    // 2. Story so far — distilled Storyteller beats (latest 5, newest highlighted).
+    let recent_beats: Vec<&StoryLine> = beats
+        .iter()
+        .rev()
+        .take(JOURNAL_MAX_BEATS)
+        .copied()
+        .collect();
+    page.push(heading(
+        "Story so far",
+        Some("Key Storyteller beats, newest first".to_owned()),
+    ));
+    if !recent_beats.is_empty() {
+        let beat_rows: Vec<Row> = recent_beats
+            .iter()
+            .enumerate()
+            .map(|(index, beat)| Row {
+                label: if index == 0 {
+                    "Latest beat".to_owned()
+                } else {
+                    "Earlier beat".to_owned()
+                },
+                value: Some(beat.text.clone()),
+                because: None,
+                change: None,
+                mark: (index == 0).then(|| Mark {
+                    text: "Newest".to_owned(),
+                    tone: PillTone::Accent,
+                }),
+                picture: None,
+                action: None,
+            })
+            .collect();
+        page.push(Block::Rows { rows: beat_rows });
+    } else {
+        page.push(Block::Paragraph {
+            text: "The adventure is just beginning. Storyteller beats will appear here as scenes \
+                   unfold."
+                .to_owned(),
+        });
+    }
+    page.push(Block::Buttons {
+        buttons: vec![button(
+            "View full chat in Talk \u{2192}",
+            ButtonKind::Secondary,
+            page_action(TALK_PAGE),
+        )],
+    });
+
+    // 3. People here, things in sight, and discovered places.
+    if let Some(pages) = pages {
+        let people = speakable_of(pages);
+        let people_chips: Vec<Chip> = if !people.is_empty() {
+            people
+                .into_iter()
+                .map(|person| Chip {
+                    text: person.name.clone(),
+                    selected: false,
+                    removable: false,
+                    action: Some(PageTap::TalkWith(person.id.clone()).action()),
+                })
+                .collect()
+        } else if let Some(place) = active_place {
+            place
+                .npcs
+                .iter()
+                .map(|name| Chip {
+                    text: name.clone(),
+                    selected: false,
+                    removable: false,
+                    action: Some(page_action(TALK_PAGE)),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !people_chips.is_empty() {
+            page.push(Block::Chips {
+                label: "People here".to_owned(),
+                chips: people_chips,
+            });
+        }
+
+        if !pages.things.is_empty() {
+            let sight_chips: Vec<Chip> = pages
+                .things
+                .iter()
+                .map(|thing| Chip {
+                    text: thing.name.clone(),
+                    selected: false,
+                    removable: false,
+                    action: Some(page_action(LOOK_PAGE)),
+                })
+                .collect();
+            page.push(Block::Chips {
+                label: "In sight".to_owned(),
+                chips: sight_chips,
+            });
+        }
+
+        if !pages.places.is_empty() {
+            let place_chips: Vec<Chip> = pages
+                .places
+                .iter()
+                .map(|place| {
+                    let text = if place.here {
+                        format!("{} (Here)", place.name)
+                    } else {
+                        place.name.clone()
+                    };
+                    Chip {
+                        text,
+                        selected: place.here,
+                        removable: false,
+                        action: Some(PageTap::OpenPlace(place.id.clone()).action()),
+                    }
+                })
+                .collect();
+            page.push(Block::Chips {
+                label: "Discovered places".to_owned(),
+                chips: place_chips,
+            });
+        }
+    }
+
+    blocks(page)
 }

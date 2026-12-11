@@ -1589,9 +1589,12 @@ fn spawn_narrative_roll_card_lifecycle(
     damage_view: Option<RollView>,
 ) {
     let weak: Weak<AppState> = Arc::downgrade(app);
+    // Hold for the full tumble/settle lead-in plus `MINIMUM_ROLL_HOLD_MS` so the settled result
+    // and verdict stay visible for the full hold window (`ALPHA-106`).
+    let total_hold_ms = RESULT_LEAD_MS.saturating_add(MINIMUM_ROLL_HOLD_MS);
     tokio::spawn(async move {
         if let Some(damage) = damage_view {
-            tokio::time::sleep(Duration::from_millis(3_500)).await;
+            tokio::time::sleep(Duration::from_millis(RESULT_LEAD_MS + 3_000)).await;
             let Some(app) = weak.upgrade() else {
                 return;
             };
@@ -1614,7 +1617,7 @@ fn spawn_narrative_roll_card_lifecycle(
                 },
             )
             .await;
-            tokio::time::sleep(Duration::from_millis(MINIMUM_ROLL_HOLD_MS)).await;
+            tokio::time::sleep(Duration::from_millis(total_hold_ms)).await;
             if let Some(app) = weak.upgrade()
                 && app
                     .playground()
@@ -1627,7 +1630,7 @@ fn spawn_narrative_roll_card_lifecycle(
                 let _ = apply(&app, SceneChange::ClearRoll {}).await;
             }
         } else {
-            tokio::time::sleep(Duration::from_millis(MINIMUM_ROLL_HOLD_MS)).await;
+            tokio::time::sleep(Duration::from_millis(total_hold_ms)).await;
             if let Some(app) = weak.upgrade()
                 && app
                     .playground()

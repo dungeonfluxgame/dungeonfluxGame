@@ -317,9 +317,50 @@ const FOLLOW_BOUND_ATTRIBUTE: &str = "data-follow-bound";
 /// How far from the bottom, in pixels, still counts as reading the newest line.
 const FOLLOW_SLACK: i32 = 24;
 
+/// Syncs a compact, accessible `← Back` button inside the first `.ph-head` in `container` (or
+/// `container` itself when it is `.ph-head`). Hidden cleanly when `action` is `None`.
+pub fn sync_header_back_button(
+    document: &Document,
+    container: &Element,
+    action: Option<&str>,
+) -> Result<(), JsValue> {
+    let head = if crate::dom::class_attribute(container)
+        .split_whitespace()
+        .any(|class| class == "ph-head")
+    {
+        container.clone()
+    } else {
+        let Some(found) = container.query_selector(".ph-head")? else {
+            return Ok(());
+        };
+        found
+    };
+    let existing = head.query_selector(":scope > .ph-head-back")?;
+    let Some(action) = action else {
+        if let Some(button) = existing {
+            button.remove();
+        }
+        head.remove_attribute("data-has-back")?;
+        return Ok(());
+    };
+    if let Some(button) = existing {
+        if button.get_attribute("data-action").as_deref() == Some(action) {
+            head.set_attribute("data-has-back", "")?;
+            return Ok(());
+        }
+        button.remove();
+    }
+    let button = text_element(document, "button", "ph-head-back", "\u{2190} Back")?;
+    button.set_attribute("type", "button")?;
+    button.set_attribute("aria-label", "Go back")?;
+    set_action(&button, action)?;
+    head.prepend_with_node_1(&button)?;
+    head.set_attribute("data-has-back", "")
+}
+
 /// Scrolls the story to its newest line: when `reopen` is set (the page has just opened), or while
-/// the reader has not scrolled up to read earlier lines. The narration is attached after this
-/// returns, so the scroll waits for the next frame. The story is the page's one scroller.
+/// the reader has not scrolled up to read earlier lines. When the live Adventure Journal is
+/// mounted, opening the Story tab resets cleanly to the top so the location and hook stay in view.
 pub fn follow_story(reopen: bool) -> Result<(), JsValue> {
     let window = web_sys::window().ok_or_else(|| JsValue::from_str("the page has no window"))?;
     let follow = Closure::once_into_js(move || {
@@ -329,6 +370,12 @@ pub fn follow_story(reopen: bool) -> Result<(), JsValue> {
         else {
             return;
         };
+        if story.query_selector(".ph-journal").ok().flatten().is_some() {
+            if reopen {
+                story.set_scroll_top(0);
+            }
+            return;
+        }
         if story.get_attribute(FOLLOW_BOUND_ATTRIBUTE).is_none() {
             let watched = story.clone();
             let on_scroll = Closure::<dyn FnMut()>::new(move || {
@@ -391,6 +438,9 @@ fn player_part(
             if let Some(action) = &hero.action {
                 set_action(&head, action)?;
             }
+            let back = crate::app::pages::can_go_back()
+                .then(|| crate::pages::screens::PageTap::NavBack.action());
+            sync_header_back_button(document, &head, back.as_deref())?;
             Ok(Some(head))
         }
         Part::PhoneHead => {
@@ -400,7 +450,11 @@ fn player_part(
                 portrait: None,
                 hp: None,
             };
-            kit_shell::header(document, &header).map(Some)
+            let head = kit_shell::header(document, &header)?;
+            let back = crate::app::pages::can_go_back()
+                .then(|| crate::pages::screens::PageTap::NavBack.action());
+            sync_header_back_button(document, &head, back.as_deref())?;
+            Ok(Some(head))
         }
         Part::PhoneStatus => {
             let status = controls.status_for(&scene.status);
@@ -454,6 +508,19 @@ fn player_part(
             Ok(Some(block))
         }
         Part::PhoneNarration => {
+            if live.act.is_some()
+                && let Some(panels) = crate::app::pages::story_journal_panels()
+            {
+                let journal = element(document, "section", "ph-journal")?;
+                journal.set_attribute("aria-label", "Adventure Journal")?;
+                for item in &panels.blocks {
+                    append(
+                        &journal,
+                        &crate::phone_kit::draw::page::block(document, item)?,
+                    )?;
+                }
+                return Ok(Some(journal));
+            }
             let lines = kit_act::narration(document, &scene.narration)?;
             if lines.is_some() {
                 follow_story(false)?;

@@ -15,10 +15,10 @@ use df_table::kind::KindRegistry;
 
 use super::turn_loop::{
     ArrivalMode, INSUFFICIENT_POOL_NOTICE, NPC_DIALOGUE_INSTRUCTION, NpcEpistemicContext,
-    NpcSpeech, PartyHeroSnapshot, STORYTELLER_TURN_INSTRUCTION, SceneNpc, VoiceGender,
-    build_npc_epistemic_facts, enforce_arrival_staging, npc_dialogue_schema, parse_turn_response,
-    present_npc_speech, present_player_speech, resolve_thinking_region, should_defer_arrival_npc,
-    storyteller_turn_schema,
+    NpcSpeech, PartyHeroSnapshot, STORYTELLER_TURN_INSTRUCTION, SceneNpc, TurnFailure, VoiceGender,
+    ask_storyteller_turn, asking_from_turn, build_npc_epistemic_facts, enforce_arrival_staging,
+    npc_dialogue_schema, parse_turn_response, present_npc_speech, present_player_speech,
+    record_story_lead, resolve_thinking_region, should_defer_arrival_npc, storyteller_turn_schema,
 };
 use super::*;
 use crate::event_log::EventLog;
@@ -707,7 +707,7 @@ fn turn_schema_and_validator_enforce_closed_bounds() {
     let parsed = parse_turn_response(&valid, &[1]).expect("valid turn");
     assert!(parsed.scene_visual_prompt.is_empty());
 
-    let bad_dc = json!({
+    let clamped_high_dc = json!({
         "narration": "You leap toward the ledge.",
         "speaker": "Storyteller",
         "speaker_kind": "storyteller",
@@ -737,7 +737,41 @@ fn turn_schema_and_validator_enforce_closed_bounds() {
         "room_blueprint": null,
         "room_state_delta": null
     });
-    assert!(parse_turn_response(&bad_dc, &[1]).is_err());
+    let clamped_high = parse_turn_response(&clamped_high_dc, &[1]).expect("high dc clamps");
+    assert_eq!(clamped_high.roll_request.expect("roll").dc_or_ac, 30);
+
+    let clamped_low_dc = json!({
+        "narration": "You step across the shallow ditch.",
+        "speaker": "Storyteller",
+        "speaker_kind": "storyteller",
+        "npc_speech": null,
+        "scene_npcs": [],
+        "location": "Quarry Rim",
+        "prompt_for_party": "Keep moving?",
+        "music_mood": "exploration",
+        "camera_shot": "medium_ensemble",
+        "render_scene_plate": false,
+        "scene_visual_prompt": "",
+        "roll_request": {
+            "seat": 1,
+            "kind": "skill_check",
+            "ability": "strength",
+            "skill": "athletics",
+            "dc_or_ac": 3,
+            "label": "Hop the ditch",
+            "target_name": null,
+            "weapon_name": null,
+            "damage_dice": null
+        },
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+    let clamped_low = parse_turn_response(&clamped_low_dc, &[1]).expect("low dc clamps");
+    assert_eq!(clamped_low.roll_request.expect("roll").dc_or_ac, 5);
 
     let bad_seat = json!({
         "narration": "You leap toward the ledge.",
@@ -1124,13 +1158,20 @@ async fn npc_speech_uses_distinct_non_narrator_voice_and_logs_voice_id() {
     .await;
 
     let voices = port.voices_called();
-    // Opening (narrator) + Turn 1 narration (narrator) + Turn 1 NPC speech (distinct NPC voice).
+    // Opening (narrator) + concurrent Turn 1 narration (narrator) & NPC speech (distinct voice).
     assert_eq!(voices.len(), 3, "expected 3 TTS calls, got {voices:?}");
     assert_eq!(voices[0], "onwK4e9ZLuTAKqWW03F9");
-    assert_eq!(voices[1], "onwK4e9ZLuTAKqWW03F9");
-    assert_ne!(
-        voices[2], "onwK4e9ZLuTAKqWW03F9",
-        "NPC must speak in a distinct non-narrator voice"
+    assert!(
+        voices[1..]
+            .iter()
+            .any(|voice| voice == "onwK4e9ZLuTAKqWW03F9"),
+        "turn narration must use narrator voice: {voices:?}"
+    );
+    assert!(
+        voices[1..]
+            .iter()
+            .any(|voice| voice != "onwK4e9ZLuTAKqWW03F9"),
+        "NPC must speak in a distinct non-narrator voice: {voices:?}"
     );
 
     let synth_lines: Vec<String> = app
@@ -1511,6 +1552,7 @@ async fn anchored_npc_speech_uses_sam3_bubble_and_clears_narration_box() {
         speaker: "Nella".to_owned(),
         line: "Warm cider is on the hearth, traveler.".to_owned(),
         voice_gender: VoiceGender::Female,
+        npc_knows: Vec::new(),
     };
     let region_match = slot.find_speaker_region(&npc.speaker);
     assert!(region_match.is_some());
@@ -1552,6 +1594,7 @@ fn arrival_beat_instructions_and_unrequested_arrival_npc_deferral() {
         speaker: "Nella".to_owned(),
         line: "Welcome to the Wayfarer's Rest!".to_owned(),
         voice_gender: VoiceGender::Female,
+        npc_knows: Vec::new(),
     };
 
     // Unrequested NPC speech on voluntary location transition while new plate renders -> deferred.
@@ -2235,6 +2278,7 @@ fn npc_epistemic_facts_strictly_exclude_other_places_and_private_hero_details() 
         speaker: "Mara Fenwick".to_owned(),
         line: "Draft line that must be replaced.".to_owned(),
         voice_gender: VoiceGender::Female,
+        npc_knows: Vec::new(),
     };
 
     let (facts, witnessed_count) = build_npc_epistemic_facts(&NpcEpistemicContext {
@@ -2530,7 +2574,7 @@ fn choose_continuity_base_prefers_clean_anchor_plate_to_prevent_compounding() {
             "Lantern Crossroads",
             Some(&cached),
             false,
-            true,
+            scene_plate::ContinuityMode::PreferAnchor,
         )
         .as_deref(),
         Some("plate-anchor.png"),
@@ -2543,14 +2587,33 @@ fn choose_continuity_base_prefers_clean_anchor_plate_to_prevent_compounding() {
             "Lantern Crossroads",
             Some(&cached),
             false,
-            false,
+            scene_plate::ContinuityMode::PreferLatest,
         )
         .as_deref(),
         Some("plate-edit-3.png"),
         "dramatic physical state changes may edit from the latest plate"
     );
     assert_eq!(
-        scene_plate::choose_continuity_base(&app, &slot, "Brand New Room", None, true, true),
+        scene_plate::choose_continuity_base(
+            &app,
+            &slot,
+            "Lantern Crossroads",
+            Some(&cached),
+            false,
+            scene_plate::ContinuityMode::FreshAction,
+        ),
+        None,
+        "combat/action break must render fresh with no static base lock"
+    );
+    assert_eq!(
+        scene_plate::choose_continuity_base(
+            &app,
+            &slot,
+            "Brand New Room",
+            None,
+            true,
+            scene_plate::ContinuityMode::PreferAnchor,
+        ),
         None,
         "first arrival in a new place must render fresh with no continuity base"
     );
@@ -2859,5 +2922,727 @@ fn room_plate_and_sam_candidates_enforce_npc_gender_presentation_matching_voice_
     assert_eq!(
         sela.description.as_deref(),
         Some("woman, weathered dock-watch courier in wool cloak")
+    );
+}
+
+#[tokio::test]
+async fn quiet_storyteller_direct_npc_turn_skips_dm_tts_and_delivers_immediately() {
+    let direct_npc = json!({
+        "narration": "",
+        "speaker": "Sela Rook",
+        "speaker_kind": "npc",
+        "npc_speech": {
+            "speaker": "Sela Rook",
+            "line": "The night watch sealed the south pier before dawn.",
+            "voice_gender": "female",
+            "npc_knows": ["South pier was sealed before dawn by the watch."]
+        },
+        "scene_npcs": [
+            {
+                "name": "Sela Rook",
+                "look": "weathered dock-watch courier in wool cloak",
+                "voice_gender": "female"
+            }
+        ],
+        "location": "Wayfarer's Rest",
+        "prompt_for_party": "What do you ask Sela next?",
+        "suggested_actions": [
+            {
+                "label": "Ask who sealed it",
+                "line": "I ask Sela who gave the order to seal the south pier."
+            },
+            {
+                "label": "Head to the pier",
+                "line": "I thank Sela and make straight for the south pier."
+            },
+            {
+                "label": "Offer a silver coin",
+                "line": "I slide a silver coin across the bar for any name she heard."
+            }
+        ],
+        "story_lead_update": "Night watch sealed the south pier before dawn.",
+        "music_mood": "mystery",
+        "camera_shot": "two_shot",
+        "render_scene_plate": false,
+        "scene_visual_prompt": "",
+        "roll_request": null,
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+    let parsed = parse_turn_response(&direct_npc, &[1]).expect("empty narration valid for NPC");
+    assert!(parsed.narration.is_empty());
+
+    // Empty narration MUST still be rejected when speaker_kind is storyteller.
+    let mut invalid_storyteller = direct_npc.clone();
+    invalid_storyteller["speaker_kind"] = json!("storyteller");
+    invalid_storyteller["npc_speech"] = json!(null);
+    assert!(parse_turn_response(&invalid_storyteller, &[1]).is_err());
+
+    let (_dir, app) = build_test_app();
+    seat_test_hero(&app, 1, "Aria").await;
+
+    let port = CountingTtsPort::new(b"ID3-fake-mp3-audio-payload".to_vec());
+    let speech = Speech::new(Arc::clone(&app), Arc::clone(&port) as Arc<dyn SpeechPort>);
+    app.playground()
+        .change_all(vec![ControlsChange::Tts(true)], &[], 0, |_| {})
+        .expect("enable tts");
+    app.set_speech(speech);
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let script = Arc::new(ScriptedBackend::new(
+        vec![
+            TextReceipt::from(TextOutcome::Answered(direct_npc)),
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "line": "The watch captain barred the south pier before sunrise, friend."
+            }))),
+        ],
+        Arc::clone(&calls),
+    ));
+    let text = Arc::new(TextRuntime::new(
+        BackendChoice::Scripted(script, None),
+        Arc::new(|_| {}),
+    ));
+    app.set_text(text);
+
+    app.narrative()
+        .open_opening_scene(&app, AdventureMode::FreeRoam)
+        .await;
+
+    let ask_1 = app.seats().talk().ask_of(1).expect("opening ask").id;
+    app.seats()
+        .say(
+            1,
+            Line {
+                text: "Sela, what happened down at the docks?".to_owned(),
+                to: Some("Sela Rook".to_owned()),
+                kind: SayKind::Answer,
+                thing: None,
+                ask: Some(ask_1),
+            },
+        )
+        .expect("submit direct npc line");
+
+    wait_until(Duration::from_secs(5), || {
+        app.seats()
+            .talk()
+            .ask_of(1)
+            .is_some_and(|ask| ask.id != ask_1)
+    })
+    .await;
+
+    // 1 opening narrator clip + 1 NPC clip ONLY — DM turn narration TTS was skipped completely!
+    let voices = port.voices_called();
+    assert_eq!(
+        voices.len(),
+        2,
+        "quiet storyteller turn must skip DM TTS (expected 2 total clips, got {voices:?})"
+    );
+    assert_eq!(voices[0], "onwK4e9ZLuTAKqWW03F9");
+    assert_ne!(voices[1], "onwK4e9ZLuTAKqWW03F9");
+
+    // Story transcript must NOT record an empty DM line, and MUST record Sela's line.
+    let heard = app.seats().talk().snapshot_heard();
+    assert!(
+        heard.iter().all(|line| !line.text.trim().is_empty()),
+        "quiet storyteller must never push empty narration lines into Story: {heard:?}"
+    );
+    assert!(
+        heard.iter().any(|line| {
+            line.speaker.as_deref() == Some("Sela Rook")
+                && line.text.contains("barred the south pier")
+        }),
+        "NPC reply must be recorded directly in Story: {heard:?}"
+    );
+
+    // NPC line was delivered immediately (zero delay) to the TV scene.
+    let snap = app.playground().snapshot();
+    match snap.scene.narration {
+        Edit::Set(narration) => {
+            assert_eq!(narration.speaker.as_deref(), Some("Sela Rook"));
+            assert!(narration.text.contains("barred the south pier"));
+        }
+        other => panic!("expected immediate NPC delivery on TV, got {other:?}"),
+    }
+
+    app.narrative().stop_dm_session();
+}
+
+#[tokio::test]
+async fn ask_storyteller_turn_logs_rejection_reason_and_retries_once() {
+    let (_dir, app) = build_test_app();
+
+    let invalid_first = json!({
+        "narration": "   ",
+        "speaker": "Storyteller",
+        "speaker_kind": "storyteller",
+        "npc_speech": null,
+        "scene_npcs": [],
+        "location": "Wayfarer's Rest",
+        "prompt_for_party": "What do you do?",
+        "suggested_actions": [],
+        "story_lead_update": null,
+        "music_mood": "calm",
+        "camera_shot": "medium_ensemble",
+        "render_scene_plate": false,
+        "scene_visual_prompt": "",
+        "roll_request": null,
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+    let valid_retry = json!({
+        "narration": "Embers pop inside the stone hearth as the tavern quiets.",
+        "speaker": "Storyteller",
+        "speaker_kind": "storyteller",
+        "npc_speech": null,
+        "scene_npcs": [],
+        "location": "Wayfarer's Rest",
+        "prompt_for_party": "Where do you look first?",
+        "suggested_actions": [
+            {
+                "label": "Inspect the hearth",
+                "line": "I crouch by the hearthstones and search for scorched scraps."
+            }
+        ],
+        "story_lead_update": null,
+        "music_mood": "mystery",
+        "camera_shot": "detail_insert",
+        "render_scene_plate": false,
+        "scene_visual_prompt": "",
+        "roll_request": {
+            "seat": 1,
+            "kind": "skill_check",
+            "ability": "intelligence",
+            "skill": "investigation",
+            "dc_or_ac": 40,
+            "label": "Inspect the ashes",
+            "target_name": null,
+            "weapon_name": null,
+            "damage_dice": null
+        },
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let script = Arc::new(ScriptedBackend::new(
+        vec![
+            TextReceipt::from(TextOutcome::Answered(invalid_first.clone())),
+            TextReceipt::from(TextOutcome::Answered(valid_retry)),
+            TextReceipt::from(TextOutcome::Answered(invalid_first.clone())),
+            TextReceipt::from(TextOutcome::Answered(invalid_first)),
+        ],
+        Arc::clone(&calls),
+    ));
+    let text = Arc::new(TextRuntime::new(
+        BackendChoice::Scripted(script, None),
+        Arc::new(|_| {}),
+    ));
+    app.set_text(text);
+
+    let turn = ask_storyteller_turn(&app, json!({"adventure": {}}), &[1])
+        .await
+        .expect("corrective retry must succeed on attempt 2");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(turn.roll_request.expect("roll").dc_or_ac, 30);
+
+    let logs: Vec<String> = app
+        .log()
+        .after_sequence(0, usize::MAX)
+        .into_iter()
+        .map(|entry| entry.text)
+        .collect();
+    assert!(
+        logs.iter().any(|line| {
+            line.contains("NARRATIVE turn_answer_rejected reason=") && line.contains("narration")
+        }),
+        "rejected parse must log exact reason: {logs:?}"
+    );
+
+    // Two consecutive rejections fail cleanly without looping past 1 retry.
+    let second_failure = ask_storyteller_turn(&app, json!({"adventure": {}}), &[1]).await;
+    assert_eq!(second_failure, Err(TurnFailure::Service("answer_refused")));
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn suggested_actions_populate_asking_and_persist_in_checkpoint_across_restart() {
+    let schema = storyteller_turn_schema();
+    let required = schema["required"].as_array().expect("required array");
+    assert!(required.iter().any(|field| field == "suggested_actions"));
+    assert!(required.iter().any(|field| field == "story_lead_update"));
+    assert!(
+        STORYTELLER_TURN_INSTRUCTION.contains("NEVER ask players to roll, calculate, or report"),
+        "instructions must forbid manual dice-math / Initiative total prompts"
+    );
+    assert!(
+        STORYTELLER_TURN_INSTRUCTION.contains("suggested_actions"),
+        "instructions must require contextual suggested_actions"
+    );
+
+    let raw_turn = json!({
+        "narration": "A mud-splattered wagon sits crookedly beside the iron milestone.",
+        "speaker": "Storyteller",
+        "speaker_kind": "storyteller",
+        "npc_speech": null,
+        "scene_npcs": [],
+        "location": "Market Lane",
+        "prompt_for_party": "How do you investigate the abandoned wagon?",
+        "suggested_actions": [
+            {
+                "label": "Check the broken tag",
+                "line": "I inspect where the brass license tag was pried off the wagon axle."
+            },
+            {
+                "label": "Follow the mud tracks",
+                "line": "I crouch and trace the fresh boot prints leading toward the alley."
+            },
+            {
+                "label": "Report to Guild Clerk",
+                "line": "I head back to the Carters' Guild Office with what we found."
+            }
+        ],
+        "story_lead_update": "Abandoned mud-crusted wagon in Market Lane missing its brass tag.",
+        "music_mood": "mystery",
+        "camera_shot": "detail_insert",
+        "render_scene_plate": false,
+        "scene_visual_prompt": "",
+        "roll_request": null,
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+    let parsed = parse_turn_response(&raw_turn, &[1]).expect("valid contextual turn");
+    let ask = asking_from_turn(&parsed, None);
+    assert_eq!(ask.cards.len(), 3);
+    assert_eq!(ask.cards[0].label, "Check the broken tag");
+    assert_eq!(ask.cards[2].label, "Report to Guild Clerk");
+
+    // Empty suggested_actions falls back cleanly to 3 default cards.
+    let mut fallback_turn = parsed.clone();
+    fallback_turn.suggested_actions.clear();
+    let fallback_ask = asking_from_turn(&fallback_turn, None);
+    assert_eq!(fallback_ask.cards.len(), 3);
+    assert_eq!(fallback_ask.cards[0].label, "Take a closer look");
+
+    // End-to-end persistence into live-state.json and restart restoration.
+    let (_dir, app) = build_test_app();
+    seat_test_hero(&app, 1, "Aria").await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let script = Arc::new(ScriptedBackend::new(
+        vec![TextReceipt::from(TextOutcome::Answered(raw_turn))],
+        Arc::clone(&calls),
+    ));
+    app.set_text(Arc::new(TextRuntime::new(
+        BackendChoice::Scripted(script, None),
+        Arc::new(|_| {}),
+    )));
+
+    app.narrative()
+        .open_opening_scene(&app, AdventureMode::FreeRoam)
+        .await;
+    let ask_1 = app.seats().talk().ask_of(1).expect("opening ask").id;
+    app.seats()
+        .say(
+            1,
+            Line {
+                text: "I examine the mud-crusted wagon.".to_owned(),
+                to: None,
+                kind: SayKind::Answer,
+                thing: None,
+                ask: Some(ask_1),
+            },
+        )
+        .expect("submit turn");
+    wait_until(Duration::from_secs(5), || {
+        app.seats()
+            .talk()
+            .ask_of(1)
+            .is_some_and(|ask| ask.id != ask_1)
+    })
+    .await;
+
+    let checkpoint = crate::seat::live_state::load_checkpoint(&app).expect("saved checkpoint");
+    assert_eq!(checkpoint.active_cards.len(), 3);
+    assert_eq!(checkpoint.active_cards[0].label, "Check the broken tag");
+    assert_eq!(
+        checkpoint.story_leads,
+        vec!["Abandoned mud-crusted wagon in Market Lane missing its brass tag.".to_owned()]
+    );
+
+    app.narrative().stop_dm_session();
+}
+
+#[test]
+fn build_room_plate_prompt_leads_with_current_action_and_combat_breaks_static_base() {
+    use crate::world::atlas::{PartyStaging, RoomBlueprint, RoomState, RoomZone, ScreenPosition};
+
+    let blueprint = RoomBlueprint {
+        architecture: "Low-ceilinged stone tavern hall with timber posts.".to_owned(),
+        lighting: "Flickering oil lamps and hearth fire.".to_owned(),
+        palette: "Dark oak, iron, warm amber.".to_owned(),
+        entry_threshold: "Heavy oak tavern doorway.".to_owned(),
+        zones: vec![RoomZone {
+            id: "hearth".to_owned(),
+            name: "Stone Hearth".to_owned(),
+            screen_position: ScreenPosition::Left,
+            description: "Crackling fireplace with iron kettle.".to_owned(),
+        }],
+    };
+    let room_state = RoomState {
+        party_staging: PartyStaging::Threshold {
+            entrance: "Heavy oak tavern doorway.".to_owned(),
+        },
+        occupants: Vec::new(),
+        state_changes: vec!["Overturned oak table splinters across the flagstones".to_owned()],
+    };
+    let prompt = scene_plate::build_room_plate_prompt(
+        "The Wayfarer's Rest",
+        &blueprint,
+        &room_state,
+        "A hooded brigand kicks a bench aside and lunges across the common room with steel drawn.",
+        &[],
+        false,
+        scene_plate::CameraShot::LowAngleHeroic,
+    );
+    let action_idx = prompt
+        .find("Current action: A hooded brigand kicks a bench aside")
+        .expect("prompt must contain Current action:");
+    let arch_idx = prompt
+        .find("Architecture:")
+        .expect("prompt must contain Architecture:");
+    let zones_idx = prompt
+        .find("Layout zones:")
+        .expect("prompt must contain Layout zones:");
+    assert!(
+        action_idx < arch_idx && action_idx < zones_idx,
+        "Current action must precede static architecture and zones: {prompt}"
+    );
+
+    // Combat start and dramatic wide/heroic danger beats break static continuity base.
+    assert!(scene_plate::should_break_continuity_for_action(
+        MusicMood::CombatStart,
+        scene_plate::CameraShot::MediumEnsemble,
+        false,
+    ));
+    assert!(scene_plate::should_break_continuity_for_action(
+        MusicMood::Danger,
+        scene_plate::CameraShot::LowAngleHeroic,
+        true,
+    ));
+    assert!(scene_plate::should_break_continuity_for_action(
+        MusicMood::Tension,
+        scene_plate::CameraShot::EstablishingWide,
+        true,
+    ));
+    assert!(!scene_plate::should_break_continuity_for_action(
+        MusicMood::Calm,
+        scene_plate::CameraShot::EstablishingWide,
+        true,
+    ));
+    assert!(!scene_plate::should_break_continuity_for_action(
+        MusicMood::Danger,
+        scene_plate::CameraShot::TwoShot,
+        true,
+    ));
+}
+
+#[tokio::test]
+async fn backtrack_cache_bypasses_restore_when_newly_present_npc_missing_from_layout() {
+    let (dir, app) = build_test_app();
+    seat_test_hero(&app, 1, "Aria").await;
+
+    let media_dir = dir.path().join("assets").join("media");
+    let layouts_dir = dir
+        .path()
+        .join("assets")
+        .join(crate::locate::LAYOUT_DIRECTORY);
+    std::fs::create_dir_all(&layouts_dir).unwrap();
+    let png = valid_3x2_png();
+    std::fs::write(media_dir.join("cached-crossroads.png"), &png).unwrap();
+    let digest = df_imagery::oneshot_segment::picture_sha256(&png);
+
+    // Cached layout at Lantern Crossroads has ONLY hero-1 (no Guild Clerk!).
+    let hero_only_layout = df_scene_layout::SceneLayout::new(
+        df_scene_layout::PictureBinding {
+            name: "cached-crossroads.png".to_owned(),
+            sha256: digest,
+            width_px: 15,
+            height_px: 10,
+        },
+        "sam-3.1",
+        "person",
+        sample_layout("cached-crossroads.png", &[("r00000001", "hero-1", "Aria")])
+            .regions()
+            .to_vec(),
+    );
+    crate::locate::write_layout(&layouts_dir, "cached-crossroads.png", &hero_only_layout).unwrap();
+
+    // Pure coverage checks: empty NPCs covered, missing Guild Clerk NOT covered.
+    assert!(scene_plate::cached_plate_covers_npcs(&app, "cached-crossroads.png", &[]).await);
+    assert!(
+        !scene_plate::cached_plate_covers_npcs(
+            &app,
+            "cached-crossroads.png",
+            &["Guild Clerk".to_owned()],
+        )
+        .await
+    );
+
+    // Put the party in Wayfarer's Rest with a clean cached plate at Lantern Crossroads, then
+    // backtrack to Lantern Crossroads where Guild Clerk is now standing by the charter board.
+    let backend = RecordingImageBackend::new();
+    app.set_image_generator(Arc::new(ImageGenerator::new(
+        Arc::clone(&backend) as Arc<dyn ImageBackend>
+    )));
+
+    let backtrack_turn = json!({
+        "narration": "Back at Lantern Crossroads, a Guild Clerk pins a fresh bounty sheet.",
+        "speaker": "Storyteller",
+        "speaker_kind": "storyteller",
+        "npc_speech": null,
+        "scene_npcs": [
+            {
+                "name": "Guild Clerk",
+                "look": "brisk guild clerk in ink-stained slate coat holding brass wax seal",
+                "voice_gender": "male"
+            }
+        ],
+        "location": "Lantern Crossroads",
+        "prompt_for_party": "Do you speak with the Guild Clerk?",
+        "suggested_actions": [
+            {
+                "label": "Talk to Guild Clerk",
+                "line": "I step up to the Guild Clerk and ask about the fresh posting."
+            }
+        ],
+        "story_lead_update": null,
+        "music_mood": "exploration",
+        "camera_shot": "establishing_wide",
+        "render_scene_plate": false,
+        "scene_visual_prompt": "Morning crossroads with the ink-stained guild clerk at the board.",
+        "roll_request": null,
+        "spatial_update": {
+            "action": "move_to_known",
+            "place_id": "lantern_crossroads",
+            "edge_id": null
+        },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "voluntary",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let script = Arc::new(ScriptedBackend::new(
+        vec![TextReceipt::from(TextOutcome::Answered(backtrack_turn))],
+        Arc::clone(&calls),
+    ));
+    app.set_text(Arc::new(TextRuntime::new(
+        BackendChoice::Scripted(script, None),
+        Arc::new(|_| {}),
+    )));
+
+    app.narrative()
+        .open_opening_scene(&app, AdventureMode::FreeRoam)
+        .await;
+    let _ = wait_for_backdrop(&app, "plate-opening-").await;
+
+    // Move atlas party to wayfarers_rest and seed the clean cached plate on lantern_crossroads.
+    app.narrative().with_atlas_mut(|atlas| {
+        atlas
+            .record_plate("lantern_crossroads", "cached-crossroads.png", true, 0)
+            .unwrap();
+        atlas
+            .apply_spatial_update(
+                crate::world::atlas::SpatialUpdate::MoveToKnown {
+                    place_id: "wayfarers_rest".to_owned(),
+                    edge_id: None,
+                },
+                &[],
+                &[],
+            )
+            .unwrap();
+    });
+
+    let ask_1 = app.seats().talk().ask_of(1).expect("opening ask").id;
+    app.seats()
+        .say(
+            1,
+            Line {
+                text: "I step back out onto Lantern Crossroads.".to_owned(),
+                to: None,
+                kind: SayKind::Answer,
+                thing: None,
+                ask: Some(ask_1),
+            },
+        )
+        .expect("submit backtrack");
+
+    let new_plate = wait_for_backdrop(&app, "plate-turn-").await;
+    assert!(
+        new_plate.starts_with("plate-turn-"),
+        "missing Guild Clerk in cached layout must bypass restore and render a new plate"
+    );
+    let logs: Vec<String> = app
+        .log()
+        .after_sequence(0, usize::MAX)
+        .into_iter()
+        .map(|entry| entry.text)
+        .collect();
+    assert!(
+        logs.iter().any(|line| {
+            line.contains("NARRATIVE backtrack_cache_bypassed")
+                && line.contains("reason=missing_npc")
+        }),
+        "backtrack bypass must log reason=missing_npc: {logs:?}"
+    );
+
+    app.narrative().stop_dm_session();
+}
+
+#[test]
+fn npc_epistemic_facts_include_legitimate_knowledge_and_leads_while_blocking_secrets() {
+    use crate::seat::live_state::WitnessedBeat;
+    use crate::world::atlas::{
+        PartyStaging, RoomBlueprint, RoomOccupant, RoomState, RoomZone, ScreenPosition,
+    };
+
+    let schema = storyteller_turn_schema();
+    let npc_obj = &schema["properties"]["npc_speech"]["anyOf"][1];
+    let npc_required = npc_obj["required"].as_array().expect("npc required");
+    assert!(npc_required.iter().any(|field| field == "npc_knows"));
+    assert!(NPC_DIALOGUE_INSTRUCTION.contains("npc_legitimate_knowledge"));
+
+    let blueprint = RoomBlueprint {
+        architecture: "Compact ledger-lined guild office with oak clerk desk.".to_owned(),
+        lighting: "Daylight through mullioned glass and a brass desk lamp.".to_owned(),
+        palette: "Slate ink, aged oak, parchment.".to_owned(),
+        entry_threshold: "Narrow timber door off Lantern Crossroads.".to_owned(),
+        zones: vec![RoomZone {
+            id: "clerk_desk".to_owned(),
+            name: "Ledger Desk".to_owned(),
+            screen_position: ScreenPosition::Center,
+            description: "Stacked shipping manifests and wax stamps.".to_owned(),
+        }],
+    };
+    let room_state = RoomState {
+        party_staging: PartyStaging::InZone {
+            zone_id: "clerk_desk".to_owned(),
+            posture: "handing over the guild bounty notice".to_owned(),
+        },
+        occupants: vec![RoomOccupant {
+            name: "Merren Flint".to_owned(),
+            look: "sharp-eyed Carters' Guild clerk in ink-stained waistcoat".to_owned(),
+            voice_gender: Some("male".to_owned()),
+            zone_id: "clerk_desk".to_owned(),
+            activity: "sorting wagon manifests".to_owned(),
+        }],
+        state_changes: Vec::new(),
+    };
+    let party = vec![PartyHeroSnapshot {
+        seat: 1,
+        name: "Rihanna".to_owned(),
+        species: "Human".to_owned(),
+        class: "Rogue".to_owned(),
+        level: 1,
+        hp: Some(10),
+        max_hp: Some(10),
+        armor_class: Some(14),
+        backstory: "Carries a stolen cipher hidden in a false boot heel.".to_owned(),
+    }];
+    let witnessed_beats = vec![WitnessedBeat {
+        place_id: "lantern_crossroads".to_owned(),
+        turn: 1,
+        speaker: Some("Rihanna".to_owned()),
+        text: "I pocket a black-wax secret letter behind the tavern barrel.".to_owned(),
+    }];
+    let npc = NpcSpeech {
+        speaker: "Merren Flint".to_owned(),
+        line: "Draft line.".to_owned(),
+        voice_gender: VoiceGender::Male,
+        npc_knows: vec![
+            "Merren Flint is the Carters' Guild Clerk who authored the bounty notice.".to_owned(),
+            "Notice text handed to Merren: 12 gp reward to trace the mud-crusted wagon in Market \
+             Lane whose brass tag was pried off."
+                .to_owned(),
+        ],
+    };
+
+    let (facts, _count) = build_npc_epistemic_facts(&NpcEpistemicContext {
+        npc: &npc,
+        current_place_id: "carters_guild_office",
+        place_name: "Carters' Guild Office",
+        room_blueprint: Some(&blueprint),
+        room_state: Some(&room_state),
+        scene_npcs: &[],
+        party: &party,
+        witnessed_beats: &witnessed_beats,
+        current_action_actor: "Rihanna",
+        current_action_kind: "answer",
+        current_action_text: "I hand Merren the 12-gold notice I pulled from the charter board.",
+        current_action_target: Some("Merren Flint"),
+    });
+
+    let serialized = serde_json::to_string(&facts).expect("serialize facts");
+    assert!(
+        facts["npc_legitimate_knowledge"]
+            .as_array()
+            .expect("npc_legitimate_knowledge array")
+            .len()
+            == 2
+    );
+    assert!(
+        serialized.contains("12 gp reward to trace the mud-crusted wagon in Market Lane"),
+        "handed notice must be visible in npc_legitimate_knowledge: {serialized}"
+    );
+    assert!(
+        !serialized.contains("black-wax secret letter") && !serialized.contains("stolen cipher"),
+        "earlier-location pocketed secrets and private backstory must STAY blocked: {serialized}"
+    );
+
+    // Persistent story leads deduplicate case-insensitively and cap at 8.
+    let mut leads = Vec::new();
+    for idx in 1..=10 {
+        record_story_lead(&mut leads, Some(&format!("Lead number {idx}")));
+    }
+    record_story_lead(&mut leads, Some("lead number 10"));
+    assert_eq!(leads.len(), 8);
+    assert_eq!(leads[0], "Lead number 3");
+    assert_eq!(leads[7], "Lead number 10");
+
+    // Clue Board sync maps leads into validated ClueNotes and populates the shared TV ClueBoard
+    // (`ALPHA-097`).
+    let clue_leads = vec![
+        "Charter Board Notice: 12 gp reward to trace the brass-tagged wagon in Market Lane"
+            .to_owned(),
+        "Tollhouse Route Stamp — wheel mark belongs to the north tollhouse ledger".to_owned(),
+    ];
+    let notes = turn_loop::clue_notes_from_leads(&clue_leads);
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0].name, "Charter Board Notice");
+    assert_eq!(
+        notes[0].detail,
+        "12 gp reward to trace the brass-tagged wagon in Market Lane"
+    );
+    assert_eq!(notes[1].name, "Tollhouse Route Stamp");
+    assert!(
+        df_playground::clues::ClueBoard { notes }.check().is_ok(),
+        "derived ClueBoard must pass playground range validation"
     );
 }

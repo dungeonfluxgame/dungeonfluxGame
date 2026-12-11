@@ -162,8 +162,8 @@ pub const ROLL_BREAKDOWN_MS: u64 = 300;
 /// How long after the sum the verdict appears, in milliseconds.
 pub const ROLL_VERDICT_DELAY_MS: u64 = 600;
 /// The least time the roll card stays up after the verdict appears, in milliseconds (display rule
-/// 3, and the owner's: at least six seconds of the whole result).
-pub const MINIMUM_ROLL_HOLD_MS: u64 = 6_000;
+/// 3, plus +3s playtest extension: at least nine seconds of the whole result, `ALPHA-106`).
+pub const MINIMUM_ROLL_HOLD_MS: u64 = 9_000;
 /// How long the roll card takes to leave, in milliseconds.
 pub const ROLL_EXIT_MS: u64 = 400;
 

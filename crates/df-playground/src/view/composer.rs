@@ -99,7 +99,9 @@ pub fn build(document: &Document, view: &ComposerView, draft: &str) -> Result<El
     let field = element(document, "input", "composer-field")?;
     mark(&field, "field")?;
     field.set_attribute("type", "text")?;
+    field.set_attribute("size", "1")?;
     field.set_attribute("autocomplete", "off")?;
+    field.set_attribute("enterkeyhint", "send")?;
     field.set_attribute("aria-label", "Say or do something")?;
     field
         .clone()

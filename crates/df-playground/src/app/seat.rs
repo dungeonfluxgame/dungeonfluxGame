@@ -108,8 +108,8 @@ struct SeatPage {
     stepping: Option<LobbyStep>,
     /// The seat's last roll as Act first saw it, so a result clears with the next ask.
     roll_seen: RollSeen,
-    /// The layer's listeners, kept as long as the page.
-    _listeners: [Closure<dyn FnMut(Event)>; 7],
+    /// The layer's listeners (and window `popstate`), kept as long as the page.
+    _listeners: [Closure<dyn FnMut(Event)>; 8],
 }
 
 thread_local! {
@@ -120,6 +120,125 @@ thread_local! {
     static UNSETTLED: RefCell<Unsettled> = RefCell::new(Unsettled::default());
     /// Whether the unsettled actions kept in the session storage were read yet (once a load).
     static UNSETTLED_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether a single in-app browser history guard entry is pushed so OS Back pops in-app first.
+    static BROWSER_HISTORY_GUARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Pushes a single non-URL-changing `history.pushState` guard entry whenever the phone enters a
+/// navigable sub-view so pressing the mobile OS Back / swipe-back gesture pops one in-app state
+/// instead of accidentally leaving `/s/<sid>/play`.
+pub(super) fn sync_browser_history_guard(can_go_back: bool) {
+    if !can_go_back || BROWSER_HISTORY_GUARD.get() {
+        return;
+    }
+    if let Some(history) = web_sys::window().and_then(|window| window.history().ok())
+        && history
+            .push_state_with_url(&JsValue::from_str("df-phone-nav"), "", None)
+            .is_ok()
+    {
+        BROWSER_HISTORY_GUARD.set(true);
+    }
+}
+
+/// Whether the phone currently has any active in-app Back target (live play or lobby/setup).
+fn current_can_go_back() -> bool {
+    let lobby_state = SEAT.with(|cell| {
+        let borrowed = cell.borrow();
+        let page = borrowed.as_ref()?;
+        if page.viewing.is_some() {
+            return Some((true, false));
+        }
+        let in_live = page.machine.view().is_some_and(|view| view.story.is_some());
+        if in_live {
+            return Some((false, true));
+        }
+        let building = matches!(
+            page.machine.state(),
+            SeatState::Seated {
+                seat,
+                view: Some(view),
+            } if super::pages::shows_build(seat, view)
+        );
+        Some((building || page.machine.can_go_back(), false))
+    });
+    match lobby_state {
+        Some((true, _)) => true,
+        Some((false, true)) => super::pages::can_go_back(),
+        _ => false,
+    }
+}
+
+/// Pops one in-app mobile navigation state in response to a browser `popstate` (OS Back) event.
+fn handle_in_app_back() -> bool {
+    let closed_viewer = with_seat(|page| {
+        if page.viewing.is_some() {
+            page.viewing = None;
+            true
+        } else {
+            false
+        }
+    }) == Some(true);
+    if closed_viewer {
+        draw();
+        return true;
+    }
+    if in_game() {
+        return super::pages::pop_back();
+    }
+    enum LobbyBack {
+        Build,
+        HostBack,
+        Creation,
+        MachineBack,
+        None,
+    }
+    let next = SEAT
+        .with(|cell| {
+            let borrowed = cell.borrow();
+            let page = borrowed.as_ref()?;
+            if let SeatState::Seated {
+                seat,
+                view: Some(view),
+            } = page.machine.state()
+                && super::pages::shows_build(seat, view)
+            {
+                return Some(LobbyBack::Build);
+            }
+            if page.machine.back_uses_host_choice() {
+                return Some(LobbyBack::HostBack);
+            }
+            if matches!(page.machine.state(), SeatState::Creation { .. }) {
+                return Some(LobbyBack::Creation);
+            }
+            if page.machine.can_go_back() {
+                return Some(LobbyBack::MachineBack);
+            }
+            Some(LobbyBack::None)
+        })
+        .unwrap_or(LobbyBack::None);
+    match next {
+        LobbyBack::Build => super::pages::pop_build_back(),
+        LobbyBack::HostBack => {
+            spawn_local(on_tap(SeatTap::Host(HostChoice::Back)));
+            true
+        }
+        LobbyBack::Creation => {
+            back();
+            true
+        }
+        LobbyBack::MachineBack => {
+            apply(SeatEvent::Back);
+            true
+        }
+        LobbyBack::None => false,
+    }
+}
+
+fn on_popstate() {
+    BROWSER_HISTORY_GUARD.set(false);
+    if handle_in_app_back() {
+        sync_browser_history_guard(current_can_go_back());
+    }
 }
 
 /// Whether this phone currently holds the host seat.
@@ -415,6 +534,8 @@ pub fn start(document: &Document, window: &Window) -> Result<(), JsValue> {
     layer.add_event_listener_with_callback("pointerdown", pressed.as_ref().unchecked_ref())?;
     let released = Closure::<dyn FnMut(Event)>::new(|event: Event| super::look::on_release(&event));
     layer.add_event_listener_with_callback("pointerup", released.as_ref().unchecked_ref())?;
+    let popstate = Closure::<dyn FnMut(Event)>::new(|_: Event| on_popstate());
+    window.add_event_listener_with_callback("popstate", popstate.as_ref().unchecked_ref())?;
     append(&body, &layer)?;
     SEAT.with(|seat| {
         *seat.borrow_mut() = Some(SeatPage {
@@ -432,7 +553,9 @@ pub fn start(document: &Document, window: &Window) -> Result<(), JsValue> {
             name: None,
             stepping: None,
             roll_seen: RollSeen::default(),
-            _listeners: [click, key_down, changed, typed, zoom, pressed, released],
+            _listeners: [
+                click, key_down, changed, typed, zoom, pressed, released, popstate,
+            ],
         });
     });
     draw();
@@ -545,6 +668,9 @@ fn draw() {
         {
             let scene = page.machine.room().and_then(|room| room.picture.clone());
             super::pages::draw_build(&page.layer, scene.as_deref())?;
+            let action = super::pages::build_back_action();
+            crate::view::phone::sync_header_back_button(&document, &page.layer, Some(&action))?;
+            sync_browser_history_guard(true);
             swap(&page.layer, &phone_page)?;
             page.drawn = None;
             page.look_drawn = None;
@@ -563,6 +689,9 @@ fn draw() {
             };
             let scene = page.machine.room().and_then(|room| room.picture.clone());
             super::look::draw_into(&page.layer, &header, scene.as_deref())?;
+            let action = SeatTap::Back.action();
+            crate::view::phone::sync_header_back_button(&document, &page.layer, Some(&action))?;
+            sync_browser_history_guard(true);
             swap(&page.layer, &phone_page)?;
             page.drawn = Some(screen);
             page.look_drawn = Some(revision);
@@ -574,12 +703,30 @@ fn draw() {
         }
         clear(&page.layer);
         match &screen {
-            None => swap(&phone_page, &page.layer)?,
+            None => {
+                swap(&phone_page, &page.layer)?;
+                sync_browser_history_guard(super::pages::can_go_back() || page.viewing.is_some());
+            }
             Some(join) => {
                 let drawn = build(&document, join)?;
                 if asks_code {
                     code_field(&document, &drawn)?;
                 }
+                let lobby_back = if asks_code {
+                    None
+                } else if page.machine.back_uses_host_choice() {
+                    Some(SeatTap::Host(HostChoice::Back).action())
+                } else if page.machine.can_go_back() {
+                    Some(SeatTap::Back.action())
+                } else {
+                    None
+                };
+                crate::view::phone::sync_header_back_button(
+                    &document,
+                    &drawn,
+                    lobby_back.as_deref(),
+                )?;
+                sync_browser_history_guard(lobby_back.is_some() || page.viewing.is_some());
                 append(&page.layer, &drawn)?;
                 swap(&page.layer, &phone_page)?;
             }
@@ -808,9 +955,11 @@ fn follow_play() {
     });
     if changed {
         render();
+        super::pages::on_story_updated();
     }
     if act_changed {
         redraw_part(Part::PhoneChoices);
+        redraw_part(Part::PhoneNarration);
     }
     sync_phone_battle_overlay();
     sync_host_table_bar();
@@ -1489,7 +1638,12 @@ async fn on_tap(tap: SeatTap) {
             })
             .await;
         }
-        SeatTap::Back => apply(SeatEvent::Back),
+        SeatTap::Back => {
+            apply(SeatEvent::Back);
+            if with_seat(|page| page.machine.poll() == Some(SeatPoll::Heroes)) == Some(true) {
+                poll_once().await;
+            }
+        }
         SeatTap::JoinGuest => {
             let name = typed_name().unwrap_or_default().trim().to_owned();
             join(&JoinRequest::Guest {

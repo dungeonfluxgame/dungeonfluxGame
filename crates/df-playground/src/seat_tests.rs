@@ -1705,3 +1705,408 @@ mod action_contract {
         assert_eq!(SeatActionErrorKind::from_tag("no_such_refusal"), None);
     }
 }
+
+mod mobile_journal_and_navigation {
+    use super::*;
+    use crate::pages::screens::{
+        NAV_HISTORY_MAX, NavHistory, PageTap, PagesInput, PagesUi, STORY_PAGE, StoryJournalInput,
+        TALK_PAGE, TalkMic, TalkScrollAction, TalkScrollState, panels, story_journal_panels,
+        storyteller_beats,
+    };
+    use crate::pages::wire::{MapPlace, Person, SeatPages, Thing};
+    use crate::phone_kit::nav::page_action;
+    use crate::phone_kit::page::Block;
+    use crate::seat::wire::{
+        AskKind, HostStep, SeatAsk, SeatHeroProfile, SeatStory, SeatStt, SeatView, StoryLine,
+        StoryState, TablePlayer, TableStage, TvScreen,
+    };
+
+    fn sample_live_view() -> SeatView {
+        SeatView {
+            revision: 7,
+            stage: TableStage::Playing,
+            ready: true,
+            can_toggle_ready: false,
+            can_start: false,
+            players: vec![TablePlayer {
+                seat: 1,
+                name: "Mara".to_owned(),
+                present: true,
+                ready: true,
+                you: true,
+                hero: None,
+            }],
+            ask: Some(SeatAsk {
+                id: 12,
+                kind: AskKind::Line,
+                prompt: "The bell tower groans overhead. What do you do?".to_owned(),
+                cards: Vec::new(),
+                note: None,
+            }),
+            active_hero: None,
+            story: Some(Box::new(SeatStory {
+                hero: "Aria".to_owned(),
+                place: Some("Lantern Crossroads".to_owned()),
+                plate: None,
+                lines: vec![
+                    StoryLine {
+                        id: 1,
+                        speaker: None,
+                        you: false,
+                        text: "Rain drums on the slate roofs of Lantern Crossroads.".to_owned(),
+                    },
+                    StoryLine {
+                        id: 2,
+                        speaker: None,
+                        you: true,
+                        text: "I pull my hood up and check the charter.".to_owned(),
+                    },
+                    StoryLine {
+                        id: 3,
+                        speaker: Some("Bram".to_owned()),
+                        you: false,
+                        text: "Keep your voice down near the bridge.".to_owned(),
+                    },
+                    StoryLine {
+                        id: 4,
+                        speaker: None,
+                        you: false,
+                        text: "A brass lantern swings loose above the tollhouse gate.".to_owned(),
+                    },
+                    StoryLine {
+                        id: 5,
+                        speaker: Some("Kael".to_owned()),
+                        you: false,
+                        text: "I ready my shield.".to_owned(),
+                    },
+                    StoryLine {
+                        id: 6,
+                        speaker: None,
+                        you: false,
+                        text: "Footsteps echo from the sunken culvert below.".to_owned(),
+                    },
+                ],
+                thought: None,
+            })),
+            day_end: None,
+            start_problem: None,
+            talk_waiting: 0,
+            stt: SeatStt::default(),
+            notice: None,
+            pending_roll: None,
+            last_roll: None,
+            answered_by: None,
+            room_private: false,
+            is_host: false,
+            host_name: None,
+            tv_screen: TvScreen::Play,
+            host_step: HostStep::Menu,
+            story_offers: None,
+            story_state: StoryState::Ready,
+            story_draft: None,
+            saved_adventures: Vec::new(),
+            active_battle: None,
+            pending_chronicle: None,
+            session_pool: None,
+            party_profiles: Vec::new(),
+        }
+    }
+
+    fn sample_pages() -> SeatPages {
+        SeatPages {
+            place: Some("Lantern Crossroads".to_owned()),
+            people: vec![Person {
+                id: "bram".to_owned(),
+                name: "Bram".to_owned(),
+                about: Some("Watch captain".to_owned()),
+                portrait: None,
+            }],
+            things: vec![Thing {
+                id: "gate_bell".to_owned(),
+                name: "Cracked Bell".to_owned(),
+                look: Some("Bronze stained green with verdigris.".to_owned()),
+                picture: None,
+            }],
+            places: vec![
+                MapPlace {
+                    id: "lantern_crossroads".to_owned(),
+                    name: "Lantern Crossroads".to_owned(),
+                    here: true,
+                    visibility: Some("visited".to_owned()),
+                    summary: Some("A cobbled square lit by brass oil lanterns.".to_owned()),
+                    open_hooks: vec!["Inspect the torn toll charter".to_owned()],
+                    reachable: true,
+                    ..MapPlace::default()
+                },
+                MapPlace {
+                    id: "wayfarers_rest".to_owned(),
+                    name: "Wayfarer's Rest".to_owned(),
+                    here: false,
+                    visibility: Some("seen".to_owned()),
+                    reachable: true,
+                    ..MapPlace::default()
+                },
+            ],
+            ..SeatPages::default()
+        }
+    }
+
+    #[test]
+    fn story_renders_adventure_journal_without_player_chatter_while_talk_keeps_full_chat() {
+        let view = sample_live_view();
+        let pages = sample_pages();
+        let story = view.story.as_deref().expect("story");
+
+        let beats = storyteller_beats(&story.lines);
+        assert_eq!(beats.len(), 3, "only narrator lines are Storyteller beats");
+        assert!(beats.iter().all(|line| line.speaker.is_none() && !line.you));
+
+        let journal = story_journal_panels(&StoryJournalInput {
+            view: &view,
+            pages: Some(&pages),
+        });
+        let rendered_journal = format!("{journal:?}");
+        assert!(rendered_journal.contains("Lantern Crossroads"));
+        assert!(rendered_journal.contains("The bell tower groans overhead. What do you do?"));
+        assert!(rendered_journal.contains("Inspect the torn toll charter"));
+        assert!(rendered_journal.contains("Footsteps echo from the sunken culvert below."));
+        assert!(
+            rendered_journal.contains("A brass lantern swings loose above the tollhouse gate.")
+        );
+        assert!(rendered_journal.contains("View full chat in Talk"));
+        assert!(rendered_journal.contains("People here"));
+        assert!(rendered_journal.contains("Discovered places"));
+        assert!(rendered_journal.contains(&PageTap::TalkWith("bram".to_owned()).action()));
+        assert!(
+            rendered_journal.contains(&PageTap::OpenPlace("wayfarers_rest".to_owned()).action())
+        );
+        // Player chatter and NPC dialogue must NOT duplicate into the Story Adventure Journal.
+        assert!(!rendered_journal.contains("I pull my hood up and check the charter."));
+        assert!(!rendered_journal.contains("Keep your voice down near the bridge."));
+        assert!(!rendered_journal.contains("I ready my shield."));
+
+        // Quick link to Talk is wired cleanly.
+        let has_talk_button = journal.blocks.iter().any(|block| match block {
+            Block::Buttons { buttons } => buttons
+                .iter()
+                .any(|btn| btn.action == Some(page_action(TALK_PAGE))),
+            _ => false,
+        });
+        assert!(has_talk_button);
+
+        // Talk tab retains the full chronological chat transcript with real speaker names.
+        let ui = PagesUi::default();
+        let talk_panels = panels(
+            TALK_PAGE,
+            &PagesInput {
+                pages: &pages,
+                hero: &story.hero,
+                lines: &story.lines,
+                faces: &[],
+                ways: &[],
+                looks: &[],
+                talk_waiting: 0,
+                mic: TalkMic::default(),
+                called: None,
+                clues: None,
+                on_table: None,
+                ui: &ui,
+            },
+        )
+        .expect("talk panels");
+        let thread = talk_panels.talk.expect("talk thread").thread;
+        assert_eq!(thread.len(), 6, "Talk keeps every chronological line");
+        assert_eq!(thread[0].speaker, "Storyteller");
+        assert_eq!(thread[1].speaker, "Aria");
+        assert_eq!(thread[2].speaker, "Bram");
+        assert_eq!(thread[4].speaker, "Kael");
+        assert_eq!(
+            thread[5].text,
+            "Footsteps echo from the sunken culvert below."
+        );
+    }
+
+    #[test]
+    fn talk_scroll_state_auto_scrolls_on_open_and_respects_manual_scroll_up() {
+        let mut scroll = TalkScrollState::default();
+        assert_eq!(scroll.sync_page(false), TalkScrollAction::None);
+
+        // Switching onto Talk scrolls to bottom and resets outer container to top.
+        assert_eq!(
+            scroll.sync_page(true),
+            TalkScrollAction::ScrollToBottom {
+                reset_page_top: true
+            }
+        );
+
+        // New message arriving while still pinned at bottom keeps auto-scrolling to bottom.
+        scroll.on_scroll(980, 1200, 200);
+        assert_eq!(
+            scroll.sync_page(true),
+            TalkScrollAction::ScrollToBottom {
+                reset_page_top: false
+            }
+        );
+
+        // User scrolls deliberately far up into older history -> preserve exact offset.
+        scroll.on_scroll(120, 1200, 200);
+        assert_eq!(scroll.sync_page(true), TalkScrollAction::Restore(120));
+
+        // Sending a new line re-pins to bottom.
+        scroll.pin_to_bottom();
+        assert_eq!(
+            scroll.sync_page(true),
+            TalkScrollAction::ScrollToBottom {
+                reset_page_top: false
+            }
+        );
+
+        // Leaving Talk and coming back resets to bottom again.
+        scroll.on_scroll(80, 1200, 200);
+        assert_eq!(scroll.sync_page(false), TalkScrollAction::None);
+        assert_eq!(
+            scroll.sync_page(true),
+            TalkScrollAction::ScrollToBottom {
+                reset_page_top: true
+            }
+        );
+    }
+
+    #[test]
+    fn nav_history_pushes_deduplicates_caps_and_pops_cleanly() {
+        let mut history = NavHistory::new(STORY_PAGE);
+        assert_eq!(history.current(), STORY_PAGE);
+        assert!(!history.can_go_back());
+        assert_eq!(history.pop(), None);
+
+        // Consecutive identical state is ignored.
+        assert!(!history.visit(STORY_PAGE));
+        assert!(!history.can_go_back());
+
+        // Stepping across tabs and More sub-pages pushes in order.
+        assert!(history.visit("act"));
+        assert!(history.visit(TALK_PAGE));
+        assert!(history.visit("bag"));
+        assert!(history.visit("map"));
+        assert_eq!(history.current(), "map");
+        assert_eq!(history.depth(), 4);
+        assert!(history.can_go_back());
+
+        assert_eq!(history.pop().as_deref(), Some("bag"));
+        assert_eq!(history.pop().as_deref(), Some(TALK_PAGE));
+        assert_eq!(history.pop().as_deref(), Some("act"));
+        assert_eq!(history.pop().as_deref(), Some(STORY_PAGE));
+        assert_eq!(history.current(), STORY_PAGE);
+        assert!(!history.can_go_back());
+        assert_eq!(history.pop(), None);
+
+        // Stack caps cleanly at NAV_HISTORY_MAX (20) by dropping oldest entries.
+        let mut bounded = NavHistory::new(STORY_PAGE);
+        for step in 1..=30 {
+            assert!(bounded.visit(&format!("page-{step}")));
+        }
+        assert_eq!(bounded.depth(), NAV_HISTORY_MAX);
+        assert_eq!(bounded.current(), "page-30");
+        assert_eq!(bounded.pop().as_deref(), Some("page-29"));
+        assert_eq!(bounded.depth(), NAV_HISTORY_MAX - 1);
+    }
+
+    #[test]
+    fn new_navigation_and_journal_page_taps_round_trip() {
+        for tap in [
+            PageTap::NavBack,
+            PageTap::TalkWith("bram".to_owned()),
+            PageTap::OpenPlace("wayfarers_rest".to_owned()),
+        ] {
+            assert_eq!(PageTap::from_action(&tap.action()), Some(tap));
+        }
+    }
+
+    #[test]
+    fn seat_machine_reports_back_availability_for_lobby_sub_views_and_not_roots() {
+        let mut machine = at_who_are_you();
+        assert!(!machine.can_go_back(), "WhoAreYou root hides Back");
+
+        assert!(machine.apply(SeatEvent::ChoseGuest));
+        assert!(machine.can_go_back(), "Guest sub-view shows Back");
+        assert!(machine.apply(SeatEvent::Back));
+        assert!(!machine.can_go_back());
+
+        // Enter ChooseHero with saved heroes: Browse root has no Back, Manage/Import/Creation do.
+        assert!(machine.apply(SeatEvent::ChoseGuest));
+        assert!(machine.apply(SeatEvent::JoinAnswered(JoinStatus::Seated {
+            seat: card(2, PlayerKind::Guest),
+        })));
+        let heroes = vec![HeroCard {
+            id: 9,
+            name: "Aria".to_owned(),
+            species: "elf".to_owned(),
+            class: "ranger".to_owned(),
+            portrait: None,
+            pack: HeroPack::default(),
+            last_played_ms: None,
+            chronicle: Vec::new(),
+            carry_over: Default::default(),
+            account_id: None,
+            fears_and_scars: Vec::new(),
+        }];
+        assert!(machine.apply(SeatEvent::HeroesLoaded(heroes)));
+        assert!(!machine.can_go_back(), "initial hero browse has no Back");
+
+        assert!(machine.apply(SeatEvent::OpenHeroManage(9)));
+        assert!(machine.can_go_back(), "Manage hero sub-view has Back");
+        assert!(machine.apply(SeatEvent::Back));
+        assert_eq!(machine.hero_panel(), HeroPickerPanel::Browse);
+        assert!(!machine.can_go_back());
+
+        assert!(machine.apply(SeatEvent::OpenHeroImport));
+        assert!(machine.can_go_back(), "Import hero sub-view has Back");
+        assert!(machine.apply(SeatEvent::Back));
+        assert!(!machine.can_go_back());
+
+        assert!(machine.apply(SeatEvent::MakeHero));
+        assert!(machine.can_go_back(), "Create hero look studio has Back");
+        assert!(machine.apply(SeatEvent::Back));
+
+        // Seated in lobby: root waiting table hides Back, Hero Inspector shows Back.
+        let mut lobby = SeatMachine::default();
+        assert!(lobby.apply(SeatEvent::HelloAnswered(HelloReply::Seated {
+            seat: with_hero(card(1, PlayerKind::Guest)),
+        })));
+        let mut lobby_view = sample_live_view();
+        lobby_view.stage = TableStage::Gathering;
+        lobby_view.story = None;
+        lobby_view.tv_screen = TvScreen::Lobby;
+        lobby_view.party_profiles = vec![SeatHeroProfile {
+            seat: 1,
+            hero_id: 4,
+            name: "Aria".to_owned(),
+            species: "elf".to_owned(),
+            class: "ranger".to_owned(),
+            level: 1,
+            portrait: None,
+            max_hp: Some(12),
+            armor_class: Some(15),
+            armor_note: None,
+            initiative: Some(3),
+            speed_feet: Some(30),
+            ability_scores: Vec::new(),
+            background: None,
+            origin_feats: Vec::new(),
+            outlook: None,
+            skills: Vec::new(),
+            languages: Vec::new(),
+            equipment: Vec::new(),
+            backstory_summary: None,
+            backstory_detail: None,
+        }];
+        assert!(lobby.apply(SeatEvent::ViewLoaded(Box::new(lobby_view))));
+        assert!(!lobby.can_go_back(), "lobby root hides Back");
+
+        assert!(lobby.apply(SeatEvent::InspectHero(4)));
+        assert!(lobby.can_go_back(), "lobby Hero Inspector shows Back");
+        assert!(lobby.apply(SeatEvent::Back));
+        assert_eq!(lobby.inspecting_hero(), None);
+        assert!(!lobby.can_go_back());
+    }
+}

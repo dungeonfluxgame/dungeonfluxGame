@@ -78,6 +78,15 @@
   content: ""; position: absolute; left: 0; right: 0; height: 1px; background: var(--ph-hairline-gold); pointer-events: none;
 }
 .ph-head::after { bottom: 0; }
+.ph-head[data-has-back] { grid-template-columns: auto auto 1fr; gap: 4px 10px; }
+.ph-head-back {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  min-height: 36px; padding: 6px 10px; border: 1px solid color-mix(in srgb, var(--ui-brass) 55%, transparent);
+  border-radius: 999px; background: #080c16cc; color: var(--ui-text-strong);
+  font: 600 13px/1 var(--ui-font-sans); letter-spacing: .02em; white-space: nowrap; cursor: pointer;
+  transition: transform .12s ease-out, border-color .15s;
+}
+.ph-head-back:active { transform: scale(.96); border-color: var(--ui-tone-narrator); }
 .ph-head-text { min-width: 0; }
 /* A seated phone's header is its own hero: the medallion crops the portrait to the face, and a tap
    opens the portrait full screen. */
@@ -273,7 +282,7 @@
 
 /* The composer (view::composer): the person to talk to as a title band, the recording strip, the
    box, Talk and Send as hexagons. No stock web control shows. */
-.ph-screen .composer { gap: 10px; padding: 8px 12px 12px; border-top: 0; }
+.ph-screen .composer { gap: 8px; padding: 8px 10px 10px; border-top: 0; }
 .ph-screen .composer-who { color: var(--ui-muted-warm); font-size: var(--ph-t-small); }
 .ph-screen .composer-who select {
   -webkit-appearance: none; appearance: none; min-height: 44px; padding: 0 34px 0 14px; border: 0; border-radius: 0;
@@ -290,15 +299,16 @@
 .ph-screen .composer-cancel { min-height: 40px; padding: 0 14px; border: 1px solid #a9c6f066; border-radius: 20px; background: none; color: var(--ui-text-strong); font-size: 15px; }
 .ph-screen .composer-note { color: var(--ph-danger-soft-ink); font-size: var(--ph-t-small); }
 .ph-screen .composer-note[data-hint] { color: var(--ph-off-ink); font-size: var(--ph-t-small); }
-.ph-screen .composer-row { gap: 8px; align-items: stretch; }
+.ph-screen .composer-row { gap: 6px; align-items: stretch; }
+.ph-screen .composer-field-wrap { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; }
 .ph-screen .composer-field {
-  min-height: 52px; padding: 0 16px; border: 1px solid #a9c6f066; border-radius: 26px; background: #05070fb3; color: var(--ui-text-strong);
-  box-shadow: 0 0 8px #9fc4f022; font: 17px/1.2 var(--ui-font);
+  min-width: 0; flex: 1 1 auto; min-height: 48px; padding: 0 12px; border: 1px solid #a9c6f066; border-radius: 24px; background: #05070fb3; color: var(--ui-text-strong);
+  box-shadow: 0 0 8px #9fc4f022; font: 15px/1.2 var(--ui-font);
 }
-.ph-screen .composer-field::placeholder { color: var(--ph-off-ink); }
+.ph-screen .composer-field::placeholder { color: var(--ph-off-ink); text-overflow: ellipsis; }
 .ph-screen .composer-field:focus { outline: 0; border-color: var(--ui-tone-narrator); box-shadow: 0 0 12px #f1c46a66; }
 .ph-screen .composer-mic, .ph-screen .composer-send {
-  --ph-cut: 16px; min-width: 60px; min-height: 52px; padding: 0 20px; border: 0; color: var(--ui-text-strong); font: 400 17px/1 var(--ui-font); cursor: pointer;
+  --ph-cut: 12px; flex: 0 0 auto; min-width: 52px; min-height: 48px; padding: 0 14px; border: 0; color: var(--ui-text-strong); font: 500 15px/1 var(--ui-font); cursor: pointer;
 }
 .ph-screen .composer-send { --rim: var(--ph-rim-lit); --fill: var(--ph-glass-lit); --glow: #f1c46a8c; color: var(--ui-brass-hi); }
 .ph-screen .composer[data-state="recording"] .composer-mic { --rim: linear-gradient(135deg, #ffd0cc, var(--ui-danger) 50%, #8f2a2d 75%, #ffb4af); --fill: linear-gradient(180deg, #3a0f12b3, #1a080acc); --glow: var(--ui-danger); color: var(--ph-danger-soft-ink); animation: ph-throb 1.2s ease-in-out infinite; }
@@ -739,10 +749,10 @@
   .ph-tabs-wrap, .ph-screen .composer-who { display: none; }
 }
 
-/* A narrow phone: the box takes a whole row so its words read whole; Talk and Send share the next. */
-@media (max-width: 360px) {
+/* An ultra-narrow phone: the box takes a whole row so its words read whole; Talk and Send share the next. */
+@media (max-width: 340px) {
   .ph-screen .composer-row { flex-wrap: wrap; }
-  .ph-screen .composer-field { flex: 1 1 100%; }
+  .ph-screen .composer-field-wrap { flex: 1 1 100%; order: -1; }
   .ph-screen .composer-mic, .ph-screen .composer-send { flex: 1 1 0; }
 }
 
@@ -756,8 +766,16 @@
 .ph-live[data-page="story"] [data-part="phone-choices"], .ph-live[data-page="story"] .composer { display: none; }
 .ph-live[data-page="act"] [data-part="phone-image"], .ph-live[data-page="act"] [data-part="phone-narration"], .ph-live[data-page="act"] [data-part="phone-note"] { display: none; }
 .ph-live[data-page="other"] .ph-story, .ph-live[data-page="other"] .composer { display: none; }
-/* Story page: the lines sit on one frosted navy panel with a gold hairline edge, so they read apart
-   from the scene; the picture stays clear above, and the page's one scroller is still .ph-story. */
+/* Story page: Adventure Journal layout and legacy frosted narration panel. */
+.ph-journal { display: flex; flex-direction: column; gap: 12px; }
+.ph-journal .ph-row:first-child { --rim: var(--ph-rim-lit); --glow: #f1c46a66; }
+.ph-journal .ph-row-value { color: var(--ui-text-strong); font: 400 15px/1.5 var(--ui-font); }
+.ph-sample[data-live-page="talk"] .ph-thread {
+  max-height: 52dvh; overflow-y: auto; overscroll-behavior: contain; padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--ui-brass) 35%, transparent); border-radius: 14px;
+  background: #05070fb3; scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ui-brass) 35%, transparent) transparent;
+}
 .ph-live[data-page="story"] .ph-narration {
   padding: 16px 18px; border: 1px solid color-mix(in srgb, var(--ui-brass) 40%, transparent); border-radius: 14px;
   background: #05070fb3; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);

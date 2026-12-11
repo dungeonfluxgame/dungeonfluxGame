@@ -7,6 +7,7 @@ use super::run::TempoRun;
 use super::table::MusicTable;
 
 const SHIPPED: &str = include_str!("../../../../development/market-threads/free-roam.music.json");
+const ADVENTURE: &str = include_str!("../../../../assets/playground/adventure.music.json");
 
 fn index_of(table: &MusicTable, id: &str) -> usize {
     table
@@ -288,4 +289,50 @@ fn record(
         Choice::Hold { until_ms } => at_ms + until_ms.saturating_sub(at_ms).clamp(1, TICK_MS),
         Choice::Keep(_) | Choice::Skip => at_ms + TICK_MS,
     }
+}
+
+#[test]
+fn adventure_table_cools_from_combat_to_mystery_and_exploration_without_whipsaw() {
+    let table = MusicTable::from_json(ADVENTURE.as_bytes()).expect("adventure table is valid");
+    let run = TempoRun::new(&table, 0).expect("a run starts");
+    let ready = vec![true; table.profiles.len()];
+    let mut journey = Journey {
+        table,
+        run,
+        playing: None,
+        ready,
+    };
+
+    journey.boundary(0, None);
+    assert_eq!(journey.playing_id(), Some("tavern_calm"));
+
+    // Combat surges intensity into action.
+    journey.boundary(20_000, Some("combat_start"));
+    let hot = journey.run.moment(20_000).intensity;
+    assert!(hot >= 900, "combat_start should peak intensity: {hot}");
+    assert_eq!(journey.playing_id(), Some("action"));
+
+    // Leaving combat with mystery + scene_change strictly cools intensity and switches out of
+    // action/tension within two turns without whipsawing back on the next turn.
+    journey.boundary(36_000, Some("mystery"));
+    let (m1_intensity, m1_momentum) = {
+        let m1 = journey.run.moment(36_000);
+        (m1.intensity, m1.momentum)
+    };
+    assert!(m1_intensity < hot, "mystery must cool intensity from {hot}");
+    assert_eq!(m1_momentum, super::request::Momentum::Falling);
+
+    journey.boundary(52_000, Some("scene_change"));
+    let m2_intensity = journey.run.moment(52_000).intensity;
+    assert!(m2_intensity < m1_intensity);
+    assert_eq!(journey.playing_id(), Some("mystery"));
+
+    journey.boundary(68_000, Some("mystery"));
+    assert!(journey.run.moment(68_000).intensity <= 360);
+    assert_eq!(journey.playing_id(), Some("mystery"));
+
+    // Calm turns cool further back to tavern_calm.
+    journey.boundary(84_000, Some("calm"));
+    journey.boundary(100_000, Some("calm"));
+    assert_eq!(journey.playing_id(), Some("tavern_calm"));
 }

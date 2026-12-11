@@ -13,6 +13,7 @@
 
 use std::cell::RefCell;
 
+use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{Element, HtmlElement, HtmlInputElement};
@@ -33,8 +34,9 @@ use crate::pages::creation::{
     BuildChoose, BuildPick, BuildState, BuildStep, CreationErrorKind, CreationView,
 };
 use crate::pages::screens::{
-    ClueViewer, GALLERY_PAGE, LookCard, NOTE_FIELD_ID, PageTap, PagesInput, PagesUi, ROOM_LABEL,
-    TALK_FIELD_ID, TALK_PAGE, TableWaits, WayCard, clue_viewer, new_painting, newest_seq,
+    ClueViewer, GALLERY_PAGE, LookCard, MAP_PAGE, NOTE_FIELD_ID, NOTES_PAGE, NavHistory, PageTap,
+    PagesInput, PagesUi, ROOM_LABEL, STORY_PAGE, StoryJournalInput, TALK_FIELD_ID, TALK_PAGE,
+    TableWaits, TalkScrollAction, TalkScrollState, WayCard, clue_viewer, new_painting, newest_seq,
     painting_page, panels, speakable_of,
 };
 use crate::pages::sheet::{RollShown, check_label, roll_of, roll_refusal_words};
@@ -73,6 +75,16 @@ struct Pages {
     /// The roll the shared screen showed at the last answer, by id: Act shows the seat's last roll
     /// in full only while it is up.
     tv_roll: Option<String>,
+    /// Bounded in-app navigation history stack across live-play tabs and sub-pages.
+    nav_history: NavHistory,
+    /// True while a Back pop drives `nav::on_action`, preventing the observer from re-pushing it.
+    nav_popping: bool,
+    /// Most recent non-story/non-act page key requested through `live_panels`.
+    last_other_page: String,
+    /// Scroll pinning state for the Talk transcript container.
+    talk_scroll: TalkScrollState,
+    /// Number of story lines last observed so Talk refreshes promptly when new chat arrives.
+    last_story_lines: usize,
 }
 
 thread_local! {
@@ -154,9 +166,72 @@ fn table_clues() -> (Option<ClueBoard>, Option<String>) {
     .unwrap_or_default()
 }
 
+/// The spoiler-free Adventure Journal panels for the live Story tab, built from the latest
+/// `SeatView` and `SeatPages`.
+pub fn story_journal_panels() -> Option<PhonePanels> {
+    let view = seat_view()?;
+    view.story.as_ref()?;
+    Some(with_pages(|state| {
+        crate::pages::screens::story_journal_panels(&StoryJournalInput {
+            view: &view,
+            pages: state.pages.as_ref(),
+        })
+    }))
+}
+
+/// Whether the live phone currently has an earlier page or full-screen overlay to step back from.
+pub(crate) fn can_go_back() -> bool {
+    with_pages(|state| state.ui.clue.is_some() || state.nav_history.can_go_back())
+}
+
+/// Pops one live-play overlay or bounded navigation history entry, returning `true` if handled.
+pub(crate) fn pop_back() -> bool {
+    let closed_clue = with_pages(|state| {
+        if state.ui.clue.is_some() {
+            state.ui.clue = None;
+            state.ui.problem = None;
+            true
+        } else {
+            false
+        }
+    });
+    if closed_clue {
+        repaint();
+        return true;
+    }
+    let previous = with_pages(|state| {
+        let target = state.nav_history.pop()?;
+        state.nav_popping = true;
+        Some(target)
+    });
+    if let Some(target) = previous {
+        nav::on_action(&page_action(&target));
+        return true;
+    }
+    nav::close_more();
+    false
+}
+
+/// Refreshes the open live page when `SeatView::story.lines` updates while Talk or Notes is open.
+pub(crate) fn on_story_updated() {
+    let line_count = seat_view()
+        .and_then(|view| view.story)
+        .map_or(0, |story| story.lines.len());
+    let should_repaint = with_pages(|state| {
+        let lines_changed = state.last_story_lines != line_count;
+        state.last_story_lines = line_count;
+        let current = state.nav_history.current();
+        lines_changed && (current == TALK_PAGE || current == NOTES_PAGE)
+    });
+    if should_repaint {
+        repaint();
+    }
+}
+
 /// The panels of the live page `page` from the last answer and the seat's view, or `None` when it
 /// is not a live page or nothing has come yet.
 pub fn live_panels(page: &str) -> Option<PhonePanels> {
+    with_pages(|state| state.last_other_page = page.to_owned());
     if page == crate::pages::screens::CREDITS_PAGE {
         return Some(crate::pages::screens::credits_page());
     }
@@ -213,25 +288,117 @@ const CLUE_VIEWER_MARK: &str = "data-clue-viewer";
 
 thread_local! {
     /// The clue viewer's gestures, made once: a double tap zooms, a swipe steps (`look`).
-    static CLUE_GESTURES: [wasm_bindgen::prelude::Closure<dyn FnMut(web_sys::Event)>; 3] = [
-        wasm_bindgen::prelude::Closure::new(|event: web_sys::Event| {
+    static CLUE_GESTURES: [Closure<dyn FnMut(web_sys::Event)>; 3] = [
+        Closure::new(|event: web_sys::Event| {
             super::look::on_double_tap(&event);
         }),
-        wasm_bindgen::prelude::Closure::new(|event: web_sys::Event| super::look::on_press(&event)),
-        wasm_bindgen::prelude::Closure::new(|event: web_sys::Event| {
+        Closure::new(|event: web_sys::Event| super::look::on_press(&event)),
+        Closure::new(|event: web_sys::Event| {
             super::look::on_release(&event);
         }),
     ];
+    /// Shared scroll listener for the Talk transcript container so redraws never leak closures.
+    static TALK_SCROLL_LISTENER: Closure<dyn FnMut(web_sys::Event)> =
+        Closure::new(|event: web_sys::Event| {
+            if let Some(target) = event
+                .current_target()
+                .and_then(|target| target.dyn_into::<Element>().ok())
+            {
+                with_pages(|state| {
+                    state.talk_scroll.on_scroll(
+                        target.scroll_top(),
+                        target.scroll_height(),
+                        target.client_height(),
+                    );
+                });
+            }
+        });
+}
+
+fn apply_talk_scroll(sample: &Element, thread: &Element, action: TalkScrollAction) {
+    match action {
+        TalkScrollAction::None => {}
+        TalkScrollAction::ScrollToBottom { reset_page_top } => {
+            thread.set_scroll_top(thread.scroll_height());
+            if reset_page_top {
+                sample.set_scroll_top(0);
+            }
+        }
+        TalkScrollAction::Restore(top) => {
+            thread.set_scroll_top(top);
+        }
+    }
+}
+
+fn sync_talk_scroll(screen: &Element, is_talk: bool) -> Result<(), JsValue> {
+    let action = with_pages(|state| state.talk_scroll.sync_page(is_talk));
+    if !is_talk {
+        return Ok(());
+    }
+    let Some(sample) = screen.query_selector(".ph-sample")? else {
+        return Ok(());
+    };
+    let Some(thread) = sample.query_selector(".ph-thread")? else {
+        return Ok(());
+    };
+    if thread.get_attribute("data-talk-scroll-bound").is_none() {
+        let bound = TALK_SCROLL_LISTENER.with(|listener| {
+            thread.add_event_listener_with_callback("scroll", listener.as_ref().unchecked_ref())
+        });
+        if bound.is_ok() {
+            let _ = thread.set_attribute("data-talk-scroll-bound", "");
+        }
+    }
+    apply_talk_scroll(&sample, &thread, action);
+    if let Some(window) = web_sys::window() {
+        let sample_next = sample.clone();
+        let thread_next = thread.clone();
+        let deferred = Closure::once_into_js(move || {
+            apply_talk_scroll(&sample_next, &thread_next, action);
+        });
+        let _ = window.request_animation_frame(deferred.unchecked_ref());
+    }
+    Ok(())
 }
 
 /// Draws the clue open full screen over the live phone's `screen` (the look studio's viewer, with
-/// what was found of the clue), or takes it away when none is open. A viewer on the same clue,
-/// buttons and words is left as it stands.
+/// what was found of the clue), or takes it away when none is open. Also synchronizes the live
+/// phone's bounded navigation history stack, header `← Back` button, and Talk auto-scroll.
 pub fn paint_clue_viewer(
     document: &web_sys::Document,
     screen: &Element,
     on_clues_page: bool,
 ) -> Result<(), JsValue> {
+    let active_page = match screen.get_attribute("data-page").as_deref() {
+        Some("story") => STORY_PAGE.to_owned(),
+        Some("act") => "act".to_owned(),
+        _ => with_pages(|state| state.last_other_page.clone()),
+    };
+    let show_back = with_pages(|state| {
+        if !active_page.is_empty() {
+            if state.nav_popping {
+                state.nav_popping = false;
+                if state.nav_history.current() != active_page {
+                    state.nav_history.visit(&active_page);
+                }
+            } else if active_page != state.nav_history.current() {
+                state.nav_history.visit(&active_page);
+            }
+        }
+        state.ui.clue.is_some() || state.nav_history.can_go_back()
+    });
+    let back_action = show_back.then(|| PageTap::NavBack.action());
+    crate::view::phone::sync_header_back_button(document, screen, back_action.as_deref())?;
+    super::seat::sync_browser_history_guard(show_back);
+    if let Some(sample) = screen.query_selector(".ph-sample")? {
+        if active_page == STORY_PAGE || active_page == "act" || active_page.is_empty() {
+            sample.remove_attribute("data-live-page")?;
+        } else {
+            sample.set_attribute("data-live-page", &active_page)?;
+        }
+    }
+    sync_talk_scroll(screen, active_page == TALK_PAGE)?;
+
     let open = open_clue(on_clues_page);
     let mark = open.as_ref().map(|open| format!("{open:?}"));
     let shown = screen.query_selector(&format!("[{CLUE_VIEWER_MARK}]"))?;
@@ -485,9 +652,15 @@ pub(super) async fn poll() {
     let view = seat_view();
     let stt = view.as_ref().map(|view| view.stt).unwrap_or_default();
     let waits = view.as_ref().map(TableWaits::of).unwrap_or_default();
-    let (changed, open, stale, shops_changed) = with_pages(|state| {
-        let changed =
-            state.pages.as_ref() != Some(&pages) || state.stt != stt || state.waits != waits;
+    let story_lines = view
+        .as_ref()
+        .and_then(|view| view.story.as_deref())
+        .map_or(0, |story| story.lines.len());
+    let (changed, pages_changed, open, stale, shops_changed) = with_pages(|state| {
+        let pages_changed = state.pages.as_ref() != Some(&pages);
+        let lines_changed = state.last_story_lines != story_lines;
+        let changed = pages_changed || state.stt != stt || state.waits != waits || lines_changed;
+        state.last_story_lines = story_lines;
         state.waits = waits;
         let shops_changed = state
             .pages
@@ -506,10 +679,13 @@ pub(super) async fn poll() {
         state.seen = Some(newest_seq(&pages));
         state.showing = pages.show;
         state.pages = Some(pages);
-        (changed, open, state.stale, shops_changed)
+        (changed, pages_changed, open, state.stale, shops_changed)
     });
     if changed {
         super::voice::refresh();
+    }
+    if pages_changed {
+        super::page::redraw_part(crate::draw_plan::Part::PhoneNarration);
     }
     // Act shows the seat's last roll in full only while the shared screen shows it.
     let tv_roll = try_with_app(|app| match app.shown.as_deref() {
@@ -601,6 +777,7 @@ async fn on_tap(tap: PageTap) {
                 Ok(()) => {
                     state.ui.talk_draft.clear();
                     state.ui.problem = None;
+                    state.talk_scroll.pin_to_bottom();
                 }
                 Err(error) => {
                     state.ui.talk_draft = line;
@@ -691,6 +868,24 @@ async fn on_tap(tap: PageTap) {
         }
         PageTap::ShowClue(id) => send_clue(Some(id)).await,
         PageTap::TakeClueOff => send_clue(None).await,
+        PageTap::NavBack => {
+            let _ = pop_back();
+        }
+        PageTap::TalkWith(person) => {
+            with_pages(|state| {
+                state.ui.addressing = Some(person);
+                state.ui.problem = None;
+            });
+            nav::on_action(&page_action(TALK_PAGE));
+        }
+        PageTap::OpenPlace(place_id) => {
+            with_pages(|state| {
+                state.ui.selected_place = Some(place_id);
+                state.ui.refused = None;
+                state.ui.problem = None;
+            });
+            nav::on_action(&page_action(MAP_PAGE));
+        }
         PageTap::Cast {
             spell,
             level,
@@ -820,20 +1015,20 @@ fn snapshot_backstory_fields(build: &mut Build) {
         .as_ref()
         .map(|view| view.backstory.quick.as_str())
         .unwrap_or("");
-    if let Some(quick) = read_field_opt(BACKSTORY_QUICK_FIELD_ID) {
-        if quick != server_quick || build.ui.backstory_draft.quick.is_some() {
-            build.ui.backstory_draft.quick = Some(quick);
-        }
+    if let Some(quick) = read_field_opt(BACKSTORY_QUICK_FIELD_ID)
+        && (quick != server_quick || build.ui.backstory_draft.quick.is_some())
+    {
+        build.ui.backstory_draft.quick = Some(quick);
     }
     let server_details = build
         .view
         .as_ref()
         .map(|view| view.backstory.details.as_str())
         .unwrap_or("");
-    if let Some(details) = read_field_opt(BACKSTORY_DETAILS_FIELD_ID) {
-        if details != server_details || build.ui.backstory_draft.details.is_some() {
-            build.ui.backstory_draft.details = Some(details);
-        }
+    if let Some(details) = read_field_opt(BACKSTORY_DETAILS_FIELD_ID)
+        && (details != server_details || build.ui.backstory_draft.details.is_some())
+    {
+        build.ui.backstory_draft.details = Some(details);
     }
 }
 
@@ -855,6 +1050,27 @@ pub(super) fn shows_build(seat: &SeatCard, view: &SeatView) -> bool {
                 .as_ref()
                 .is_none_or(|view| view.state != BuildState::Ready)
         })
+}
+
+/// The header `← Back` action while the Hero Build screen is up: returns from a part editor to
+/// the build review sheet, or from the review sheet back to the hero picker.
+pub(super) fn build_back_action() -> String {
+    if with_build(|build| build.ui.part.is_some()) {
+        BuildTap::Open(None).action()
+    } else {
+        BuildTap::SwitchHero.action()
+    }
+}
+
+/// Steps back one level inside the Hero Build screen (used by the OS Back `popstate` handler).
+pub(super) fn pop_build_back() -> bool {
+    let in_part = with_build(|build| build.ui.part.is_some());
+    if in_part {
+        spawn_local(on_build_tap(BuildTap::Open(None)));
+    } else {
+        spawn_local(on_build_tap(BuildTap::SwitchHero));
+    }
+    true
 }
 
 /// Draws the build into `layer`, over the room's picture `scene`, unless the same screen is up.
@@ -1049,7 +1265,6 @@ async fn on_build_tap(tap: BuildTap) {
             });
             LAST_BUILD.with(|last| *last.borrow_mut() = None);
             super::seat::redraw();
-            return;
         }
         BuildTap::SwitchHero => {
             with_build(|build| {
@@ -1062,7 +1277,6 @@ async fn on_build_tap(tap: BuildTap) {
             });
             LAST_BUILD.with(|last| *last.borrow_mut() = None);
             super::seat::switch_hero();
-            return;
         }
         BuildTap::EditLook => {
             if !begin_build_request(BuildBusyAction::Other) {
@@ -1108,7 +1322,6 @@ async fn on_build_tap(tap: BuildTap) {
                     super::seat::redraw();
                 }
             }
-            return;
         }
         BuildTap::GeneratePack => {
             if !begin_build_request(BuildBusyAction::Other) {
@@ -1132,7 +1345,6 @@ async fn on_build_tap(tap: BuildTap) {
             });
             LAST_BUILD.with(|last| *last.borrow_mut() = None);
             super::seat::redraw();
-            return;
         }
         BuildTap::SaveBackstory => {
             let quick = backstory_field(BACKSTORY_QUICK_FIELD_ID);
@@ -1150,7 +1362,6 @@ async fn on_build_tap(tap: BuildTap) {
                 build.ui.backstory_draft.details = None;
                 build.ui.notice = Some("Backstory saved.".to_owned());
             });
-            return;
         }
         BuildTap::GenerateBackstory => {
             let prompt_raw = backstory_field(BACKSTORY_PROMPT_FIELD_ID);
@@ -1182,7 +1393,6 @@ async fn on_build_tap(tap: BuildTap) {
                 }
                 build.ui.notice = Some("Quick-hit backstory generated.".to_owned());
             });
-            return;
         }
         BuildTap::ResetBackstory => {
             if !begin_build_request(BuildBusyAction::Other) {
@@ -1194,7 +1404,6 @@ async fn on_build_tap(tap: BuildTap) {
                 build.ui.backstory_draft = BackstoryDraft::default();
                 build.ui.notice = Some("Backstory reset to your saved base.".to_owned());
             });
-            return;
         }
         BuildTap::PromoteBackstory => {
             if !begin_build_request(BuildBusyAction::Other) {
@@ -1207,7 +1416,6 @@ async fn on_build_tap(tap: BuildTap) {
                 build.ui.notice =
                     Some("Saved as your base backstory for future campaigns.".to_owned());
             });
-            return;
         }
         BuildTap::ResetHeroToBase => {
             if !begin_build_request(BuildBusyAction::Other) {
@@ -1219,7 +1427,6 @@ async fn on_build_tap(tap: BuildTap) {
                 build.ui.backstory_draft = BackstoryDraft::default();
                 build.ui.notice = Some("Hero reset to saved base snapshot.".to_owned());
             });
-            return;
         }
         BuildTap::LinkAccount => {
             let account_id = backstory_field(ACCOUNT_FIELD_ID);
@@ -1234,7 +1441,6 @@ async fn on_build_tap(tap: BuildTap) {
             settle_build(answered, |build| {
                 build.ui.notice = Some("Account link updated.".to_owned());
             });
-            return;
         }
         BuildTap::Pick { set, clear } => {
             if !begin_build_request(BuildBusyAction::Other) {
@@ -1252,7 +1458,6 @@ async fn on_build_tap(tap: BuildTap) {
             );
             let answered = seat_call(request).await;
             settle_build(answered, |_| {});
-            return;
         }
         BuildTap::Surprise => {
             if !begin_build_request(BuildBusyAction::Other) {
@@ -1261,7 +1466,6 @@ async fn on_build_tap(tap: BuildTap) {
             let request = Call::post(PLAY_CREATION_SURPRISE, &BuildStep {});
             let answered = seat_call(request).await;
             settle_build(answered, |_| {});
-            return;
         }
         BuildTap::Submit => {
             if !begin_build_request(BuildBusyAction::Other) {
@@ -1271,7 +1475,6 @@ async fn on_build_tap(tap: BuildTap) {
             let request = Call::post(PLAY_CREATION_SUBMIT, &BuildStep {});
             let answered = seat_call(request).await;
             settle_build(answered, |_| {});
-            return;
         }
     }
 }

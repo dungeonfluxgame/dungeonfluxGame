@@ -16,7 +16,7 @@ use df_playground::home::change::HomeEdit;
 use df_playground::lobby::change::ScreenEdit;
 use df_playground::overlay::{Progress, StoryMark};
 use df_playground::scene::{ImageSlot, SceneChange};
-use df_playground::seat::wire::AskKind;
+use df_playground::seat::wire::{AskKind, SuggestedLine};
 use df_scene_layout::SceneLayout;
 use df_table::lobby::LobbyAction;
 
@@ -81,10 +81,14 @@ pub(crate) struct LiveSessionCheckpoint {
     pub(crate) active_ask_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) active_ask_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) active_cards: Vec<SuggestedLine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) world_atlas: Option<crate::world::atlas::WorldAtlas>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) witnessed_beats: Vec<WitnessedBeat>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) story_leads: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_camera_shot: Option<String>,
 }
@@ -115,7 +119,7 @@ pub(crate) fn snapshot_from_state(state: &AppState, adventure_mode: &str) -> Liv
         }
         _ => None,
     };
-    let (heard, active_ask_prompt, active_ask_note) = {
+    let (heard, active_ask_prompt, active_ask_note, active_cards) = {
         let talk = state.seats().talk();
         let heard = talk
             .snapshot_heard()
@@ -128,7 +132,8 @@ pub(crate) fn snapshot_from_state(state: &AppState, adventure_mode: &str) -> Liv
         let ask = (1..=crate::engine::limits::DEV_SEAT_COUNT).find_map(|seat| talk.ask_of(seat));
         let prompt = ask.map(|ask| ask.prompt.clone());
         let note = ask.and_then(|ask| ask.note.clone());
-        (heard, prompt, note)
+        let cards = ask.map(|ask| ask.cards.clone()).unwrap_or_default();
+        (heard, prompt, note, cards)
     };
     LiveSessionCheckpoint {
         in_play: true,
@@ -143,8 +148,10 @@ pub(crate) fn snapshot_from_state(state: &AppState, adventure_mode: &str) -> Liv
         heard,
         active_ask_prompt,
         active_ask_note,
+        active_cards,
         world_atlas: state.narrative().atlas_snapshot(),
         witnessed_beats: Vec::new(),
+        story_leads: Vec::new(),
         last_camera_shot: None,
     }
 }
@@ -316,7 +323,7 @@ pub(crate) async fn restore_live_session(
                 Asking {
                     kind: AskKind::Line,
                     prompt,
-                    cards: Vec::new(),
+                    cards: checkpoint.active_cards.clone(),
                     note,
                 },
             );
@@ -505,6 +512,11 @@ mod tests {
             ],
             active_ask_prompt: Some("Bram leans across the counter. What do you say?".to_owned()),
             active_ask_note: Some("He glances toward the cellar door.".to_owned()),
+            active_cards: vec![SuggestedLine {
+                label: "Ask about the cellar".to_owned(),
+                line: "I ask Bram why he keeps eyeing the cellar door.".to_owned(),
+                thing: None,
+            }],
             world_atlas: Some(crate::world::atlas::WorldAtlas::seed_free_roam()),
             witnessed_beats: vec![WitnessedBeat {
                 place_id: "wayfarers_rest".to_owned(),
@@ -512,6 +524,9 @@ mod tests {
                 speaker: Some("hero-1".to_owned()),
                 text: "I ask Bram about the missing bell.".to_owned(),
             }],
+            story_leads: vec![
+                "12 gp Carters' Guild bounty to trace the mud-crusted wagon".to_owned(),
+            ],
             last_camera_shot: Some("two_shot".to_owned()),
         };
 
@@ -597,8 +612,22 @@ mod tests {
             }],
             active_ask_prompt: Some("What do you do next?".to_owned()),
             active_ask_note: Some("Bram awaits your reply.".to_owned()),
+            active_cards: vec![
+                SuggestedLine {
+                    label: "Question Bram".to_owned(),
+                    line: "I lean over the oak bar and ask Bram about the missing bell.".to_owned(),
+                    thing: None,
+                },
+                SuggestedLine {
+                    label: "Check the cellar door".to_owned(),
+                    line: "I step toward the iron-banded cellar door and listen closely."
+                        .to_owned(),
+                    thing: None,
+                },
+            ],
             world_atlas: None,
             witnessed_beats: Vec::new(),
+            story_leads: Vec::new(),
             last_camera_shot: None,
         };
 
@@ -614,6 +643,13 @@ mod tests {
             .expect("active ask restored for seat 1");
         assert_eq!(ask.prompt, "What do you do next?");
         assert_eq!(ask.note.as_deref(), Some("Bram awaits your reply."));
+        assert_eq!(
+            ask.cards.len(),
+            2,
+            "restored Ask must preserve active_cards"
+        );
+        assert_eq!(ask.cards[0].label, "Question Bram");
+        assert_eq!(ask.cards[1].label, "Check the cellar door");
 
         let lines = restarted.seats().talk().story_lines("hero-1");
         assert_eq!(lines.len(), 1);

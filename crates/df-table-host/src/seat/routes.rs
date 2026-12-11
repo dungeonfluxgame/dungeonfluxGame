@@ -815,8 +815,8 @@ struct HeroProfileSeed {
     carry_over_items: Vec<df_playground::seat::wire::CarriedItem>,
 }
 
-fn title_slug(id: &str) -> String {
-    id.split(['-', '_'])
+pub(crate) fn title_slug(id: &str) -> String {
+    id.split(|ch: char| ch == '-' || ch == '_' || ch.is_whitespace())
         .filter(|word| !word.is_empty())
         .map(|word| {
             let mut chars = word.chars();
@@ -1667,17 +1667,16 @@ async fn seat_transcribe(
 async fn say_line(
     state: &Arc<AppState>,
     caller: &SeatCaller,
-    line: Line,
+    mut line: Line,
 ) -> Result<Option<u64>, SeatError> {
     caller.character()?;
-    if let Some(listener) = &line.to
-        && !crate::seat_pages::listener_ids(state)
-            .await
-            .contains(listener)
-    {
-        return Err(SeatError::UnknownListener {
-            to: listener.clone(),
-        });
+    if let Some(listener) = line.to.as_deref() {
+        let Some(resolved) = crate::seat_pages::resolve_listener(state, listener).await else {
+            return Err(SeatError::UnknownListener {
+                to: listener.to_owned(),
+            });
+        };
+        line.to = Some(resolved);
     }
     let (kind, carded, chars) = (
         line.kind,

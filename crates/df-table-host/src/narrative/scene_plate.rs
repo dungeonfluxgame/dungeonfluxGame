@@ -23,8 +23,8 @@ use df_playground::overlay::{Edit, Glyph};
 use df_playground::scene::{ImageSlot, SceneChange};
 use df_scene_layout::SceneLayout;
 
-use super::clean_phrase;
 use super::turn_loop::SceneNpc;
+use super::{MusicMood, clean_phrase};
 use crate::imagegen::model::PictureSize;
 use crate::imagegen::{Aspect, ImageRequest, JobState, JobView, Purpose};
 use crate::locate::{
@@ -214,6 +214,12 @@ impl PlateSlot {
         guard.as_ref().map(|plate| plate.media.clone())
     }
 
+    /// Returns the location name rendered on the currently active TV plate, if any (`ALPHA-107`).
+    pub(super) fn active_location(&self) -> Option<String> {
+        let guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.as_ref().map(|plate| plate.location.clone())
+    }
+
     /// Seeds the slot with a restored plate and optional SAM3 layout after a session restart
     /// (`ALPHA-058`).
     pub(super) fn seed_restored(
@@ -302,49 +308,10 @@ impl PlateSlot {
         &self,
         speaker_name: &str,
     ) -> Option<(String, Vec<String>, String)> {
-        let trimmed = speaker_name.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let slug = Speech::npc_voice_slug(trimmed);
         let guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
         let plate = guard.as_ref()?;
         let layout = plate.layout.as_ref()?;
-        let matched = layout
-            .regions()
-            .iter()
-            .find_map(|region| {
-                let label = region.label()?;
-                let exact_label = label.eq_ignore_ascii_case(trimmed)
-                    || slug
-                        .as_deref()
-                        .is_some_and(|candidate| label.eq_ignore_ascii_case(candidate));
-                let exact_display = region.display_name().is_some_and(|display| {
-                    let clean_display = display.trim();
-                    clean_display.eq_ignore_ascii_case(trimmed)
-                        || slug.as_deref().is_some_and(|candidate| {
-                            Speech::npc_voice_slug(clean_display)
-                                .as_deref()
-                                .is_some_and(|disp_slug| disp_slug.eq_ignore_ascii_case(candidate))
-                        })
-                });
-                (exact_label || exact_display).then(|| label.to_owned())
-            })
-            .or_else(|| {
-                let wanted_first = first_name_token(trimmed)?;
-                let mut first_matches = layout.regions().iter().filter_map(|region| {
-                    let label = region.label()?;
-                    let label_first = first_name_token(label);
-                    let display_first = region.display_name().and_then(first_name_token);
-                    let matches = label_first
-                        .is_some_and(|token| token.eq_ignore_ascii_case(wanted_first))
-                        || display_first
-                            .is_some_and(|token| token.eq_ignore_ascii_case(wanted_first));
-                    matches.then(|| label.to_owned())
-                });
-                let first = first_matches.next()?;
-                first_matches.next().is_none().then_some(first)
-            })?;
+        let matched = match_speaker_in_layout(layout, speaker_name)?;
         let others: Vec<String> = layout
             .names()
             .into_iter()
@@ -353,6 +320,97 @@ impl PlateSlot {
             .collect();
         Some((matched, others, plate.media.clone()))
     }
+}
+
+/// Looks up `speaker_name` in `layout` by normalized id slug, exact display name, or unambiguous
+/// first-name match (`ALPHA-057`, `ALPHA-094`).
+fn match_speaker_in_layout(layout: &SceneLayout, speaker_name: &str) -> Option<String> {
+    let trimmed = speaker_name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let slug = Speech::npc_voice_slug(trimmed);
+    layout
+        .regions()
+        .iter()
+        .find_map(|region| {
+            let label = region.label()?;
+            let exact_label = label.eq_ignore_ascii_case(trimmed)
+                || slug
+                    .as_deref()
+                    .is_some_and(|candidate| label.eq_ignore_ascii_case(candidate));
+            let exact_display = region.display_name().is_some_and(|display| {
+                let clean_display = display.trim();
+                clean_display.eq_ignore_ascii_case(trimmed)
+                    || slug.as_deref().is_some_and(|candidate| {
+                        Speech::npc_voice_slug(clean_display)
+                            .as_deref()
+                            .is_some_and(|disp_slug| disp_slug.eq_ignore_ascii_case(candidate))
+                    })
+            });
+            (exact_label || exact_display).then(|| label.to_owned())
+        })
+        .or_else(|| {
+            let wanted_first = first_name_token(trimmed)?;
+            let mut first_matches = layout.regions().iter().filter_map(|region| {
+                let label = region.label()?;
+                let label_first = first_name_token(label);
+                let display_first = region.display_name().and_then(first_name_token);
+                let matches = label_first
+                    .is_some_and(|token| token.eq_ignore_ascii_case(wanted_first))
+                    || display_first.is_some_and(|token| token.eq_ignore_ascii_case(wanted_first));
+                matches.then(|| label.to_owned())
+            });
+            let first = first_matches.next()?;
+            first_matches.next().is_none().then_some(first)
+        })
+}
+
+/// Returns `true` when every non-empty NPC name in `present_npcs` is already anchored in `layout`
+/// (`ALPHA-094`). Returns `true` when `present_npcs` is empty; returns `false` when any present
+/// NPC is missing or `layout` is absent while NPCs are present.
+pub(super) fn layout_covers_npcs(layout: Option<&SceneLayout>, present_npcs: &[String]) -> bool {
+    let required: Vec<&str> = present_npcs
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    if required.is_empty() {
+        return true;
+    }
+    let Some(layout) = layout else {
+        return false;
+    };
+    required
+        .iter()
+        .all(|name| match_speaker_in_layout(layout, name).is_some())
+}
+
+/// Checks whether a cached plate file exists on disk and its stored SAM3 `<media>.layout.json`
+/// already covers every currently present NPC (`ALPHA-094`).
+pub(super) async fn cached_plate_covers_npcs(
+    app: &AppState,
+    media: &str,
+    present_npcs: &[String],
+) -> bool {
+    let files = app.playground().files();
+    let media_dir = media_directory(files);
+    if !is_existing_media_picture(&media_dir, media) {
+        return false;
+    }
+    if present_npcs.iter().all(|name| name.trim().is_empty()) {
+        return true;
+    }
+    let layouts_dir = files.assets().join(LAYOUT_DIRECTORY);
+    let media_for_task = media.to_owned();
+    let layout = tokio::task::spawn_blocking(move || {
+        crate::seat::live_state::load_plate_layout(&media_dir, &layouts_dir, &media_for_task)
+    })
+    .await
+    .ok()
+    .flatten();
+    layout_covers_npcs(layout.as_ref(), present_npcs)
 }
 
 fn first_name_token(raw: &str) -> Option<&str> {
@@ -736,19 +794,57 @@ pub(super) fn next_clock_camera_shot(last: Option<CameraShot>, has_npcs: bool) -
     }
 }
 
-/// Resolves the continuity base image for a same-location or dirty-revisit refresh, preferring the
-/// room's first clean non-edited `anchor_media` (when on disk and `prefer_anchor` is true) so
-/// chained edits never compound into painterly smoothing (`ALPHA-068`).
+/// Continuity policy for selecting an edit base plate (`ALPHA-068`, `ALPHA-091`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ContinuityMode {
+    /// Prefer the room's clean first `anchor_media` to prevent painterly compounding.
+    PreferAnchor,
+    /// Edit from the latest plate (e.g. a physical state change without full action break).
+    PreferLatest,
+    /// Render fresh (`None` base) from the locked `RoomBlueprint` and hero reference sheets so
+    /// characters physically move into combat or dramatic action (`ALPHA-091`).
+    FreshAction,
+}
+
+/// Returns `true` when combat erupts (`MusicMood::CombatStart`) or dramatic physical action
+/// changes the room during danger/tension with a wide or heroic camera shift (`ALPHA-091`),
+/// allowing a fresh plate render (`None` base) while preserving the locked `RoomBlueprint` and
+/// hero reference sheets.
+pub(super) fn should_break_continuity_for_action(
+    mood: MusicMood,
+    camera_shot: CameraShot,
+    dramatic_state_change: bool,
+) -> bool {
+    if mood == MusicMood::CombatStart {
+        return true;
+    }
+    dramatic_state_change
+        && matches!(mood, MusicMood::Danger | MusicMood::Tension)
+        && matches!(
+            camera_shot,
+            CameraShot::LowAngleHeroic | CameraShot::EstablishingWide
+        )
+}
+
+/// Resolves the continuity base image for a same-location or dirty-revisit refresh:
+/// - Returns `None` under [`ContinuityMode::FreshAction`] so dynamic fight plates are never
+///   locked onto a static doorway standing base (`ALPHA-091`).
+/// - Prefers the room's first clean non-edited `anchor_media` under
+///   [`ContinuityMode::PreferAnchor`] so chained edits never compound into painterly smoothing
+///   (`ALPHA-068`).
 pub(super) fn choose_continuity_base(
     app: &AppState,
     plate_slot: &PlateSlot,
     location: &str,
     cached_plate: Option<&CachedPlate>,
     location_changed: bool,
-    prefer_anchor: bool,
+    mode: ContinuityMode,
 ) -> Option<String> {
+    if mode == ContinuityMode::FreshAction {
+        return None;
+    }
     let media_dir = media_directory(app.playground().files());
-    if prefer_anchor
+    if mode == ContinuityMode::PreferAnchor
         && let Some(anchor) = cached_plate
             .and_then(|plate| plate.anchor_media.as_deref())
             .filter(|candidate| is_existing_media_picture(&media_dir, candidate))
@@ -838,12 +934,13 @@ pub(super) fn gendered_npc_look(look: &str, voice_gender: Option<&str>) -> Strin
 
 /// Deterministically builds a scene-plate prompt grounded in a place's locked [`RoomBlueprint`],
 /// persistent [`RoomState`], and active [`CameraShot`] (`ALPHA-062`, `ALPHA-063`, `ALPHA-068`,
-/// `ALPHA-071`):
-/// - Emits camera lens/framing header (fresh or continuity re-frame), locked architecture,
-///   lighting, materials/tones, fixed spatial zones, server-tracked [`PartyStaging`], anchored
-///   occupants (by visual look without proper names), persistent `state_changes`, bounded
-///   `visual_beat`, seated heroes, and photorealism closing rules (both heroes and closing always
-///   preserved before truncation).
+/// `ALPHA-071`, `ALPHA-091`):
+/// - Emits camera lens/framing header (fresh or continuity re-frame), followed immediately by
+///   `Current action:` (`visual_beat`) so live action beats lead prompt attention before static
+///   room geometry, then locked architecture, lighting, materials/tones, fixed spatial zones,
+///   server-tracked [`PartyStaging`], anchored occupants (by visual look without proper names),
+///   persistent `state_changes`, seated heroes, and photorealism closing rules (both heroes and
+///   closing always preserved before truncation).
 pub(super) fn build_room_plate_prompt(
     place_name: &str,
     blueprint: &RoomBlueprint,
@@ -871,6 +968,15 @@ pub(super) fn build_room_plate_prompt(
             style.direction
         )
     };
+
+    let beat = truncate_chars(visual_beat.trim(), MAXIMUM_VISUAL_BEAT_CHARS);
+    if !beat.is_empty() {
+        body.push_str(" Current action: ");
+        body.push_str(&beat);
+        if !beat.ends_with('.') {
+            body.push('.');
+        }
+    }
 
     if !blueprint.architecture.trim().is_empty() {
         body.push_str(" Architecture: ");
@@ -973,15 +1079,6 @@ pub(super) fn build_room_plate_prompt(
         body.push_str(" Persistent room changes: ");
         body.push_str(&room_state.state_changes.join("; "));
         body.push('.');
-    }
-
-    let beat = truncate_chars(visual_beat.trim(), MAXIMUM_VISUAL_BEAT_CHARS);
-    if !beat.is_empty() {
-        body.push_str(" Visual beat: ");
-        body.push_str(&beat);
-        if !beat.ends_with('.') {
-            body.push('.');
-        }
     }
 
     append_tail_preserving_heroes_and_closing(&body, heroes, &style)

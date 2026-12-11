@@ -30,9 +30,9 @@ pub const MAXIMUM_CROSSFADE_MS: u32 = 60_000;
 /// The largest permille: the whole range of an intensity.
 pub const MAXIMUM_PERMILLE: u16 = 1_000;
 
-/// Volume steps on each side of a track change. The page plays one track at a time, so a change
-/// dips the old track in this many steps, swaps, and raises the new one in this many more.
-pub const FADE_STEPS: u32 = 4;
+/// Scene revisions emitted per track change. The browser's dual-deck equal-power crossfader owns
+/// smooth track transitions, so the host sends one clean scene switch instead of stair-stepping.
+pub const FADE_STEPS: u32 = 1;
 
 /// Orders the conductor holds (track changes and wake-ups). Beyond it an order is dropped and the
 /// next boundary decides again.

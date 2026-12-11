@@ -418,7 +418,7 @@ async fn the_journey_starts_on_the_base_and_a_held_change_is_made_by_the_schedul
 }
 
 #[test]
-fn a_track_change_dips_the_old_track_out_and_the_new_one_in() {
+fn a_track_change_sends_a_single_scene_switch_for_client_crossfade() {
     let old = Audible {
         file: "journey.mp3".to_owned(),
         volume_percent: 22,
@@ -432,24 +432,11 @@ fn a_track_change_dips_the_old_track_out_and_the_new_one_in() {
     let step = |file: &str, volume: u8, wait: u64| (file.to_owned(), volume, wait);
     assert_eq!(
         plan(Some(&old), "market.mp3", 25, 4_200),
-        [
-            step("journey.mp3", 16, 600),
-            step("journey.mp3", 11, 600),
-            step("journey.mp3", 5, 600),
-            step("market.mp3", 6, 600),
-            step("market.mp3", 12, 600),
-            step("market.mp3", 18, 600),
-            step("market.mp3", 25, 0),
-        ]
+        [step("market.mp3", 25, 0)]
     );
     assert_eq!(
         plan(None, "market.mp3", 25, 4_000),
-        [
-            step("market.mp3", 6, 1_000),
-            step("market.mp3", 12, 1_000),
-            step("market.mp3", 18, 1_000),
-            step("market.mp3", 25, 0),
-        ]
+        [step("market.mp3", 25, 0)]
     );
     assert_eq!(
         plan(Some(&old), "market.mp3", 25, 0),

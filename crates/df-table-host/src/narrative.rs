@@ -871,6 +871,7 @@ impl NarrativeDirector {
             crate::persona::routes::rest_of_narration(&opening.narration),
         );
 
+        let opening_cards = opening.asking.cards.clone();
         let ask_id = {
             let mut talk = app.seats().talk();
             talk.hear(None, &opening.narration);
@@ -906,6 +907,7 @@ impl NarrativeDirector {
             recent_rolls: Vec::new(),
             scene_npcs: Vec::new(),
             witnessed_beats: opening_witnessed.clone(),
+            story_leads: Vec::new(),
             last_camera_shot: Some(opening_shot),
         };
         let handle = spawn_dm_loop(Arc::clone(app), seed);
@@ -915,6 +917,7 @@ impl NarrativeDirector {
         let mut initial_checkpoint = crate::seat::live_state::snapshot_from_state(app, mode.key());
         initial_checkpoint.adventure_title = opening.title.clone();
         initial_checkpoint.current_location = clean_phrase(&opening.place);
+        initial_checkpoint.active_cards = opening_cards;
         initial_checkpoint.witnessed_beats = opening_witnessed;
         initial_checkpoint.last_camera_shot = Some(opening_shot.key().to_owned());
         crate::seat::live_state::save_checkpoint(app, &initial_checkpoint);
@@ -1023,6 +1026,7 @@ impl NarrativeDirector {
             recent_rolls: checkpoint.recent_rolls.clone(),
             scene_npcs,
             witnessed_beats: checkpoint.witnessed_beats.clone(),
+            story_leads: checkpoint.story_leads.clone(),
             last_camera_shot: checkpoint
                 .last_camera_shot
                 .as_deref()
@@ -1048,6 +1052,9 @@ impl NarrativeDirector {
             plate_slot.seed_restored(location.clone(), media.to_owned(), layout);
         }
         self.lock().dm_session = Some(handle);
+        if !checkpoint.story_leads.is_empty() {
+            turn_loop::sync_clue_board(app, &checkpoint.story_leads).await;
+        }
         app.record_line_and_echo(format!(
             "NARRATIVE resumed_from_checkpoint mode={} title={:?} place={:?} turn={} plate={}",
             mode.key(),

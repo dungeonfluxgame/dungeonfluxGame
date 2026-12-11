@@ -3,8 +3,11 @@
 use crate::controls::Device;
 use crate::scene::{Cue, Target, Track};
 use crate::sound_plan::{
-    AudioPrefs, FreshCues, MAXIMUM_QUEUED_VOICES, MusicChange, QueuedVoice, VoiceQueue,
-    apply_local_mute, fresh_cues, is_voice_cue, music_change, volume_of,
+    AudioPrefs, DUCK_ATTACK_MS, DUCK_RELEASE_MS, DUCKED_MUSIC_FACTOR, DuckEnvelope, FreshCues,
+    LOOP_TAIL_CROSSFADE_S, MAXIMUM_QUEUED_VOICES, MINIMUM_LOOP_CROSSFADE_DURATION_S,
+    MINIMUM_LOOP_CROSSFADE_MS, MusicChange, QueuedVoice, VoiceQueue, apply_local_mute,
+    can_crossfade_loop, effective_music_volume, equal_power_gains, fresh_cues, is_voice_cue,
+    loop_crossfade_duration_ms, music_change, should_start_loop_crossfade, volume_of,
 };
 
 fn cue(id: u64, target: Target) -> Cue {
@@ -291,4 +294,132 @@ fn local_mute_override_survives_host_audio_pref_updates() {
         ..host_on
     };
     assert!(!apply_local_mute(host_off, false).sound_on);
+}
+
+#[test]
+fn equal_power_crossfade_maintains_constant_power_at_endpoints_and_midpoint() {
+    assert_eq!(equal_power_gains(0.0), (1.0, 0.0));
+    assert_eq!(equal_power_gains(-0.5), (1.0, 0.0));
+    assert_eq!(equal_power_gains(1.0), (0.0, 1.0));
+    assert_eq!(equal_power_gains(1.5), (0.0, 1.0));
+    assert_eq!(equal_power_gains(f64::NAN), (0.0, 1.0));
+
+    let (mid_out, mid_in) = equal_power_gains(0.5);
+    let expected = std::f64::consts::FRAC_1_SQRT_2;
+    assert!((mid_out - expected).abs() < 1e-9, "mid_out={mid_out}");
+    assert!((mid_in - expected).abs() < 1e-9, "mid_in={mid_in}");
+    assert!((mid_out * mid_out + mid_in * mid_in - 1.0).abs() < 1e-9);
+
+    for step in 0..=20 {
+        let progress = f64::from(step) / 20.0;
+        let (out_gain, in_gain) = equal_power_gains(progress);
+        assert!((0.0..=1.0).contains(&out_gain));
+        assert!((0.0..=1.0).contains(&in_gain));
+        assert!(
+            (out_gain * out_gain + in_gain * in_gain - 1.0).abs() < 1e-9,
+            "step={step} out={out_gain} in={in_gain}"
+        );
+    }
+}
+
+#[test]
+fn loop_tail_crossfade_triggers_only_for_long_looping_tracks_in_tail_window() {
+    assert!(!can_crossfade_loop(f64::NAN));
+    assert!(!can_crossfade_loop(f64::INFINITY));
+    assert!(!can_crossfade_loop(0.0));
+    assert!(!can_crossfade_loop(MINIMUM_LOOP_CROSSFADE_DURATION_S));
+    assert!(can_crossfade_loop(MINIMUM_LOOP_CROSSFADE_DURATION_S + 0.1));
+    assert!(can_crossfade_loop(60.0));
+
+    // Not looping, unknown duration, or short duration never starts a loop-tail handoff.
+    assert!(!should_start_loop_crossfade(false, 60.0, 58.0));
+    assert!(!should_start_loop_crossfade(true, f64::NAN, 58.0));
+    assert!(!should_start_loop_crossfade(true, 5.5, 4.0));
+    assert!(!should_start_loop_crossfade(true, 60.0, f64::NAN));
+
+    // Before the tail window: stays on single deck.
+    assert!(!should_start_loop_crossfade(
+        true,
+        60.0,
+        60.0 - LOOP_TAIL_CROSSFADE_S - 0.1
+    ));
+
+    // Inside the tail window (0 < remaining <= 2.5s): starts alternate deck at 0:00.
+    assert!(should_start_loop_crossfade(
+        true,
+        60.0,
+        60.0 - LOOP_TAIL_CROSSFADE_S
+    ));
+    assert!(should_start_loop_crossfade(true, 60.0, 58.5));
+    assert!(!should_start_loop_crossfade(true, 60.0, 60.0));
+    assert!(!should_start_loop_crossfade(true, 60.0, 60.5));
+
+    // Duration is clamped between the minimum ramp and the tail window.
+    assert!((loop_crossfade_duration_ms(60.0, 57.5) - 2_500.0).abs() < 1e-9);
+    assert!((loop_crossfade_duration_ms(60.0, 58.8) - 1_200.0).abs() < 1e-9);
+    assert!((loop_crossfade_duration_ms(60.0, 59.95) - MINIMUM_LOOP_CROSSFADE_MS).abs() < 1e-9);
+}
+
+#[test]
+fn voice_ducking_envelope_ramps_smoothly_and_scales_through_prefs_and_crossfade() {
+    let mut duck = DuckEnvelope::default();
+    assert_eq!(duck.gain(), 1.0);
+    assert!(!duck.is_ducked());
+    assert!(!duck.is_ramping());
+
+    // Voice starts: smoothly ramps 1.0 -> 0.28 over DUCK_ATTACK_MS (200ms).
+    duck.set_voice_active(true);
+    assert!(duck.is_ducked());
+    assert!(duck.is_ramping());
+    let mid_attack = duck.step(DUCK_ATTACK_MS / 2.0);
+    assert!(
+        (mid_attack - (1.0 + DUCKED_MUSIC_FACTOR) / 2.0).abs() < 1e-9,
+        "mid_attack={mid_attack}"
+    );
+    let ducked = duck.step(DUCK_ATTACK_MS / 2.0);
+    assert!((ducked - DUCKED_MUSIC_FACTOR).abs() < 1e-9);
+    assert!(!duck.is_ramping());
+
+    // Changing AudioPrefs (set_prefs) or scene nominal volume (sync_music) keeps ducking intact.
+    let prefs_a = AudioPrefs {
+        sound_on: true,
+        music_on: true,
+        volume_percent: 100,
+    };
+    let prefs_b = AudioPrefs {
+        volume_percent: 50,
+        ..prefs_a
+    };
+    let full_nominal = effective_music_volume(34, prefs_a, 1.0, 1.0);
+    let ducked_nominal = effective_music_volume(34, prefs_a, duck.gain(), 1.0);
+    assert!((ducked_nominal - full_nominal * DUCKED_MUSIC_FACTOR).abs() < 1e-9);
+
+    let after_set_prefs = effective_music_volume(34, prefs_b, duck.gain(), 1.0);
+    assert!((after_set_prefs - 0.34 * 0.50 * DUCKED_MUSIC_FACTOR).abs() < 1e-9);
+
+    let after_sync_music_mid_crossfade = effective_music_volume(28, prefs_b, duck.gain(), 0.5);
+    assert!(
+        (after_sync_music_mid_crossfade - 0.28 * 0.50 * DUCKED_MUSIC_FACTOR * 0.5).abs() < 1e-9
+    );
+
+    // Voice queue becomes idle: smoothly releases 0.28 -> 1.0 over DUCK_RELEASE_MS (600ms).
+    duck.set_voice_active(false);
+    assert!(!duck.is_ducked());
+    assert!(duck.is_ramping());
+    let mid_release = duck.step(DUCK_RELEASE_MS / 2.0);
+    assert!(
+        (mid_release - (1.0 + DUCKED_MUSIC_FACTOR) / 2.0).abs() < 1e-9,
+        "mid_release={mid_release}"
+    );
+
+    // Another voice arriving mid-release turns around smoothly without jumping.
+    duck.set_voice_active(true);
+    let re_ducked = duck.step(DUCK_ATTACK_MS / 2.0);
+    assert!((re_ducked - DUCKED_MUSIC_FACTOR).abs() < 1e-9);
+
+    // Final release returns cleanly to 1.0.
+    duck.set_voice_active(false);
+    let restored = duck.step(DUCK_RELEASE_MS);
+    assert!((restored - 1.0).abs() < 1e-9);
+    assert!(!duck.is_ramping());
 }

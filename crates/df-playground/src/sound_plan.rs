@@ -14,6 +14,34 @@ use crate::scene::{Cue, Track};
 /// Maximum waiting voice narration clips held in the FIFO queue before dropping the oldest.
 pub const MAXIMUM_QUEUED_VOICES: usize = 16;
 
+/// Equal-power crossfade duration between two distinct music tracks, in milliseconds.
+pub const TRACK_CROSSFADE_MS: f64 = 2_800.0;
+
+/// Tail window before a looping track's end during which the alternate deck crossfades in, in
+/// seconds.
+pub const LOOP_TAIL_CROSSFADE_S: f64 = 2.5;
+
+/// Shortest track duration eligible for dual-deck loop-tail crossfading, in seconds; shorter or
+/// unknown-duration tracks fall back to native `<audio loop>`.
+pub const MINIMUM_LOOP_CROSSFADE_DURATION_S: f64 = 6.0;
+
+/// Shortest loop-tail crossfade ramp duration, in milliseconds, if the timer wakes late in the
+/// tail window.
+pub const MINIMUM_LOOP_CROSSFADE_MS: f64 = 250.0;
+
+/// Background music gain multiplier while a voice narration clip is playing.
+pub const DUCKED_MUSIC_FACTOR: f64 = 0.28;
+
+/// Time to ramp background music down from full to [`DUCKED_MUSIC_FACTOR`], in milliseconds.
+pub const DUCK_ATTACK_MS: f64 = 200.0;
+
+/// Time to ramp background music back up from [`DUCKED_MUSIC_FACTOR`] to full, in milliseconds.
+pub const DUCK_RELEASE_MS: f64 = 600.0;
+
+/// Interval between browser audio-mix envelope ticks while a crossfade, duck ramp, or looping
+/// music deck is active, in milliseconds.
+pub const AUDIO_MIX_TICK_MS: u32 = 40;
+
 /// The playback preferences: sound on or muted, the background music on or off, and a master
 /// volume over each sound's own. The host keeps them across restarts (`Controls::audio`), so every
 /// page plays by the same ones; the host still says what plays, and the page only scales or mutes
@@ -222,4 +250,123 @@ impl VoiceQueue {
     pub fn pending_len(&self) -> usize {
         self.pending.len()
     }
+}
+
+/// Equal-power crossfade gains `(outgoing_gain, incoming_gain)` for normalized progress in
+/// `0.0..=1.0`, maintaining constant acoustic power (`out^2 + in^2 == 1.0`).
+pub fn equal_power_gains(progress: f64) -> (f64, f64) {
+    if !progress.is_finite() || progress >= 1.0 {
+        return (0.0, 1.0);
+    }
+    if progress <= 0.0 {
+        return (1.0, 0.0);
+    }
+    let angle = progress * std::f64::consts::FRAC_PI_2;
+    (angle.cos(), angle.sin())
+}
+
+/// Whether a looping music track of `duration_s` seconds can use seamless dual-deck loop-tail
+/// crossfading instead of a native `<audio loop>` jump.
+pub fn can_crossfade_loop(duration_s: f64) -> bool {
+    duration_s.is_finite() && duration_s > MINIMUM_LOOP_CROSSFADE_DURATION_S
+}
+
+/// Whether an active looping deck at `current_time_s` of `duration_s` is inside the loop-tail
+/// window and should start the alternate deck at `0.0s` for an equal-power loop crossfade.
+pub fn should_start_loop_crossfade(looping: bool, duration_s: f64, current_time_s: f64) -> bool {
+    if !looping || !can_crossfade_loop(duration_s) || !current_time_s.is_finite() {
+        return false;
+    }
+    let remaining_s = duration_s - current_time_s;
+    remaining_s > 0.0 && remaining_s <= LOOP_TAIL_CROSSFADE_S
+}
+
+/// Duration in milliseconds for a loop-tail crossfade started at `current_time_s` of `duration_s`.
+pub fn loop_crossfade_duration_ms(duration_s: f64, current_time_s: f64) -> f64 {
+    let remaining_ms = if duration_s.is_finite() && current_time_s.is_finite() {
+        (duration_s - current_time_s) * 1_000.0
+    } else {
+        LOOP_TAIL_CROSSFADE_S * 1_000.0
+    };
+    remaining_ms.clamp(MINIMUM_LOOP_CROSSFADE_MS, LOOP_TAIL_CROSSFADE_S * 1_000.0)
+}
+
+/// Smooth gain envelope that ducks background music while voice narration plays and releases back
+/// to full volume once the voice queue becomes idle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DuckEnvelope {
+    gain: f64,
+    target: f64,
+}
+
+impl Default for DuckEnvelope {
+    fn default() -> Self {
+        Self {
+            gain: 1.0,
+            target: 1.0,
+        }
+    }
+}
+
+impl DuckEnvelope {
+    pub fn gain(&self) -> f64 {
+        self.gain
+    }
+
+    pub fn target(&self) -> f64 {
+        self.target
+    }
+
+    pub fn is_ducked(&self) -> bool {
+        self.target < 1.0
+    }
+
+    /// Sets whether voice narration is currently active (`true` ducks toward
+    /// [`DUCKED_MUSIC_FACTOR`]; `false` releases toward `1.0`).
+    pub fn set_voice_active(&mut self, active: bool) {
+        self.target = if active { DUCKED_MUSIC_FACTOR } else { 1.0 };
+    }
+
+    /// Whether the duck gain is still ramping toward its target.
+    pub fn is_ramping(&self) -> bool {
+        (self.gain - self.target).abs() > 1e-6
+    }
+
+    /// Advances the duck gain by `elapsed_ms` using [`DUCK_ATTACK_MS`] when lowering and
+    /// [`DUCK_RELEASE_MS`] when raising.
+    pub fn step(&mut self, elapsed_ms: f64) -> f64 {
+        if !elapsed_ms.is_finite() || elapsed_ms <= 0.0 || !self.is_ramping() {
+            return self.gain;
+        }
+        let full_span = 1.0 - DUCKED_MUSIC_FACTOR;
+        if self.target < self.gain {
+            let delta = full_span * (elapsed_ms / DUCK_ATTACK_MS);
+            self.gain = (self.gain - delta).max(self.target);
+        } else {
+            let delta = full_span * (elapsed_ms / DUCK_RELEASE_MS);
+            self.gain = (self.gain + delta).min(self.target);
+        }
+        self.gain
+    }
+}
+
+/// Final browser volume (`0.0..=1.0`) for a music deck: nominal scene percent scaled by master
+/// preferences, live voice-duck gain, and crossfade deck gain.
+pub fn effective_music_volume(
+    nominal_percent: u8,
+    prefs: AudioPrefs,
+    duck_gain: f64,
+    deck_gain: f64,
+) -> f64 {
+    let duck = if duck_gain.is_finite() {
+        duck_gain.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let deck = if deck_gain.is_finite() {
+        deck_gain.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    (prefs.volume_for(nominal_percent) * duck * deck).clamp(0.0, 1.0)
 }

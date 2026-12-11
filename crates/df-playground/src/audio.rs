@@ -16,6 +16,7 @@
 
 use std::cell::RefCell;
 
+use gloo_timers::future::TimeoutFuture;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{Event, HtmlAudioElement};
@@ -28,7 +29,9 @@ use crate::page_log::{self, now_ms, with_log};
 use crate::path::media_file;
 use crate::scene::{Cue, Track};
 use crate::sound_plan::{
-    AudioPrefs, MusicChange, QueuedVoice, VoiceQueue, fresh_cues, is_voice_cue, music_change,
+    AUDIO_MIX_TICK_MS, AudioPrefs, DuckEnvelope, MusicChange, QueuedVoice, TRACK_CROSSFADE_MS,
+    VoiceQueue, effective_music_volume, equal_power_gains, fresh_cues, is_voice_cue,
+    loop_crossfade_duration_ms, music_change, should_start_loop_crossfade,
 };
 use crate::timeline::{EndReason, ErrorSource, TimelineKind};
 
@@ -111,6 +114,25 @@ struct ActiveVoice {
     audio: HtmlAudioElement,
 }
 
+/// One music playback deck (Deck A or Deck B) for dual-deck crossfading and seamless loop-tail
+/// handoffs.
+struct MusicDeck {
+    track: Track,
+    audio: HtmlAudioElement,
+    /// Normalized equal-power crossfade gain for this deck (`0.0..=1.0`).
+    gain: f64,
+    /// Whether this deck has already spawned the alternate deck for a loop-tail crossfade.
+    loop_handoff_started: bool,
+}
+
+/// Active equal-power crossfade ramping `fading_music` out and `music` in.
+struct MusicCrossfade {
+    started_ms: u64,
+    duration_ms: f64,
+    outgoing_start_gain: f64,
+    outgoing_end_reason: EndReason,
+}
+
 #[derive(Default)]
 struct Engine {
     /// The preferences of the host's controls last taken in, the defaults before the first.
@@ -126,7 +148,18 @@ struct Engine {
     seen_cue: Option<u64>,
     /// The newest cue this page played or tried to play.
     last_cue: u64,
-    music: Option<(Track, HtmlAudioElement)>,
+    /// Primary (or incoming during a crossfade) music deck.
+    music: Option<MusicDeck>,
+    /// Outgoing music deck fading smoothly to 0 during a track switch or loop-tail crossfade.
+    fading_music: Option<MusicDeck>,
+    /// Active equal-power crossfade state between `fading_music` and `music`.
+    crossfade: Option<MusicCrossfade>,
+    /// Smooth voice-ducking envelope multiplied into every music deck's effective volume.
+    duck: DuckEnvelope,
+    /// Whether the single periodic audio-mix task is currently running.
+    mix_loop_running: bool,
+    /// Page clock timestamp (`now_ms`) of the previous mix tick.
+    last_mix_ms: Option<u64>,
     /// Autoplay-lock state across music, voice narration, and one-shot effects.
     gate: AutoplayGate,
     /// Last autoplay-blocked value pushed to the TV banner so unchanged frames skip DOM writes.
@@ -188,7 +221,7 @@ pub fn set_prefs(prefs: AudioPrefs) {
         Pause(HtmlAudioElement),
     }
 
-    let action = with_engine(|engine| {
+    let (action, stopped_fading) = with_engine(|engine| {
         let before = std::mem::replace(&mut engine.prefs, prefs);
         if !prefs.music_on {
             engine.gate.clear_music();
@@ -199,23 +232,38 @@ pub fn set_prefs(prefs: AudioPrefs) {
         if let Some(voice) = &engine.active_voice {
             apply_prefs(&voice.audio, &prefs, false);
         }
-        let Some((track, audio)) = &engine.music else {
-            return MusicAction::None;
+        let duck_gain = engine.duck.gain();
+        let mut stopped_fading = None;
+        if !prefs.music_on {
+            engine.crossfade = None;
+            stopped_fading = engine.fading_music.take();
+            if let Some(deck) = &mut engine.music {
+                deck.gain = 1.0;
+            }
+        } else if let Some(fading) = &engine.fading_music {
+            apply_music_deck_prefs(fading, prefs, duck_gain);
+        }
+        let Some(deck) = &engine.music else {
+            return (MusicAction::None, stopped_fading);
         };
-        apply_prefs(audio, &prefs, true);
-        if prefs.music_on {
-            if before.music_on != prefs.music_on || audio.paused() {
-                MusicAction::Start(track.media.clone(), audio.clone())
+        apply_music_deck_prefs(deck, prefs, duck_gain);
+        let action = if prefs.music_on {
+            if before.music_on != prefs.music_on || deck.audio.paused() {
+                MusicAction::Start(deck.track.media.clone(), deck.audio.clone())
             } else {
                 MusicAction::None
             }
-        } else if before.music_on != prefs.music_on || !audio.paused() {
-            MusicAction::Pause(audio.clone())
+        } else if before.music_on != prefs.music_on || !deck.audio.paused() {
+            MusicAction::Pause(deck.audio.clone())
         } else {
             MusicAction::None
-        }
+        };
+        (action, stopped_fading)
     });
     sync_blocked_ui();
+    if let Some(fading) = stopped_fading {
+        teardown_music_deck(fading, EndReason::Removed);
+    }
     match action {
         MusicAction::None => {}
         MusicAction::Start(media, audio) => start(&audio, media, Kind::Music),
@@ -226,6 +274,7 @@ pub fn set_prefs(prefs: AudioPrefs) {
             }
         }
     }
+    ensure_mix_loop();
 }
 
 /// Gives `audio` the volume and the mute of `prefs`, over its own volume.
@@ -236,6 +285,228 @@ fn apply_prefs(audio: &HtmlAudioElement, prefs: &AudioPrefs, is_music: bool) {
         .unwrap_or(100);
     audio.set_volume(prefs.volume_for(own));
     audio.set_muted(!prefs.sound_on || (is_music && !prefs.music_on));
+}
+
+/// Applies master preferences, live voice-duck gain, and crossfade deck gain to a music deck.
+fn apply_music_deck_prefs(deck: &MusicDeck, prefs: AudioPrefs, duck_gain: f64) {
+    deck.audio.set_volume(effective_music_volume(
+        deck.track.volume_percent,
+        prefs,
+        duck_gain,
+        deck.gain,
+    ));
+    deck.audio.set_muted(!prefs.music_plays());
+}
+
+/// Stops a retired music deck, closes its timeline record, and releases its media source.
+fn teardown_music_deck(deck: MusicDeck, reason: EndReason) {
+    end_record(&deck.audio, reason);
+    // A pause that fails leaves nothing playing that the next line does not also drop.
+    if let Err(error) = deck.audio.pause() {
+        note_error(format!("could not pause the music: {}", js_message(&error)));
+    }
+    deck.audio.set_src("");
+}
+
+/// Updates the ducking target from live voice-queue state (`true` when narration is actively
+/// playing and not autoplay-blocked).
+fn refresh_duck_target(engine: &mut Engine) {
+    let voice_active = engine.active_voice.is_some() && !engine.gate.voice_blocked;
+    engine.duck.set_voice_active(voice_active);
+}
+
+/// Whether the periodic audio-mix loop must run to drive crossfades, ducking ramps, or loop-tail
+/// monitoring.
+fn needs_mix_loop(engine: &Engine) -> bool {
+    engine.crossfade.is_some()
+        || engine.fading_music.is_some()
+        || engine.duck.is_ramping()
+        || engine.music.as_ref().is_some_and(|deck| {
+            deck.track.looping && engine.prefs.music_plays() && !engine.gate.music_blocked
+        })
+}
+
+/// Starts the single bounded mix timer task if crossfading, ducking, or looping music needs it.
+fn ensure_mix_loop() {
+    let should_spawn = with_engine(|engine| {
+        if engine.mix_loop_running || !needs_mix_loop(engine) {
+            return false;
+        }
+        engine.mix_loop_running = true;
+        engine.last_mix_ms = Some(now_ms());
+        true
+    });
+    if !should_spawn {
+        return;
+    }
+    spawn_local(async move {
+        loop {
+            TimeoutFuture::new(AUDIO_MIX_TICK_MS).await;
+            if !tick_audio_mix() {
+                break;
+            }
+        }
+    });
+}
+
+/// Advances voice-ducking envelopes, active equal-power crossfades, and seamless loop-tail
+/// handoffs. Returns `false` once idle so the mix loop exits without leaking timers.
+fn tick_audio_mix() -> bool {
+    let now = now_ms();
+    let (finished_fading, loop_handoff, keep_running) = with_engine(|engine| {
+        let elapsed_ms = engine
+            .last_mix_ms
+            .map_or(0.0, |prev| now.saturating_sub(prev) as f64);
+        engine.last_mix_ms = Some(now);
+
+        let duck_before = engine.duck.gain();
+        let duck_gain = engine.duck.step(elapsed_ms);
+        let duck_changed = (duck_gain - duck_before).abs() > 1e-9;
+
+        let mut finished_fading: Option<(MusicDeck, EndReason)> = None;
+        let mut crossfade_updated = false;
+        if let Some(crossfade) = &engine.crossfade {
+            let elapsed = now.saturating_sub(crossfade.started_ms) as f64;
+            let progress = if crossfade.duration_ms > 0.0 {
+                elapsed / crossfade.duration_ms
+            } else {
+                1.0
+            };
+            let (out_gain, in_gain) = equal_power_gains(progress);
+            if let Some(deck) = &mut engine.music {
+                deck.gain = in_gain;
+            }
+            if let Some(fading) = &mut engine.fading_music {
+                fading.gain = (crossfade.outgoing_start_gain * out_gain).clamp(0.0, 1.0);
+            }
+            crossfade_updated = true;
+            if progress >= 1.0 {
+                let reason = crossfade.outgoing_end_reason;
+                engine.crossfade = None;
+                if let Some(deck) = &mut engine.music {
+                    deck.gain = 1.0;
+                }
+                if let Some(fading) = engine.fading_music.take() {
+                    finished_fading = Some((fading, reason));
+                }
+            }
+        }
+
+        if duck_changed || crossfade_updated {
+            let prefs = engine.prefs;
+            if let Some(deck) = &engine.music {
+                apply_music_deck_prefs(deck, prefs, duck_gain);
+            }
+            if let Some(fading) = &engine.fading_music {
+                apply_music_deck_prefs(fading, prefs, duck_gain);
+            }
+        }
+
+        let loop_handoff = if engine.crossfade.is_none()
+            && engine.fading_music.is_none()
+            && engine.prefs.music_plays()
+            && !engine.gate.music_blocked
+        {
+            engine.music.as_mut().and_then(|deck| {
+                if deck.loop_handoff_started || deck.audio.paused() {
+                    return None;
+                }
+                let duration_s = deck.audio.duration();
+                let current_time_s = deck.audio.current_time();
+                if should_start_loop_crossfade(deck.track.looping, duration_s, current_time_s) {
+                    deck.loop_handoff_started = true;
+                    deck.audio.set_loop(false);
+                    Some((
+                        deck.track.clone(),
+                        loop_crossfade_duration_ms(duration_s, current_time_s),
+                        engine.prefs,
+                        duck_gain,
+                    ))
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+
+        let keep_running = loop_handoff.is_some() || needs_mix_loop(engine);
+        if !keep_running {
+            engine.mix_loop_running = false;
+            engine.last_mix_ms = None;
+        }
+        (finished_fading, loop_handoff, keep_running)
+    });
+
+    if let Some((fading, reason)) = finished_fading {
+        teardown_music_deck(fading, reason);
+    }
+
+    if let Some((track, duration_ms, current_prefs, duck_gain)) = loop_handoff {
+        start_loop_handoff(track, duration_ms, current_prefs, duck_gain);
+    }
+
+    keep_running
+}
+
+/// Spawns the alternate deck at `0:00` and equal-power crossfades out the ending tail of the
+/// current looping track.
+fn start_loop_handoff(track: Track, duration_ms: f64, current_prefs: AudioPrefs, duck_gain: f64) {
+    let audio = match new_music_audio(&track, current_prefs, duck_gain, 0.0) {
+        Ok(audio) => audio,
+        Err(error) => {
+            note_error(format!(
+                "could not loop '{}': {}",
+                track.media,
+                js_message(&error)
+            ));
+            with_engine(|engine| {
+                if let Some(deck) = &mut engine.music
+                    && deck.track.media == track.media
+                {
+                    deck.loop_handoff_started = false;
+                    deck.audio.set_loop(deck.track.looping);
+                }
+            });
+            return;
+        }
+    };
+    audio.set_current_time(0.0);
+    let media = track.media.clone();
+    let should_start = with_engine(|engine| {
+        if !engine.prefs.music_plays() || engine.gate.music_blocked {
+            return false;
+        }
+        let Some(outgoing) = engine.music.take() else {
+            return false;
+        };
+        if outgoing.track.media != track.media {
+            // A track switch beat the loop handoff; keep the newer track untouched.
+            engine.music = Some(outgoing);
+            return false;
+        }
+        let outgoing_start_gain = outgoing.gain;
+        engine.fading_music = Some(outgoing);
+        engine.music = Some(MusicDeck {
+            track,
+            audio: audio.clone(),
+            gain: 0.0,
+            loop_handoff_started: false,
+        });
+        engine.crossfade = Some(MusicCrossfade {
+            started_ms: now_ms(),
+            duration_ms,
+            outgoing_start_gain,
+            outgoing_end_reason: EndReason::Ended,
+        });
+        true
+    });
+    if should_start {
+        start(&audio, media, Kind::Music);
+        ensure_mix_loop();
+    } else {
+        audio.set_src("");
+    }
 }
 
 /// What the page can say about its sound.
@@ -296,9 +567,12 @@ pub fn forget_cues() {
         engine.seen_cue = None;
         engine.voice_queue.clear();
         engine.gate.clear_voice();
-        engine.active_voice.take()
+        let stopped = engine.active_voice.take();
+        refresh_duck_target(engine);
+        stopped
     });
     sync_blocked_ui();
+    ensure_mix_loop();
     if let Some(voice) = stopped_voice {
         end_record(&voice.audio, EndReason::Removed);
         if let Err(error) = voice.audio.pause() {
@@ -318,6 +592,30 @@ fn new_audio(
     audio.set_attribute(VOLUME_ATTRIBUTE, &volume_percent.to_string())?;
     apply_prefs(&audio, &prefs(), is_music);
     audio.set_loop(looping);
+    MEDIA_ENDED.with(|handler| {
+        audio.add_event_listener_with_callback("ended", handler.as_ref().unchecked_ref())
+    })?;
+    Ok(audio)
+}
+
+/// Creates a music deck audio element already scaled through `prefs`, `duck_gain`, and
+/// `deck_gain` so incoming crossfades start cleanly at `0.0` without a single loud sample.
+fn new_music_audio(
+    track: &Track,
+    prefs: AudioPrefs,
+    duck_gain: f64,
+    deck_gain: f64,
+) -> Result<HtmlAudioElement, JsValue> {
+    let audio = HtmlAudioElement::new_with_src(&media_file(&track.media))?;
+    audio.set_attribute(VOLUME_ATTRIBUTE, &track.volume_percent.to_string())?;
+    audio.set_volume(effective_music_volume(
+        track.volume_percent,
+        prefs,
+        duck_gain,
+        deck_gain,
+    ));
+    audio.set_muted(!prefs.music_plays());
+    audio.set_loop(track.looping);
     MEDIA_ENDED.with(|handler| {
         audio.add_event_listener_with_callback("ended", handler.as_ref().unchecked_ref())
     })?;
@@ -369,11 +667,17 @@ fn advance_voice_if_active(audio: &HtmlAudioElement) {
         }
         engine.gate.clear_voice();
         let voice = engine.active_voice.take()?;
-        engine.voice_queue.finish(voice.id)
+        let next = engine.voice_queue.finish(voice.id);
+        if next.is_none() {
+            refresh_duck_target(engine);
+        }
+        next
     });
     sync_blocked_ui();
     if let Some(next) = next {
         play_voice(next);
+    } else {
+        ensure_mix_loop();
     }
 }
 
@@ -405,7 +709,9 @@ fn play_voice(mut voice: QueuedVoice) {
                         media: voice.media,
                         audio: audio.clone(),
                     });
+                    refresh_duck_target(engine);
                 });
+                ensure_mix_loop();
                 start(&audio, media, Kind::Voice);
                 return;
             }
@@ -415,10 +721,19 @@ fn play_voice(mut voice: QueuedVoice) {
                     voice.media,
                     js_message(&error)
                 ));
-                let next = with_engine(|engine| engine.voice_queue.finish(voice.id));
+                let next = with_engine(|engine| {
+                    let next = engine.voice_queue.finish(voice.id);
+                    if next.is_none() {
+                        refresh_duck_target(engine);
+                    }
+                    next
+                });
                 match next {
                     Some(queued) => voice = queued,
-                    None => return,
+                    None => {
+                        ensure_mix_loop();
+                        return;
+                    }
                 }
             }
         }
@@ -444,12 +759,17 @@ fn start(audio: &HtmlAudioElement, media: String, kind: Kind) {
                 with_engine(|engine| {
                     engine.played_ok = true;
                     engine.gate.note_played(kind);
+                    if kind == Kind::Voice {
+                        refresh_duck_target(engine);
+                    }
                 });
                 sync_blocked_ui();
                 if kind == Kind::Music && !prefs().music_on {
                     audio.set_muted(true);
                     let _ = audio.pause();
                     end_record(&audio, EndReason::Removed);
+                } else {
+                    ensure_mix_loop();
                 }
             }
             Err(error) => handle_play_failure(&audio, &error, &media, kind),
@@ -463,15 +783,22 @@ fn handle_play_failure(audio: &HtmlAudioElement, error: &JsValue, media: &str, k
     note_refusal(error, media, locked);
     end_record(audio, EndReason::Failed);
     if locked {
-        with_engine(|engine| match kind {
+        let dropped_fading = with_engine(|engine| match kind {
             Kind::Music => {
                 if engine
                     .music
-                    .as_ref()
-                    .is_some_and(|(_, current)| current == audio)
+                    .as_mut()
+                    .is_some_and(|current| &current.audio == audio)
                 {
                     engine.gate.note_blocked(Kind::Music);
+                    engine.crossfade = None;
+                    if let Some(current) = &mut engine.music {
+                        current.gain = 1.0;
+                        apply_music_deck_prefs(current, engine.prefs, engine.duck.gain());
+                    }
+                    return engine.fading_music.take();
                 }
+                None
             }
             Kind::Voice => {
                 if engine
@@ -480,20 +807,44 @@ fn handle_play_failure(audio: &HtmlAudioElement, error: &JsValue, media: &str, k
                     .is_some_and(|current| &current.audio == audio)
                 {
                     engine.gate.note_blocked(Kind::Voice);
+                    refresh_duck_target(engine);
                 }
+                None
             }
-            Kind::Effect => engine.gate.note_blocked(Kind::Effect),
+            Kind::Effect => {
+                engine.gate.note_blocked(Kind::Effect);
+                None
+            }
         });
+        if let Some(fading) = dropped_fading {
+            teardown_music_deck(fading, EndReason::Replaced);
+        }
         if kind == Kind::Effect {
             release_effect(audio);
         }
         sync_blocked_ui();
+        ensure_mix_loop();
         return;
     }
     match kind {
         Kind::Effect => release_effect(audio),
         Kind::Voice => fail_voice(audio),
-        Kind::Music => {}
+        Kind::Music => {
+            let dropped_fading = with_engine(|engine| {
+                if engine
+                    .music
+                    .as_ref()
+                    .is_some_and(|current| &current.audio == audio)
+                {
+                    engine.crossfade = None;
+                    return engine.fading_music.take();
+                }
+                None
+            });
+            if let Some(fading) = dropped_fading {
+                teardown_music_deck(fading, EndReason::Replaced);
+            }
+        }
     }
 }
 
@@ -541,12 +892,13 @@ pub fn unlock() -> bool {
     let (changed, music_retry, voice_retry) = with_engine(|engine| {
         let first = !std::mem::replace(&mut engine.gesture_seen, true);
         let actions = engine.gate.unlock();
+        refresh_duck_target(engine);
         let music_retry = (actions.retry_music && engine.prefs.music_on)
             .then(|| {
                 engine
                     .music
                     .as_ref()
-                    .map(|(track, audio)| (track.media.clone(), audio.clone()))
+                    .map(|deck| (deck.track.media.clone(), deck.audio.clone()))
             })
             .flatten();
         let voice_retry = actions
@@ -567,6 +919,7 @@ pub fn unlock() -> bool {
     if let Some((media, audio)) = voice_retry {
         start(&audio, media, Kind::Voice);
     }
+    ensure_mix_loop();
     changed
 }
 
@@ -578,72 +931,133 @@ pub fn state() -> AudioState {
     }
 }
 
-/// Stops the music, ending its record with `reason`.
+/// Stops all music decks, ending their records with `reason`.
 fn stop_music(reason: EndReason) {
-    let stopped = with_engine(|engine| {
+    let (stopped, fading) = with_engine(|engine| {
         engine.gate.clear_music();
-        engine.music.take()
+        engine.crossfade = None;
+        (engine.music.take(), engine.fading_music.take())
     });
     sync_blocked_ui();
-    if let Some((_, audio)) = stopped {
-        end_record(&audio, reason);
-        // A pause that fails leaves nothing playing that the next line does not also drop.
-        if let Err(error) = audio.pause() {
-            note_error(format!("could not pause the music: {}", js_message(&error)));
-        }
-        audio.set_src("");
+    if let Some(deck) = stopped {
+        teardown_music_deck(deck, reason);
+    }
+    if let Some(deck) = fading {
+        teardown_music_deck(deck, reason);
     }
 }
 
 /// Makes the music match what the scene wants for this device: nothing, the same song as before
-/// (left alone, or with its volume and loop changed where it plays) or another song that replaces
-/// the old one.
+/// (left alone, or with its volume and loop changed where it plays) or another song that
+/// equal-power crossfades in over the old one.
 pub fn sync_music(desired: Option<&Track>, device: Device) {
     let wanted = desired.filter(|track| track.target.plays_on(device));
     let change =
-        with_engine(|engine| music_change(engine.music.as_ref().map(|(track, _)| track), wanted));
+        with_engine(|engine| music_change(engine.music.as_ref().map(|deck| &deck.track), wanted));
     match change {
         MusicChange::Keep => {}
         MusicChange::Update {
             volume_percent,
             looping,
-        } => with_engine(|engine| {
-            if let Some((track, audio)) = &mut engine.music {
-                if let Err(error) =
-                    audio.set_attribute(VOLUME_ATTRIBUTE, &volume_percent.to_string())
-                {
-                    note_error(format!("could not mark the music: {}", js_message(&error)));
+        } => {
+            with_engine(|engine| {
+                let prefs = engine.prefs;
+                let duck_gain = engine.duck.gain();
+                if let Some(deck) = &mut engine.music {
+                    if let Err(error) = deck
+                        .audio
+                        .set_attribute(VOLUME_ATTRIBUTE, &volume_percent.to_string())
+                    {
+                        note_error(format!("could not mark the music: {}", js_message(&error)));
+                    }
+                    deck.track.volume_percent = volume_percent;
+                    deck.track.looping = looping;
+                    if !deck.loop_handoff_started {
+                        deck.audio.set_loop(looping);
+                    }
+                    apply_music_deck_prefs(deck, prefs, duck_gain);
                 }
-                audio.set_volume(engine.prefs.volume_for(volume_percent));
-                audio.set_loop(looping);
-                track.volume_percent = volume_percent;
-                track.looping = looping;
-            }
-        }),
-        MusicChange::Stop => stop_music(EndReason::Removed),
-        MusicChange::Replace => {
-            stop_music(EndReason::Replaced);
-            if let Some(track) = wanted {
-                start_music(track);
-            }
+            });
+            ensure_mix_loop();
         }
+        MusicChange::Stop => stop_music(EndReason::Removed),
+        MusicChange::Replace => match wanted {
+            Some(track) => replace_music(track),
+            None => stop_music(EndReason::Replaced),
+        },
     }
 }
 
-fn start_music(track: &Track) {
-    match new_audio(&track.media, track.volume_percent, track.looping, true) {
-        Ok(audio) => {
-            with_engine(|engine| engine.music = Some((track.clone(), audio.clone())));
-            // With the music off the song is kept, not played, so turning it on plays it.
-            if prefs().music_on {
-                start(&audio, track.media.clone(), Kind::Music);
-            }
+/// Replaces the current music deck with `track`, running a dual-deck equal-power crossfade when
+/// an outgoing track is audibly playing so there is zero silence gap or abrupt cut.
+fn replace_music(track: &Track) {
+    let (current_prefs, duck_gain, can_crossfade) = with_engine(|engine| {
+        let can_crossfade = engine.prefs.music_on
+            && !engine.gate.music_blocked
+            && engine
+                .music
+                .as_ref()
+                .is_some_and(|deck| !deck.audio.paused());
+        (engine.prefs, engine.duck.gain(), can_crossfade)
+    });
+    let initial_gain = if can_crossfade { 0.0 } else { 1.0 };
+    let audio = match new_music_audio(track, current_prefs, duck_gain, initial_gain) {
+        Ok(audio) => audio,
+        Err(error) => {
+            note_error(format!(
+                "could not play '{}': {}",
+                track.media,
+                js_message(&error)
+            ));
+            return;
         }
-        Err(error) => note_error(format!(
-            "could not play '{}': {}",
-            track.media,
-            js_message(&error)
-        )),
+    };
+    let (dropped_main, dropped_fading, play_now) = with_engine(|engine| {
+        let should_crossfade = engine.prefs.music_on
+            && !engine.gate.music_blocked
+            && engine
+                .music
+                .as_ref()
+                .is_some_and(|deck| !deck.audio.paused());
+        let (dropped_main, dropped_fading) = if should_crossfade {
+            let old_fading = engine.fading_music.take();
+            if let Some(outgoing) = engine.music.take() {
+                outgoing.audio.set_loop(false);
+                let outgoing_start_gain = outgoing.gain;
+                engine.fading_music = Some(outgoing);
+                engine.crossfade = Some(MusicCrossfade {
+                    started_ms: now_ms(),
+                    duration_ms: TRACK_CROSSFADE_MS,
+                    outgoing_start_gain,
+                    outgoing_end_reason: EndReason::Replaced,
+                });
+            }
+            (None, old_fading)
+        } else {
+            engine.crossfade = None;
+            (engine.music.take(), engine.fading_music.take())
+        };
+        let deck_gain = if should_crossfade { 0.0 } else { 1.0 };
+        let new_deck = MusicDeck {
+            track: track.clone(),
+            audio: audio.clone(),
+            gain: deck_gain,
+            loop_handoff_started: false,
+        };
+        apply_music_deck_prefs(&new_deck, engine.prefs, engine.duck.gain());
+        engine.music = Some(new_deck);
+        (dropped_main, dropped_fading, engine.prefs.music_on)
+    });
+    if let Some(deck) = dropped_main {
+        teardown_music_deck(deck, EndReason::Replaced);
+    }
+    if let Some(deck) = dropped_fading {
+        teardown_music_deck(deck, EndReason::Replaced);
+    }
+    // With the music off the song is kept, not played, so turning it on plays it.
+    if play_now {
+        start(&audio, track.media.clone(), Kind::Music);
+        ensure_mix_loop();
     }
 }
 
@@ -723,8 +1137,8 @@ pub fn status() -> Status {
         music: engine
             .music
             .as_ref()
-            .filter(|(_, audio)| !audio.paused() && !engine.gate.music_blocked)
-            .map(|(track, _)| track.media.clone()),
+            .filter(|deck| !deck.audio.paused() && !engine.gate.music_blocked)
+            .map(|deck| deck.track.media.clone()),
     })
 }
 

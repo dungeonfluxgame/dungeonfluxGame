@@ -1543,7 +1543,9 @@ impl WorldAtlas {
         )?;
 
         for discovery in discoveries {
-            if let Some(discovered_id) = apply_discovery(&mut staged_region, discovery)? {
+            if let Some(discovered_id) =
+                apply_discovery(&mut staged_region, &staged_location, discovery)?
+            {
                 discovered_ids.push(discovered_id);
             }
         }
@@ -2270,7 +2272,7 @@ fn apply_discover_and_move(
     region: &mut RegionAtlas,
     party_location: &mut String,
     discovered_ids: &mut Vec<String>,
-    request: DiscoverRequest,
+    mut request: DiscoverRequest,
 ) -> Result<bool, AtlasError> {
     validate_id(&request.id)?;
     if region.nodes.contains_key(&request.id) {
@@ -2281,6 +2283,9 @@ fn apply_discover_and_move(
     }
     if request.edge_label.trim().is_empty() {
         return Err(AtlasError::EmptyEdgeLabel);
+    }
+    if request.parent_id.as_deref() == Some(region.id.as_str()) {
+        request.parent_id = None;
     }
     if let Some(pid) = &request.parent_id {
         validate_id(pid)?;
@@ -2413,10 +2418,16 @@ fn apply_move_to_known(
 
 fn apply_discovery(
     region: &mut RegionAtlas,
+    party_location: &str,
     discovery: &PlaceDiscovery,
 ) -> Result<Option<String>, AtlasError> {
     validate_id(&discovery.id)?;
-    validate_id(&discovery.from_place_id)?;
+    let from_place_id = if discovery.from_place_id == region.id {
+        party_location
+    } else {
+        discovery.from_place_id.as_str()
+    };
+    validate_id(from_place_id)?;
     if !matches!(
         discovery.visibility,
         DiscoveryState::Rumored | DiscoveryState::Seen
@@ -2426,17 +2437,22 @@ fn apply_discovery(
             visibility: discovery.visibility,
         });
     }
-    if discovery.id == discovery.from_place_id {
+    if discovery.id == from_place_id {
         return Err(AtlasError::SelfLoopEdge {
             place_id: discovery.id.clone(),
         });
     }
-    if !region.nodes.contains_key(&discovery.from_place_id) {
+    if !region.nodes.contains_key(from_place_id) {
         return Err(AtlasError::UnknownPlace {
-            place_id: discovery.from_place_id.clone(),
+            place_id: from_place_id.to_owned(),
         });
     }
-    if let Some(pid) = &discovery.parent_id {
+    let parent_id = if discovery.parent_id.as_deref() == Some(region.id.as_str()) {
+        None
+    } else {
+        discovery.parent_id.clone()
+    };
+    if let Some(pid) = &parent_id {
         validate_id(pid)?;
         if !region.nodes.contains_key(pid) {
             return Err(AtlasError::UnknownPlace {
@@ -2472,7 +2488,7 @@ fn apply_discovery(
         }
         let anchor_pos = region
             .nodes
-            .get(&discovery.from_place_id)
+            .get(from_place_id)
             .map_or(DEFAULT_START_POS, |node| node.pos);
         let occupied: Vec<[u8; 2]> = region.nodes.values().map(|node| node.pos).collect();
         let pos = solve_node_position(anchor_pos, discovery.compass, &discovery.id, &occupied);
@@ -2486,7 +2502,7 @@ fn apply_discovery(
             pos,
             String::new(),
         );
-        node.parent_id.clone_from(&discovery.parent_id);
+        node.parent_id = parent_id;
         node.rumor_note = rumor_note;
         region.nodes.insert(discovery.id.clone(), node);
         newly_revealed = true;
@@ -2495,7 +2511,7 @@ fn apply_discovery(
     if let Some(existing_edge) = region
         .edges
         .iter_mut()
-        .find(|edge| edge.connects(&discovery.from_place_id, &discovery.id))
+        .find(|edge| edge.connects(from_place_id, &discovery.id))
     {
         if existing_edge.state == EdgeState::Hidden {
             existing_edge.state = EdgeState::Open;
@@ -2506,10 +2522,10 @@ fn apply_discovery(
                 maximum_edges: MAXIMUM_EDGES_PER_REGION,
             });
         }
-        let edge_id = make_unique_edge_id(&region.edges, &discovery.from_place_id, &discovery.id);
+        let edge_id = make_unique_edge_id(&region.edges, from_place_id, &discovery.id);
         region.edges.push(PlaceEdge::open_bidirectional(
             edge_id,
-            discovery.from_place_id.clone(),
+            from_place_id.to_owned(),
             discovery.id.clone(),
             discovery.edge_label.trim().to_owned(),
             discovery.edge_kind,
@@ -3766,5 +3782,51 @@ mod tests {
         let tavern = atlas.node("wayfarers_rest").unwrap();
         assert!(tavern.room_state.as_ref().unwrap().occupants.is_empty());
         assert!(tavern.npcs.is_empty());
+    }
+
+    #[test]
+    fn region_id_passed_as_parent_id_normalizes_to_none_on_move_and_discovery() {
+        let mut atlas = WorldAtlas::seed_free_roam();
+        let region_id = atlas.active_region_id.clone();
+
+        // LLM mistakenly passing `region_id` as `parent_id` on DiscoverAndMove must NOT refuse
+        // the location move (`ALPHA-107`).
+        let outcome = atlas
+            .apply_spatial_update(
+                SpatialUpdate::DiscoverAndMove {
+                    id: "old_tollhouse".to_owned(),
+                    name: "The Old Tollhouse".to_owned(),
+                    kind: PlaceKind::Landmark,
+                    scale: PlaceScale::Site,
+                    parent_id: Some(region_id.clone()),
+                    edge_label: "Northwest Road".to_owned(),
+                    edge_kind: EdgeKind::Road,
+                    compass: Some(CompassDir::Nw),
+                    summary: "A leaning stone tollhouse beyond a mossy bridge.".to_owned(),
+                },
+                &[PlaceDiscovery {
+                    id: "stone_bridge".to_owned(),
+                    name: "Mossy Stone Bridge".to_owned(),
+                    kind: PlaceKind::Landmark,
+                    scale: PlaceScale::Site,
+                    parent_id: Some(region_id.clone()),
+                    from_place_id: region_id,
+                    edge_label: "River Crossing".to_owned(),
+                    edge_kind: EdgeKind::Road,
+                    compass: Some(CompassDir::W),
+                    visibility: DiscoveryState::Rumored,
+                    rumor_note: Some("Crosses the stream toward the tollhouse.".to_owned()),
+                }],
+                &[],
+            )
+            .expect("region_id as parent_id/from_place_id must normalize cleanly");
+
+        assert!(outcome.moved);
+        assert_eq!(atlas.party_location, "old_tollhouse");
+        let tollhouse = atlas.node("old_tollhouse").expect("tollhouse created");
+        assert_eq!(tollhouse.parent_id, None);
+        let bridge = atlas.node("stone_bridge").expect("bridge discovered");
+        assert_eq!(bridge.parent_id, None);
+        assert_eq!(bridge.visibility, DiscoveryState::Rumored);
     }
 }
