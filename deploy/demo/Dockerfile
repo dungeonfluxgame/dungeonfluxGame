@@ -4,7 +4,12 @@ FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288
 WORKDIR /src
 # The repository .cargo/config.toml points target-dir at artifacts/; release paths below expect /src/target.
 ENV CARGO_TARGET_DIR=/src/target
-RUN rustup target add wasm32-unknown-unknown
+RUN rustup target add wasm32-unknown-unknown && \
+    apt-get update && apt-get install -y --no-install-recommends \
+      binutils \
+      cmake \
+      python3 && \
+    rm -rf /var/lib/apt/lists/*
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
@@ -18,7 +23,6 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target \
     cargo build --locked --release --no-default-features -p df-tools --bin df-transport-fixture && \
-    apt-get update && apt-get install -y --no-install-recommends binutils python3 && \
     deploy/profiles/check-profile.sh demo deploy/profiles/demo.env /src/target/release/df-transport-fixture && \
     mkdir -p /opt/dungeonflux/bin && \
     cp /src/target/release/df-transport-fixture /opt/dungeonflux/bin/ && \
