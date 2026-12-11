@@ -13,9 +13,9 @@ use crate::{
         AccountStats, AllocateRequest, ApiError, AssetKind, AssetRow, ChangeEmailRequest,
         ChangePasswordRequest, CheckoutStatus, CheckoutView, CloseAccountRequest,
         CreateCheckoutRequest, CreditOffers, EmailPreferencesRequest, ErrorCode, ExportRequest,
-        ExportView, FundingView, OverviewView, PacePreset, PlaySessionRow, ProfileRequest, Refusal,
-        RevokeSessionRequest, SetPaceRequest, SettingsView, StatementFilter, StatementLine,
-        TableTokenRequest, TableTokenView,
+        ExportView, FundingView, LiveSessionRequest, LiveSessionView, OverviewView, PacePreset,
+        PlaySessionRow, ProfileRequest, Refusal, RevokeSessionRequest, SetPaceRequest,
+        SettingsView, StatementFilter, StatementLine, TableTokenRequest, TableTokenView,
     },
     wire_campaign::{CampaignRole, DashboardView, LobbyView, PendingInvitation},
 };
@@ -597,6 +597,33 @@ impl Model {
             }
             Err(error) => {
                 self.entering_live_play = Submit::Refused(error);
+                vec![Effect::Focus(FocusTarget::ErrorSummary)]
+            }
+        }
+    }
+
+    /// Starts (or refreshes) an isolated live game session (`/s/<session_id>/tv` and
+    /// `/s/<session_id>/play`) with session-bound host and display tokens.
+    pub(super) fn start_live_session(&mut self, session_id: Option<String>) -> Vec<Effect> {
+        if self.account().is_none() || self.starting_live_session.is_sending() {
+            return Vec::new();
+        }
+        self.starting_live_session = Submit::Sending;
+        vec![self.api(ApiCall::LiveSession(LiveSessionRequest { session_id }))]
+    }
+
+    pub(super) fn live_session_started(
+        &mut self,
+        result: Result<LiveSessionView, ApiError>,
+    ) -> Vec<Effect> {
+        match result {
+            Ok(view) => {
+                self.starting_live_session = Submit::Idle;
+                self.live_session = Some(view);
+                Vec::new()
+            }
+            Err(error) => {
+                self.starting_live_session = Submit::Refused(error);
                 vec![Effect::Focus(FocusTarget::ErrorSummary)]
             }
         }

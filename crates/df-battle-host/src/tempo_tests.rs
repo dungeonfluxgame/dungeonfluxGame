@@ -518,6 +518,74 @@ fn an_outcome_cue_does_not_wait_for_the_dwell() {
     assert!(cues[1].0 - cues[0].0 < 15_000, "cues {cues:?}");
 }
 
+#[tokio::test]
+async fn battle_music_composer_bills_spend_ledger_and_blocks_drained_pool() {
+    use df_commerce::margin::ModelKind;
+
+    use crate::spend::{BattlePoolBudget, BattleSpendLedger};
+    use crate::tempo::compose::ComposeCause;
+
+    let folder = tempfile::tempdir().expect("folder");
+    let counting = Arc::new(CountingComposer::default());
+    let ledger = Arc::new(BattleSpendLedger::new());
+    ledger.update_pool_budget(
+        "church",
+        BattlePoolBudget {
+            enforced: true,
+            available_micro_usd: 1_000_000,
+            profit_margin_bps: Some(2_000),
+            synced_through_id: None,
+        },
+    );
+    let composer = MusicComposer::new(
+        true,
+        folder.path().to_path_buf(),
+        Some(Arc::clone(&counting) as Arc<dyn Composer>),
+    )
+    .with_spend_ledger(Arc::clone(&ledger));
+
+    // 30s music = 300_000 supplier @ 20% = 360_000 billed.
+    let job = composer
+        .reserve("combat", "heroic strings", 30_000, 1_000)
+        .expect("reserved");
+    composer
+        .run_for_level("church", job, 1_000)
+        .await
+        .expect("composed");
+    let spend = ledger.records_for_level("church");
+    assert_eq!(spend.records.len(), 1);
+    assert_eq!(spend.records[0].kind, ModelKind::Music);
+    assert_eq!(spend.records[0].supplier_micro_usd, 300_000);
+    assert_eq!(spend.records[0].billed_micro_usd, 360_000);
+    assert_eq!(spend.pending_count, 0);
+
+    // Drained pool refuses BEFORE calling ElevenLabs composer.
+    ledger.update_pool_budget(
+        "church",
+        BattlePoolBudget {
+            enforced: true,
+            available_micro_usd: 10_000,
+            profit_margin_bps: Some(2_000),
+            synced_through_id: Some(spend.records[0].id),
+        },
+    );
+    let calls_before = counting.calls.load(Ordering::SeqCst);
+    let job2 = composer
+        .reserve(
+            "tension",
+            "tense cello",
+            30_000,
+            1_000 + MINIMUM_COMPOSE_INTERVAL_MS,
+        )
+        .expect("reserved window");
+    let err = composer
+        .run_for_level("church", job2, 1_000 + MINIMUM_COMPOSE_INTERVAL_MS)
+        .await
+        .expect_err("drained pool must block music compose");
+    assert_eq!(err.cause, ComposeCause::Capacity);
+    assert_eq!(counting.calls.load(Ordering::SeqCst), calls_before);
+}
+
 #[test]
 fn a_peak_on_the_last_blow_does_not_start_the_fight_music() {
     let mut fight = Fight::new();

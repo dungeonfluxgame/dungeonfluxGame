@@ -84,6 +84,7 @@ enum BodyType {
 impl BodyType {
     /// The body type of the route at `path`, as the route table declares it: JSON unless listed.
     fn of(path: &str) -> Self {
+        let path = df_playground::path::strip_session_prefix(path);
         if path.starts_with("/battle/audio-log/")
             || path.starts_with("/battle/vfx-log/")
             || path.starts_with("/battle/finisher-log/")
@@ -272,6 +273,14 @@ pub enum Audience {
     /// The player listener: one of `addresses` (this machine's addresses on the network) or a
     /// loopback name, on `port` only.
     Players { addresses: Vec<IpAddr>, port: u16 },
+    /// A standalone player listener behind a reverse proxy for one or more public origins: accepts
+    /// any configured public authority as well as local/loopback proxy addresses on `port`.
+    PublicPlayers {
+        addresses: Vec<IpAddr>,
+        port: u16,
+        authorities: Vec<String>,
+        https: bool,
+    },
     /// A placed host's player listener, behind the edge: only requests for the table's own
     /// origin, whatever address they arrive on. `authorities` holds the origin's authority as
     /// the edge may write it (with and without the scheme's default port).
@@ -281,24 +290,59 @@ pub enum Audience {
     },
 }
 
+fn push_origin_authorities(out: &mut Vec<String>, origin: &str) -> bool {
+    let trimmed = origin.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return false;
+    }
+    let (scheme, authority) = trimmed.split_once("://").unwrap_or(("https", trimmed));
+    let https = !scheme.eq_ignore_ascii_case("http");
+    let default_port = if https { 443 } else { 80 };
+    let lower = authority.to_ascii_lowercase();
+    if !out.contains(&lower) {
+        out.push(lower.clone());
+    }
+    match lower.rsplit_once(':') {
+        Some((name, port)) if port.parse() == Ok(default_port) => {
+            let bare = name.to_owned();
+            if !out.contains(&bare) {
+                out.push(bare);
+            }
+        }
+        Some(_) => {}
+        None => {
+            let with_port = format!("{lower}:{default_port}");
+            if !out.contains(&with_port) {
+                out.push(with_port);
+            }
+        }
+    }
+    https
+}
+
 impl Audience {
     /// The audience of the table at `public_origin` (`https://<host>[:port]`, as the descriptor
     /// carries it): the `Host` header and an `Origin` must name that host and matching scheme.
     pub fn table(public_origin: &str) -> Self {
-        let (scheme, authority) = public_origin
-            .split_once("://")
-            .unwrap_or(("https", public_origin));
-        let https = !scheme.eq_ignore_ascii_case("http");
-        let default_port = if https { 443 } else { 80 };
-        let mut authorities = vec![authority.to_ascii_lowercase()];
-        match authority.rsplit_once(':') {
-            Some((name, port)) if port.parse() == Ok(default_port) => {
-                authorities.push(name.to_ascii_lowercase());
-            }
-            Some(_) => {}
-            None => authorities.push(format!("{}:{default_port}", authority.to_ascii_lowercase())),
-        }
+        let mut authorities = Vec::new();
+        let https = push_origin_authorities(&mut authorities, public_origin);
         Self::Table { authorities, https }
+    }
+
+    /// A standalone player listener serving `public_origins` behind a reverse proxy while still
+    /// accepting local/loopback proxy hops on `port`.
+    pub fn public_players(addresses: Vec<IpAddr>, port: u16, public_origins: &[String]) -> Self {
+        let mut authorities = Vec::new();
+        let mut https = false;
+        for origin in public_origins {
+            https |= push_origin_authorities(&mut authorities, origin);
+        }
+        Self::PublicPlayers {
+            addresses,
+            port,
+            authorities,
+            https,
+        }
     }
 
     /// Whether a request for `authority` (a `Host` header, or an origin's authority) is for this
@@ -313,6 +357,21 @@ impl Audience {
                         .parse::<IpAddr>()
                         .is_ok_and(|address| addresses.contains(&address));
                 ours && port_of(authority) == Some(*port)
+            }
+            Self::PublicPlayers {
+                addresses,
+                port,
+                authorities,
+                ..
+            } => {
+                authorities
+                    .iter()
+                    .any(|ours| ours.eq_ignore_ascii_case(authority))
+                    || ((is_loopback_name(name)
+                        || name
+                            .parse::<IpAddr>()
+                            .is_ok_and(|address| addresses.contains(&address)))
+                        && port_of(authority) == Some(*port))
             }
             Self::Table { authorities, .. } => authorities
                 .iter()
@@ -330,8 +389,8 @@ impl Audience {
         peer_ip: Option<IpAddr>,
     ) -> bool {
         let origin_https = scheme.eq_ignore_ascii_case("https");
-        let trust_forwarded =
-            matches!(self, Self::Table { .. }) || peer_ip.is_none_or(|ip| ip.is_loopback());
+        let trust_forwarded = matches!(self, Self::Table { .. } | Self::PublicPlayers { .. })
+            || peer_ip.is_none_or(|ip| ip.is_loopback());
         if trust_forwarded {
             match rightmost_forwarded_proto_https(headers) {
                 Ok(Some(true)) if !origin_https => return false,
@@ -348,7 +407,12 @@ impl Audience {
                     !origin_https
                 }
             }
-            Self::Developer | Self::Players { .. } => true,
+            Self::PublicPlayers { https: true, .. } => {
+                origin_https || is_loopback_name(host_name(authority))
+            }
+            Self::PublicPlayers { https: false, .. } | Self::Developer | Self::Players { .. } => {
+                true
+            }
         }
     }
 }

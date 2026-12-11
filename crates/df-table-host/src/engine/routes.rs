@@ -38,37 +38,28 @@ use axum::routing::{get, post};
 use serde::Serialize;
 use tokio::time::Instant;
 
-#[cfg(feature = "dev-surfaces")]
 use super::adapters::{
     Adapters, BrokerSide, ChaosInterpreter, DevClock, DevControls, DevKnowledge, DevNarrator,
 };
-#[cfg(feature = "dev-surfaces")]
 use super::broker_fields::SinkBrokerAudit;
+use super::commit::MemoryCommitStore;
 #[cfg(feature = "dev-surfaces")]
 use super::commit::{ScriptControl, ScriptedCommitStore};
-#[cfg(feature = "dev-surfaces")]
 use super::committer::OpenedStore;
-#[cfg(feature = "dev-surfaces")]
 use super::extras::Extras;
 use super::handle::EngineHandle;
-#[cfg(feature = "dev-surfaces")]
 use super::jev::JevInterpreter;
-#[cfg(feature = "dev-surfaces")]
 use super::limits::{COMMAND_MAILBOX_CAPACITY, STORE_OPEN_DEADLINE_MS};
 use super::report::EngineError;
 use super::request::{
     AudienceQuery, BrokerRequest, ChaosRequest, ClockControl, DiceControl, DumpQuery, FenceRequest,
     ForceRequest, InputRequest, QueueControl, ViableQuery,
 };
-use super::setup::EngineStartError;
+use super::setup::{EngineConfig, EngineStartError, machines_for};
+use crate::adapters::{RulesBackend, story_ports};
 #[cfg(feature = "dev-surfaces")]
-use super::setup::{EngineConfig, machines_for};
-#[cfg(feature = "dev-surfaces")]
-use crate::adapters::dev_route;
-#[cfg(feature = "dev-surfaces")]
-use crate::adapters::{RulesBackend, RulesCheckKit, story_ports};
+use crate::adapters::{RulesCheckKit, dev_route};
 use crate::dev_http::{read_body, read_query, reply};
-#[cfg(feature = "dev-surfaces")]
 use crate::locate::text_runtime;
 use crate::state::AppState;
 
@@ -235,8 +226,59 @@ fn start_scripted_engine(app: &Arc<AppState>) -> Result<Started, EngineStartErro
     start_dev_engine(app, store, Some(control), false)
 }
 
+/// Starts an isolated in-memory engine + world owner for a standalone session (works in both
+/// development and production `--no-default-features` builds when standalone multi-session mode
+/// is enabled).
+pub(crate) fn start_standalone_engine(
+    app: &Arc<AppState>,
+) -> Result<crate::state::SharedEngine, EngineStartError> {
+    let store = OpenedStore::open(
+        Box::new(MemoryCommitStore::default()),
+        std::time::Duration::from_millis(STORE_OPEN_DEADLINE_MS),
+    )?;
+    let config = EngineConfig::first_playable();
+    let clock = Arc::new(DevClock::starting_now());
+    let interpreter = Arc::new(ChaosInterpreter::new(Arc::new(JevInterpreter::new(
+        text_runtime(app),
+    ))));
+    let machines = machines_for(&config)?;
+    let ports = story_ports(
+        RulesBackend::from_environment()?,
+        &machines.check,
+        machines.urge.as_ref(),
+        DEV_DICE_SEED,
+    )?;
+    let extras = Extras::new(
+        app.shared_sink(),
+        Arc::new(crate::engine::replay::PendingReplay),
+    )
+    .with_world(app.world_book().clone());
+    let adapters = Adapters {
+        broker: BrokerSide::dev(
+            clock.clone(),
+            Arc::new(SinkBrokerAudit::new(Arc::clone(&extras.sink))),
+        )?,
+        rules: ports.rules,
+        interpreter: interpreter.clone(),
+        narrator: Arc::new(DevNarrator),
+        dice: ports.dice,
+        knowledge: Arc::new(DevKnowledge),
+        controls: DevControls {
+            clock: Some(clock.clone()),
+            dice: ports.dice_control,
+            interpreter: Some(interpreter),
+            commit: None,
+        },
+        clock,
+    };
+    let engine =
+        EngineHandle::start_with_extras(config, adapters, store, extras, COMMAND_MAILBOX_CAPACITY)?;
+    let shared: crate::state::SharedEngine = Arc::new(Ok(engine));
+    app.set_engine(Arc::clone(&shared));
+    Ok(shared)
+}
+
 /// The seed of the dev engine's dice, so a run is reproducible.
-#[cfg(feature = "dev-surfaces")]
 const DEV_DICE_SEED: u64 = 20_261_102;
 
 /// The line that says how the engine started, or why it did not.

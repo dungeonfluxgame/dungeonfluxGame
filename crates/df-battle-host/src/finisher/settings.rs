@@ -7,13 +7,26 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use df_battlefield::finisher::Drama;
 
 /// `off`, `fake` or `fal`: which video the finisher asks for clips (default `off`).
 pub const FINISHER_VARIABLE: &str = "DF_BATTLE_FINISHER";
-/// The fal endpoint (default [`df_providers::SEEDANCE_2_FAST_REFERENCE_TO_VIDEO`]).
+/// Finisher quality tier: `good` (HappyWan), `best` (Seedance 2.5), or `backup` (Wan 3.0);
+/// defaults to `good`.
+pub const TIER_VARIABLE: &str = "DF_BATTLE_FINISHER_TIER";
+/// Explicit primary fal endpoint override; when unset, [`TIER_VARIABLE`] selects from the ladder.
 pub const MODEL_VARIABLE: &str = "DF_BATTLE_FINISHER_MODEL";
-/// The clip's length in whole seconds, 4 to 15 (default 5).
+/// Override for the `good` ladder slot (default [`df_providers::HAPPY_WAN_REFERENCE_TO_VIDEO`]).
+pub const GOOD_MODEL_VARIABLE: &str = "DF_BATTLE_FINISHER_GOOD_MODEL";
+/// Override for the `best` ladder slot (default [`df_providers::SEEDANCE_25_REFERENCE_TO_VIDEO`]).
+pub const BEST_MODEL_VARIABLE: &str = "DF_BATTLE_FINISHER_BEST_MODEL";
+/// Override for the `backup` fallback slot (default [`df_providers::WAN_3_REFERENCE_TO_VIDEO`]).
+pub const BACKUP_MODEL_VARIABLE: &str = "DF_BATTLE_FINISHER_BACKUP_MODEL";
+/// The clip's output resolution tier: `480p`, `720p` or `1080p` (default `480p` for dev).
+pub const RESOLUTION_VARIABLE: &str = "DF_BATTLE_FINISHER_RESOLUTION";
+/// The clip's length in whole seconds, 2 to 45 (default 4).
 pub const SECONDS_VARIABLE: &str = "DF_BATTLE_FINISHER_SECONDS";
 /// Most clips asked for in one battle (default 1).
 pub const PER_BATTLE_VARIABLE: &str = "DF_BATTLE_FINISHER_PER_BATTLE";
@@ -21,7 +34,8 @@ pub const PER_BATTLE_VARIABLE: &str = "DF_BATTLE_FINISHER_PER_BATTLE";
 pub const PER_HOUR_VARIABLE: &str = "DF_BATTLE_FINISHER_PER_HOUR";
 /// The most the ledger may ever record as spent, in US dollars (`2.00`); required for `fal`.
 pub const SPEND_CAP_VARIABLE: &str = "DF_BATTLE_FINISHER_SPEND_CAP_USD";
-/// The estimated price of one second of clip, in US dollars (default `0.2419`).
+/// The estimated price of one second of clip, in US dollars (default derived from model and
+/// resolution; `0.05` list / `0.025` promo for HappyWan at 480p).
 pub const USD_PER_SECOND_VARIABLE: &str = "DF_BATTLE_FINISHER_USD_PER_SECOND";
 /// The least dramatic kill that gets a clip: `killing_blow`, `critical`, `boss` or `last_foe`
 /// (default `critical`).
@@ -38,21 +52,129 @@ pub const CLIPS_VARIABLE: &str = "DF_BATTLE_FINISHER_CLIPS";
 pub const FAL_KEY_VARIABLE: &str = "DF_FAL_KEY";
 pub const FAL_KEY_FALLBACK_VARIABLE: &str = "FAL_KEY";
 
-/// fal's fast Seedance 2 price for one second of 720p clip, in micro-dollars: $0.2419 on
-/// fal.ai/models/bytedance/seedance-2.0/fast/reference-to-video, read 2026-12-08 (a research
-/// input, not a quote).
-pub const DEFAULT_MICRO_DOLLARS_PER_SECOND: u64 = 241_900;
-pub const DEFAULT_CLIP_SECONDS: u32 = 5;
+/// fal's HappyWan Reference-to-Video list price for one second of 480p clip, in micro-dollars:
+/// $0.05/sec list ($0.025/sec during the 50%-off promo through 2027-01-14) on
+/// fal.ai/models/alibaba/happy-wan/reference-to-video, read 2026-12-10 (a research input, not a
+/// quote).
+pub const DEFAULT_MICRO_DOLLARS_PER_SECOND: u64 = 50_000;
+pub const DEFAULT_CLIP_SECONDS: u32 = 4;
 pub const DEFAULT_MOST_PER_BATTLE: u32 = 1;
 pub const DEFAULT_MOST_PER_HOUR: u32 = 2;
 pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(300);
 pub const DEFAULT_FAKE_DELAY: Duration = Duration::from_secs(4);
 pub const DEFAULT_LEDGER_PATH: &str = "artifacts/battle/finisher-ledger.json";
 pub const DEFAULT_CLIPS_DIRECTORY: &str = "artifacts/battle/finisher-clips";
-/// Seedance 2's clip lengths, in seconds.
-const CLIP_SECONDS: std::ops::RangeInclusive<u32> = 4..=15;
+/// Accepted finisher clip lengths, in seconds (HappyWan 2..=45, Wan 3.0 2..=30, Wan 2.7 2..=10,
+/// Seedance 2 4..=15; per-model bounds are enforced by `df_providers`).
+const CLIP_SECONDS: std::ops::RangeInclusive<u32> = 2..=45;
 /// One US dollar in micro-dollars.
 const MICRO_DOLLARS_PER_DOLLAR: u64 = 1_000_000;
+
+/// Output resolution tier for finishing-move clips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinisherResolution {
+    P480,
+    P720,
+    P1080,
+}
+
+impl FinisherResolution {
+    pub const ALL: [Self; 3] = [Self::P480, Self::P720, Self::P1080];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::P480 => "480p",
+            Self::P720 => "720p",
+            Self::P1080 => "1080p",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tier| tier.key() == key)
+    }
+
+    /// The 16:9 frame dimensions requested for this resolution tier.
+    pub fn frame_px(self) -> (u32, u32) {
+        match self {
+            Self::P480 => (854, 480),
+            Self::P720 => (1280, 720),
+            Self::P1080 => (1920, 1080),
+        }
+    }
+}
+
+/// Canonical list price estimate per generated second in micro-dollars for `model` at
+/// `resolution`, delegated to `df_commerce::margin::video_tariff_micro_usd_per_second`.
+pub fn default_micro_dollars_per_second(model: &str, resolution: FinisherResolution) -> u64 {
+    df_commerce::margin::video_tariff_micro_usd_per_second(model, resolution.frame_px().1)
+}
+
+/// Finisher quality ladder tier: `good` (HappyWan), `best` (Seedance 2.5), or `backup` (Wan 3.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FinisherTier {
+    /// Default dev/standard tier: HappyWan (`alibaba/happy-wan/reference-to-video`).
+    Good,
+    /// Flagship quality tier: Seedance 2.5 (`bytedance/seedance-2.5/reference-to-video`).
+    Best,
+    /// Fast reliable fallback tier (also directly selectable): Wan 3.0
+    /// (`alibaba/wan-3.0/reference-to-video`).
+    Backup,
+}
+
+impl FinisherTier {
+    pub const ALL: [Self; 3] = [Self::Good, Self::Best, Self::Backup];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Good => "good",
+            Self::Best => "best",
+            Self::Backup => "backup",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tier| tier.key() == key)
+    }
+
+    /// Default fal model endpoint for this tier.
+    pub fn default_model(self) -> &'static str {
+        match self {
+            Self::Good => df_providers::HAPPY_WAN_REFERENCE_TO_VIDEO,
+            Self::Best => df_providers::SEEDANCE_25_REFERENCE_TO_VIDEO,
+            Self::Backup => df_providers::WAN_3_REFERENCE_TO_VIDEO,
+        }
+    }
+}
+
+/// The three swappable model slots of the finisher ladder (`good`, `best`, `backup`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinisherLadder {
+    pub good: String,
+    pub best: String,
+    pub backup: String,
+}
+
+impl Default for FinisherLadder {
+    fn default() -> Self {
+        Self {
+            good: FinisherTier::Good.default_model().to_owned(),
+            best: FinisherTier::Best.default_model().to_owned(),
+            backup: FinisherTier::Backup.default_model().to_owned(),
+        }
+    }
+}
+
+impl FinisherLadder {
+    /// Returns the configured model endpoint for `tier`.
+    pub fn model_for(&self, tier: FinisherTier) -> &str {
+        match tier {
+            FinisherTier::Good => &self.good,
+            FinisherTier::Best => &self.best,
+            FinisherTier::Backup => &self.backup,
+        }
+    }
+}
 
 /// Which video makes the clips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +182,8 @@ pub enum FinisherProvider {
     Off,
     /// A fixture clip from the battle assets, after a pretend delay; nothing is sent anywhere.
     Fake,
-    /// Seedance 2 on fal: a paid call.
+    /// Live video generation on fal (HappyWan, Seedance 2.5, Wan 3.0, Wan 2.7, or Seedance 2):
+    /// a paid call.
     Fal,
 }
 
@@ -84,7 +207,11 @@ impl FinisherProvider {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FinisherSettings {
     pub provider: FinisherProvider,
+    pub tier: FinisherTier,
+    pub ladder: FinisherLadder,
+    /// Resolved primary endpoint (from `DF_BATTLE_FINISHER_MODEL` override, else `ladder[tier]`).
     pub model: String,
+    pub resolution: FinisherResolution,
     pub clip_seconds: u32,
     pub most_per_battle: u32,
     pub most_per_hour: u32,
@@ -100,9 +227,15 @@ pub struct FinisherSettings {
 
 impl Default for FinisherSettings {
     fn default() -> Self {
+        let ladder = FinisherLadder::default();
+        let tier = FinisherTier::Good;
+        let model = ladder.model_for(tier).to_owned();
         Self {
             provider: FinisherProvider::Off,
-            model: df_providers::SEEDANCE_2_FAST_REFERENCE_TO_VIDEO.to_owned(),
+            tier,
+            ladder,
+            model,
+            resolution: FinisherResolution::P480,
             clip_seconds: DEFAULT_CLIP_SECONDS,
             most_per_battle: DEFAULT_MOST_PER_BATTLE,
             most_per_hour: DEFAULT_MOST_PER_HOUR,
@@ -122,6 +255,24 @@ impl FinisherSettings {
     pub fn clip_cost_micro_dollars(&self) -> u64 {
         self.micro_dollars_per_second
             .saturating_mul(u64::from(self.clip_seconds))
+    }
+
+    /// The automatic backup fallback endpoint, or `None` when the primary model is already the
+    /// configured backup model (avoiding a duplicate call to the same endpoint).
+    pub fn backup_model(&self) -> Option<&str> {
+        let backup = self.ladder.backup.as_str();
+        (!backup.is_empty() && backup != self.model).then_some(backup)
+    }
+
+    /// Estimated cost in micro-dollars for a clip produced by `model` at this setting's
+    /// resolution and length.
+    pub fn clip_cost_for_model(&self, model: &str) -> u64 {
+        if model == self.model {
+            self.clip_cost_micro_dollars()
+        } else {
+            default_micro_dollars_per_second(model, self.resolution)
+                .saturating_mul(u64::from(self.clip_seconds))
+        }
     }
 }
 
@@ -167,13 +318,33 @@ impl FinisherSetup {
             number(name, &|value| u32::try_from(value).is_ok() && valid(value))
                 .and_then(|value| u32::try_from(value).ok())
         };
+        let ladder = FinisherLadder {
+            good: lookup(GOOD_MODEL_VARIABLE).unwrap_or(defaults.ladder.good),
+            best: lookup(BEST_MODEL_VARIABLE).unwrap_or(defaults.ladder.best),
+            backup: lookup(BACKUP_MODEL_VARIABLE).unwrap_or(defaults.ladder.backup),
+        };
+        let tier = read(TIER_VARIABLE, &|text| {
+            FinisherTier::from_key(text).is_some()
+        })
+        .and_then(|text| FinisherTier::from_key(&text))
+        .unwrap_or(defaults.tier);
+        let model = lookup(MODEL_VARIABLE).unwrap_or_else(|| ladder.model_for(tier).to_owned());
+        let resolution = read(RESOLUTION_VARIABLE, &|text| {
+            FinisherResolution::from_key(text).is_some()
+        })
+        .and_then(|text| FinisherResolution::from_key(&text))
+        .unwrap_or(defaults.resolution);
+        let default_rate = default_micro_dollars_per_second(&model, resolution);
         let settings = FinisherSettings {
             provider: read(FINISHER_VARIABLE, &|text| {
                 FinisherProvider::from_key(text).is_some()
             })
             .and_then(|text| FinisherProvider::from_key(&text))
             .unwrap_or(defaults.provider),
-            model: lookup(MODEL_VARIABLE).unwrap_or(defaults.model),
+            tier,
+            ladder,
+            model,
+            resolution,
             clip_seconds: small(SECONDS_VARIABLE, &|value| {
                 u32::try_from(value).is_ok_and(|seconds| CLIP_SECONDS.contains(&seconds))
             })
@@ -189,7 +360,7 @@ impl FinisherSetup {
                 parse_micro_dollars(text).is_some()
             })
             .and_then(|text| parse_micro_dollars(&text))
-            .unwrap_or(defaults.micro_dollars_per_second),
+            .unwrap_or(default_rate),
             least_drama: read(LEAST_DRAMA_VARIABLE, &|text| {
                 Drama::from_key(text).is_some()
             })

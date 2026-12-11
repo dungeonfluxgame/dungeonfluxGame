@@ -1153,7 +1153,7 @@ async fn voice_line(
     log_sink: Arc<LogSink>,
 ) {
     let text_id = ask.text_id();
-    let voiced = match narrator.voice_line(&ask).await {
+    let voiced = match narrator.voice_line_for_level(&level, &ask).await {
         Ok(voiced) => voiced,
         Err(skip) => {
             let mut fields = serde_json::Map::new();

@@ -14,8 +14,16 @@ pub const TABLE_ACCOUNT_SECRET_ENV: &str = "DF_TABLE_ACCOUNT_SECRET";
 pub const TABLE_ID_ENV: &str = "DF_TABLE_ID";
 /// Token prefix for version-1 signed account grants.
 pub const GRANT_PREFIX: &str = "DFACCT1:";
+/// Token prefix for version-1 signed per-session TV display grants.
+pub const DISPLAY_GRANT_PREFIX: &str = "DFDISP1:";
 /// Default grant lifetime (15 minutes).
 pub const DEFAULT_GRANT_TTL_MS: u64 = 15 * 60 * 1_000;
+/// Default TV display grant lifetime (12 hours).
+pub const DEFAULT_DISPLAY_TTL_MS: u64 = 12 * 60 * 60 * 1_000;
+/// Minimum length of a URL-safe session identifier (128-bit hex is 32 chars).
+pub const MIN_SESSION_ID_LEN: usize = 16;
+/// Maximum length of a URL-safe session identifier.
+pub const MAX_SESSION_ID_LEN: usize = 64;
 /// Maximum accepted token length (4 KiB).
 const MAX_TOKEN_BYTES: usize = 4 * 1024;
 /// Minimum secret length (16 bytes) to reject weak/empty secrets.
@@ -43,6 +51,31 @@ pub struct AccountGrantClaims {
     pub table_id: Option<String>,
     pub issued_at_ms: u64,
     pub expires_at_ms: u64,
+}
+
+/// Verified claims of a signed per-session TV display grant (`DFDISP1:...`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DisplayGrantClaims {
+    pub session_id: String,
+    pub issued_at_ms: u64,
+    pub expires_at_ms: u64,
+}
+
+/// Whether `id` is a valid, unguessable-length URL-safe session identifier
+/// (`16..=64` ASCII `[A-Za-z0-9_-]`, never sequential integers or path traversal).
+pub fn is_valid_session_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    (MIN_SESSION_ID_LEN..=MAX_SESSION_ID_LEN).contains(&bytes.len())
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+/// Generates a fresh cryptographic 128-bit lowercase hex session identifier (32 chars).
+pub fn mint_session_id() -> Result<String, AccountGrantError> {
+    let bytes = crate::secrets::random_bytes::<16>().map_err(|_| AccountGrantError::Malformed)?;
+    Ok(crate::secrets::hex(&bytes))
 }
 
 /// Why minting or verifying an account grant failed.
@@ -92,12 +125,85 @@ pub fn mint(secret: &[u8], claims: &AccountGrantClaims) -> Result<String, Accoun
     let json = serde_json::to_vec(claims).map_err(|_| AccountGrantError::Malformed)?;
     let mut payload = String::with_capacity((json.len() * 4).div_ceil(3));
     encode_base64url(&json, &mut payload);
-    let mac_hex = compute_mac_hex(secret, payload.as_bytes())?;
+    let mac_hex = compute_mac_hex(secret, GRANT_PREFIX, payload.as_bytes())?;
     let token = format!("{GRANT_PREFIX}{payload}.{mac_hex}");
     if token.len() > MAX_TOKEN_BYTES {
         return Err(AccountGrantError::Malformed);
     }
     Ok(token)
+}
+
+/// Mints a signed per-session TV display grant (`DFDISP1:<base64url>.<hex-mac>`).
+pub fn mint_display(
+    secret: &[u8],
+    claims: &DisplayGrantClaims,
+) -> Result<String, AccountGrantError> {
+    if secret.len() < MIN_SECRET_BYTES {
+        return Err(AccountGrantError::WeakSecret);
+    }
+    if !is_valid_session_id(&claims.session_id) || claims.expires_at_ms <= claims.issued_at_ms {
+        return Err(AccountGrantError::Malformed);
+    }
+    let json = serde_json::to_vec(claims).map_err(|_| AccountGrantError::Malformed)?;
+    let mut payload = String::with_capacity((json.len() * 4).div_ceil(3));
+    encode_base64url(&json, &mut payload);
+    let mac_hex = compute_mac_hex(secret, DISPLAY_GRANT_PREFIX, payload.as_bytes())?;
+    let token = format!("{DISPLAY_GRANT_PREFIX}{payload}.{mac_hex}");
+    if token.len() > MAX_TOKEN_BYTES {
+        return Err(AccountGrantError::Malformed);
+    }
+    Ok(token)
+}
+
+/// Verifies a signed `DFDISP1:<base64url>.<hex-mac>` display token against `expected_session_id`
+/// and checks expiry against `now_ms`.
+pub fn verify_display(
+    secret: &[u8],
+    token: &str,
+    expected_session_id: &str,
+    now_ms: u64,
+) -> Result<DisplayGrantClaims, AccountGrantError> {
+    if secret.len() < MIN_SECRET_BYTES {
+        return Err(AccountGrantError::WeakSecret);
+    }
+    if !is_valid_session_id(expected_session_id) {
+        return Err(AccountGrantError::Malformed);
+    }
+    let trimmed = token.trim();
+    if trimmed.len() > MAX_TOKEN_BYTES {
+        return Err(AccountGrantError::Malformed);
+    }
+    let body = trimmed
+        .strip_prefix(DISPLAY_GRANT_PREFIX)
+        .ok_or(AccountGrantError::Malformed)?;
+    let (payload, mac_hex) = body.split_once('.').ok_or(AccountGrantError::Malformed)?;
+    let expected_mac = decode_hex32(mac_hex).ok_or(AccountGrantError::InvalidSignature)?;
+    let mut mac = HmacSha256::new_from_slice(secret).map_err(|_| AccountGrantError::WeakSecret)?;
+    mac.update(DISPLAY_GRANT_PREFIX.as_bytes());
+    mac.update(payload.as_bytes());
+    mac.verify_slice(&expected_mac)
+        .map_err(|_| AccountGrantError::InvalidSignature)?;
+
+    let json = decode_base64url(payload).ok_or(AccountGrantError::Malformed)?;
+    let claims: DisplayGrantClaims =
+        serde_json::from_slice(&json).map_err(|_| AccountGrantError::Malformed)?;
+    if !is_valid_session_id(&claims.session_id) {
+        return Err(AccountGrantError::Malformed);
+    }
+    let matches_session = claims.session_id.len() == expected_session_id.len()
+        && claims
+            .session_id
+            .bytes()
+            .zip(expected_session_id.bytes())
+            .fold(0_u8, |acc, (a, b)| acc | (a ^ b))
+            == 0;
+    if !matches_session {
+        return Err(AccountGrantError::InvalidSignature);
+    }
+    if now_ms >= claims.expires_at_ms {
+        return Err(AccountGrantError::Expired);
+    }
+    Ok(claims)
 }
 
 /// Verifies a signed `DFACCT1:<base64url>.<hex-mac>` token and checks expiry against `now_ms`.
@@ -145,9 +251,13 @@ pub fn verify(
     Ok(claims)
 }
 
-fn compute_mac_hex(secret: &[u8], payload: &[u8]) -> Result<String, AccountGrantError> {
+fn compute_mac_hex(
+    secret: &[u8],
+    prefix: &str,
+    payload: &[u8],
+) -> Result<String, AccountGrantError> {
     let mut mac = HmacSha256::new_from_slice(secret).map_err(|_| AccountGrantError::WeakSecret)?;
-    mac.update(GRANT_PREFIX.as_bytes());
+    mac.update(prefix.as_bytes());
     mac.update(payload);
     let bytes = mac.finalize().into_bytes();
     let mut out = String::with_capacity(64);
@@ -307,6 +417,60 @@ mod tests {
         };
         assert_eq!(
             mint(SECRET, &blank_table),
+            Err(AccountGrantError::Malformed)
+        );
+    }
+
+    #[test]
+    fn display_grants_bind_strictly_to_one_session_and_reject_cross_session_or_account_tokens() {
+        let session_a = mint_session_id().expect("mints session a");
+        let session_b = mint_session_id().expect("mints session b");
+        assert_ne!(session_a, session_b);
+        assert!(is_valid_session_id(&session_a));
+        assert!(!is_valid_session_id("1"));
+        assert!(!is_valid_session_id("../etc/passwd"));
+        assert!(!is_valid_session_id("short-id"));
+
+        let claims = DisplayGrantClaims {
+            session_id: session_a.clone(),
+            issued_at_ms: 1_000,
+            expires_at_ms: 10_000,
+        };
+        let token = mint_display(SECRET, &claims).expect("mints display token");
+        assert!(token.starts_with(DISPLAY_GRANT_PREFIX));
+
+        assert_eq!(
+            verify_display(SECRET, &token, &session_a, 5_000),
+            Ok(claims)
+        );
+        assert_eq!(
+            verify_display(SECRET, &token, &session_b, 5_000),
+            Err(AccountGrantError::InvalidSignature)
+        );
+        assert_eq!(
+            verify_display(SECRET, &token, &session_a, 10_000),
+            Err(AccountGrantError::Expired)
+        );
+        assert_eq!(
+            verify_display(b"wrong-secret-0123456789", &token, &session_a, 5_000),
+            Err(AccountGrantError::InvalidSignature)
+        );
+
+        // An account token cannot be accepted as a display token.
+        let acct = mint(
+            SECRET,
+            &AccountGrantClaims {
+                account_id: "acct_1".to_owned(),
+                display_name: "Host".to_owned(),
+                role: AccountRole::Host,
+                table_id: Some(session_a.clone()),
+                issued_at_ms: 1_000,
+                expires_at_ms: 10_000,
+            },
+        )
+        .expect("mints account token");
+        assert_eq!(
+            verify_display(SECRET, &acct, &session_a, 5_000),
             Err(AccountGrantError::Malformed)
         );
     }

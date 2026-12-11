@@ -8,7 +8,7 @@ use crate::{
     copy::{self, launcher as words},
     node::{Element, Node, el},
     route::Route,
-    state::{Intent, PlayScreen, Remote, ReplayBlock, SLOW_START_POLLS, TableSync},
+    state::{Intent, Model, PlayScreen, Remote, ReplayBlock, SLOW_START_POLLS, TableSync},
     view::{ButtonKind, button, error_summary, failed, link, loading, page_wide, safe_href},
     wire::ErrorCode,
     wire_campaign::{
@@ -16,7 +16,7 @@ use crate::{
     },
 };
 
-pub(in crate::view) fn play(screen: &PlayScreen, lang: copy::Lang) -> Node {
+pub(in crate::view) fn play(screen: &PlayScreen, model: &Model, lang: copy::Lang) -> Node {
     let view = match &screen.launch {
         Remote::Loading => {
             return page_wide(copy::shell::GAME_LAUNCHER.get(lang), None)
@@ -83,7 +83,7 @@ pub(in crate::view) fn play(screen: &PlayScreen, lang: copy::Lang) -> Node {
                 false,
             )]))
     } else {
-        table_panel(screen, view, lang)
+        table_panel(screen, view, model, lang)
     };
     // What the table is doing is the page's one lit surface (every status panel is lit).
     let is_saving = screen
@@ -130,7 +130,12 @@ fn back_to_games(lang: copy::Lang) -> Node {
     )])
 }
 
-fn table_panel(screen: &PlayScreen, view: &GameLaunchView, lang: copy::Lang) -> Element {
+fn table_panel(
+    screen: &PlayScreen,
+    view: &GameLaunchView,
+    model: &Model,
+    lang: copy::Lang,
+) -> Element {
     // One action at a time: while one is being kept, sent or unresolved, the offered action waits,
     // and the table is not opened while its settings are being saved.
     let is_busy = screen.sync != TableSync::Idle
@@ -140,7 +145,7 @@ fn table_panel(screen: &PlayScreen, view: &GameLaunchView, lang: copy::Lang) -> 
             .as_ref()
             .is_some_and(|launcher| launcher.save.is_sending());
     match &view.table {
-        PlacementView::NotOpened => not_opened(screen, view, is_busy, lang),
+        PlacementView::NotOpened => not_opened(screen, view, model, is_busy, lang),
         PlacementView::Queued { position } => lit_panel(words::WAITING_FOR_FREE_TABLE.get(lang))
             .child(el("p").class("hint").text(words::in_line(lang, position))),
         PlacementView::Starting { stage, .. } => {
@@ -211,6 +216,7 @@ fn table_panel(screen: &PlayScreen, view: &GameLaunchView, lang: copy::Lang) -> 
 fn not_opened(
     screen: &PlayScreen,
     view: &GameLaunchView,
+    model: &Model,
     is_busy: bool,
     lang: copy::Lang,
 ) -> Element {
@@ -241,21 +247,31 @@ fn not_opened(
     let mut panel =
         lit_panel(words::TABLE_NOT_OPEN_YET.get(lang)).child(el("p").class("hint").text(sentence));
     if view.can_manage && !view.change_in_progress {
-        panel = panel.child(actions(vec![
-            button(
-                copy::dashboard::ENTER_LIVE_PLAY.get(lang),
-                Some(Intent::EnterLivePlay),
-                ButtonKind::Primary,
-                false,
-            ),
-            crate::view::new_tab_link(
-                copy::dashboard::OPEN_TV_SCREEN.get(lang),
-                "/tv",
-                "btn btn-outline",
-            )
-            .attr("aria-label", copy::dashboard::OPEN_TV_SCREEN_ARIA.get(lang))
-            .into(),
-        ]));
+        if let Some(session) = model
+            .live_session
+            .as_ref()
+            .filter(|live| live.session_id == screen.session_id)
+        {
+            panel = panel.child(crate::view::customer::live_session_links(
+                session, model, lang,
+            ));
+        } else {
+            let starting = model.starting_live_session.is_sending();
+            panel = panel
+                .child(error_summary(model.starting_live_session.error()))
+                .child(actions(vec![button(
+                    if starting {
+                        copy::dashboard::STARTING_LIVE_SESSION.get(lang)
+                    } else {
+                        copy::dashboard::START_LIVE_SESSION.get(lang)
+                    },
+                    Some(Intent::StartLiveSession {
+                        session_id: Some(screen.session_id.clone()),
+                    }),
+                    ButtonKind::Primary,
+                    starting,
+                )]));
+        }
     }
     panel
 }

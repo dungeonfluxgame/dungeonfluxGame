@@ -4,7 +4,7 @@
 //! workers.
 
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -100,17 +100,16 @@ fn write_json<T: Serialize>(directory: &Path, file_name: &str, value: &T) -> Res
         .map_err(|error| storage(&error))
 }
 
-fn looks_directory(assets: &Path) -> PathBuf {
-    assets.join(PLAYERS_DIRECTORY).join(LOOKS_DIRECTORY)
-}
-
 fn record_file(seat: u64) -> String {
     format!("seat-{seat}.json")
 }
 
-/// The studio record of `seat`; an empty one when it has none. Blocking.
-pub(crate) fn read_record(assets: &Path, seat: u64) -> Result<StudioRecord, LookError> {
-    let path = looks_directory(assets).join(record_file(seat));
+/// The studio record of `seat` under `players_dir/looks`; an empty one when it has none. Blocking.
+pub(crate) fn read_record_in_players_dir(
+    players_dir: &Path,
+    seat: u64,
+) -> Result<StudioRecord, LookError> {
+    let path = players_dir.join(LOOKS_DIRECTORY).join(record_file(seat));
     read_json(
         &path,
         |_| LookError::Storage {
@@ -120,13 +119,33 @@ pub(crate) fn read_record(assets: &Path, seat: u64) -> Result<StudioRecord, Look
     )
 }
 
+/// Writes the studio record of `seat` under `players_dir/looks`. Blocking.
+pub(crate) fn write_record_in_players_dir(
+    players_dir: &Path,
+    seat: u64,
+    record: &StudioRecord,
+) -> Result<(), LookError> {
+    write_json(
+        &players_dir.join(LOOKS_DIRECTORY),
+        &record_file(seat),
+        record,
+    )
+}
+
+/// The studio record of `seat`; an empty one when it has none. Blocking.
+#[allow(dead_code, reason = "used by look tests")]
+pub(crate) fn read_record(assets: &Path, seat: u64) -> Result<StudioRecord, LookError> {
+    read_record_in_players_dir(&assets.join(PLAYERS_DIRECTORY), seat)
+}
+
 /// Writes the studio record of `seat`. Blocking.
+#[allow(dead_code, reason = "used by look tests")]
 pub(crate) fn write_record(
     assets: &Path,
     seat: u64,
     record: &StudioRecord,
 ) -> Result<(), LookError> {
-    write_json(&looks_directory(assets), &record_file(seat), record)
+    write_record_in_players_dir(&assets.join(PLAYERS_DIRECTORY), seat, record)
 }
 
 /// The frames' chosen poses; none chosen when there is no file. Blocking.

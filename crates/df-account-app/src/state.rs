@@ -43,7 +43,7 @@ pub use table_flow::{
 use crate::{
     api::{ApiCall, Reply},
     route::{Audience, Route},
-    wire::{AccountView, ApiError, ErrorCode, OperationView, SessionView},
+    wire::{AccountView, ApiError, ErrorCode, LiveSessionView, OperationView, SessionView},
 };
 
 /// A value loaded from the server.
@@ -119,6 +119,10 @@ pub enum Intent {
     OpenDevVerifyLink,
     /// Mints a signed account token and navigates into the live player view (`/play`).
     EnterLivePlay,
+    /// Starts (or refreshes) an isolated live game session with session-scoped TV and player URLs.
+    StartLiveSession {
+        session_id: Option<String>,
+    },
     ResendVerification,
     ChooseAmount(u32),
     /// The way to pay the customer chose (`PaymentMethod::id`).
@@ -220,6 +224,10 @@ impl std::fmt::Debug for Intent {
             }
             Self::OpenDevVerifyLink => formatter.write_str("OpenDevVerifyLink"),
             Self::EnterLivePlay => formatter.write_str("EnterLivePlay"),
+            Self::StartLiveSession { session_id } => formatter
+                .debug_struct("StartLiveSession")
+                .field("session_id", session_id)
+                .finish(),
             Self::ResendVerification => formatter.write_str("ResendVerification"),
             Self::ChooseAmount(cents) => {
                 formatter.debug_tuple("ChooseAmount").field(cents).finish()
@@ -989,6 +997,8 @@ pub struct Model {
     sent_to: Option<String>,
     pub play_now: Submit,
     pub entering_live_play: Submit,
+    pub starting_live_session: Submit,
+    pub live_session: Option<LiveSessionView>,
     pub play_operation: Remote<String>,
     /// The adventure the last named Play button asked for, kept to offer replacing an open table.
     pub play_adventure: Option<String>,
@@ -1013,6 +1023,8 @@ impl Default for Model {
             sent_to: None,
             play_now: Submit::Idle,
             entering_live_play: Submit::Idle,
+            starting_live_session: Submit::Idle,
+            live_session: None,
             play_operation: Remote::Loading,
             play_adventure: None,
             play_replace: None,
@@ -1150,6 +1162,8 @@ impl Model {
             }
             Intent::OpenDevVerifyLink => self.open_dev_verify_link(),
             Intent::EnterLivePlay => self.enter_live_play(),
+            Intent::StartLiveSession { session_id } => self.start_live_session(session_id),
+            Intent::CopyText(text) => vec![Effect::CopyText(text)],
             Intent::Submit(form) => self.submit(form),
             Intent::ChooseLanguage(language) => {
                 self.language = language;
@@ -1322,6 +1336,7 @@ impl Model {
             | Reply::ForgotSent(_)
             | Reply::Reset(_)) => self.auth_reply(reply),
             Reply::TableToken(result) => self.live_play_token(result),
+            Reply::LiveSession(result) => self.live_session_started(result),
             reply @ (Reply::StaffEnrolment(_) | Reply::StaffAccepted(_) | Reply::StaffList(_)) => {
                 self.staff_reply(reply)
             }
@@ -1374,6 +1389,8 @@ impl Model {
             Ok(session) => {
                 self.session = Remote::Ready(session);
                 self.after_sign_in = None;
+                self.live_session = None;
+                self.starting_live_session = Submit::Idle;
                 self.navigate(Route::SignedOut, History::Push)
             }
             Err(error) if error.code == ErrorCode::SignedOut => self.session_ended(),
@@ -1392,6 +1409,8 @@ impl Model {
             self.after_sign_in = Some(self.route.clone());
         }
         self.notice = Some(Notice::SessionEnded);
+        self.live_session = None;
+        self.starting_live_session = Submit::Idle;
         self.route = Route::SignIn;
         self.session = Remote::Loading;
         self.screen = Screen::Booting;
@@ -1409,6 +1428,7 @@ impl Model {
         }
         self.generation += 1;
         self.entering_live_play = Submit::Idle;
+        self.starting_live_session = Submit::Idle;
         let route = self.guard(requested.clone());
         let mut effects = vec![Effect::CancelPending];
         match history {
@@ -1532,6 +1552,7 @@ fn reply_error(reply: &Reply) -> Option<ApiError> {
         Reply::DevVerifyLink(result) => of(result),
         Reply::Reset(result) => of(result),
         Reply::TableToken(result) => of(result),
+        Reply::LiveSession(result) => of(result),
         Reply::Overview(result) => of(result),
         Reply::CreditOffers(result) => of(result),
         Reply::CheckoutCreated(result) => of(result),

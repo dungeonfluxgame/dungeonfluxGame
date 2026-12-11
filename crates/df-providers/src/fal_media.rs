@@ -121,6 +121,21 @@ pub struct FalMediaConfig {
 
 /// The video endpoints the adapter knows how to request and check.
 pub const KLING_O1_IMAGE_TO_VIDEO: &str = "fal-ai/kling-video/o1/image-to-video";
+/// Alibaba HappyWan Reference-to-Video on fal: up to 50 reference images (`Image 1`.. in the
+/// prompt), 2..=45s, 480p/720p/1080p, native audio. Schema: fal's queue OpenAPI and `llms.txt`,
+/// read 2026-12-10.
+pub const HAPPY_WAN_REFERENCE_TO_VIDEO: &str = "alibaba/happy-wan/reference-to-video";
+pub const HAPPY_WAN_PRIME_REFERENCE_TO_VIDEO: &str = "alibaba/happy-wan/prime/reference-to-video";
+pub const HAPPY_WAN_US_PRIME_REFERENCE_TO_VIDEO: &str =
+    "alibaba/happy-wan/us/prime/reference-to-video";
+/// Alibaba Wan 3.0 Reference-to-Video on fal: up to 10 reference images (`Image 1`.. in the
+/// prompt), 2..=30s, 480p/720p/1080p, native audio. Schema: fal's queue OpenAPI and `llms.txt`,
+/// read 2026-12-10.
+pub const WAN_3_REFERENCE_TO_VIDEO: &str = "alibaba/wan-3.0/reference-to-video";
+pub const WAN_3_PRIME_REFERENCE_TO_VIDEO: &str = "alibaba/wan-3.0-prime/reference-to-video";
+/// Wan 2.7 Reference-to-Video on fal: multi-image references (`Image 1`.. in the prompt),
+/// 2..=10s, 720p/1080p. Schema: fal's queue OpenAPI and `llms.txt`, read 2026-12-10.
+pub const WAN_27_REFERENCE_TO_VIDEO: &str = "fal-ai/wan/v2.7/reference-to-video";
 /// ByteDance Seedance 2 on fal: a clip from a first frame (and an optional end frame), and the
 /// same as the fast tier (480p or 720p only). Schema: fal's queue OpenAPI for each endpoint and
 /// its `llms.txt`, read 2026-12-08.
@@ -130,6 +145,80 @@ pub const SEEDANCE_2_FAST_IMAGE_TO_VIDEO: &str = "bytedance/seedance-2.0/fast/im
 pub const SEEDANCE_2_REFERENCE_TO_VIDEO: &str = "bytedance/seedance-2.0/reference-to-video";
 pub const SEEDANCE_2_FAST_REFERENCE_TO_VIDEO: &str =
     "bytedance/seedance-2.0/fast/reference-to-video";
+/// ByteDance Seedance 2.5 on fal: up to 30 reference images (`@Image1`.. in the prompt),
+/// 4..=30s, 480p/720p/1080p, native audio. Schema: fal's `llms.txt`, read 2026-12-10.
+pub const SEEDANCE_25_REFERENCE_TO_VIDEO: &str = "bytedance/seedance-2.5/reference-to-video";
+pub const SEEDANCE_25_US_REFERENCE_TO_VIDEO: &str = "bytedance/seedance-2.5/us/reference-to-video";
+pub const SEEDANCE_25_FLASH_REFERENCE_TO_VIDEO: &str =
+    "bytedance/seedance-2.5/flash/reference-to-video";
+pub const SEEDANCE_25_IMAGE_TO_VIDEO: &str = "bytedance/seedance-2.5/image-to-video";
+
+/// Which Wan multi-image reference-to-video family an endpoint belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WanReferenceFamily {
+    /// HappyWan (standard, Prime, US Prime): up to 50 images, 2..=45s, 480p/720p/1080p.
+    HappyWan,
+    /// Wan 3.0 (standard, Prime): up to 10 images, 2..=30s, 480p/720p/1080p.
+    Wan3,
+    /// Wan 2.7 R2V: up to 10 images, 2..=10s, 720p/1080p only.
+    Wan27,
+}
+
+impl WanReferenceFamily {
+    fn from_model(model: &str) -> Option<Self> {
+        match model {
+            HAPPY_WAN_REFERENCE_TO_VIDEO
+            | HAPPY_WAN_PRIME_REFERENCE_TO_VIDEO
+            | HAPPY_WAN_US_PRIME_REFERENCE_TO_VIDEO => Some(Self::HappyWan),
+            WAN_3_REFERENCE_TO_VIDEO | WAN_3_PRIME_REFERENCE_TO_VIDEO => Some(Self::Wan3),
+            WAN_27_REFERENCE_TO_VIDEO => Some(Self::Wan27),
+            _ => None,
+        }
+    }
+
+    fn duration_ok(self, seconds: u32) -> bool {
+        match self {
+            Self::HappyWan => (2..=45).contains(&seconds),
+            Self::Wan3 => (2..=30).contains(&seconds),
+            Self::Wan27 => (2..=10).contains(&seconds),
+        }
+    }
+
+    fn resolution_ok(self, side: u32) -> bool {
+        match self {
+            Self::HappyWan | Self::Wan3 => matches!(side, 480 | 720 | 1080),
+            Self::Wan27 => matches!(side, 720 | 1080),
+        }
+    }
+
+    const fn max_references(self) -> usize {
+        match self {
+            Self::HappyWan => 50,
+            Self::Wan3 | Self::Wan27 => 10,
+        }
+    }
+
+    const fn max_prompt_characters(self) -> usize {
+        match self {
+            Self::HappyWan => 25_000,
+            Self::Wan3 => 10_000,
+            Self::Wan27 => 5_000,
+        }
+    }
+
+    fn aspect_ratios(self) -> &'static [(&'static str, u32, u32)] {
+        match self {
+            Self::HappyWan => &SEEDANCE_ASPECT_RATIOS,
+            // Wan 3.0 and Wan 2.7 omit 21:9 in their OpenAPI aspect_ratio enum.
+            Self::Wan3 | Self::Wan27 => &SEEDANCE_ASPECT_RATIOS[1..],
+        }
+    }
+}
+
+/// Whether `model` may emit an AAC audio track and omit `content_type` in its result object.
+fn allows_audio_track(model: &str) -> bool {
+    seedance(model).is_some() || WanReferenceFamily::from_model(model).is_some()
+}
 
 /// How a Seedance 2 endpoint takes its pictures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,29 +229,43 @@ enum SeedanceInput {
     References,
 }
 
-/// A Seedance 2 endpoint's tier: the fast tier makes no 1080p.
+/// A Seedance endpoint's tier/generation: Seedance 2.0 Fast makes no 1080p; Seedance 2.5 takes
+/// up to 30 references and 4..=30s clips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SeedanceTier {
     Standard,
     Fast,
+    V25,
 }
 
-/// The Seedance 2 endpoint `model` names, when it is one.
+/// The Seedance endpoint `model` names, when it is one.
 fn seedance(model: &str) -> Option<(SeedanceInput, SeedanceTier)> {
     match model {
         SEEDANCE_2_IMAGE_TO_VIDEO => Some((SeedanceInput::FirstFrame, SeedanceTier::Standard)),
         SEEDANCE_2_FAST_IMAGE_TO_VIDEO => Some((SeedanceInput::FirstFrame, SeedanceTier::Fast)),
         SEEDANCE_2_REFERENCE_TO_VIDEO => Some((SeedanceInput::References, SeedanceTier::Standard)),
         SEEDANCE_2_FAST_REFERENCE_TO_VIDEO => Some((SeedanceInput::References, SeedanceTier::Fast)),
+        SEEDANCE_25_IMAGE_TO_VIDEO => Some((SeedanceInput::FirstFrame, SeedanceTier::V25)),
+        SEEDANCE_25_REFERENCE_TO_VIDEO
+        | SEEDANCE_25_US_REFERENCE_TO_VIDEO
+        | SEEDANCE_25_FLASH_REFERENCE_TO_VIDEO => {
+            Some((SeedanceInput::References, SeedanceTier::V25))
+        }
         _ => None,
     }
 }
 
-/// Seedance 2's `duration` choices, in seconds (it also takes `auto`, which this adapter never
+/// Seedance 2.0's `duration` choices, in seconds (it also takes `auto`, which this adapter never
 /// sends: usage is declared before the call).
 const SEEDANCE_SECONDS: std::ops::RangeInclusive<u32> = 4..=15;
-/// The most reference images a Seedance 2 reference request takes.
+/// Seedance 2.5's `duration` choices, in seconds.
+const SEEDANCE_25_SECONDS: std::ops::RangeInclusive<u32> = 4..=30;
+/// The most reference images a Seedance 2.0 reference request takes.
 const MAXIMUM_SEEDANCE_REFERENCES: usize = 9;
+/// The most reference images a Seedance 2.5 reference request takes.
+const MAXIMUM_SEEDANCE_25_REFERENCES: usize = 30;
+/// The longest Seedance 2.5 prompt, in characters.
+const MAXIMUM_SEEDANCE_25_PROMPT_CHARACTERS: usize = 5_000;
 /// Seedance 2's `aspect_ratio` choices, as width and height parts.
 const SEEDANCE_ASPECT_RATIOS: [(&str, u32, u32); 6] = [
     ("21:9", 21, 9),
@@ -204,7 +307,8 @@ impl FalMediaConfig {
         if self.family != FalMediaFamily::Video
             || (model != FalMediaFamily::Video.model()
                 && model != KLING_O1_IMAGE_TO_VIDEO
-                && seedance(model).is_none())
+                && seedance(model).is_none()
+                && WanReferenceFamily::from_model(model).is_none())
         {
             return Err(error(FalMediaCause::Profile, None));
         }
@@ -463,17 +567,28 @@ impl NativeFalMediaProvider {
             _ => 0,
         };
         let seedance_endpoint = seedance(&p.model);
-        let duration_ok = match seedance_endpoint {
-            Some(_) => SEEDANCE_SECONDS.contains(&p.duration_seconds),
-            None => matches!(p.duration_seconds, 5 | 10),
+        let wan_r2v = WanReferenceFamily::from_model(&p.model);
+        let duration_ok = if let Some(family) = wan_r2v {
+            family.duration_ok(p.duration_seconds)
+        } else if let Some((_, tier)) = seedance_endpoint {
+            match tier {
+                SeedanceTier::V25 => SEEDANCE_25_SECONDS.contains(&p.duration_seconds),
+                SeedanceTier::Standard | SeedanceTier::Fast => {
+                    SEEDANCE_SECONDS.contains(&p.duration_seconds)
+                }
+            }
+        } else {
+            matches!(p.duration_seconds, 5 | 10)
         };
+        let resolution_ok = resolution_side != 0
+            && p.width.min(p.height) == resolution_side
+            && wan_r2v.is_none_or(|family| family.resolution_ok(resolution_side))
+            && !(seedance_endpoint.is_some_and(|(_, tier)| tier == SeedanceTier::Fast)
+                && resolution_side > 720);
         if self.config.family != FalMediaFamily::Video
             || p.model != self.config.model()
             || !duration_ok
-            || resolution_side == 0
-            || p.width.min(p.height) != resolution_side
-            || (seedance_endpoint.is_some_and(|(_, tier)| tier == SeedanceTier::Fast)
-                && resolution_side > 720)
+            || !resolution_ok
             || !is_bounded_image_size(p.width, p.height)
             || !valid_interval(p.accepted_duration_min, p.accepted_duration_max)
         {
@@ -483,23 +598,38 @@ impl NativeFalMediaProvider {
         let Some(frame) = frames.first() else {
             return Err(error(FalMediaCause::Reference, None));
         };
-        let most_frames = match seedance_endpoint {
-            Some((SeedanceInput::References, _)) => MAXIMUM_SEEDANCE_REFERENCES,
-            Some((SeedanceInput::FirstFrame, _)) => 2,
-            None if p.model == KLING_O1_IMAGE_TO_VIDEO => 2,
-            None => 1,
+        let most_frames = if let Some(family) = wan_r2v {
+            family.max_references()
+        } else {
+            match seedance_endpoint {
+                Some((SeedanceInput::References, SeedanceTier::V25)) => {
+                    MAXIMUM_SEEDANCE_25_REFERENCES
+                }
+                Some((SeedanceInput::References, _)) => MAXIMUM_SEEDANCE_REFERENCES,
+                Some((SeedanceInput::FirstFrame, _)) => 2,
+                None if p.model == KLING_O1_IMAGE_TO_VIDEO => 2,
+                None => 1,
+            }
         };
+        let takes_webp = seedance_endpoint.is_some() || wan_r2v.is_some();
         if frames.len() > most_frames
             || frames.iter().any(|frame| {
                 frame.asset.kind != AssetKind::Image
                     || frame.asset.byte_length == 0
                     || frame.asset.byte_length > MAXIMUM_REFERENCE_FRAME_BYTES
-                    || !reference_locator_ok(&frame.locator, seedance_endpoint.is_some())
+                    || !reference_locator_ok(&frame.locator, takes_webp)
             })
         {
             return Err(error(FalMediaCause::Reference, None));
         }
-        validate_prompt(&semantic.prompt, MAXIMUM_VIDEO_PROMPT_CHARACTERS)?;
+        let max_prompt = if let Some(family) = wan_r2v {
+            family.max_prompt_characters()
+        } else if seedance_endpoint.is_some_and(|(_, tier)| tier == SeedanceTier::V25) {
+            MAXIMUM_SEEDANCE_25_PROMPT_CHARACTERS
+        } else {
+            MAXIMUM_VIDEO_PROMPT_CHARACTERS
+        };
+        validate_prompt(&semantic.prompt, max_prompt)?;
         validate_declared(
             request.checked(),
             Duration::from_secs(u64::from(p.duration_seconds)),
@@ -507,8 +637,10 @@ impl NativeFalMediaProvider {
         )?;
         // One reference loops back to itself; two references supply distinct bookends.
         // Kling's body has no resolution or seed fields.
-        let body = if let Some((input, _)) = seedance_endpoint {
-            seedance_body(&semantic.prompt, p, frames, input)?
+        let body = if let Some(family) = wan_r2v {
+            wan_reference_body(&semantic.prompt, p, frames, family)?
+        } else if let Some((input, tier)) = seedance_endpoint {
+            seedance_body(&semantic.prompt, p, frames, input, tier)?
         } else if p.model == KLING_O1_IMAGE_TO_VIDEO {
             let end = frames
                 .last()
@@ -953,7 +1085,7 @@ impl<'a, Semantic: Eq> FalMediaJob<'a, Semantic> {
                 )
             })?;
             let (body, facts) = match &self.expected {
-                ExpectedMedia::Video(profile) if seedance(&profile.model).is_some() => {
+                ExpectedMedia::Video(profile) if allows_audio_track(&profile.model) => {
                     inspect_mp4_tracks(&body, Mp4Audio::Allowed).map(|(facts, _)| (body, facts))
                 }
                 ExpectedMedia::Video(_) => inspect_mp4(&body).map(|facts| (body, facts)),
@@ -1064,10 +1196,11 @@ impl ExpectedMedia {
         }
     }
 
-    /// Whether the output file may leave out its `content_type`: Seedance's output `File` makes
-    /// only `url` required. The fetched bytes are still asked for as, and checked as, MP4.
+    /// Whether the output file may leave out its `content_type`: Seedance and Wan R2V output
+    /// objects make only `url` required. The fetched bytes are still asked for as, and checked as,
+    /// MP4.
     fn content_type_optional(&self) -> bool {
-        matches!(self, Self::Video(profile) if seedance(&profile.model).is_some())
+        matches!(self, Self::Video(profile) if allows_audio_track(&profile.model))
     }
 }
 
@@ -1164,11 +1297,13 @@ fn validate_output(
                     metadata,
                     "duration",
                     timebase.ticks as f64 / f64::from(timebase.ticks_per_second),
+                    DURATION_METADATA_TOLERANCE,
                 )
                 || optional_number_mismatch(
                     metadata,
                     "fps",
                     frames as f64 * f64::from(timebase.ticks_per_second) / timebase.ticks as f64,
+                    FPS_METADATA_TOLERANCE,
                 )
             {
                 return Err(mismatch());
@@ -1195,6 +1330,7 @@ fn validate_output(
                     metadata,
                     "duration",
                     timebase.ticks as f64 / f64::from(timebase.ticks_per_second),
+                    DURATION_METADATA_TOLERANCE,
                 )
             {
                 return Err(mismatch());
@@ -1220,6 +1356,56 @@ fn wan_video_body(prompt: &str, profile: &FalVideoProfile, image_url: &str) -> V
     })
 }
 
+/// Builds a HappyWan, Wan 3.0, or Wan 2.7 multi-image Reference-to-Video submission body with
+/// the safety checker unconditionally enabled.
+fn wan_reference_body(
+    prompt: &str,
+    profile: &FalVideoProfile,
+    frames: &[FalReferenceFrame],
+    family: WanReferenceFamily,
+) -> Result<Value, FalMediaError> {
+    let aspect_ratio = family
+        .aspect_ratios()
+        .iter()
+        .find(|(_, width, height)| {
+            same_frame_shape((profile.width, profile.height), (*width, *height))
+        })
+        .map(|(key, _, _)| *key)
+        .ok_or_else(|| error(FalMediaCause::Profile, None))?;
+    let locators: Vec<&str> = frames.iter().map(|frame| frame.locator.as_str()).collect();
+    let body = match family {
+        WanReferenceFamily::HappyWan => json!({
+            "prompt": prompt,
+            "reference_image_urls": locators,
+            "resolution": profile.resolution,
+            "aspect_ratio": aspect_ratio,
+            "duration": profile.duration_seconds,
+            "audio": true,
+            "enable_safety_checker": true,
+        }),
+        WanReferenceFamily::Wan3 => json!({
+            "prompt": prompt,
+            "reference_image_urls": locators,
+            "resolution": profile.resolution,
+            "aspect_ratio": aspect_ratio,
+            "duration": profile.duration_seconds,
+            "audio": true,
+            "enable_prompt_expansion": profile.prompt_expansion,
+            "enable_safety_checker": true,
+        }),
+        WanReferenceFamily::Wan27 => json!({
+            "prompt": prompt,
+            "reference_image_urls": locators,
+            "resolution": profile.resolution,
+            "aspect_ratio": aspect_ratio,
+            "duration": profile.duration_seconds,
+            "multi_shots": false,
+            "enable_safety_checker": true,
+        }),
+    };
+    Ok(body)
+}
+
 /// Builds a sound submission body with the safety checker unconditionally enabled.
 fn sound_body(intent: &str, profile: &FalSoundProfile) -> Value {
     json!({
@@ -1239,6 +1425,7 @@ fn seedance_body(
     profile: &FalVideoProfile,
     frames: &[FalReferenceFrame],
     input: SeedanceInput,
+    tier: SeedanceTier,
 ) -> Result<Value, FalMediaError> {
     let aspect_ratio = SEEDANCE_ASPECT_RATIOS
         .iter()
@@ -1255,6 +1442,12 @@ fn seedance_body(
         "generate_audio": true,
         "codec": "H264",
     });
+    if tier == SeedanceTier::V25 {
+        body["output_format"] = json!("mp4");
+        if input == SeedanceInput::References {
+            body["task"] = json!("reference");
+        }
+    }
     match (input, frames) {
         (SeedanceInput::FirstFrame, [first]) => body["image_url"] = json!(first.locator),
         (SeedanceInput::FirstFrame, [first, end]) => {
@@ -1300,10 +1493,18 @@ fn optional_u64_mismatch(value: &Value, field: &str, expected: u64) -> bool {
         .get(field)
         .is_some_and(|v| v.as_u64() != Some(expected))
 }
-fn optional_number_mismatch(value: &Value, field: &str, expected: f64) -> bool {
+/// Tolerance for reported container `duration` (seconds) against the video track clock: MP4
+/// muxers report `max(video_duration, audio_duration)`, where AAC frame padding can exceed the
+/// video track by a few 21–23 ms frames (e.g. `4.04` s container vs `4.00` s video track on
+/// Wan 3.0), and suppliers round floats to 6 decimal places (e.g. `4.041667`).
+const DURATION_METADATA_TOLERANCE: f64 = 0.1;
+/// Tolerance for reported `fps` rounded by supplier JSON formatting.
+const FPS_METADATA_TOLERANCE: f64 = 1e-3;
+
+fn optional_number_mismatch(value: &Value, field: &str, expected: f64, tolerance: f64) -> bool {
     value.get(field).is_some_and(|v| {
         v.as_f64()
-            .is_none_or(|observed| !observed.is_finite() || observed != expected)
+            .is_none_or(|observed| !observed.is_finite() || (observed - expected).abs() > tolerance)
     })
 }
 fn valid_interval(minimum: Duration, maximum: Duration) -> bool {

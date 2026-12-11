@@ -65,7 +65,8 @@ pub(crate) use self::cli::{SPEECH_USAGE, SpeechCommand, parse};
 pub use self::format::format_voiced;
 pub use self::provider::SpeechPort;
 pub use self::request::{
-    ClipPlayed, SpeechError, SpeechFeature, TtsAction, TtsControlRequest, TtsState, Voiced,
+    ClipPlayed, SpeechError, SpeechFeature, SpeechProviderCause, TtsAction, TtsControlRequest,
+    TtsState, Voiced,
 };
 pub(crate) use self::routes::check_content_type;
 #[cfg(feature = "dev-surfaces")]

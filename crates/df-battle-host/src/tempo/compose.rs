@@ -18,11 +18,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use df_commerce::margin::ModelKind;
 use df_providers::{ElevenMusicConfig, ElevenMusicError, NativeElevenMusicProvider};
 
 use super::limits::{COMPOSE_DEADLINE_MS, MAXIMUM_TRACK_BYTES, MINIMUM_COMPOSE_INTERVAL_MS};
 use super::record;
 use super::table::plain_name;
+use crate::spend::{BattleSpendCharge, BattleSpendLedger};
 
 /// The environment variable that turns composition off (`off`, `0` or `false`); on otherwise.
 pub const COMPOSE_SWITCH_VARIABLE: &str = "DF_BATTLE_MUSIC_COMPOSE";
@@ -246,6 +248,7 @@ pub struct MusicComposer {
     enabled: bool,
     directory: PathBuf,
     composer: Option<Arc<dyn Composer>>,
+    spend_ledger: Arc<BattleSpendLedger>,
     state: Mutex<ComposerState>,
 }
 
@@ -266,11 +269,25 @@ impl MusicComposer {
             enabled,
             directory,
             composer,
+            spend_ledger: Arc::new(BattleSpendLedger::new()),
             state: Mutex::new(ComposerState {
                 running: false,
                 composed,
             }),
         }
+    }
+
+    /// Attaches a shared [`BattleSpendLedger`] so battle music compositions enforce the synced
+    /// session pool and flow into `GET /battle/spend/{level}`.
+    #[must_use]
+    pub fn with_spend_ledger(mut self, spend_ledger: Arc<BattleSpendLedger>) -> Self {
+        self.spend_ledger = spend_ledger;
+        self
+    }
+
+    /// Returns the spend ledger attached to this composer.
+    pub fn spend_ledger(&self) -> &Arc<BattleSpendLedger> {
+        &self.spend_ledger
     }
 
     /// The dev host's composer: on unless [`COMPOSE_SWITCH_VARIABLE`] says off, over ElevenLabs
@@ -293,7 +310,7 @@ impl MusicComposer {
             MINIMUM_COMPOSE_INTERVAL_MS / 1000,
             directory.display().to_string(),
         ));
-        Self::new(enabled, directory, composer)
+        Self::new(enabled, directory, composer).with_spend_ledger(crate::spend::ledger())
     }
 
     /// The composed tracks saved so far.
@@ -360,7 +377,18 @@ impl MusicComposer {
         job: ComposeJob,
         now_unix_ms: u64,
     ) -> Result<ComposedTrack, ComposeError> {
-        let outcome = self.compose_and_save(&job, now_unix_ms).await;
+        self.run_for_level("", job, now_unix_ms).await
+    }
+
+    /// Runs a reserved composition attributed to `level`, reserving and committing spend against
+    /// the shared [`BattleSpendLedger`] before saving the track to disk.
+    pub async fn run_for_level(
+        &self,
+        level: &str,
+        job: ComposeJob,
+        now_unix_ms: u64,
+    ) -> Result<ComposedTrack, ComposeError> {
+        let outcome = self.compose_and_save(level, &job, now_unix_ms).await;
         let mut state = self.lock();
         state.running = false;
         if let Ok(track) = &outcome {
@@ -371,6 +399,7 @@ impl MusicComposer {
 
     async fn compose_and_save(
         &self,
+        level: &str,
         job: &ComposeJob,
         now_unix_ms: u64,
     ) -> Result<ComposedTrack, ComposeError> {
@@ -383,13 +412,74 @@ impl MusicComposer {
         if !plain_name(&job.id) {
             return Err(storage);
         }
-        let bytes = composer
+        let length_seconds = u64::from(job.length_ms).div_ceil(1_000);
+        let supplier_micro_usd = df_commerce::margin::music_supplier_micro_usd(
+            length_seconds,
+            df_commerce::margin::DEFAULT_MUSIC_MICRO_USD_PER_SECOND,
+        );
+        let spend_guard = match self.spend_ledger.reserve(level, supplier_micro_usd) {
+            Ok(guard) => guard,
+            Err(refusal) => {
+                df_observe::record_audit_line(
+                    "SPEND",
+                    format!(
+                        "SPEND refused kind=music provider=elevenlabs model=music_v2 \
+                         level={level} reason={refusal:?}"
+                    ),
+                );
+                return Err(ComposeError {
+                    cause: ComposeCause::Capacity,
+                });
+            }
+        };
+        let duration_seconds = u32::try_from(length_seconds).unwrap_or(u32::MAX);
+        let bytes = match composer
             .compose(
                 &job.prompt,
                 job.length_ms,
                 Duration::from_millis(COMPOSE_DEADLINE_MS),
             )
-            .await?;
+            .await
+        {
+            Ok(bytes) => {
+                // Commit spend immediately once ElevenLabs returns audio (BEFORE disk write so a
+                // local storage failure never un-bills a succeeded composition).
+                let _ = spend_guard.commit(BattleSpendCharge {
+                    kind: ModelKind::Music,
+                    level: level.to_owned(),
+                    clip: format!("{}.mp3", job.id),
+                    tier: job.profile.clone(),
+                    provider: "elevenlabs".to_owned(),
+                    model: "music_v2".to_owned(),
+                    fallback_from: None,
+                    resolution_height_px: 0,
+                    duration_seconds,
+                    supplier_micro_usd,
+                    timestamp_ms: now_unix_ms,
+                });
+                bytes
+            }
+            Err(error) => {
+                if matches!(error.cause, ComposeCause::Unusable) {
+                    let _ = spend_guard.commit(BattleSpendCharge {
+                        kind: ModelKind::Music,
+                        level: level.to_owned(),
+                        clip: format!("{}.mp3", job.id),
+                        tier: job.profile.clone(),
+                        provider: "elevenlabs".to_owned(),
+                        model: "music_v2".to_owned(),
+                        fallback_from: None,
+                        resolution_height_px: 0,
+                        duration_seconds,
+                        supplier_micro_usd,
+                        timestamp_ms: now_unix_ms,
+                    });
+                } else {
+                    spend_guard.release();
+                }
+                return Err(error);
+            }
+        };
         let track = ComposedTrack {
             id: job.id.clone(),
             profile: job.profile.clone(),
@@ -449,30 +539,13 @@ impl MusicComposer {
                 job.id, job.profile, job.length_ms
             ));
             let started = Instant::now();
-            match this.run(job.clone(), now).await {
-                Ok(track) => {
-                    let length_seconds = u64::from(track.length_ms).div_ceil(1_000);
-                    let supplier_micro_usd = df_commerce::margin::music_supplier_micro_usd(
-                        length_seconds,
-                        df_commerce::margin::DEFAULT_MUSIC_MICRO_USD_PER_SECOND,
-                    );
-                    let billed = crate::spend::bill_and_log(
-                        "music",
-                        "elevenlabs",
-                        "music_v2",
-                        supplier_micro_usd,
-                    );
-                    record(format!(
-                        "BATTLE music composed level={level} id={} profile={} ms={} \
-                         supplier_micro_usd={} margin_bps={} billed_micro_usd={}",
-                        track.id,
-                        track.profile,
-                        started.elapsed().as_millis(),
-                        billed.supplier_micro_usd,
-                        billed.margin_bps,
-                        billed.billed_micro_usd,
-                    ));
-                }
+            match this.run_for_level(&level, job.clone(), now).await {
+                Ok(track) => record(format!(
+                    "BATTLE music composed level={level} id={} profile={} ms={}",
+                    track.id,
+                    track.profile,
+                    started.elapsed().as_millis(),
+                )),
                 Err(error) => record(format!(
                     "BATTLE music compose failed level={level} id={} cause={} ms={}",
                     job.id,

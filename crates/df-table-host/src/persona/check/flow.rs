@@ -382,12 +382,7 @@ pub(super) async fn rolling_seat(app: &AppState, character: &str) -> Option<(u64
 
 /// Loads the derived `HeroSheet` for `hero_id` from `players/creation.json` when built.
 fn load_hero_sheet(app: &AppState, hero_id: u64) -> Option<df_rules::hero::HeroSheet> {
-    let path = app
-        .playground()
-        .files()
-        .assets()
-        .join(crate::seat::PLAYERS_DIRECTORY)
-        .join("creation.json");
+    let path = app.players_dir().join("creation.json");
     let bytes = std::fs::read(path).ok()?;
     let table: df_table::creation::CreationTable = serde_json::from_slice(&bytes).ok()?;
     let build = table.build_of(hero_id)?;

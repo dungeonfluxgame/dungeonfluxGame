@@ -43,7 +43,6 @@ use axum::body::Bytes;
 use axum::extract::State;
 #[cfg(feature = "dev-surfaces")]
 use axum::extract::rejection::BytesRejection;
-#[cfg(feature = "dev-surfaces")]
 use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -891,6 +890,30 @@ async fn player_capabilities() -> Json<df_playground::media::HostCapabilities> {
     })
 }
 
+/// Serves the static playground `index.html` page (shared by `/play`, `/s/<session_id>/play`, and
+/// `/s/<session_id>/tv`).
+pub(crate) async fn serve_page(state: Arc<AppState>, headers: HeaderMap) -> Response {
+    #[cfg(feature = "dev-surfaces")]
+    {
+        let _ = headers;
+        files::page(State(state)).await
+    }
+    #[cfg(not(feature = "dev-surfaces"))]
+    {
+        files::page(State(state), headers).await
+    }
+}
+
+/// Serves `GET /tv` on the player listener: refuses bare `/tv` in production/multi-session mode
+/// so `/tv` can never act as a shared global screen across all users.
+async fn player_tv_page(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if state.session_id().is_none() && state.refuses_bare_tv() {
+        state.record_line("HOST bare_tv_refused reason=session_required".to_owned());
+        return crate::server::refuse_bare_tv_page();
+    }
+    serve_page(state, headers).await
+}
+
 /// The playground routes the player listener serves (`player::router`): the phone page at
 /// `df_playground::path::PLAY`, the files it reads and the page's own report. What the playground
 /// shows reaches a phone only in its frame (`server::player_frame_json`), as a phone draws it:
@@ -898,7 +921,7 @@ async fn player_capabilities() -> Json<df_playground::media::HostCapabilities> {
 /// route.
 pub(crate) fn player_router(state: Arc<AppState>) -> Router {
     let routes = Router::new()
-        .route(df_playground::path::TV, get(files::page))
+        .route(df_playground::path::TV, get(player_tv_page))
         .route(df_playground::path::PLAY, get(files::page))
         .route(path::PLAYGROUND_THEME, get(files::theme))
         .route(path::PLAYGROUND_BOOT, get(files::boot))

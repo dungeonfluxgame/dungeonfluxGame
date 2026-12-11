@@ -370,7 +370,8 @@ async fn join_code_check(
     answer_code_route(&state, result)
 }
 
-/// `POST PLAY_JOIN`. A new way in must carry the room code: a wrong one, or any inside the
+/// `POST PLAY_JOIN`. A new way in must carry the room code (unless presenting a signed `DFACCT1:`
+/// account grant explicitly bound to this exact session): a wrong code, or any inside the
 /// address's wait after one, is refused at once (`admit_code`).
 async fn join(
     State(state): State<Arc<AppState>>,
@@ -383,12 +384,9 @@ async fn join(
         let key = KeyHash::from_headers(&headers)?;
         let request: JoinRequest = read_body(bytes)?;
         state.record_line(format!("SEAT join_requested kind={}", join_kind(&request)));
-        if let Some(code) = join_code(&request) {
-            admit_code(&state, "join", &address, code)?;
-        }
         match request {
-            JoinRequest::Account { token, .. } => {
-                let Some(secret) = df_campaign::account_grant::secret_from_env() else {
+            JoinRequest::Account { code, token } => {
+                let Some(secret) = state.account_secret() else {
                     return Err(SeatError::AccountsNotAvailable);
                 };
                 let raw_token = token
@@ -402,6 +400,25 @@ async fn join(
                     .ok_or(SeatError::NotApplied)?;
                 let claims = df_campaign::account_grant::verify(&secret, &raw_token, now_ms())
                     .map_err(|_| SeatError::NotApplied)?;
+                let expected = expected_table_id(&state);
+                let bound_to_this_session = match (expected.as_deref(), claims.table_id.as_deref())
+                {
+                    (Some(expected_id), Some(claimed_id)) => {
+                        if !super::room::constant_time_eq(
+                            expected_id.as_bytes(),
+                            claimed_id.as_bytes(),
+                        ) {
+                            // Strictly refuse a grant minted for a different session.
+                            return Err(SeatError::NotApplied);
+                        }
+                        true
+                    }
+                    (None, Some(_)) => false,
+                    (_, None) => false,
+                };
+                if !bound_to_this_session || !code.trim().is_empty() {
+                    admit_code(&state, "join", &address, &code)?;
+                }
                 let name = checked_name(&claims.display_name)?;
                 seat_account(
                     &state,
@@ -413,18 +430,29 @@ async fn join(
                 )
                 .await
             }
-            JoinRequest::Returning => rejoin(&state, &key).await,
-            JoinRequest::Guest { name, .. } => seat_guest(&state, &key, checked_name(&name)?).await,
-            // A friend's profile waits for the host's approval, which only the dev routes give;
-            // the production host has no approval to wait for until accounts exist (#1848).
-            #[cfg(feature = "dev-surfaces")]
-            JoinRequest::Friend { profile, .. } => {
-                let mut open = state.seats().open().await?;
-                let request = open.books().ask_as_friend(&key, profile, now_ms())?;
-                Ok(JoinStatus::AwaitingApproval { request })
+            other => {
+                if let Some(code) = join_code(&other) {
+                    admit_code(&state, "join", &address, code)?;
+                }
+                match other {
+                    JoinRequest::Returning => rejoin(&state, &key).await,
+                    JoinRequest::Guest { name, .. } => {
+                        seat_guest(&state, &key, checked_name(&name)?).await
+                    }
+                    // A friend's profile waits for the host's approval, which only the dev routes
+                    // give; the production host has no approval to wait for until accounts exist
+                    // (#1848).
+                    #[cfg(feature = "dev-surfaces")]
+                    JoinRequest::Friend { profile, .. } => {
+                        let mut open = state.seats().open().await?;
+                        let request = open.books().ask_as_friend(&key, profile, now_ms())?;
+                        Ok(JoinStatus::AwaitingApproval { request })
+                    }
+                    #[cfg(not(feature = "dev-surfaces"))]
+                    JoinRequest::Friend { .. } => Err(SeatError::AccountsNotAvailable),
+                    JoinRequest::Account { .. } => unreachable!("handled above"),
+                }
             }
-            #[cfg(not(feature = "dev-surfaces"))]
-            JoinRequest::Friend { .. } => Err(SeatError::AccountsNotAvailable),
         }
     }
     .await;
@@ -486,6 +514,15 @@ fn local_table_id() -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
+/// Returns the expected table/session identifier for `state`: the per-session `session_id` when
+/// running under `/s/<session_id>/...`, else `DF_TABLE_ID` for single-table hosts.
+fn expected_table_id(state: &AppState) -> Option<String> {
+    state
+        .session_id()
+        .map(str::to_owned)
+        .or_else(local_table_id)
+}
+
 /// Whether a verified account grant authorizes taking the host seat on this table: fails closed
 /// unless `role == Host` AND the grant carries a non-empty `table_id` matching this table's
 /// `DF_TABLE_ID`.
@@ -540,7 +577,7 @@ async fn seat_account(
     drop(open);
     record_seated(state, &card);
     let host_authorized =
-        is_host_grant_authorized(role, token_table_id, local_table_id().as_deref());
+        is_host_grant_authorized(role, token_table_id, expected_table_id(state).as_deref());
     if host_authorized && state.seats().host_seat().is_none() {
         let _ = state.seats().take_host(card.seat);
     }

@@ -1648,10 +1648,20 @@ fn only_known_video_endpoints_are_selectable() {
     let config =
         || FalMediaConfig::loopback_fixture(FalMediaFamily::Video, address, address).unwrap();
     for model in [
+        df_providers::HAPPY_WAN_REFERENCE_TO_VIDEO,
+        df_providers::HAPPY_WAN_PRIME_REFERENCE_TO_VIDEO,
+        df_providers::HAPPY_WAN_US_PRIME_REFERENCE_TO_VIDEO,
+        df_providers::WAN_3_REFERENCE_TO_VIDEO,
+        df_providers::WAN_3_PRIME_REFERENCE_TO_VIDEO,
+        df_providers::WAN_27_REFERENCE_TO_VIDEO,
         df_providers::SEEDANCE_2_IMAGE_TO_VIDEO,
         df_providers::SEEDANCE_2_FAST_IMAGE_TO_VIDEO,
         df_providers::SEEDANCE_2_REFERENCE_TO_VIDEO,
         df_providers::SEEDANCE_2_FAST_REFERENCE_TO_VIDEO,
+        df_providers::SEEDANCE_25_IMAGE_TO_VIDEO,
+        df_providers::SEEDANCE_25_REFERENCE_TO_VIDEO,
+        df_providers::SEEDANCE_25_US_REFERENCE_TO_VIDEO,
+        df_providers::SEEDANCE_25_FLASH_REFERENCE_TO_VIDEO,
         df_providers::KLING_O1_IMAGE_TO_VIDEO,
     ] {
         assert_eq!(config().with_video_model(model).unwrap().model(), model);
@@ -1830,4 +1840,167 @@ async fn a_wan_clip_with_an_audio_track_is_still_refused() {
         FalMediaCause::Container(MediaContainerCause::Malformed)
     );
     assert_eq!(fixture.finish().len(), 4);
+}
+
+#[tokio::test]
+async fn happy_wan_and_wan_3_send_reference_image_urls_integer_duration_and_accept_aac_mp4() {
+    for (model, app, expect_expansion) in [
+        (
+            df_providers::HAPPY_WAN_REFERENCE_TO_VIDEO,
+            "alibaba/happy-wan",
+            false,
+        ),
+        (
+            df_providers::WAN_3_REFERENCE_TO_VIDEO,
+            "alibaba/wan-3.0",
+            true,
+        ),
+    ] {
+        let mut fixture = Fixture::new(vec![
+            seedance_submit(app),
+            completed(),
+            Reply::json(json!({
+                "video": {
+                    "url": VIDEO_URL,
+                    "content_type": "video/mp4",
+                    "width": 640,
+                    "height": 480,
+                    "fps": 4.0001,
+                    "duration": 5.04,
+                    "num_frames": 20
+                },
+                "duration": 5.04
+            })),
+            Reply::binary("video/mp4", HIGH_PROFILE_AAC.to_vec()),
+        ]);
+        let (provider, current) = seedance(model, &fixture, 3);
+        let request = video_request(&current);
+
+        let mut job = provider
+            .submit_video(&request, owner(&current), future::pending())
+            .await
+            .unwrap();
+        job.status(owner(&current), future::pending())
+            .await
+            .unwrap();
+        let event = job
+            .result(owner(&current), future::pending())
+            .await
+            .unwrap()
+            .complete(owner(&current))
+            .unwrap()
+            .into_video_event()
+            .unwrap();
+
+        assert_eq!(event.usage, Usage::new(5000, UsageUnit::VideoMillisecond));
+        let captured = fixture.finish();
+        assert_eq!(captured.len(), 4);
+        assert!(captured[0].head.starts_with(&format!("POST /{model} ")));
+        let body: Value = serde_json::from_slice(&captured[0].body).unwrap();
+        assert_eq!(
+            body["reference_image_urls"],
+            json!([
+                "data:image/webp;base64,UklGR0",
+                "data:image/webp;base64,UklGR1",
+                "data:image/webp;base64,UklGR2"
+            ])
+        );
+        assert_eq!(body["duration"], 5);
+        assert_eq!(body["resolution"], "480p");
+        assert_eq!(body["aspect_ratio"], "4:3");
+        assert_eq!(body["audio"], true);
+        assert_eq!(body["enable_safety_checker"], true);
+        if expect_expansion {
+            assert_eq!(body["enable_prompt_expansion"], false);
+        } else {
+            assert!(body.get("enable_prompt_expansion").is_none());
+        }
+        assert!(body.get("image_urls").is_none());
+    }
+}
+
+#[tokio::test]
+async fn wan_reference_endpoints_enforce_resolution_duration_and_reference_limits() {
+    let cases: [SeedanceRefusal; 4] = [
+        (
+            df_providers::WAN_27_REFERENCE_TO_VIDEO,
+            |_| {},
+            2,
+            FalMediaCause::Profile,
+        ),
+        (
+            df_providers::HAPPY_WAN_REFERENCE_TO_VIDEO,
+            |profile| profile.duration_seconds = 1,
+            1,
+            FalMediaCause::Profile,
+        ),
+        (
+            df_providers::WAN_3_REFERENCE_TO_VIDEO,
+            |profile| profile.duration_seconds = 31,
+            1,
+            FalMediaCause::Profile,
+        ),
+        (
+            df_providers::WAN_3_REFERENCE_TO_VIDEO,
+            |_| {},
+            11,
+            FalMediaCause::Reference,
+        ),
+    ];
+    for (model, change, references, cause) in cases {
+        let mut fixture = Fixture::new(Vec::new());
+        let (provider, mut current) = seedance(model, &fixture, references);
+        change(&mut current.semantic_basis.semantic.output_profile);
+        let request = video_request(&current);
+
+        let error = provider
+            .submit_video(&request, owner(&current), future::pending())
+            .await
+            .err()
+            .unwrap();
+
+        assert_eq!(error.cause, cause, "{model}");
+        assert!(fixture.finish().is_empty(), "nothing is sent for {model}");
+    }
+}
+
+#[tokio::test]
+async fn seedance_25_reference_sends_task_reference_mp4_format_and_up_to_30_refs() {
+    let model = df_providers::SEEDANCE_25_REFERENCE_TO_VIDEO;
+    let mut fixture = Fixture::new(vec![
+        seedance_submit("bytedance/seedance-2.5"),
+        completed(),
+        Reply::json(json!({"video":{"url":VIDEO_URL},"seed":99})),
+        Reply::binary("video/mp4", HIGH_PROFILE_AAC.to_vec()),
+    ]);
+    let (provider, current) = seedance(model, &fixture, 3);
+    let request = video_request(&current);
+
+    let mut job = provider
+        .submit_video(&request, owner(&current), future::pending())
+        .await
+        .unwrap();
+    job.status(owner(&current), future::pending())
+        .await
+        .unwrap();
+    let event = job
+        .result(owner(&current), future::pending())
+        .await
+        .unwrap()
+        .complete(owner(&current))
+        .unwrap()
+        .into_video_event()
+        .unwrap();
+
+    assert_eq!(event.usage, Usage::new(5000, UsageUnit::VideoMillisecond));
+    let captured = fixture.finish();
+    assert_eq!(captured.len(), 4);
+    assert!(captured[0].head.starts_with(&format!("POST /{model} ")));
+    let body: Value = serde_json::from_slice(&captured[0].body).unwrap();
+    assert_eq!(body["task"], "reference");
+    assert_eq!(body["output_format"], "mp4");
+    assert_eq!(body["codec"], "H264");
+    assert_eq!(body["generate_audio"], true);
+    assert_eq!(body["duration"], "5");
+    assert_eq!(body["image_urls"].as_array().unwrap().len(), 3);
 }

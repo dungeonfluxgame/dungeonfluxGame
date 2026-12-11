@@ -45,6 +45,10 @@ thread_local! {
 
 /// Where a phone keeps its name in the browser's storage, so a reload is the same phone.
 const PHONE_NAME_KEY: &str = "df-phone-client";
+/// Prefix for per-session TV display tokens kept in `sessionStorage` across TV tab reloads.
+const TV_DISPLAY_TOKEN_KEY: &str = "df-tv-display-token";
+/// Query/fragment key carrying the TV display grant on `/s/<session_id>/tv#display_token=...`.
+const DISPLAY_TOKEN_PARAM: &str = "display_token";
 
 /// 32 random bits for a page's name.
 fn random_bits() -> u32 {
@@ -115,15 +119,54 @@ fn kept_in_storage(
     Ok(made)
 }
 
-/// The name this phone keeps across reloads (`kept_in_storage`).
+/// The name this phone keeps across reloads (`kept_in_storage`), scoped per session when active.
 fn kept_phone_name(window: &web_sys::Window) -> Result<String, JsValue> {
+    let storage_key = match crate::path::current_session_id() {
+        Some(session_id) => format!("{PHONE_NAME_KEY}:{session_id}"),
+        None => PHONE_NAME_KEY.to_owned(),
+    };
     kept_in_storage(
         window,
-        PHONE_NAME_KEY,
+        &storage_key,
         "name",
         |kept| PageRole::Phone.is_client_name(kept),
         || Ok(PageRole::Phone.client_name(random_bits())),
     )
+}
+
+/// Extracts `#display_token=...` (or `?display_token=...`) on TV boot, immediately scrubs it from
+/// the address bar via `history.replaceState`, persists it in `sessionStorage` keyed to the
+/// current session so tab refreshes remain authorized, and falls back to `sessionStorage` when
+/// reloading after the fragment was scrubbed.
+fn take_and_scrub_tv_display_token(window: &web_sys::Window) -> Option<String> {
+    let storage_key = match crate::path::current_session_id() {
+        Some(session_id) => format!("{TV_DISPLAY_TOKEN_KEY}:{session_id}"),
+        None => TV_DISPLAY_TOKEN_KEY.to_owned(),
+    };
+    let location = window.location();
+    let search = location.search().unwrap_or_default();
+    let hash = location.hash().unwrap_or_default();
+    let from_url = crate::path::url_param_value(&search, &hash, DISPLAY_TOKEN_PARAM)
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned);
+    if let Ok(pathname) = location.pathname()
+        && let Some(cleaned) = crate::path::scrub_secret_query_params(&pathname, &search, &hash)
+        && let Ok(history) = window.history()
+    {
+        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&cleaned));
+    }
+    let session_storage = window.session_storage().ok().flatten();
+    if let Some(token) = from_url {
+        if let Some(storage) = &session_storage {
+            let _ = storage.set_item(&storage_key, &token);
+        }
+        return Some(token);
+    }
+    session_storage
+        .and_then(|storage| storage.get_item(&storage_key).ok().flatten())
+        .map(|token| token.trim().to_owned())
+        .filter(|token| !token.is_empty())
 }
 
 /// Draws the phone kit board the address names into `root`. Returns whether it drew one.
@@ -196,7 +239,14 @@ pub fn start() -> Result<(), JsValue> {
     root.set_attribute("id", ROOT_ID)?;
     append(&body, &root)?;
     let window = web_sys::window().ok_or_else(|| JsValue::from_str("the page has no window"))?;
-    let role = PageRole::of_path(&window.location().pathname()?);
+    let pathname = window.location().pathname()?;
+    crate::path::set_session_id(crate::path::session_id_of_path(&pathname));
+    let role = PageRole::of_path(&pathname);
+    if role == PageRole::Tv
+        && let Some(token) = take_and_scrub_tv_display_token(&window)
+    {
+        crate::net::set_display_token(&token);
+    }
     // The phone kit's gallery is a static page of sample screens: it needs the theme and nothing
     // else, so it takes none of the page's listeners and follows no host.
     if role == PageRole::Phone && draw_phone_gallery(&document, &root)? {

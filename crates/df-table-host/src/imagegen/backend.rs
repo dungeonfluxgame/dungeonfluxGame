@@ -385,6 +385,11 @@ pub trait ImageBackend: Send + Sync {
     /// The name recorded in provenance and audit lines.
     fn name(&self) -> &'static str;
 
+    /// The specific model identifier recorded in spend ledgers (defaults to [`Self::name`]).
+    fn model_name(&self) -> &str {
+        self.name()
+    }
+
     /// Looks at every precondition without starting any work.
     fn check(&self) -> Result<(), BackendError>;
 
@@ -1000,6 +1005,12 @@ fn openai_error(error: OpenAiImageError) -> BackendError {
 impl ImageBackend for OpenAiImageBackend {
     fn name(&self) -> &'static str {
         OPENAI_IMAGE_BACKEND
+    }
+
+    fn model_name(&self) -> &str {
+        self.client
+            .as_ref()
+            .map_or(OPENAI_IMAGE_BACKEND, |client| client.config().model())
     }
 
     fn check(&self) -> Result<(), BackendError> {

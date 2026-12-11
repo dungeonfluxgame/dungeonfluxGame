@@ -12,7 +12,16 @@ use serde::Deserialize;
 use df_battlefield::finisher::{FinisherList, FinisherLogReport};
 
 use crate::routes::{BattleHost, send_file_within};
+use crate::spend::BattlePoolBudget;
 use crate::view::{combatant_view, number_shared_names};
+
+/// Host-authorized route returning completed battle spend records (video, narration LLM/TTS,
+/// battle music) and pending in-flight counts for one level.
+pub const SPEND_PATH: &str = "/battle/spend/{level}";
+
+/// Host-authorized route synchronizing the customer's session pool budget and enforcement state
+/// from `df-table-host` so `df-battle-host` enforces pre-call admission.
+pub const POOL_PATH: &str = "/battle/pool/{level}";
 
 fn record(line: String) {
     df_observe::record_audit_line("BATTLE", line);
@@ -92,6 +101,45 @@ pub async fn log(
             StatusCode::BAD_REQUEST.into_response()
         }
     }
+}
+
+/// GET [`SPEND_PATH`]: completed battle spend records (finisher video, narration LLM & TTS,
+/// battle music) and pending in-flight job count for `level`, for `df-table-host` customer
+/// session pool billing. Requires host authorization.
+pub async fn spend(
+    State(host): State<Arc<BattleHost>>,
+    Path(level): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if host
+        .seats()
+        .check_host_for_level(&headers, &level)
+        .await
+        .is_err()
+    {
+        return (StatusCode::FORBIDDEN, "host authorization required").into_response();
+    }
+    Json(host.spend_for_level(&level)).into_response()
+}
+
+/// POST [`POOL_PATH`]: synchronizes the customer's session pool balance, enforcement state, and
+/// live profit margin for `level` from `df-table-host`. Requires host authorization.
+pub async fn update_pool(
+    State(host): State<Arc<BattleHost>>,
+    Path(level): Path<String>,
+    headers: HeaderMap,
+    Json(budget): Json<BattlePoolBudget>,
+) -> Response {
+    if host
+        .seats()
+        .check_host_for_level(&headers, &level)
+        .await
+        .is_err()
+    {
+        return (StatusCode::FORBIDDEN, "host authorization required").into_response();
+    }
+    host.update_pool_budget(&level, budget);
+    StatusCode::NO_CONTENT.into_response()
 }
 
 /// GET `finisher::path::DEV`: the dev view.

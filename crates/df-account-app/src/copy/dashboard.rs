@@ -81,6 +81,48 @@ pub const OPEN_TV_SCREEN_ARIA: Tr = Tr::new([
     "TV-Bildschirm öffnen (öffnet einen neuen Tab)",
     "Ouvrir l'écran TV (ouvre un nouvel onglet)",
 ]);
+pub const START_LIVE_SESSION: Tr = Tr::new([
+    "Start live session",
+    "Iniciar sesión en vivo",
+    "Live-Sitzung starten",
+    "Démarrer une session",
+]);
+pub const STARTING_LIVE_SESSION: Tr = Tr::new([
+    "Starting live session",
+    "Iniciando sesión en vivo",
+    "Live-Sitzung wird gestartet",
+    "Démarrage de la session",
+]);
+pub const OPEN_PLAYER_HANDSET: Tr = Tr::new([
+    "Open player handset",
+    "Abrir control de jugador",
+    "Spieler-Handset öffnen",
+    "Ouvrir l'écran joueur",
+]);
+pub const OPEN_PLAYER_HANDSET_ARIA: Tr = Tr::new([
+    "Open player handset (opens in a new tab)",
+    "Abrir control de jugador (se abre en una pestaña nueva)",
+    "Spieler-Handset öffnen (öffnet einen neuen Tab)",
+    "Ouvrir l'écran joueur (ouvre un nouvel onglet)",
+]);
+pub const COPY_PLAYER_LINK: Tr = Tr::new([
+    "Copy player link",
+    "Copiar enlace de jugador",
+    "Spieler-Link kopieren",
+    "Copier le lien joueur",
+]);
+pub const NEW_LIVE_SESSION: Tr = Tr::new([
+    "New session",
+    "Nueva sesión",
+    "Neue Sitzung",
+    "Nouvelle session",
+]);
+pub const LIVE_SESSION_READY: Tr = Tr::new([
+    "Your private session is ready. Share the player link with your table:",
+    "Tu sesión privada está lista. Comparte el enlace de jugador con tu mesa:",
+    "Deine private Sitzung ist bereit. Teile den Spieler-Link mit deinem Tisch:",
+    "Votre session privée est prête. Partagez le lien joueur avec votre table :",
+]);
 pub const CHECKING_TABLE_PRICE: Tr = Tr::new([
     "Checking the table price.",
     "Comprobando el precio de la mesa.",

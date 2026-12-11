@@ -36,7 +36,8 @@ use super::request::{
 const SHEET_DETAILS_LEAD: &str =
     "In all three views, the same in each, the character shows these features of their look: ";
 use super::store::{
-    StudioRecord, read_picture, read_poses, read_record, write_poses, write_record,
+    StudioRecord, read_picture, read_poses, read_record_in_players_dir, write_poses,
+    write_record_in_players_dir,
 };
 use crate::adapters::{EntropySource, SeededEntropy, SystemEntropy};
 use crate::blocking::run_blocking;
@@ -408,13 +409,16 @@ impl LookStudio {
         change: impl FnOnce(&mut StudioRecord) -> Result<T, LookError>,
     ) -> Result<T, LookError> {
         let mut records = self.records.lock().await;
-        let assets = assets(app);
+        let players_dir = app.players_dir().to_path_buf();
         let current = match records.get(&seat) {
             Some(record) => record.clone(),
             None => {
-                let reading = assets.clone();
-                let mut record =
-                    run_blocking(move || read_record(&reading, seat), LookError::Stopped).await?;
+                let reading = players_dir.clone();
+                let mut record = run_blocking(
+                    move || read_record_in_players_dir(&reading, seat),
+                    LookError::Stopped,
+                )
+                .await?;
                 if record.interrupted() {
                     app.record_line_and_echo(format!("LOOK failed seat={seat} cause=interrupted"));
                 }
@@ -426,7 +430,7 @@ impl LookStudio {
         if changed != current {
             let written = changed.clone();
             run_blocking(
-                move || write_record(&assets, seat, &written),
+                move || write_record_in_players_dir(&players_dir, seat, &written),
                 LookError::Stopped,
             )
             .await?;

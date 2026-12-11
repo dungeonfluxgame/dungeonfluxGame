@@ -193,6 +193,9 @@ async fn follow_files(revision: String) -> bool {
 
 /// Takes one frame from the host as the page's own and draws what it changed.
 async fn apply_frame(frame: Frame) {
+    if let Some(links) = &frame.media_links {
+        crate::path::remember_media_links(links);
+    }
     let was_down = with_app(|app| app.connection_problem.is_some());
     let boot_id = frame.controls.boot_id.clone();
     let update = apply_controls(frame.controls);
@@ -251,12 +254,29 @@ fn grpc_url() -> Option<String> {
     let protocol = location.protocol().ok()?;
     let host = location.host().ok()?;
     let scheme = if protocol == "https:" { "wss" } else { "ws" };
-    Some(format!("{scheme}://{host}{GRPC_PATH}"))
+    let path = crate::path::scoped_path(GRPC_PATH);
+    Some(format!("{scheme}://{host}{path}"))
+}
+
+/// Exchanges the TV display token header (`x-df-display`) for a session-path-scoped `HttpOnly`
+/// display cookie (`POST /tv/auth` -> `/s/<session_id>/tv/auth`) so the WebSocket upgrade on
+/// `/s/<session_id>/playground/grpc` carries display authorization automatically.
+async fn ensure_tv_display_cookie() {
+    if with_app(|app| app.role) != crate::role::PageRole::Tv {
+        return;
+    }
+    if crate::net::display_token().is_none() {
+        return;
+    }
+    #[derive(serde::Serialize)]
+    struct Empty {}
+    let _ = text(Call::post(crate::path::TV_AUTH, &Empty {})).await;
 }
 
 /// Streams tabletop frames over gRPC-over-WebSocket (`PlaygroundService.WatchFrame`), falling
 /// back to one-shot HTTP long-poll and reconnecting with backoff if the WebSocket tunnel drops.
 async fn follow_frames() {
+    ensure_tv_display_cookie().await;
     loop {
         let audience = with_app(|app| match app.role {
             crate::role::PageRole::Phone => "player".to_owned(),

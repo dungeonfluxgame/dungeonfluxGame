@@ -48,7 +48,7 @@ use self::responses_text::{ResponsesRoute, ResponsesTextBackend};
 use crate::environment;
 use crate::spend::{SessionSpendLedger, SpendCharge, format_spend_audit_line};
 
-pub use self::ask::{Asked, TextAskError};
+pub use self::ask::{Asked, TextAskError, TextCallBilling};
 pub use self::cause::{ServiceReason, TextServiceCause};
 pub use self::limits::{MAXIMUM_MODEL_ROUTES, TEXT_DEADLINE};
 pub use self::model::{MAXIMUM_MODEL_BYTES, ModelCause, check_model};
@@ -171,7 +171,7 @@ const ESTIMATED_TOKENS_PER_IMAGE: u64 = 1_500;
 /// Estimates a conservative minimum supplier cost in micro-dollars for `request` before calling
 /// the model, accounting for instructions, serialized facts and output schema, attached images,
 /// and realistic output/reasoning token headroom.
-pub(crate) fn estimate_text_supplier_micro_usd(request: &TextRequest) -> u64 {
+pub fn estimate_text_supplier_micro_usd(request: &TextRequest) -> u64 {
     let profile = request.profile.as_str();
     let model = profile
         .rsplit_once(':')
@@ -196,16 +196,25 @@ pub(crate) fn estimate_text_supplier_micro_usd(request: &TextRequest) -> u64 {
         .max(MIN_TEXT_RESERVATION_SUPPLIER_MICRO_USD)
 }
 
-fn profile_provider_model(profile: &str) -> (String, String) {
+pub(crate) fn profile_provider_model(profile: &str) -> (String, String) {
     let (provider, model) = profile.split_once(':').unwrap_or((profile, profile));
     (provider.to_owned(), model.to_owned())
 }
 
-fn text_usage_charge(profile: &str, usage: &TextUsage) -> (String, String, u64) {
+/// Computes `(provider, model, supplier_micro_usd)` for a completed text call's reported usage.
+/// When `output_tokens` is omitted, derives it from `total_tokens - input_tokens` (when
+/// `input_tokens` was reported) and `reasoning_output_tokens` so output spend is never dropped.
+pub fn text_usage_charge(profile: &str, usage: &TextUsage) -> (String, String, u64) {
     let (provider, model) = profile_provider_model(profile);
     let input_tokens = usage.input_tokens.unwrap_or(usage.total_tokens);
     let cached_tokens = usage.cached_input_tokens.unwrap_or(0);
-    let output_tokens = usage.output_tokens.unwrap_or(0);
+    let output_tokens = usage.output_tokens.unwrap_or_else(|| {
+        let inferred = match usage.input_tokens {
+            Some(input) => usage.total_tokens.saturating_sub(input),
+            None => 0,
+        };
+        inferred.max(usage.reasoning_output_tokens.unwrap_or(0))
+    });
     let supplier_micro_usd =
         text_supplier_micro_usd(&model, input_tokens, cached_tokens, output_tokens);
     (provider, model, supplier_micro_usd)
@@ -922,5 +931,106 @@ mod billing_tests {
             "pre-egress Unavailable must release reservation unbilled"
         );
         assert_eq!(spend.snapshot().entries.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn text_usage_infers_omitted_output_tokens_and_ask_metered_bills_malformed_answers() {
+        use std::time::Duration;
+
+        use df_ai::text::TextUsage;
+
+        use super::{BackendChoice, TextAskError, TextRuntime, text_usage_charge};
+
+        // Omitted output_tokens inferred from total - input (and reasoning_output_tokens).
+        let inferred = TextUsage {
+            total_tokens: 150_000,
+            input_tokens: Some(100_000),
+            output_tokens: None,
+            cached_input_tokens: Some(0),
+            cache_write_tokens: None,
+            reasoning_output_tokens: Some(20_000),
+        };
+        // gpt-6-luna: 100k input ($0.01 = 10_000) + 50k inferred output ($0.025 = 25_000) = 35_000
+        let (_, _, cost) = text_usage_charge("responses:gpt-6-luna", &inferred);
+        assert_eq!(cost, 35_000);
+
+        // ask_metered bills tokens even when the reader rejects a malformed answer, and skips
+        // billing on cached replays.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let script = Arc::new(ScriptedBackend::new(
+            vec![
+                TextReceipt {
+                    outcome: TextOutcome::Answered(json!({ "wrong": true })),
+                    usage: Some(TextUsage {
+                        total_tokens: 110_000,
+                        input_tokens: Some(100_000),
+                        output_tokens: Some(10_000),
+                        cached_input_tokens: Some(0),
+                        cache_write_tokens: None,
+                        reasoning_output_tokens: None,
+                    }),
+                },
+                TextReceipt {
+                    outcome: TextOutcome::Answered(json!({ "ok": true })),
+                    usage: Some(TextUsage {
+                        total_tokens: 110_000,
+                        input_tokens: Some(100_000),
+                        output_tokens: Some(10_000),
+                        cached_input_tokens: Some(0),
+                        cache_write_tokens: None,
+                        reasoning_output_tokens: None,
+                    }),
+                },
+            ],
+            calls,
+        ));
+        let runtime = TextRuntime::new(
+            BackendChoice::Scripted(script, Some("gpt-6-luna".to_owned())),
+            Arc::new(|_| {}),
+        );
+        let req = TextRequest {
+            purpose: TextPurpose::Storyteller,
+            profile: runtime.identity_profile().clone(),
+            instructions: "reply ok".to_owned(),
+            facts: json!({ "turn": 1 }),
+            output_name: "ok_shape".to_owned(),
+            output_schema: json!({ "type": "object" }),
+            deadline: Duration::from_secs(30),
+            images: Vec::new(),
+        };
+
+        // Call 1: malformed answer refused by reader -> STILL billable for 15_000 micro-USD!
+        let k1 = TextRuntime::key("audit", "malformed-1").unwrap();
+        let (res1, bill1) = runtime
+            .ask_metered(&k1, &req, |v| {
+                v.get("ok").and_then(|b| b.as_bool()).ok_or("missing ok")
+            })
+            .await;
+        assert!(matches!(
+            res1,
+            Err(TextAskError::AnswerRefused("missing ok"))
+        ));
+        assert!(bill1.billable);
+        assert_eq!(bill1.supplier_micro_usd, 15_000);
+
+        // Call 2: valid answer -> billable once; replay under same key -> NOT billed again.
+        let k2 = TextRuntime::key("audit", "valid-1").unwrap();
+        let (res2, bill2) = runtime
+            .ask_metered(&k2, &req, |v| {
+                v.get("ok").and_then(|b| b.as_bool()).ok_or("missing ok")
+            })
+            .await;
+        assert!(res2.is_ok());
+        assert!(bill2.billable);
+        assert_eq!(bill2.supplier_micro_usd, 15_000);
+
+        let (replay, bill_replay) = runtime
+            .ask_metered(&k2, &req, |v| {
+                v.get("ok").and_then(|b| b.as_bool()).ok_or("missing ok")
+            })
+            .await;
+        assert!(replay.expect("replayed").replayed);
+        assert!(!bill_replay.billable);
+        assert_eq!(bill_replay.supplier_micro_usd, 0);
     }
 }

@@ -460,7 +460,14 @@ impl ImageGenerator {
                 .line(),
             );
             let outcome = generator
-                .run(&task_app, job, request, task_backend.as_ref(), reservation)
+                .run(
+                    &task_app,
+                    job,
+                    request,
+                    task_backend.as_ref(),
+                    reservation,
+                    estimated_supplier,
+                )
                 .await;
             // A waiter that went away stopped only waiting; the record holds the job's end.
             let _ = end.send(outcome);
@@ -609,9 +616,10 @@ impl ImageGenerator {
         request: ImageRequest,
         backend: &dyn ImageBackend,
         reservation: crate::spend::PoolReservation<'_>,
+        estimated_supplier: u64,
     ) -> Result<JobView, GenerateError> {
         let outcome = self
-            .make_and_store(app, job, &request, backend, reservation)
+            .make_and_store(app, job, &request, backend, reservation, estimated_supplier)
             .await;
         let state = match &outcome {
             Ok((provenance, sidecar)) => JobState::Stored {
@@ -668,6 +676,7 @@ impl ImageGenerator {
         request: &ImageRequest,
         backend: &dyn ImageBackend,
         reservation: crate::spend::PoolReservation<'_>,
+        estimated_supplier: u64,
     ) -> Result<(Provenance, Option<Sidecar>), GenerateError> {
         let (width_px, height_px) = request.aspect().requested_size();
         let base = match request.base() {
@@ -718,7 +727,62 @@ impl ImageGenerator {
             references,
             priority: request.priority(),
         };
-        let image = self.generate(job, &backend_request, backend).await?;
+        let image = match self.generate(job, &backend_request, backend).await {
+            Ok(image) => image,
+            Err(error) => {
+                if matches!(
+                    &error,
+                    GenerateError::Backend {
+                        backend: BackendError::Timeout | BackendError::Unreadable { .. },
+                        ..
+                    }
+                ) {
+                    let (spend_entry, pool_balance) =
+                        reservation.commit(crate::spend::SpendCharge {
+                            kind: df_commerce::margin::ModelKind::Image,
+                            provider: backend.name().to_owned(),
+                            model: backend.model_name().to_owned(),
+                            supplier_micro_usd: estimated_supplier,
+                            seat: None,
+                        });
+                    app.record_line_and_echo(crate::spend::format_spend_audit_line(
+                        &spend_entry,
+                        pool_balance,
+                    ));
+                } else {
+                    reservation.release();
+                }
+                return Err(error);
+            }
+        };
+        // Commit spend immediately once the paid provider returns an image (BEFORE local picture
+        // validation or disk storage so a local check/IO failure never un-bills a succeeded call).
+        let flat_supplier = df_commerce::margin::image_supplier_micro_usd(
+            backend.name(),
+            image.width_px,
+            image.height_px,
+        );
+        let supplier_micro_usd = if image.input_tokens.is_some() || image.output_tokens.is_some() {
+            let token_supplier = df_commerce::margin::image_token_supplier_micro_usd(
+                backend.model_name(),
+                image.input_tokens.unwrap_or(0),
+                image.output_tokens.unwrap_or(0),
+            );
+            flat_supplier.max(token_supplier)
+        } else {
+            flat_supplier
+        };
+        let (spend_entry, pool_balance) = reservation.commit(crate::spend::SpendCharge {
+            kind: df_commerce::margin::ModelKind::Image,
+            provider: backend.name().to_owned(),
+            model: backend.model_name().to_owned(),
+            supplier_micro_usd,
+            seat: None,
+        });
+        app.record_line_and_echo(crate::spend::format_spend_audit_line(
+            &spend_entry,
+            pool_balance,
+        ));
         if let Some(cause) = image.cleanup {
             app.record_line_and_echo(ImageGenEvent::CleanupFailed { job, cause }.line());
         }
@@ -781,22 +845,6 @@ impl ImageGenerator {
             }
             .line(),
         );
-        let supplier_micro_usd = df_commerce::margin::image_supplier_micro_usd(
-            backend.name(),
-            image.width_px,
-            image.height_px,
-        );
-        let (spend_entry, pool_balance) = reservation.commit(crate::spend::SpendCharge {
-            kind: df_commerce::margin::ModelKind::Image,
-            provider: backend.name().to_owned(),
-            model: backend.name().to_owned(),
-            supplier_micro_usd,
-            seat: None,
-        });
-        app.record_line_and_echo(crate::spend::format_spend_audit_line(
-            &spend_entry,
-            pool_balance,
-        ));
         let sidecar = self.write_provenance(request.name(), &provenance).await;
         Ok((provenance, sidecar))
     }

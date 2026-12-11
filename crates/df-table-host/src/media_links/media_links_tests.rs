@@ -61,6 +61,9 @@ fn only_a_phones_own_answers_are_signed_and_never_a_fixture() {
         "/play/seat/pages",
         "/play/look",
         "/playground/frame",
+        "/tv/frame",
+        "/s/0123456789abcdef0123456789abcdef/tv/frame",
+        "/s/0123456789abcdef0123456789abcdef/play/seat/view",
     ] {
         assert!(super::signs_answers_of(own), "{own}");
     }
@@ -72,6 +75,29 @@ fn only_a_phones_own_answers_are_signed_and_never_a_fixture() {
     ] {
         assert!(!super::signs_answers_of(other), "{other}");
     }
+}
+
+#[test]
+fn home_campaign_art_and_stream_injection_preserve_valid_json() {
+    let home = json!({
+        "backdrop": { "media": "home-hall-generated.png" },
+        "campaigns": {
+            "cards": [
+                { "art": "campaign-ashen-citadel.webp", "title": "ignored.png" }
+            ]
+        }
+    });
+    assert_eq!(
+        named(&home),
+        ["campaign-ashen-citadel.webp", "home-hall-generated.png"]
+    );
+    let mut raw = br#"{"frame":1,"asset_revision":"a.b"}"#.to_vec();
+    super::inject_media_links_field(&mut raw, "home-hall-generated.png=123.abc");
+    let parsed: serde_json::Value = serde_json::from_slice(&raw).expect("valid json");
+    assert_eq!(
+        parsed.get("media_links").and_then(|v| v.as_str()),
+        Some("home-hall-generated.png=123.abc")
+    );
 }
 
 #[test]

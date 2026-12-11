@@ -385,6 +385,45 @@ impl std::fmt::Debug for TableTokenView {
     }
 }
 
+/// Requests an isolated, session-scoped live game room (`/s/<session_id>/tv` and
+/// `/s/<session_id>/play`) with session-bound host and display grants.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveSessionRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// Session-scoped TV and player URLs returned by `POST /app/api/live-session`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveSessionView {
+    pub session_id: String,
+    pub play_url: String,
+    pub tv_url: String,
+    pub join_url: String,
+    pub expires_at_ms: u64,
+}
+
+fn redact_url_fragment(url: &str) -> String {
+    match url.split_once('#') {
+        Some((head, _)) => format!("{head}#[redacted]"),
+        None => url.to_owned(),
+    }
+}
+
+impl std::fmt::Debug for LiveSessionView {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LiveSessionView")
+            .field("session_id", &self.session_id)
+            .field("play_url", &redact_url_fragment(&self.play_url))
+            .field("tv_url", &redact_url_fragment(&self.tv_url))
+            .field("join_url", &self.join_url)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerifyOutcome {

@@ -177,9 +177,18 @@ pub const SEAT_KEY_HEADER: &str = "x-df-seat-key";
 /// The TV page (GET): the playground page in its TV role (`role::PageRole::Tv`), only the shared
 /// screen. A placed host opens it from the portal's link `TV?k=<display boot token>`.
 pub const TV: &str = "/tv";
+/// Establishes a session-scoped `HttpOnly` display cookie from the `x-df-display` header so
+/// WebSocket gRPC upgrades on `/s/<session_id>/playground/grpc` carry display authorization.
+pub const TV_AUTH: &str = "/tv/auth";
 /// The TV's frame long poll (GET, with the query of `FRAME`): the shared screen's frame, given
 /// only with the display credential (`DISPLAY_HEADER`) on a placed host.
 pub const DISPLAY_FRAME: &str = "/tv/frame";
+/// Path prefix for session-scoped TV and player routes (`/s/<session_id>/...`).
+pub const SESSION_ROUTE_PREFIX: &str = "/s/";
+/// Minimum length of a URL-safe session identifier.
+pub const MIN_SESSION_ID_LEN: usize = 16;
+/// Maximum length of a URL-safe session identifier.
+pub const MAX_SESSION_ID_LEN: usize = 64;
 /// The header that carries the TV's display credential on every request it makes, and in which
 /// a placed host hands back the credential renewed (a sliding lifetime). Never in an address.
 pub const DISPLAY_HEADER: &str = "x-df-display";
@@ -219,6 +228,79 @@ thread_local! {
     /// The signed links the page was given, by media name (`keeps_link` says which one is kept).
     static MEDIA_LINKS: std::cell::RefCell<std::collections::BTreeMap<String, String>> =
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    /// Active session identifier when the page was loaded from `/s/<session_id>/...`.
+    static SESSION_ID: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Whether `id` is a valid URL-safe session identifier (`16..=64` ASCII `[A-Za-z0-9_-]`).
+pub fn is_valid_session_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    (MIN_SESSION_ID_LEN..=MAX_SESSION_ID_LEN).contains(&bytes.len())
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+/// Extracts `<session_id>` from a pathname like `/s/<session_id>/tv` or `/s/<session_id>/play`.
+pub fn session_id_of_path(pathname: &str) -> Option<&str> {
+    let rest = pathname.strip_prefix(SESSION_ROUTE_PREFIX)?;
+    let (session_id, _) = rest.split_once('/').unwrap_or((rest, ""));
+    is_valid_session_id(session_id).then_some(session_id)
+}
+
+/// Strips a valid `/s/<session_id>` prefix from `pathname`, returning the inner route path
+/// (starting with `/`) or the original `pathname` if not session-scoped.
+pub fn strip_session_prefix(pathname: &str) -> &str {
+    let Some(rest) = pathname.strip_prefix(SESSION_ROUTE_PREFIX) else {
+        return pathname;
+    };
+    let Some((session_id, _)) = rest.split_once('/') else {
+        return pathname;
+    };
+    if !is_valid_session_id(session_id) {
+        return pathname;
+    }
+    &pathname[SESSION_ROUTE_PREFIX.len() + session_id.len()..]
+}
+
+/// Records the active session identifier for this page load (`None` clears it).
+pub fn set_session_id(session_id: Option<&str>) {
+    SESSION_ID.with(|cell| {
+        *cell.borrow_mut() = session_id
+            .filter(|id| is_valid_session_id(id))
+            .map(str::to_owned);
+    });
+}
+
+/// The active session identifier for this page load, if loaded under `/s/<session_id>/...`.
+pub fn current_session_id() -> Option<String> {
+    SESSION_ID.with(|cell| cell.borrow().clone())
+}
+
+/// Whether `path` is a stateful route that must be prefixed with `/s/<session_id>` when a session
+/// is active (static cacheable assets like `/playground/pkg/*` and `/playground/theme.css` remain
+/// at root).
+fn is_session_scoped_route(path: &str) -> bool {
+    let base = path.split_once('?').map_or(path, |(head, _)| head);
+    base == TV
+        || base.starts_with("/tv/")
+        || base == PLAY
+        || base.starts_with("/play/")
+        || base == FRAME
+        || base == "/playground/grpc"
+        || base == CAPABILITIES
+        || base.starts_with("/playground/media/")
+}
+
+/// Prefixes stateful routes with `/s/<session_id>` when the page is running inside a session.
+pub fn scoped_path(path: &str) -> String {
+    if path.starts_with(SESSION_ROUTE_PREFIX) || !is_session_scoped_route(path) {
+        return path.to_owned();
+    }
+    match current_session_id() {
+        Some(session_id) => format!("{SESSION_ROUTE_PREFIX}{session_id}{path}"),
+        None => path.to_owned(),
+    }
 }
 
 /// The expiry of a signed link (`<expiry, unix seconds>.<signature>`), read on the host's clock.
@@ -262,7 +344,7 @@ pub fn forget_media_links() {
 
 /// The address of the media file `name`, with its signed link when the page was given one.
 pub fn media_file(name: &str) -> String {
-    let address = MEDIA_FILE.replace(NAME_PLACEHOLDER, name);
+    let address = scoped_path(&MEDIA_FILE.replace(NAME_PLACEHOLDER, name));
     match MEDIA_LINKS.with(|links| links.borrow().get(name).cloned()) {
         Some(link) => format!("{address}?{MEDIA_LINK_PARAM}={link}"),
         None => address,
@@ -300,8 +382,8 @@ pub fn query_value<'query>(query: &'query str, key: &str) -> Option<&'query str>
 }
 
 /// Query or fragment keys carrying sensitive join/bearer secrets scrubbed from the browser URL
-/// during phone boot ([`scrub_secret_query_params`]).
-pub const SECRET_QUERY_KEYS: [&str; 3] = ["code", "host", "account_token"];
+/// during boot ([`scrub_secret_query_params`]).
+pub const SECRET_QUERY_KEYS: [&str; 4] = ["code", "host", "account_token", "display_token"];
 
 /// Reads `key` from `hash` (`#key=val`) or `search` (`?key=val`), preferring the fragment when
 /// both are present so secrets passed via `#...` stay out of server access logs.

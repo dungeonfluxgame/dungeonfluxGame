@@ -40,6 +40,10 @@ fn account_routes<S: AccountStore, M: EmailSender, P: Ports>() -> Router<AppApiS
             "/app/api/table-token",
             post(session::mint_table_token::<S, M, P>),
         )
+        .route(
+            "/app/api/live-session",
+            post(session::create_live_session::<S, M, P>),
+        )
         .route("/app/api/operation", get(session::get_operation::<S, M, P>))
         .route("/app/api/sign-up", post(auth::sign_up::<S, M, P>))
         .route("/app/api/sign-in", post(auth::sign_in::<S, M, P>))

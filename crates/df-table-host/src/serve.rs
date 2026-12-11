@@ -509,12 +509,27 @@ async fn serve_started(
     // The production host composes no world owner until the runner does
     // (`planning/in-host-runner.md` A18, S5): it starts and stays not ready
     // (`Readiness::AwaitingRunner`), so no play is admitted, and every change of the world is
-    // refused `unavailable` and nothing is kept in memory. Say so, so a host that cannot keep the
-    // world is never silent about it.
+    // refused `unavailable` and nothing is kept in memory. Standalone multi-session deployments
+    // (`DF_TABLE_STANDALONE_SESSIONS=true`) compose an isolated engine per `/s/<session_id>`
+    // table on demand instead of sharing a single root table.
     #[cfg(not(feature = "dev-surfaces"))]
-    state.record_line(
-        "WORLD owner none world_changes=refused reason=no_production_owner".to_owned(),
-    );
+    if placed.is_none() && crate::sessions::standalone_sessions_from_env() {
+        state.record_line("SESSION standalone_sessions=enabled mode=per_session_engine".to_owned());
+    } else {
+        state.record_line(
+            "WORLD owner none world_changes=refused reason=no_production_owner".to_owned(),
+        );
+    }
+    // Never serve a shared global `/tv` room on production or multi-session hosts: players and TVs
+    // must enter through their isolated `/s/<session_id>/tv` and `/s/<session_id>/play` URLs.
+    #[cfg(not(feature = "dev-surfaces"))]
+    if placed.is_none() {
+        state.set_refuse_bare_tv(true);
+    }
+    #[cfg(feature = "dev-surfaces")]
+    if crate::sessions::standalone_sessions_from_env() {
+        state.set_refuse_bare_tv(true);
+    }
     state.record_line(state.playground().restore_line());
     // The phone's look and hero routes need the host's one look studio; the development host
     // starts it with its services routes.
@@ -551,16 +566,52 @@ async fn serve_started(
             return Err(error);
         }
     };
-    // A placed host answers, and writes every link, as the table's own origin.
+    // A placed host answers, and writes every link, as the table's own origin; a standalone host
+    // behind a reverse proxy honors `DF_GAMEPLAY_PUBLIC_URL` and `DF_GAMEPLAY_ALLOWED_ORIGINS`.
     #[cfg(not(feature = "dev-surfaces"))]
     let listened = match &placed {
-        Some(start) => Listened {
-            players: listened
-                .players
-                .with_public_origin(&start.descriptor.public_origin),
-            control: listened.control,
-        },
-        None => listened,
+        Some(start) => {
+            state.set_public_origin(&start.descriptor.public_origin);
+            Listened {
+                players: listened
+                    .players
+                    .with_public_origin(&start.descriptor.public_origin),
+                control: listened.control,
+            }
+        }
+        None => {
+            let (canonical_origin, allowed_origins) = standalone_public_origins();
+            if let Some(origin) = &canonical_origin {
+                state.set_public_origin(origin);
+            }
+            let players = if allowed_origins.is_empty() {
+                listened.players
+            } else {
+                listened.players.with_public_origins(allowed_origins)
+            };
+            Listened {
+                players,
+                control: listened.control,
+            }
+        }
+    };
+    #[cfg(feature = "dev-surfaces")]
+    let listened = {
+        let (canonical_origin, allowed_origins) = standalone_public_origins();
+        if let Some(origin) = &canonical_origin {
+            state.set_public_origin(origin);
+        }
+        let players = listened.players.map(|players| {
+            if allowed_origins.is_empty() {
+                players
+            } else {
+                players.with_public_origins(allowed_origins)
+            }
+        });
+        Listened {
+            players,
+            dev: listened.dev,
+        }
     };
     // Bound: the ruleset is installed now. A process holds one: a package that carries another
     // than is installed is refused, never served under it.
@@ -827,6 +878,28 @@ async fn serve_started(
         return result.and(Err(ServeError::TeardownIncomplete));
     }
     result
+}
+
+/// Reads `DF_GAMEPLAY_PUBLIC_URL` (canonical public origin for QR/join links) and
+/// `DF_GAMEPLAY_ALLOWED_ORIGINS` (comma-separated additional reverse-proxy origins) for
+/// standalone multi-session hosts.
+fn standalone_public_origins() -> (Option<String>, Vec<String>) {
+    let mut origins = Vec::new();
+    let canonical = crate::environment::text("DF_GAMEPLAY_PUBLIC_URL")
+        .map(|raw| raw.trim().trim_end_matches('/').to_owned())
+        .filter(|raw| !raw.is_empty());
+    if let Some(origin) = &canonical {
+        origins.push(origin.clone());
+    }
+    if let Some(raw_list) = crate::environment::text("DF_GAMEPLAY_ALLOWED_ORIGINS") {
+        for entry in raw_list.split(',') {
+            let trimmed = entry.trim().trim_end_matches('/');
+            if !trimmed.is_empty() && !origins.iter().any(|existing| existing == trimmed) {
+                origins.push(trimmed.to_owned());
+            }
+        }
+    }
+    (canonical, origins)
 }
 
 /// The listeners the host serves on: the player listener, and with the developer API its

@@ -6,7 +6,7 @@
 //! (`SeatView::active_battle`), polls the battle until `phase == "ended"`, records the outcome
 //! back into `persona/story.json`, and tears down the overlays so tabletop play resumes seamlessly.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -23,6 +23,7 @@ use tokio::task::AbortHandle;
 use zeroize::Zeroizing;
 
 use df_battle_script::HeroBattleState;
+use df_commerce::margin::ModelKind;
 use df_playground::overlay::ActiveBattle;
 use df_playground::scene::SceneChange;
 
@@ -30,6 +31,7 @@ use crate::battle_bridge::{
     BagSyncResources, TabletopHeroSync, extract_bag_resources, hero_state_from_tabletop,
     inventory_consumptions_from_battle, vitals_changes_from_battle,
 };
+use crate::spend::SpendCharge;
 use crate::state::AppState;
 use crate::world::inventory::{InventoryChange, InventoryError};
 
@@ -144,6 +146,7 @@ struct ActiveSession {
     battle: ActiveBattle,
     upstream_url: String,
     seat_actors: BTreeMap<u64, String>,
+    billed_spend_ids: Arc<Mutex<BTreeSet<u64>>>,
 }
 
 #[derive(Default)]
@@ -151,6 +154,7 @@ struct Inner {
     active: Option<ActiveSession>,
     last_result: Option<BattleSummary>,
     watcher: Option<AbortHandle>,
+    spend_drainer: Option<AbortHandle>,
 }
 
 /// Shared battle-bridge state owned by [`AppState`]. Aborts any running watcher on drop.
@@ -273,10 +277,13 @@ pub fn verify_battle_seat_grant(
 
 impl Drop for BattleSession {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.inner.lock()
-            && let Some(handle) = guard.watcher.take()
-        {
-            handle.abort();
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(handle) = guard.watcher.take() {
+                handle.abort();
+            }
+            if let Some(handle) = guard.spend_drainer.take() {
+                handle.abort();
+            }
         }
     }
 }
@@ -382,6 +389,7 @@ impl BattleSession {
             },
             upstream_url,
             seat_actors,
+            billed_spend_ids: Arc::new(Mutex::new(BTreeSet::new())),
         });
     }
 
@@ -673,10 +681,16 @@ pub async fn launch_battle(
     .await
     .map_err(|error| BattleSessionError::Scene(format!("{error:?}")))?;
 
+    // Push the live session pool budget, enforcement state, and dynamic profit margin to
+    // df-battle-host before combat starts so paid finisher/narration/music calls enforce the pool.
+    push_battle_pool_budget(app, &battle_url, &resolved_level, None).await;
+
+    let billed_spend_ids = Arc::new(Mutex::new(BTreeSet::new()));
     let app_for_watch = Arc::clone(app);
     let level_for_watch = resolved_level.clone();
     let url_for_watch = battle_url.clone();
     let encounter_for_watch = request.encounter_id.clone();
+    let billed_for_watch = Arc::clone(&billed_spend_ids);
     let watch_handle = tokio::spawn(async move {
         watch_battle_until_end(
             app_for_watch,
@@ -684,6 +698,7 @@ pub async fn launch_battle(
             level_for_watch,
             encounter_for_watch,
             tracked_heroes,
+            billed_for_watch,
         )
         .await;
     })
@@ -702,6 +717,7 @@ pub async fn launch_battle(
             battle: tv_battle,
             upstream_url: battle_url.clone(),
             seat_actors: seat_actors.clone(),
+            billed_spend_ids,
         });
         guard.watcher = Some(watch_handle);
     }
@@ -715,12 +731,14 @@ pub async fn launch_battle(
     Ok(app.battle_session().status())
 }
 
-/// Ends or aborts any active battle overlay and returns TV + phones to the tabletop scene.
+/// Ends or aborts any active battle overlay and returns TV + phones to the tabletop scene,
+/// flushing completed battle spend and draining any in-flight paid battle jobs (such as a
+/// last-foe finisher video) into the session pool ledger.
 pub async fn finish_battle(
     app: &Arc<AppState>,
     summary: Option<BattleSummary>,
 ) -> BattleStatusReply {
-    {
+    let active_for_spend = {
         let mut guard = app
             .battle_session()
             .inner
@@ -729,13 +747,26 @@ pub async fn finish_battle(
         if let Some(handle) = guard.watcher.take() {
             handle.abort();
         }
-        guard.active = None;
+        let taken = guard.active.take().map(|active| {
+            (
+                active.upstream_url,
+                active.battle.level,
+                active.billed_spend_ids,
+            )
+        });
         if let Some(result) = summary {
             guard.last_result = Some(result);
         }
-    }
+        taken
+    };
     let _ =
         crate::playground::apply_scene_changes(app, vec![SceneChange::ClearActiveBattle {}]).await;
+    if let Some((battle_url, level, billed_ids)) = active_for_spend {
+        let (_, pending) = sync_battle_spend_shared(app, &battle_url, &level, &billed_ids).await;
+        if pending > 0 {
+            spawn_post_battle_spend_drainer(app, battle_url, level, billed_ids);
+        }
+    }
     app.battle_session().status()
 }
 
@@ -754,16 +785,191 @@ async fn fetch_final_hero_states(battle_url: &str, level: &str) -> Vec<HeroBattl
     Vec::new()
 }
 
+/// Interval between post-battle spend drain polls when a last-foe finisher or narration clip is
+/// still in flight after combat ends.
+const POST_BATTLE_SPEND_DRAIN_INTERVAL: Duration = Duration::from_secs(2);
+/// Maximum post-battle spend drain polls (`90 * 2s = 180s`, covering a full Fal finisher deadline).
+const POST_BATTLE_SPEND_DRAIN_TICKS: usize = 90;
+
+/// Pushes the live customer session pool balance, enforcement state, and dynamic profit margin to
+/// `df-battle-host` via `POST /battle/pool/{level}` with a signed `*host` grant so battle AI calls
+/// refuse pre-call when the pool is exhausted.
+pub(crate) async fn push_battle_pool_budget(
+    app: &AppState,
+    battle_url: &str,
+    level: &str,
+    synced_through_id: Option<u64>,
+) {
+    let summary = app.spend().summary();
+    let deficit = app.spend().pool_deficit_micro_usd();
+    let reserved = app.spend().reserved_micro_usd();
+    let available_micro_usd = if deficit > 0 {
+        0
+    } else {
+        summary.pool_balance_micro_usd.saturating_sub(reserved)
+    };
+    let payload = BattlePoolBudgetPayload {
+        enforced: summary.enforced,
+        available_micro_usd,
+        profit_margin_bps: Some(summary.profit_margin_bps),
+        synced_through_id,
+    };
+    let Ok(body) = serde_json::to_vec(&payload) else {
+        return;
+    };
+    let grant = mint_battle_seat_grant(
+        app.battle_session().seat_secret(),
+        1,
+        BATTLE_ROLE_HOST,
+        level,
+        now_epoch_ms().saturating_add(30_000),
+    );
+    let path = format!("/battle/pool/{level}");
+    let header = grant
+        .as_deref()
+        .map(|token| (BATTLE_SEAT_GRANT_HEADER, token));
+    let _ = http_exchange(battle_url, "POST", &path, Some(&body), header).await;
+}
+
+/// Polls `GET /battle/spend/{level}` on `df-battle-host` with a signed `*host` grant and deducts
+/// any newly completed paid battle AI charges (finisher video, narration LLM & TTS, battle music)
+/// from the customer session pool ledger.
+///
+/// Idempotent across repeated calls sharing `billed_ids`: each record `id` is billed at most once
+/// at the actual model that executed plus the live profit margin.
+#[cfg(test)]
+pub(crate) async fn sync_battle_video_spend(
+    app: &AppState,
+    battle_url: &str,
+    level: &str,
+    billed_ids: &mut BTreeSet<u64>,
+) -> usize {
+    sync_battle_spend_with_pending(app, battle_url, level, billed_ids)
+        .await
+        .0
+}
+
+/// Like [`sync_battle_video_spend`], also returning `pending_count` (in-flight paid battle AI
+/// jobs still running on `df-battle-host`) and refreshing `df-battle-host`'s synced pool budget.
+pub(crate) async fn sync_battle_spend_with_pending(
+    app: &AppState,
+    battle_url: &str,
+    level: &str,
+    billed_ids: &mut BTreeSet<u64>,
+) -> (usize, usize) {
+    let grant = mint_battle_seat_grant(
+        app.battle_session().seat_secret(),
+        1,
+        BATTLE_ROLE_HOST,
+        level,
+        now_epoch_ms().saturating_add(30_000),
+    );
+    let path = format!("/battle/spend/{level}");
+    let header = grant
+        .as_deref()
+        .map(|token| (BATTLE_SEAT_GRANT_HEADER, token));
+    let Ok((status, body)) = http_exchange(battle_url, "GET", &path, None, header).await else {
+        return (0, 0);
+    };
+    if !(200..300).contains(&status) {
+        return (0, 0);
+    }
+    let Ok(payload) = serde_json::from_str::<BattleSpendPayload>(&body) else {
+        return (0, 0);
+    };
+    let mut billed_count = 0usize;
+    let mut highest_seen_id = billed_ids.iter().next_back().copied();
+    for item in payload.records {
+        highest_seen_id = Some(highest_seen_id.map_or(item.id, |prev| prev.max(item.id)));
+        if !billed_ids.insert(item.id) {
+            continue;
+        }
+        if item.supplier_micro_usd == 0 {
+            continue;
+        }
+        let (entry, remaining) = app.spend().record_call(SpendCharge {
+            kind: item.kind,
+            provider: item.provider,
+            model: item.model,
+            supplier_micro_usd: item.supplier_micro_usd,
+            seat: None,
+        });
+        billed_count += 1;
+        app.record_line_and_echo(format!(
+            "BATTLE spend_billed level={level} id={} kind={} tier={} model={} fallback_from={} \
+             supplier_micro_usd={} margin_bps={} billed_micro_usd={} pool_balance_micro_usd={}",
+            item.id,
+            entry.kind.key(),
+            item.tier,
+            entry.model,
+            item.fallback_from.as_deref().unwrap_or("none"),
+            entry.supplier_micro_usd,
+            entry.margin_bps,
+            entry.billed_micro_usd,
+            remaining,
+        ));
+    }
+    push_battle_pool_budget(app, battle_url, level, highest_seen_id).await;
+    (billed_count, payload.pending_count)
+}
+
+async fn sync_battle_spend_shared(
+    app: &AppState,
+    battle_url: &str,
+    level: &str,
+    billed_ids: &Arc<Mutex<BTreeSet<u64>>>,
+) -> (usize, usize) {
+    let mut snapshot_ids = billed_ids.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let result = sync_battle_spend_with_pending(app, battle_url, level, &mut snapshot_ids).await;
+    let mut guard = billed_ids.lock().unwrap_or_else(|e| e.into_inner());
+    guard.extend(snapshot_ids);
+    result
+}
+
+fn spawn_post_battle_spend_drainer(
+    app: &Arc<AppState>,
+    battle_url: String,
+    level: String,
+    billed_ids: Arc<Mutex<BTreeSet<u64>>>,
+) {
+    let app_drain = Arc::clone(app);
+    let handle = tokio::spawn(async move {
+        for _ in 0..POST_BATTLE_SPEND_DRAIN_TICKS {
+            tokio::time::sleep(POST_BATTLE_SPEND_DRAIN_INTERVAL).await;
+            let (_, pending) =
+                sync_battle_spend_shared(&app_drain, &battle_url, &level, &billed_ids).await;
+            if pending == 0 {
+                break;
+            }
+        }
+    })
+    .abort_handle();
+    let mut guard = app
+        .battle_session()
+        .inner
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(previous) = guard.spend_drainer.replace(handle) {
+        previous.abort();
+    }
+}
+
 async fn watch_battle_until_end(
     app: Arc<AppState>,
     battle_url: String,
     level: String,
     encounter_id: Option<String>,
     tracked_heroes: Vec<TrackedHeroSync>,
+    billed_ids: Arc<Mutex<BTreeSet<u64>>>,
 ) {
     let state_path = format!("/battle/state/{level}");
+    let mut poll_ticks = 0u64;
     loop {
         tokio::time::sleep(WATCH_POLL_INTERVAL).await;
+        poll_ticks = poll_ticks.saturating_add(1);
+        if poll_ticks.is_multiple_of(4) {
+            let _ = sync_battle_spend_shared(&app, &battle_url, &level, &billed_ids).await;
+        }
         let Ok((status, body)) = http_request(&battle_url, "GET", &state_path).await else {
             continue;
         };
@@ -776,6 +982,8 @@ async fn watch_battle_until_end(
         if snapshot.phase != "ended" {
             continue;
         }
+        let (_, pending_at_end) =
+            sync_battle_spend_shared(&app, &battle_url, &level, &billed_ids).await;
         if !tracked_heroes.is_empty() {
             let final_states = fetch_final_hero_states(&battle_url, &level).await;
             if !final_states.is_empty() {
@@ -845,6 +1053,9 @@ async fn watch_battle_until_end(
             encounter_id.as_deref().unwrap_or("-"),
             snapshot.round
         ));
+        if pending_at_end > 0 {
+            spawn_post_battle_spend_drainer(&app, battle_url, level, billed_ids);
+        }
         break;
     }
 }
@@ -916,6 +1127,43 @@ struct BattleSnapshot {
 struct BattleHeroStatesPayload {
     #[serde(default)]
     hero_states: Vec<HeroBattleState>,
+}
+
+#[derive(Serialize)]
+struct BattlePoolBudgetPayload {
+    enforced: bool,
+    available_micro_usd: u64,
+    profit_margin_bps: Option<u32>,
+    synced_through_id: Option<u64>,
+}
+
+fn default_battle_spend_kind() -> ModelKind {
+    ModelKind::Video
+}
+
+#[derive(Deserialize)]
+struct BattleSpendPayload {
+    #[serde(default)]
+    records: Vec<BattleVideoSpendItem>,
+    #[serde(default)]
+    pending_count: usize,
+}
+
+#[derive(Deserialize)]
+struct BattleVideoSpendItem {
+    id: u64,
+    #[serde(default = "default_battle_spend_kind")]
+    kind: ModelKind,
+    #[serde(default)]
+    tier: String,
+    #[serde(default)]
+    provider: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    fallback_from: Option<String>,
+    #[serde(default)]
+    supplier_micro_usd: u64,
 }
 
 #[derive(Deserialize)]
@@ -1027,7 +1275,7 @@ async fn http_request(
     method: &str,
     path: &str,
 ) -> Result<(u16, String), BattleSessionError> {
-    http_exchange(base_url, method, path, None).await
+    http_exchange(base_url, method, path, None, None).await
 }
 
 async fn http_post_json(
@@ -1035,7 +1283,7 @@ async fn http_post_json(
     path: &str,
     body: &[u8],
 ) -> Result<(u16, String), BattleSessionError> {
-    http_exchange(base_url, "POST", path, Some(body)).await
+    http_exchange(base_url, "POST", path, Some(body), None).await
 }
 
 async fn http_exchange(
@@ -1043,6 +1291,7 @@ async fn http_exchange(
     method: &str,
     path: &str,
     json_body: Option<&[u8]>,
+    extra_header: Option<(&str, &str)>,
 ) -> Result<(u16, String), BattleSessionError> {
     let (host, port) = parse_http_host_port(base_url)?;
     let addr = format!("{host}:{port}");
@@ -1052,9 +1301,13 @@ async fn http_exchange(
     } else {
         ""
     };
+    let extra = match extra_header {
+        Some((name, value)) => format!("{name}: {value}\r\n"),
+        None => String::new(),
+    };
     let request = format!(
         "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
-         {content_type}Content-Length: {body_len}\r\n\r\n"
+         {extra}{content_type}Content-Length: {body_len}\r\n\r\n"
     );
     let fut = async {
         let mut stream = TcpStream::connect(&addr)
@@ -1620,6 +1873,7 @@ mod tests {
             "church".to_owned(),
             None,
             vec![tracked],
+            Arc::new(Mutex::new(BTreeSet::new())),
         )
         .await;
         server.abort();
@@ -1657,5 +1911,253 @@ mod tests {
             diamonds_left, 0,
             "consumed 300gp diamonds deducted from tabletop bag"
         );
+    }
+
+    #[tokio::test]
+    async fn sync_battle_video_spend_bills_primary_and_fallback_video_idempotently() {
+        use axum::http::HeaderMap;
+        use axum::routing::get;
+        use tokio::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let app = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::testkit::registry_from(&[
+                df_table::testkit::MARKER_KIND,
+            ])),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        app.spend().set_enforced(true);
+        app.spend().set_account_balance("seat-1", 10_000_000);
+        app.spend()
+            .contribute("seat-1", 500)
+            .expect("fund $5.00 session pool");
+
+        let expected_secret = app.battle_session().seat_secret().to_owned();
+        let mock_router = axum::Router::new().route(
+            "/battle/spend/church",
+            get(move |headers: HeaderMap| {
+                let secret = expected_secret.clone();
+                async move {
+                    let token = headers
+                        .get(BATTLE_SEAT_GRANT_HEADER)
+                        .and_then(|v| v.to_str().ok())
+                        .expect("host seat grant header required");
+                    let parsed = verify_battle_seat_grant(&secret, token, now_epoch_ms())
+                        .expect("valid signed host grant");
+                    assert_eq!(parsed.1, BATTLE_ROLE_HOST);
+                    assert_eq!(parsed.2, "church");
+                    Json(serde_json::json!({
+                        "level": "church",
+                        "records": [
+                            {
+                                "id": 1,
+                                "level": "church",
+                                "clip": "a".repeat(64),
+                                "tier": "good",
+                                "provider": "fal",
+                                "model": "alibaba/happy-wan/reference-to-video",
+                                "resolution_height_px": 480,
+                                "duration_seconds": 4,
+                                "supplier_micro_usd": 200_000,
+                                "margin_bps": 2_000,
+                                "margin_micro_usd": 40_000,
+                                "billed_micro_usd": 240_000,
+                                "timestamp_ms": 1_000
+                            },
+                            {
+                                "id": 2,
+                                "level": "church",
+                                "clip": "b".repeat(64),
+                                "tier": "backup",
+                                "provider": "fal",
+                                "model": "alibaba/wan-3.0/reference-to-video",
+                                "fallback_from": "bytedance/seedance-2.5/reference-to-video",
+                                "resolution_height_px": 480,
+                                "duration_seconds": 4,
+                                "supplier_micro_usd": 200_000,
+                                "margin_bps": 2_000,
+                                "margin_micro_usd": 40_000,
+                                "billed_micro_usd": 240_000,
+                                "timestamp_ms": 2_000
+                            },
+                            {
+                                "id": 3,
+                                "level": "church",
+                                "clip": "c".repeat(64),
+                                "tier": "good",
+                                "provider": "fake",
+                                "model": "fixture",
+                                "resolution_height_px": 480,
+                                "duration_seconds": 4,
+                                "supplier_micro_usd": 0,
+                                "margin_bps": 2_000,
+                                "margin_micro_usd": 0,
+                                "billed_micro_usd": 0,
+                                "timestamp_ms": 3_000
+                            }
+                        ]
+                    }))
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_router).await;
+        });
+        let base_url = format!("http://{addr}");
+
+        let mut billed_ids = BTreeSet::new();
+        let first = sync_battle_video_spend(&app, &base_url, "church", &mut billed_ids).await;
+        assert_eq!(first, 2, "two paid video records billed, zero-cost skipped");
+        assert_eq!(app.spend().pool_balance_micro_usd(), 4_520_000);
+
+        let snap = app.spend().snapshot();
+        assert_eq!(snap.entries.len(), 2);
+        assert_eq!(snap.entries[0].kind, ModelKind::Video);
+        assert_eq!(
+            snap.entries[0].model,
+            "alibaba/happy-wan/reference-to-video"
+        );
+        assert_eq!(snap.entries[0].billed_micro_usd, 240_000);
+        assert_eq!(snap.entries[1].kind, ModelKind::Video);
+        assert_eq!(snap.entries[1].model, "alibaba/wan-3.0/reference-to-video");
+        assert_eq!(snap.entries[1].billed_micro_usd, 240_000);
+
+        // Second sync with the same billed_ids is strictly idempotent.
+        let second = sync_battle_video_spend(&app, &base_url, "church", &mut billed_ids).await;
+        assert_eq!(
+            second, 0,
+            "already-billed video records are never double-charged"
+        );
+        assert_eq!(app.spend().pool_balance_micro_usd(), 4_520_000);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn battle_spend_sync_bills_text_tts_music_video_pushes_pool_and_flushes_on_finish() {
+        use axum::http::HeaderMap;
+        use axum::routing::{get, post};
+        use tokio::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let app = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::testkit::registry_from(&[
+                df_table::testkit::MARKER_KIND,
+            ])),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        app.spend().set_enforced(true);
+        app.spend().set_profit_margin_bps(2_500).unwrap(); // 25% dynamic margin
+        app.spend().set_account_balance("seat-1", 10_000_000);
+        app.spend().contribute("seat-1", 500).unwrap(); // $5.00 = 5_000_000 micro-USD
+
+        let pushed_budgets: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let pushed_sink = Arc::clone(&pushed_budgets);
+        let mock_router = axum::Router::new()
+            .route(
+                "/battle/spend/church",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "level": "church",
+                        "pending_count": 0,
+                        "records": [
+                            {
+                                "id": 10,
+                                "kind": "text",
+                                "tier": "narration",
+                                "provider": "responses",
+                                "model": "gpt-6-luna",
+                                "supplier_micro_usd": 10_000
+                            },
+                            {
+                                "id": 11,
+                                "kind": "tts",
+                                "tier": "narration",
+                                "provider": "speech",
+                                "model": "eleven_flash_v2_5",
+                                "supplier_micro_usd": 20_000
+                            },
+                            {
+                                "id": 12,
+                                "kind": "music",
+                                "tier": "combat",
+                                "provider": "elevenlabs",
+                                "model": "music_v2",
+                                "supplier_micro_usd": 100_000
+                            },
+                            {
+                                "id": 13,
+                                "kind": "video",
+                                "tier": "good",
+                                "provider": "fal",
+                                "model": "alibaba/happy-wan/reference-to-video",
+                                "supplier_micro_usd": 200_000
+                            }
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/battle/pool/church",
+                post(
+                    move |_headers: HeaderMap, Json(body): Json<serde_json::Value>| {
+                        let pushed_sink = Arc::clone(&pushed_sink);
+                        async move {
+                            pushed_sink.lock().unwrap().push(body);
+                            StatusCode::NO_CONTENT
+                        }
+                    },
+                ),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_router).await;
+        });
+        let base_url = format!("http://{addr}");
+
+        // Install an active battle session and call finish_battle -> must flush ALL 4 kinds!
+        app.battle_session()
+            .set_test_active_level_url("church", base_url, BTreeMap::new());
+        let _ = finish_battle(&app, None).await;
+
+        // Total supplier = 330_000; at 25% dynamic margin = 412_500 billed.
+        let snap = app.spend().snapshot();
+        assert_eq!(snap.entries.len(), 4);
+        assert_eq!(snap.entries[0].kind, ModelKind::Text);
+        assert_eq!(snap.entries[1].kind, ModelKind::Tts);
+        assert_eq!(snap.entries[2].kind, ModelKind::Music);
+        assert_eq!(snap.entries[3].kind, ModelKind::Video);
+        assert_eq!(snap.total_supplier_micro_usd, 330_000);
+        assert_eq!(snap.total_billed_micro_usd, 412_500);
+        assert_eq!(snap.pool_balance_micro_usd, 5_000_000 - 412_500);
+
+        // Verify POST /battle/pool/church received updated balance, enforcement, margin & sync id.
+        let pushed = pushed_budgets.lock().unwrap();
+        assert_eq!(pushed.len(), 1);
+        assert_eq!(pushed[0]["enforced"], true);
+        assert_eq!(pushed[0]["available_micro_usd"], 5_000_000 - 412_500);
+        assert_eq!(pushed[0]["profit_margin_bps"], 2_500);
+        assert_eq!(pushed[0]["synced_through_id"], 13);
+
+        server.abort();
     }
 }

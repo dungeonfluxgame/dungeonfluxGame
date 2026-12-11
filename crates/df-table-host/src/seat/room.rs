@@ -240,8 +240,37 @@ const DEFAULT_LOCAL_JOIN_LINK: &str = "http://localhost:7878/play";
 /// Hint shown in the TV lobby's join panel while the room is private (streaming mode).
 const PRIVATE_ROOM_HINT: &str = "Private room · Code hidden";
 
-/// The join link of `code` on the player listener's first address, or the local fallback URL.
-fn join_link(state: &AppState, code: &str) -> String {
+/// The join link of `code` on the public origin (or the player listener's first address, or the
+/// local fallback URL), scoped to `/s/<session_id>/play?code=<code>` when the table runs under a
+/// session identifier.
+pub(crate) fn join_link(state: &AppState, code: &str) -> String {
+    if let Some(session_id) = state.session_id() {
+        let origin = state.public_origin().unwrap_or_else(|| {
+            state
+                .player_links()
+                .first()
+                .map(|link| {
+                    link.strip_suffix(df_playground::path::PLAY)
+                        .unwrap_or(link)
+                        .trim_end_matches('/')
+                        .to_owned()
+                })
+                .unwrap_or_else(|| {
+                    DEFAULT_LOCAL_JOIN_LINK
+                        .strip_suffix(df_playground::path::PLAY)
+                        .unwrap_or("http://localhost:7878")
+                        .to_owned()
+                })
+        });
+        return format!(
+            "{origin}{}{session_id}{}?code={code}",
+            df_playground::path::SESSION_ROUTE_PREFIX,
+            df_playground::path::PLAY
+        );
+    }
+    if let Some(origin) = state.public_origin() {
+        return format!("{origin}{}?code={code}", df_playground::path::PLAY);
+    }
     let base = state
         .player_links()
         .first()

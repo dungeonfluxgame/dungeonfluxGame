@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use df_commerce::margin::{
     BilledCost, DEFAULT_PILOT_BALANCE_CAP_MICRO_USD, DEFAULT_PROFIT_MARGIN_BPS,
     FINCEN_CLOSED_LOOP_MAX_MICRO_USD, MICRO_USD_PER_CENT, MarginError, ModelKind,
-    apply_profit_margin, validate_margin_bps,
+    apply_profit_margin, validate_margin_bps, video_model_supplier_micro_usd,
 };
 
 use crate::atomic_file::write_atomically;
@@ -810,6 +810,51 @@ impl SessionSpendLedger {
             ledger: self,
             billed,
             held_micro_usd: billed.billed_micro_usd,
+        })
+    }
+
+    /// Pre-quotes a video generation call using canonical Fal.ai list rates from
+    /// `df_commerce::margin` plus the live profit margin, checking pool capacity when enforcement
+    /// is enabled (never blocking local play when unenforced).
+    pub fn estimate_video_charge(
+        &self,
+        model: &str,
+        resolution_height_px: u32,
+        output_seconds: u64,
+        reference_video_seconds: u64,
+    ) -> Result<BilledCost, SpendRefusal> {
+        let supplier = video_model_supplier_micro_usd(
+            model,
+            resolution_height_px,
+            output_seconds,
+            reference_video_seconds,
+        );
+        self.check_pool(supplier)
+    }
+
+    /// Records a completed video generation call using canonical `df_commerce::margin` list rates
+    /// plus the live profit margin, deducting the billed amount from the shared session pool.
+    pub fn record_video_call(
+        &self,
+        provider: &str,
+        model: &str,
+        resolution_height_px: u32,
+        output_seconds: u64,
+        reference_video_seconds: u64,
+        seat: Option<String>,
+    ) -> (SpendEntry, u64) {
+        let supplier_micro_usd = video_model_supplier_micro_usd(
+            model,
+            resolution_height_px,
+            output_seconds,
+            reference_video_seconds,
+        );
+        self.record_call(SpendCharge {
+            kind: ModelKind::Video,
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            supplier_micro_usd,
+            seat,
         })
     }
 
@@ -1710,5 +1755,73 @@ mod tests {
             on_disk.pool_balance_micro_usd, 222_000,
             "stale rev 1 must never overwrite rev 2 on disk in async PersistQueue"
         );
+    }
+
+    #[test]
+    fn video_quote_and_record_charge_canonical_tariffs_with_margin_and_dev_safety() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join(SESSION_POOL_FILE_NAME);
+        let ledger = SessionSpendLedger::open(path);
+        ledger.set_enforced(false);
+        assert_eq!(ledger.profit_margin_bps(), 2_000);
+
+        // Dev mode (unenforced): empty pool still quotes and admits HappyWan 480p 4s.
+        let dev_quote = ledger
+            .estimate_video_charge("alibaba/happy-wan/reference-to-video", 480, 4, 0)
+            .expect("unenforced dev mode must not block video play");
+        assert_eq!(dev_quote.supplier_micro_usd, 200_000);
+        assert_eq!(dev_quote.margin_micro_usd, 40_000);
+        assert_eq!(dev_quote.billed_micro_usd, 240_000);
+
+        // Enforced mode refuses on insufficient pool.
+        ledger.set_enforced(true);
+        let refused = ledger
+            .estimate_video_charge("alibaba/happy-wan/reference-to-video", 480, 4, 0)
+            .expect_err("enforced mode must refuse unfunded pool");
+        assert_eq!(
+            refused,
+            SpendRefusal::InsufficientPool {
+                balance_micro_usd: 0,
+                required_micro_usd: 240_000,
+            }
+        );
+
+        // Fund $5.00 (500 cents = 5_000_000 micro-USD) into the shared session pool.
+        ledger.set_account_balance("seat-1", 10_000_000);
+        ledger.contribute("seat-1", 500).expect("contribute $5.00");
+
+        // Pre-quote Seedance 2.5 at 720p 4s: 4 * 473_000 = 1_892_000 -> +20% = 2_270_400.
+        let seedance_quote = ledger
+            .estimate_video_charge("bytedance/seedance-2.5/reference-to-video", 720, 4, 0)
+            .expect("funded pool admits Seedance 2.5");
+        assert_eq!(seedance_quote.supplier_micro_usd, 1_892_000);
+        assert_eq!(seedance_quote.billed_micro_usd, 2_270_400);
+
+        // Charge HappyWan 480p 4s: 200_000 supplier -> 240_000 billed.
+        let (entry1, bal1) = ledger.record_video_call(
+            "fal",
+            "alibaba/happy-wan/reference-to-video",
+            480,
+            4,
+            0,
+            Some("seat-1".to_owned()),
+        );
+        assert_eq!(entry1.kind, ModelKind::Video);
+        assert_eq!(entry1.supplier_micro_usd, 200_000);
+        assert_eq!(entry1.billed_micro_usd, 240_000);
+        assert_eq!(bal1, 4_760_000);
+
+        // Charge Wan 3.0 480p 4s + 2s reference video: 6 * 50_000 = 300_000 -> 360_000 billed.
+        let (entry2, bal2) =
+            ledger.record_video_call("fal", "alibaba/wan-3.0/reference-to-video", 480, 4, 2, None);
+        assert_eq!(entry2.kind, ModelKind::Video);
+        assert_eq!(entry2.supplier_micro_usd, 300_000);
+        assert_eq!(entry2.billed_micro_usd, 360_000);
+        assert_eq!(bal2, 4_400_000);
+
+        let snap = ledger.snapshot();
+        assert_eq!(snap.total_supplier_micro_usd, 500_000);
+        assert_eq!(snap.total_margin_micro_usd, 100_000);
+        assert_eq!(snap.total_billed_micro_usd, 600_000);
     }
 }

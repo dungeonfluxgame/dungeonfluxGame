@@ -13,8 +13,8 @@ mod settings;
 mod statements;
 
 pub(super) use credit::{add_credit, credit_return};
-pub(super) use dashboard::dashboard;
 use dashboard::overview_content;
+pub(super) use dashboard::{dashboard, live_session_links};
 pub(super) use funding::funding;
 pub(super) use history::{assets, play_sessions};
 pub(super) use settings::settings;

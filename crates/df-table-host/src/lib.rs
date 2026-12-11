@@ -164,6 +164,7 @@ pub mod server;
     allow(dead_code, unused_imports, reason = "dev-only")
 )]
 pub mod services;
+pub mod sessions;
 #[cfg_attr(
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")

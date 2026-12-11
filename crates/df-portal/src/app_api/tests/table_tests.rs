@@ -2144,3 +2144,108 @@ async fn table_token_refuses_unscoped_or_unowned_host_and_scopes_verified_host()
     assert_eq!(host_claims.role, AccountRole::Host);
     assert_eq!(host_claims.table_id.as_deref(), Some(t.hex.as_str()));
 }
+
+#[tokio::test]
+async fn live_session_mints_unique_session_ids_and_strictly_scoped_tv_and_player_grants() {
+    use df_account_app::wire::{ErrorCode, LiveSessionRequest};
+    use df_campaign::account_grant::{AccountRole, is_valid_session_id, verify, verify_display};
+
+    use crate::{
+        PortalOrigin,
+        app_api::{AppApiState, session::create_live_session_with_secret},
+    };
+
+    const SECRET: &[u8] = b"portal-live-session-test-secret-0123456789";
+
+    let harness = Harness::new().await;
+    let (t, people) = table(&harness).await;
+    let state = AppApiState::new(
+        harness.service.clone(),
+        PortalOrigin::parse(super::fixtures::ORIGIN).unwrap(),
+        std::sync::Arc::clone(&harness.ports),
+    );
+    let auth = |browser: &Browser<'_>| {
+        let token = browser
+            .cookie(crate::SESSION_COOKIE)
+            .expect("signed-in cookie")
+            .to_owned();
+        let service = harness.service.clone();
+        async move { service.authenticate(&token).await.unwrap().unwrap() }
+    };
+    let host = auth(&people.host).await;
+    let stranger = auth(&people.stranger).await;
+
+    // 1. Verified account starts two ad-hoc sessions and gets two distinct cryptographic IDs.
+    let first = create_live_session_with_secret(
+        &state,
+        &host,
+        LiveSessionRequest { session_id: None },
+        SECRET,
+    )
+    .await
+    .expect("first session mints");
+    let second = create_live_session_with_secret(
+        &state,
+        &host,
+        LiveSessionRequest { session_id: None },
+        SECRET,
+    )
+    .await
+    .expect("second session mints");
+    assert!(is_valid_session_id(&first.session_id));
+    assert!(is_valid_session_id(&second.session_id));
+    assert_ne!(first.session_id, second.session_id);
+
+    // 2. TV and player URLs carry valid session-bound grants and never cross-verify.
+    let tv_prefix = format!("/s/{}/tv#display_token=", first.session_id);
+    let play_prefix = format!("/s/{}/play#account_token=", first.session_id);
+    let display_token = first
+        .tv_url
+        .strip_prefix(&tv_prefix)
+        .expect("session-scoped TV URL");
+    let account_token = first
+        .play_url
+        .strip_prefix(&play_prefix)
+        .expect("session-scoped player URL");
+    assert_eq!(
+        first.join_url,
+        format!("{}/s/{}/play", super::fixtures::ORIGIN, first.session_id)
+    );
+    verify_display(SECRET, display_token, &first.session_id, 0).expect("display token valid");
+    assert!(
+        verify_display(SECRET, display_token, &second.session_id, 0).is_err(),
+        "display token from session A must fail on session B"
+    );
+    let acct_claims = verify(SECRET, account_token, 0).expect("account token valid");
+    assert_eq!(acct_claims.role, AccountRole::Host);
+    assert_eq!(
+        acct_claims.table_id.as_deref(),
+        Some(first.session_id.as_str())
+    );
+
+    // 3. Stranger cannot start a live session for a campaign session they do not manage.
+    let refused = create_live_session_with_secret(
+        &state,
+        &stranger,
+        LiveSessionRequest {
+            session_id: Some(t.hex.clone()),
+        },
+        SECRET,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.error.code, ErrorCode::Forbidden);
+
+    // 4. Verified host can open a live session bound to their campaign session ID.
+    let managed = create_live_session_with_secret(
+        &state,
+        &host,
+        LiveSessionRequest {
+            session_id: Some(t.hex.clone()),
+        },
+        SECRET,
+    )
+    .await
+    .expect("host opens live session for campaign session");
+    assert_eq!(managed.session_id, t.hex);
+}

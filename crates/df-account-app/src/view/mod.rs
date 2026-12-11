@@ -128,7 +128,7 @@ fn screen(model: &Model) -> Node {
         Screen::Settings(screen) => customer::settings(screen, model, lang),
         Screen::Campaign(screen) => campaign::overview(screen, model.offset_east_minutes, lang),
         Screen::Lobby(screen) => campaign::lobby(screen, model.offset_east_minutes, lang),
-        Screen::Play(screen) => campaign::play(screen, lang),
+        Screen::Play(screen) => campaign::play(screen, model, lang),
         Screen::LauncherNew(screen) => campaign::launcher_new(screen, model, lang),
         Screen::Join(screen) => campaign::join(screen, model, lang),
         Screen::Admin(screen) => admin::console(screen, model),

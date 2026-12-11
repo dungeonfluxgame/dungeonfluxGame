@@ -191,6 +191,12 @@ pub fn text_tariff_for_model(model: &str) -> TextTariff {
             cached_input_per_million_micro_usd: 75_000,
             output_per_million_micro_usd: 4_500_000,
         }
+    } else if normalized.contains("text-embedding-3-large") {
+        TextTariff {
+            input_per_million_micro_usd: 130_000,
+            cached_input_per_million_micro_usd: 130_000,
+            output_per_million_micro_usd: 0,
+        }
     } else if normalized.contains("text-embedding-3-small") {
         TextTariff {
             input_per_million_micro_usd: 20_000,
@@ -255,6 +261,18 @@ pub fn image_supplier_micro_usd(backend: &str, width_px: u32, height_px: u32) ->
     }
 }
 
+/// Computes supplier cost in micro-dollars for token-metered image models (such as OpenAI
+/// `gpt-image-2.5-*` / `gpt-image-1` from `content/pricing.json`: `$8.00/1M` input ceiling,
+/// `$30.00/1M` output), rounding up to the nearest micro-dollar when non-zero tokens were used.
+pub fn image_token_supplier_micro_usd(_model: &str, input_tokens: u64, output_tokens: u64) -> u64 {
+    const IMAGE_INPUT_PER_MILLION_MICRO_USD: u128 = 8_000_000;
+    const IMAGE_OUTPUT_PER_MILLION_MICRO_USD: u128 = 30_000_000;
+    let numerator = u128::from(input_tokens) * IMAGE_INPUT_PER_MILLION_MICRO_USD
+        + u128::from(output_tokens) * IMAGE_OUTPUT_PER_MILLION_MICRO_USD;
+    let micro = numerator.div_ceil(1_000_000);
+    u64::try_from(micro).unwrap_or(u64::MAX)
+}
+
 /// Computes supplier cost in micro-dollars for TTS synthesis of `characters` at
 /// `micro_usd_per_char` (use [`DEFAULT_TTS_MICRO_USD_PER_CHAR`] for the standard rate).
 pub const fn tts_supplier_micro_usd(characters: u64, micro_usd_per_char: u64) -> u64 {
@@ -282,6 +300,97 @@ pub const fn music_supplier_micro_usd(length_seconds: u64, micro_usd_per_second:
 /// `micro_usd_per_second` (use [`DEFAULT_VIDEO_MICRO_USD_PER_SECOND`] for the standard rate).
 pub const fn video_supplier_micro_usd(length_seconds: u64, micro_usd_per_second: u64) -> u64 {
     length_seconds.saturating_mul(micro_usd_per_second)
+}
+
+/// Canonical Fal.ai list supplier rate in micro-dollars per generated second for `model` at
+/// `resolution_height_px` (`480`, `720`, `1080`, `2160`).
+///
+/// Always uses published list rates (read 2026-12-10), never temporary promotional discounts, so
+/// customer billing remains profitable after promotional windows expire. Unknown models fall back
+/// to [`DEFAULT_VIDEO_MICRO_USD_PER_SECOND`].
+pub fn video_tariff_micro_usd_per_second(model: &str, resolution_height_px: u32) -> u64 {
+    let normalized = model.trim().to_ascii_lowercase();
+    if normalized.contains("happy-wan")
+        || normalized.contains("wan-3.0")
+        || normalized.contains("wan-3")
+    {
+        let prime = normalized.contains("prime");
+        match (prime, resolution_height_px) {
+            (false, 0..=480) => 50_000,
+            (false, 481..=720) => 100_000,
+            (false, _) => 200_000,
+            (true, 0..=480) => 68_000,
+            (true, 481..=720) => 140_000,
+            (true, _) => 280_000,
+        }
+    } else if normalized.contains("seedance-2.5") {
+        let flash = normalized.contains("flash");
+        match (flash, resolution_height_px) {
+            (false, 0..=480) => 220_500,
+            (false, 481..=720) => 473_000,
+            (false, 721..=1080) => 1_164_000,
+            (false, _) => 1_840_000,
+            (true, 0..=480) => 150_000,
+            (true, 481..=720) => 320_000,
+            (true, _) => 780_000,
+        }
+    } else if normalized.contains("seedance-2.0") || normalized.contains("seedance-2") {
+        let fast = normalized.contains("fast");
+        match (fast, resolution_height_px) {
+            (true, 0..=480) => 107_000,
+            (true, _) => 241_900,
+            (false, 0..=480) => 134_000,
+            (false, _) => 303_400,
+        }
+    } else if normalized.contains("wan/v2.7") || normalized.contains("wan/v2.6") {
+        100_000
+    } else if normalized.contains("wan-25") || normalized.contains("wan-2.5") {
+        match resolution_height_px {
+            0..=480 => 50_000,
+            481..=720 => 100_000,
+            _ => 150_000,
+        }
+    } else if normalized.contains("kling-video/o1") {
+        112_000
+    } else {
+        DEFAULT_VIDEO_MICRO_USD_PER_SECOND
+    }
+}
+
+/// Computes exact supplier cost in micro-dollars for a video generation call using `u128`
+/// arithmetic. Per Fal's HappyWan / Wan 3.0 / Seedance 2.5 billing contracts, reference images
+/// and audio incur `$0` extra, while input `reference_video_seconds` are billed alongside
+/// `output_seconds` at the output resolution list rate.
+pub fn video_model_supplier_micro_usd(
+    model: &str,
+    resolution_height_px: u32,
+    output_seconds: u64,
+    reference_video_seconds: u64,
+) -> u64 {
+    let rate = u128::from(video_tariff_micro_usd_per_second(
+        model,
+        resolution_height_px,
+    ));
+    let total_seconds = u128::from(output_seconds) + u128::from(reference_video_seconds);
+    u64::try_from(total_seconds.saturating_mul(rate)).unwrap_or(u64::MAX)
+}
+
+/// Pre-quotes the exact customer [`BilledCost`] (supplier list cost + `margin_bps`) for a video
+/// generation call before dispatching to the provider.
+pub fn estimate_video_charge(
+    model: &str,
+    resolution_height_px: u32,
+    output_seconds: u64,
+    reference_video_seconds: u64,
+    margin_bps: u32,
+) -> Result<BilledCost, MarginError> {
+    let supplier = video_model_supplier_micro_usd(
+        model,
+        resolution_height_px,
+        output_seconds,
+        reference_video_seconds,
+    );
+    apply_profit_margin(supplier, margin_bps)
 }
 
 #[cfg(test)]
@@ -396,10 +505,23 @@ mod tests {
             text_supplier_micro_usd("gpt-6.1-sol", 1_000, 0, 1_000),
             12_000
         );
-        // Image: default vs bfl vs schnell
+        // Text: embeddings (small $0.02/1M, large $0.13/1M)
+        assert_eq!(
+            text_supplier_micro_usd("text-embedding-3-small", 1_000_000, 0, 0),
+            20_000
+        );
+        assert_eq!(
+            text_supplier_micro_usd("text-embedding-3-large", 1_000_000, 0, 0),
+            130_000
+        );
+        // Image: default vs bfl vs schnell vs token-metered OpenAI gpt-image
         assert_eq!(image_supplier_micro_usd("openai", 1024, 1024), 40_000);
         assert_eq!(image_supplier_micro_usd("bfl", 1024, 1024), 80_000);
         assert_eq!(image_supplier_micro_usd("fal-schnell", 1024, 1024), 6_000);
+        assert_eq!(
+            image_token_supplier_micro_usd("gpt-image-2.5-flare", 1_000, 4_000),
+            128_000
+        );
         // TTS: 100 chars * 150 = 15_000
         assert_eq!(
             tts_supplier_micro_usd(100, DEFAULT_TTS_MICRO_USD_PER_CHAR),
@@ -427,6 +549,90 @@ mod tests {
         assert_eq!(
             video_supplier_micro_usd(5, DEFAULT_VIDEO_MICRO_USD_PER_SECOND),
             500_000
+        );
+    }
+
+    #[test]
+    fn video_tariff_prices_happy_wan_seedance_25_and_wan_3_at_list_rates_with_margin() {
+        // HappyWan list rates (480p $0.05/s, 720p $0.10/s, 1080p $0.20/s; never promo rate).
+        assert_eq!(
+            video_tariff_micro_usd_per_second("alibaba/happy-wan/reference-to-video", 480),
+            50_000
+        );
+        assert_eq!(
+            video_tariff_micro_usd_per_second("alibaba/happy-wan/reference-to-video", 720),
+            100_000
+        );
+        assert_eq!(
+            video_tariff_micro_usd_per_second("alibaba/happy-wan/reference-to-video", 1080),
+            200_000
+        );
+        // 4s HappyWan at 480p = $0.20 supplier -> $0.24 billed at 20% margin.
+        let good = estimate_video_charge(
+            "alibaba/happy-wan/reference-to-video",
+            480,
+            4,
+            0,
+            DEFAULT_PROFIT_MARGIN_BPS,
+        )
+        .expect("happy-wan quote");
+        assert_eq!(good.supplier_micro_usd, 200_000);
+        assert_eq!(good.margin_micro_usd, 40_000);
+        assert_eq!(good.billed_micro_usd, 240_000);
+
+        // Seedance 2.5 list rates (480p $0.2205/s, 720p $0.4730/s, 1080p $1.1640/s).
+        assert_eq!(
+            video_tariff_micro_usd_per_second("bytedance/seedance-2.5/reference-to-video", 480),
+            220_500
+        );
+        assert_eq!(
+            video_tariff_micro_usd_per_second("bytedance/seedance-2.5/reference-to-video", 720),
+            473_000
+        );
+        assert_eq!(
+            video_tariff_micro_usd_per_second("bytedance/seedance-2.5/reference-to-video", 1080),
+            1_164_000
+        );
+        // 4s Seedance 2.5 at 480p = $0.8820 supplier -> $1.0584 billed at 20% margin.
+        let best = estimate_video_charge(
+            "bytedance/seedance-2.5/reference-to-video",
+            480,
+            4,
+            0,
+            DEFAULT_PROFIT_MARGIN_BPS,
+        )
+        .expect("seedance 2.5 quote");
+        assert_eq!(best.supplier_micro_usd, 882_000);
+        assert_eq!(best.margin_micro_usd, 176_400);
+        assert_eq!(best.billed_micro_usd, 1_058_400);
+
+        // Wan 3.0 list rates (480p $0.05/s, 720p $0.10/s, 1080p $0.20/s) + ref video.
+        assert_eq!(
+            video_model_supplier_micro_usd("alibaba/wan-3.0/reference-to-video", 720, 4, 3),
+            700_000
+        );
+        let backup = estimate_video_charge(
+            "alibaba/wan-3.0/reference-to-video",
+            480,
+            4,
+            0,
+            DEFAULT_PROFIT_MARGIN_BPS,
+        )
+        .expect("wan 3.0 quote");
+        assert_eq!(backup.supplier_micro_usd, 200_000);
+        assert_eq!(backup.billed_micro_usd, 240_000);
+
+        // Seedance 2.0 Fast & unknown fallback.
+        assert_eq!(
+            video_tariff_micro_usd_per_second(
+                "bytedance/seedance-2.0/fast/reference-to-video",
+                720
+            ),
+            241_900
+        );
+        assert_eq!(
+            video_tariff_micro_usd_per_second("unknown/video-model", 720),
+            DEFAULT_VIDEO_MICRO_USD_PER_SECOND
         );
     }
 

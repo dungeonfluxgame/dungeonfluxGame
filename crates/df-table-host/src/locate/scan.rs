@@ -13,8 +13,9 @@ use zeroize::Zeroizing;
 use df_campaign::table_link::descriptor::ProviderCapability;
 use df_commerce::margin::ModelKind;
 use df_imagery::oneshot_segment::{
-    self, AnalysisMaskSet, SegmentConfig, SegmentError, SegmentPhases, SegmentRequest,
+    self, AnalysisMaskSet, SegmentCause, SegmentConfig, SegmentError, SegmentPhases, SegmentRequest,
 };
+use df_providers::SendState;
 use df_scene_layout::{
     FULL_PERMILLE, PictureBinding, RegionGeometry, RegionRef, SceneLayout, SceneRegion, region_id,
 };
@@ -315,6 +316,48 @@ pub(super) async fn find_regions(
     })
 }
 
+/// Whether a segmentation attempt incurred (or may have incurred after egress) supplier spend.
+fn is_billable_segment_outcome(outcome: &Result<oneshot_segment::Segmented, SegmentError>) -> bool {
+    match outcome {
+        Ok(_) => true,
+        Err(error) => {
+            error.send_state != SendState::Unsent
+                && matches!(
+                    error.cause,
+                    SegmentCause::Unknown
+                        | SegmentCause::Expired
+                        | SegmentCause::Cancelled
+                        | SegmentCause::Malformed
+                )
+        }
+    }
+}
+
+/// Reserves session pool capacity for one SAM segmentation call when a ledger is attached.
+fn reserve_scan_pool<'a>(
+    spend: Option<&'a SessionSpendLedger>,
+    log: Option<&EventLog>,
+    provider: &str,
+    model: &str,
+) -> Result<Option<crate::spend::PoolReservation<'a>>, LocateError> {
+    let Some(ledger) = spend else {
+        return Ok(None);
+    };
+    match ledger.reserve_pool(SAM_SEGMENT_SUPPLIER_MICRO_USD) {
+        Ok(reservation) => Ok(Some(reservation)),
+        Err(refusal) => {
+            if let Some(event_log) = log {
+                event_log.push(format!(
+                    "SPEND refused kind=image provider={provider} model={model} reason={refusal:?}"
+                ));
+            }
+            Err(LocateError::InsufficientPool {
+                detail: refusal.to_string(),
+            })
+        }
+    }
+}
+
 /// Reads the picture and asks the imagery API at `supplier` for its masks, reduced to a layout:
 /// of people (the request's prompt), or of the thing `noun` names when one is given.
 async fn scan_masks(
@@ -359,24 +402,7 @@ async fn scan_masks(
                 .as_str()
                 .to_owned();
             let model = oneshot_segment::DEFAULT_MODEL.to_owned();
-            let reservation = if let Some(ledger) = spend.as_deref() {
-                match ledger.reserve_pool(SAM_SEGMENT_SUPPLIER_MICRO_USD) {
-                    Ok(reservation) => Some(reservation),
-                    Err(refusal) => {
-                        if let Some(event_log) = log.as_deref() {
-                            event_log.push(format!(
-                                "SPEND refused kind=image provider=fal model={model} \
-                                 reason={refusal:?}"
-                            ));
-                        }
-                        return Err(LocateError::InsufficientPool {
-                            detail: refusal.to_string(),
-                        });
-                    }
-                }
-            } else {
-                None
-            };
+            let reservation = reserve_scan_pool(spend.as_deref(), log.as_deref(), "fal", &model)?;
             let config = SegmentConfig {
                 endpoint,
                 model: model.clone(),
@@ -384,18 +410,20 @@ async fn scan_masks(
                 timeout: SCAN_TIMEOUT,
             };
             let outcome = oneshot_segment::segment(&config, segment_request).await;
-            if outcome.is_ok()
-                && let Some(reservation) = reservation
-            {
-                let (entry, balance) = reservation.commit(SpendCharge {
-                    kind: ModelKind::Image,
-                    provider: "fal".to_owned(),
-                    model,
-                    supplier_micro_usd: SAM_SEGMENT_SUPPLIER_MICRO_USD,
-                    seat: None,
-                });
-                if let Some(event_log) = log.as_deref() {
-                    event_log.push(format_spend_audit_line(&entry, balance));
+            if let Some(reservation) = reservation {
+                if is_billable_segment_outcome(&outcome) {
+                    let (entry, balance) = reservation.commit(SpendCharge {
+                        kind: ModelKind::Image,
+                        provider: "fal".to_owned(),
+                        model,
+                        supplier_micro_usd: SAM_SEGMENT_SUPPLIER_MICRO_USD,
+                        seat: None,
+                    });
+                    if let Some(event_log) = log.as_deref() {
+                        event_log.push(format_spend_audit_line(&entry, balance));
+                    }
+                } else {
+                    reservation.release();
                 }
             }
             outcome
@@ -403,7 +431,28 @@ async fn scan_masks(
         ScanSupplier::Forge(client) => {
             let client =
                 client.map_err(|error| LocateError::ForgeNotConfigured { cause: error.cause })?;
-            oneshot_segment::segment_with_forge(&client, segment_request, SCAN_TIMEOUT).await
+            let model = "sam-3.1".to_owned();
+            let reservation =
+                reserve_scan_pool(spend.as_deref(), log.as_deref(), FORGE_BACKEND, &model)?;
+            let outcome =
+                oneshot_segment::segment_with_forge(&client, segment_request, SCAN_TIMEOUT).await;
+            if let Some(reservation) = reservation {
+                if is_billable_segment_outcome(&outcome) {
+                    let (entry, balance) = reservation.commit(SpendCharge {
+                        kind: ModelKind::Image,
+                        provider: FORGE_BACKEND.to_owned(),
+                        model,
+                        supplier_micro_usd: SAM_SEGMENT_SUPPLIER_MICRO_USD,
+                        seat: None,
+                    });
+                    if let Some(event_log) = log.as_deref() {
+                        event_log.push(format_spend_audit_line(&entry, balance));
+                    }
+                } else {
+                    reservation.release();
+                }
+            }
+            outcome
         }
         #[cfg(feature = "dev-surfaces")]
         ScanSupplier::Fixture => {

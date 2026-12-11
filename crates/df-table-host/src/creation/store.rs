@@ -17,7 +17,6 @@ use super::request::CreationRouteError;
 use super::rules::HeroRules;
 use crate::blocking::{WriteLock, run_blocking};
 use crate::io_cause::IoCause;
-use crate::seat::PLAYERS_DIRECTORY;
 use crate::state::AppState;
 
 const CREATION_FILE: &str = "creation.json";
@@ -114,7 +113,7 @@ fn storage(kind: ErrorKind) -> CreationRouteError {
 
 /// The folder the record is kept in.
 pub(super) fn directory(app: &AppState) -> PathBuf {
-    app.playground().files().assets().join(PLAYERS_DIRECTORY)
+    app.players_dir().to_path_buf()
 }
 
 /// The catalog a saved record was derived under is not the one the process runs: its builds were

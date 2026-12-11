@@ -108,9 +108,13 @@ pub use fal_media::{
     FalMediaCompletion, FalMediaConfig, FalMediaError, FalMediaFamily, FalMediaJob,
     FalReferenceFrame, FalSoundBasis, FalSoundJob, FalSoundProfile, FalSoundRequest,
     FalSoundSemantics, FalVideoBasis, FalVideoCompletionEvent, FalVideoJob, FalVideoProfile,
-    FalVideoRequest, FalVideoSemantics, KLING_O1_IMAGE_TO_VIDEO, NativeFalMediaProvider,
-    PreparedFalMediaResponse, SEEDANCE_2_FAST_IMAGE_TO_VIDEO, SEEDANCE_2_FAST_REFERENCE_TO_VIDEO,
-    SEEDANCE_2_IMAGE_TO_VIDEO, SEEDANCE_2_REFERENCE_TO_VIDEO,
+    FalVideoRequest, FalVideoSemantics, HAPPY_WAN_PRIME_REFERENCE_TO_VIDEO,
+    HAPPY_WAN_REFERENCE_TO_VIDEO, HAPPY_WAN_US_PRIME_REFERENCE_TO_VIDEO, KLING_O1_IMAGE_TO_VIDEO,
+    NativeFalMediaProvider, PreparedFalMediaResponse, SEEDANCE_2_FAST_IMAGE_TO_VIDEO,
+    SEEDANCE_2_FAST_REFERENCE_TO_VIDEO, SEEDANCE_2_IMAGE_TO_VIDEO, SEEDANCE_2_REFERENCE_TO_VIDEO,
+    SEEDANCE_25_FLASH_REFERENCE_TO_VIDEO, SEEDANCE_25_IMAGE_TO_VIDEO,
+    SEEDANCE_25_REFERENCE_TO_VIDEO, SEEDANCE_25_US_REFERENCE_TO_VIDEO,
+    WAN_3_PRIME_REFERENCE_TO_VIDEO, WAN_3_REFERENCE_TO_VIDEO, WAN_27_REFERENCE_TO_VIDEO,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use media_container::{

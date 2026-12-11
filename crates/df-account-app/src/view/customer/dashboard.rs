@@ -100,36 +100,101 @@ fn play_panel(screen: &DashboardScreen, model: &Model, lang: Lang) -> Node {
             "btn btn-gilt",
         ));
     }
-    actions = actions
-        .child(button(
-            if model.entering_live_play.is_sending() {
-                text::ENTERING_LIVE_PLAY.get(lang)
+    let is_verified = model.account().is_some_and(|account| account.is_verified);
+    let session_target = resumable.map(|(_, id)| id.clone());
+    if model.live_session.is_none() {
+        actions = actions.child(button(
+            if model.starting_live_session.is_sending() {
+                text::STARTING_LIVE_SESSION.get(lang)
             } else {
-                text::ENTER_LIVE_PLAY.get(lang)
+                text::START_LIVE_SESSION.get(lang)
             },
-            Some(Intent::EnterLivePlay),
+            Some(Intent::StartLiveSession {
+                session_id: session_target,
+            }),
             ButtonKind::Secondary,
-            model.entering_live_play.is_sending(),
-        ))
-        .child(
-            new_tab_link(text::OPEN_TV_SCREEN.get(lang), "/tv", "btn btn-outline")
-                .attr("aria-label", text::OPEN_TV_SCREEN_ARIA.get(lang)),
-        )
-        .child(link(
-            text::JOIN_WITH_ROOM_CODE.get(lang),
-            Route::Join { token: None },
-            "btn btn-outline",
+            !is_verified || model.starting_live_session.is_sending(),
         ));
-    el("section")
+    }
+    actions = actions.child(link(
+        text::JOIN_WITH_ROOM_CODE.get(lang),
+        Route::Join { token: None },
+        "btn btn-outline",
+    ));
+    let mut panel = el("section")
         .class("panel panel-lit play-panel")
         .attr("aria-labelledby", "play-title")
         .child(heading)
-        .child(error_summary(model.entering_live_play.error()))
-        .child(actions)
+        .child(error_summary(
+            model
+                .starting_live_session
+                .error()
+                .or_else(|| model.entering_live_play.error()),
+        ))
+        .child(actions);
+    if let Some(session) = &model.live_session {
+        panel = panel.child(live_session_links(session, model, lang));
+    }
+    panel
         .child(
             el("div")
                 .class("play-note")
                 .child(play_now_price_line(screen, lang)),
+        )
+        .into()
+}
+
+/// Renders the active isolated session's TV link, player handset link, shareable join link, and
+/// option to start a fresh session. Never links to bare `/tv` or `/play`.
+pub(in crate::view) fn live_session_links(
+    session: &crate::wire::LiveSessionView,
+    model: &Model,
+    lang: Lang,
+) -> Node {
+    let is_busy = model.starting_live_session.is_sending();
+    el("div")
+        .class("live-session-links")
+        .child(
+            el("p")
+                .class("hint")
+                .text(text::LIVE_SESSION_READY.get(lang)),
+        )
+        .child(
+            el("div")
+                .class("actions play-actions")
+                .child(
+                    new_tab_link(
+                        text::OPEN_TV_SCREEN.get(lang),
+                        &session.tv_url,
+                        "btn btn-gilt",
+                    )
+                    .attr("aria-label", text::OPEN_TV_SCREEN_ARIA.get(lang)),
+                )
+                .child(
+                    new_tab_link(
+                        text::OPEN_PLAYER_HANDSET.get(lang),
+                        &session.play_url,
+                        "btn btn-outline",
+                    )
+                    .attr("aria-label", text::OPEN_PLAYER_HANDSET_ARIA.get(lang)),
+                )
+                .child(button(
+                    text::COPY_PLAYER_LINK.get(lang),
+                    Some(Intent::CopyText(session.join_url.clone())),
+                    ButtonKind::Secondary,
+                    false,
+                ))
+                .child(button(
+                    text::NEW_LIVE_SESSION.get(lang),
+                    Some(Intent::StartLiveSession { session_id: None }),
+                    ButtonKind::Quiet,
+                    is_busy,
+                )),
+        )
+        .child(
+            el("p")
+                .class("join-link")
+                .child(el("code").text(session.join_url.clone())),
         )
         .into()
 }

@@ -191,9 +191,14 @@ fn new_seat_key(window: &Window) -> Result<String, JsValue> {
     Ok(hex_digits(&random))
 }
 
-/// The seat key this phone keeps across reloads, apart from its name (`kept_in_storage`).
+/// The seat key this phone keeps across reloads, apart from its name (`kept_in_storage`), scoped
+/// per session when loaded from `/s/<session_id>/play`.
 fn kept_seat_key(window: &Window) -> Result<String, JsValue> {
-    kept_in_storage(window, SEAT_KEY_STORAGE, "seat key", is_seat_key, || {
+    let storage_key = match crate::path::current_session_id() {
+        Some(session_id) => format!("{SEAT_KEY_STORAGE}:{session_id}"),
+        None => SEAT_KEY_STORAGE.to_owned(),
+    };
+    kept_in_storage(window, &storage_key, "seat key", is_seat_key, || {
         new_seat_key(window)
     })
 }
@@ -315,6 +320,9 @@ fn take_and_scrub_url_secrets(window: &Window) -> (Option<String>, Option<String
 pub fn start(document: &Document, window: &Window) -> Result<(), JsValue> {
     let key = kept_seat_key(window)?;
     let (code, host_key, account_token) = take_and_scrub_url_secrets(window);
+    if let Some(token) = &account_token {
+        crate::net::set_link_token(token);
+    }
     // The join screens are the phone's first screen, before the page draws: they need the kit's
     // look from their first draw.
     crate::phone_kit::draw::ensure_style(document)?;
@@ -371,9 +379,10 @@ fn typed_name() -> Option<String> {
 }
 
 /// Whether the screen of `page` asks for the room code first: a new way in is chosen (or about to
-/// be, with no seat to continue as) and no code is known.
+/// be, with no seat to continue as) and no code or signed account grant is known.
 fn needs_code(page: &SeatPage) -> bool {
     page.code.is_none()
+        && page.account_token.is_none()
         && match page.machine.state() {
             SeatState::WhoAreYou => page.machine.returning().is_none(),
             SeatState::Guest | SeatState::Friend | SeatState::SigningIn { .. } => true,
@@ -1150,7 +1159,23 @@ async fn poll_once() -> bool {
                 return true;
             }
             let hello = post::<_, HelloReply>(PLAY_HELLO, &HelloBody {}).await;
-            settle(hello, SeatEvent::HelloAnswered)
+            let settled = settle(hello, SeatEvent::HelloAnswered);
+            // When launched from `/app/dashboard` with a signed `#account_token=DFACCT1:...`,
+            // automatically join this session without asking the user to paste tokens or codes.
+            let auto_token = with_seat(|page| {
+                matches!(page.machine.state(), SeatState::WhoAreYou)
+                    .then(|| page.account_token.clone())
+                    .flatten()
+            })
+            .flatten();
+            if let Some(token) = auto_token {
+                join(&JoinRequest::Account {
+                    code: code_now(),
+                    token: Some(token),
+                })
+                .await;
+            }
+            settled
         }
         Some(SeatPoll::JoinStatus) => settle(
             get::<JoinStatus>(PLAY_JOIN_STATUS).await,
@@ -1201,7 +1226,8 @@ async fn watch_seat_grpc() {
             let proto = loc.protocol().ok()?;
             let host = loc.host().ok()?;
             let scheme = if proto == "https:" { "wss" } else { "ws" };
-            Some(format!("{scheme}://{host}/playground/grpc"))
+            let path = crate::path::scoped_path("/playground/grpc");
+            Some(format!("{scheme}://{host}{path}"))
         });
         if let Some(url) = url
             && let Ok((_conn, channel)) = df_rpc_bridge::BrowserConnection::connect(&url).await
@@ -1218,6 +1244,17 @@ async fn watch_seat_grpc() {
             {
                 let mut stream = response.into_inner();
                 while let Ok(Some(event)) = stream.message().await {
+                    #[derive(serde::Deserialize)]
+                    struct StreamMediaLinks {
+                        #[serde(default)]
+                        media_links: Option<String>,
+                    }
+                    if let Ok(extra) =
+                        serde_json::from_slice::<StreamMediaLinks>(&event.seat_view_json)
+                        && let Some(links) = extra.media_links.as_deref()
+                    {
+                        crate::path::remember_media_links(links);
+                    }
                     if let Ok(view) = serde_json::from_slice::<SeatView>(&event.seat_view_json) {
                         apply(SeatEvent::ViewLoaded(Box::new(view)));
                     }
@@ -1306,6 +1343,7 @@ async fn join(request: &JoinRequest) {
         return;
     }
     if answer.is_ok() {
+        crate::net::clear_link_token();
         with_seat(|page| {
             page.code = None;
             page.account_token = None;
@@ -1313,6 +1351,7 @@ async fn join(request: &JoinRequest) {
     } else if matches!(answer, Err(CallError::Refused(_)))
         && matches!(request, JoinRequest::Account { .. })
     {
+        crate::net::clear_link_token();
         with_seat(|page| page.account_token = None);
     }
     settle(answer, SeatEvent::JoinAnswered);

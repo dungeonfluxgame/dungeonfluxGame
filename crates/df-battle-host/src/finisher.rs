@@ -39,16 +39,22 @@ use df_battlefield::finisher::{
 };
 use df_battlefield::wire::{CombatantView, SceneView};
 
+use df_commerce::margin::ModelKind;
+
 use crate::routes::BattleOutcome;
+use crate::spend::{BattleSpendCharge, BattleSpendLedger, BattleSpendList};
 use ledger::{Caps, Ledger, LedgerEntry, LedgerStatus, write_ledger};
 use moment::{Kill, kills_after};
-use prompt::finisher_prompt;
-use settings::{FinisherProvider, FinisherSettings, FinisherSetup};
+use prompt::{FinisherReferences, finisher_prompt_for_model};
+use settings::{
+    FinisherLadder, FinisherProvider, FinisherResolution, FinisherSettings, FinisherSetup,
+};
 use video::{
     FakeFinisherVideo, FinisherPicture, FinisherRequest, FinisherVideo, FinisherVideoError,
 };
 
-/// The clip's frame: 720p, 16:9.
+/// The clip's default 720p frame size (retained for compatibility; active requests use
+/// [`settings::FinisherSettings::resolution`], defaulting to 480p in dev).
 pub const CLIP_WIDTH_PX: u32 = 1280;
 pub const CLIP_HEIGHT_PX: u32 = 720;
 /// The most finishers remembered; the oldest are forgotten first (their clips stay cached).
@@ -118,6 +124,8 @@ struct State {
 struct Inner {
     settings: FinisherSettings,
     video: Arc<dyn FinisherVideo>,
+    backup_video: Option<Arc<dyn FinisherVideo>>,
+    spend_ledger: Arc<BattleSpendLedger>,
     assets_directory: PathBuf,
     now_ms: Clock,
     state: Mutex<State>,
@@ -158,7 +166,11 @@ pub struct FinisherDevEntry {
 #[derive(Debug, Serialize)]
 pub struct FinisherDevView {
     pub provider: &'static str,
+    pub tier: &'static str,
     pub model: String,
+    pub backup_model: Option<String>,
+    pub ladder: FinisherLadder,
+    pub resolution: &'static str,
     pub least_drama: &'static str,
     pub clip_seconds: u32,
     pub most_per_battle: u32,
@@ -186,31 +198,45 @@ pub async fn start(setup: FinisherSetup, assets_directory: &Path) -> Option<Arc<
         record(format!("BATTLE finisher disabled reason={reason}"));
         None
     };
-    let video: Arc<dyn FinisherVideo> = match settings.provider {
-        FinisherProvider::Off => return disabled("off"),
-        FinisherProvider::Fake => match video::fixture_clip(assets_directory) {
-            Ok(clip) => Arc::new(FakeFinisherVideo::new(clip, settings.fake_delay)),
-            Err(error) => {
-                record(format!(
-                    "BATTLE finisher fixture_unreadable error={error:?}"
-                ));
-                return disabled("no_fixture");
+    let (video, backup_video): (Arc<dyn FinisherVideo>, Option<Arc<dyn FinisherVideo>>) =
+        match settings.provider {
+            FinisherProvider::Off => return disabled("off"),
+            FinisherProvider::Fake => match video::fixture_clip(assets_directory) {
+                Ok(clip) => (
+                    Arc::new(FakeFinisherVideo::new(clip, settings.fake_delay)),
+                    None,
+                ),
+                Err(error) => {
+                    record(format!(
+                        "BATTLE finisher fixture_unreadable error={error:?}"
+                    ));
+                    return disabled("no_fixture");
+                }
+            },
+            FinisherProvider::Fal => {
+                if settings.spend_cap_micro_dollars.is_none() {
+                    return disabled("no_spend_cap");
+                }
+                let Some(key) = setup.fal_key() else {
+                    return disabled("no_key");
+                };
+                let primary: Arc<dyn FinisherVideo> =
+                    match fal::FalSeedanceVideo::new(&settings.model, key) {
+                        Ok(video) => Arc::new(video),
+                        Err(fal::FalSetupError::InvalidModel) => return disabled("invalid_model"),
+                        Err(fal::FalSetupError::InvalidKey) => return disabled("invalid_key"),
+                    };
+                let backup = match settings.backup_model() {
+                    Some(backup_model) => match fal::FalSeedanceVideo::new(backup_model, key) {
+                        Ok(video) => Some(Arc::new(video) as Arc<dyn FinisherVideo>),
+                        Err(fal::FalSetupError::InvalidModel) => return disabled("invalid_model"),
+                        Err(fal::FalSetupError::InvalidKey) => return disabled("invalid_key"),
+                    },
+                    None => None,
+                };
+                (primary, backup)
             }
-        },
-        FinisherProvider::Fal => {
-            if settings.spend_cap_micro_dollars.is_none() {
-                return disabled("no_spend_cap");
-            }
-            let Some(key) = setup.fal_key() else {
-                return disabled("no_key");
-            };
-            match fal::FalSeedanceVideo::new(&settings.model, key) {
-                Ok(video) => Arc::new(video),
-                Err(fal::FalSetupError::InvalidModel) => return disabled("invalid_model"),
-                Err(fal::FalSetupError::InvalidKey) => return disabled("invalid_key"),
-            }
-        }
-    };
+        };
     let (ledger_path, clips) = (
         settings.ledger_path.clone(),
         settings.clips_directory.clone(),
@@ -231,10 +257,16 @@ pub async fn start(setup: FinisherSetup, assets_directory: &Path) -> Option<Arc<
         Err(_) => return disabled("ledger_unreadable"),
     };
     record(format!(
-        "BATTLE finisher enabled provider={} model={} least_drama={} per_battle={} per_hour={} \
-spend_cap_micro_dollars={} clip_cost_micro_dollars={} spent_micro_dollars={} cached={}",
+        "BATTLE finisher enabled provider={} tier={} model={} backup={} resolution={} \
+least_drama={} per_battle={} per_hour={} spend_cap_micro_dollars={} clip_cost_micro_dollars={} \
+spent_micro_dollars={} cached={}",
         video.provider().key(),
+        settings.tier.key(),
         video.model(),
+        backup_video
+            .as_ref()
+            .map_or("none", |backup| backup.model()),
+        settings.resolution.key(),
         settings.least_drama.key(),
         settings.most_per_battle,
         settings.most_per_hour,
@@ -245,14 +277,20 @@ spend_cap_micro_dollars={} clip_cost_micro_dollars={} spent_micro_dollars={} cac
         ledger.spent_micro_dollars,
         cached.len(),
     ));
-    Some(Arc::new(FinisherDirector::new(
+    let director = FinisherDirector::new(
         settings,
         video,
         assets_directory.to_owned(),
         ledger,
         cached,
         system_clock(),
-    )))
+    )
+    .with_spend_ledger(crate::spend::ledger());
+    let director = match backup_video {
+        Some(backup) => director.with_backup(backup),
+        None => director,
+    };
+    Some(Arc::new(director))
 }
 
 /// The playable clips in `folder` by id, and whether each carries a sound track (none when the
@@ -341,6 +379,8 @@ impl FinisherDirector {
             inner: Arc::new(Inner {
                 settings,
                 video,
+                backup_video: None,
+                spend_ledger: Arc::new(BattleSpendLedger::new()),
                 assets_directory,
                 now_ms,
                 state: Mutex::new(State {
@@ -356,6 +396,37 @@ impl FinisherDirector {
             }),
             tasks: Mutex::new(JoinSet::new()),
         }
+    }
+
+    /// Attaches a shared [`BattleSpendLedger`] for cross-subsystem spend reporting and pool
+    /// enforcement.
+    #[must_use]
+    pub fn with_spend_ledger(mut self, spend_ledger: Arc<BattleSpendLedger>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.spend_ledger = spend_ledger;
+        }
+        self
+    }
+
+    /// Returns the spend ledger attached to this director.
+    pub fn spend_ledger(&self) -> &Arc<BattleSpendLedger> {
+        &self.inner.spend_ledger
+    }
+
+    /// Attaches an automatic backup video provider invoked when the primary provider fails or
+    /// times out (the `backup` slot of the finisher ladder, defaulting to Wan 3.0).
+    #[must_use]
+    pub fn with_backup(mut self, backup: Arc<dyn FinisherVideo>) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.backup_video = Some(backup);
+        }
+        self
+    }
+
+    /// Completed spend records and pending job count for `level`, oldest first, for
+    /// `df-table-host` customer session pool billing (`GET /battle/spend/{level}`).
+    pub fn spend_for_level(&self, level: &str) -> BattleSpendList {
+        self.inner.spend_ledger.records_for_level(level)
     }
 
     /// Reads `snapshot`'s new killing blows on `level` (`combatants` as the view shows them, in
@@ -525,7 +596,15 @@ impl FinisherDirector {
         let state = self.inner.lock();
         FinisherDevView {
             provider: self.inner.video.provider().key(),
+            tier: settings.tier.key(),
             model: self.inner.video.model().to_owned(),
+            backup_model: self
+                .inner
+                .backup_video
+                .as_ref()
+                .map(|backup| backup.model().to_owned()),
+            ladder: settings.ladder.clone(),
+            resolution: settings.resolution.key(),
             least_drama: settings.least_drama.key(),
             clip_seconds: settings.clip_seconds,
             most_per_battle: settings.most_per_battle,
@@ -593,13 +672,29 @@ impl Inner {
         scene: Option<SceneView>,
     ) {
         let started = Instant::now();
-        let (assets, seconds) = (self.assets_directory.clone(), self.settings.clip_seconds);
+        let (assets, seconds, resolution, model) = (
+            self.assets_directory.clone(),
+            self.settings.clip_seconds,
+            self.settings.resolution,
+            self.video.model().to_owned(),
+        );
+        let kill_for_prepare = kill.clone();
+        let place_for_prepare = place.clone();
+        let scene_for_prepare = scene.clone();
         let prepared = tokio::task::spawn_blocking(move || {
-            prepare(&assets, &kill, &place, scene.as_ref(), seconds)
+            prepare(
+                &assets,
+                &model,
+                &kill_for_prepare,
+                &place_for_prepare,
+                scene_for_prepare.as_ref(),
+                seconds,
+                resolution,
+            )
         })
         .await;
-        let request = match prepared {
-            Ok(Ok(request)) => request,
+        let (request, refs) = match prepared {
+            Ok(Ok(prepared)) => prepared,
             Ok(Err(reason)) => return self.skip(id, None, reason, started),
             Err(_) => return self.skip(id, None, FinisherReason::NoReference, started),
         };
@@ -626,29 +721,217 @@ impl Inner {
             );
         }
         let deadline = self.settings.deadline;
-        let made = tokio::time::timeout(deadline, self.video.generate(&request, deadline)).await;
-        let outcome = match made {
-            Err(_) => Err(FinisherReason::Deadline),
-            Ok(Err(error)) => Err(self.failed(id, &error)),
-            Ok(Ok(bytes)) => {
-                let billed = crate::spend::bill_and_log(
-                    "video",
-                    self.video.provider().key(),
-                    self.video.model(),
-                    self.clip_cost(),
+        let primary_supplier = match self.video.provider() {
+            FinisherProvider::Fal => self.settings.clip_cost_for_model(self.video.model()),
+            FinisherProvider::Off | FinisherProvider::Fake => 0,
+        };
+        let primary_guard = match self.spend_ledger.reserve(&level, primary_supplier) {
+            Ok(guard) => guard,
+            Err(refusal) => {
+                df_observe::record_audit_line(
+                    "SPEND",
+                    format!(
+                        "SPEND refused kind=video provider={} model={} level={level} \
+                         reason={refusal:?}",
+                        self.video.provider().key(),
+                        self.video.model(),
+                    ),
                 );
+                self.lock().ledger.settle(&clip, LedgerStatus::Failed, 0);
+                self.persist().await;
+                return self.finish(&clip, Err(FinisherReason::SpendCap), started, "miss");
+            }
+        };
+        let primary_result =
+            match tokio::time::timeout(deadline, self.video.generate(&request, deadline)).await {
+                Err(_) => Err(FinisherReason::Deadline),
+                Ok(Err(error)) => Err(self.failed(id, &error)),
+                Ok(Ok(bytes)) => Ok(bytes),
+            };
+        let generated = match primary_result {
+            Ok(bytes) => {
+                let billed = primary_guard.commit(BattleSpendCharge {
+                    kind: ModelKind::Video,
+                    level: level.clone(),
+                    clip: clip.clone(),
+                    tier: self.settings.tier.key().to_owned(),
+                    provider: self.video.provider().key().to_owned(),
+                    model: self.video.model().to_owned(),
+                    fallback_from: None,
+                    resolution_height_px: request.height_px,
+                    duration_seconds: request.seconds,
+                    supplier_micro_usd: primary_supplier,
+                    timestamp_ms: (self.now_ms)(),
+                });
                 record(format!(
                     "BATTLE finisher billed id={id} level={level} clip={} provider={} model={} \
-supplier_micro_usd={} margin_bps={} billed_micro_usd={}",
+                     fallback_from=none supplier_micro_usd={} margin_bps={} billed_micro_usd={}",
                     short(&clip),
-                    self.video.provider().key(),
-                    self.video.model(),
+                    billed.provider,
+                    billed.model,
                     billed.supplier_micro_usd,
                     billed.margin_bps,
                     billed.billed_micro_usd,
                 ));
-                self.store(&clip, bytes).await
+                Ok(bytes)
             }
+            Err(primary_reason) => {
+                if self.video.provider() == FinisherProvider::Fal
+                    && matches!(
+                        primary_reason,
+                        FinisherReason::Deadline | FinisherReason::InvalidClip
+                    )
+                {
+                    let billed = primary_guard.commit(BattleSpendCharge {
+                        kind: ModelKind::Video,
+                        level: level.clone(),
+                        clip: clip.clone(),
+                        tier: self.settings.tier.key().to_owned(),
+                        provider: self.video.provider().key().to_owned(),
+                        model: self.video.model().to_owned(),
+                        fallback_from: None,
+                        resolution_height_px: request.height_px,
+                        duration_seconds: request.seconds,
+                        supplier_micro_usd: primary_supplier,
+                        timestamp_ms: (self.now_ms)(),
+                    });
+                    record(format!(
+                        "BATTLE finisher billed_post_egress id={id} level={level} clip={} \
+                         provider={} model={} reason={} supplier_micro_usd={} margin_bps={} \
+                         billed_micro_usd={}",
+                        short(&clip),
+                        billed.provider,
+                        billed.model,
+                        primary_reason.key(),
+                        billed.supplier_micro_usd,
+                        billed.margin_bps,
+                        billed.billed_micro_usd,
+                    ));
+                } else {
+                    primary_guard.release();
+                }
+                if let Some(backup) = &self.backup_video {
+                    let backup_supplier = match backup.provider() {
+                        FinisherProvider::Fal => self.settings.clip_cost_for_model(backup.model()),
+                        FinisherProvider::Off | FinisherProvider::Fake => 0,
+                    };
+                    let backup_guard = match self.spend_ledger.reserve(&level, backup_supplier) {
+                        Ok(guard) => guard,
+                        Err(refusal) => {
+                            df_observe::record_audit_line(
+                                "SPEND",
+                                format!(
+                                    "SPEND refused kind=video provider={} model={} level={level} \
+                                     reason={refusal:?}",
+                                    backup.provider().key(),
+                                    backup.model(),
+                                ),
+                            );
+                            self.lock().ledger.settle(&clip, LedgerStatus::Failed, 0);
+                            self.persist().await;
+                            return self.finish(
+                                &clip,
+                                Err(FinisherReason::SpendCap),
+                                started,
+                                "miss",
+                            );
+                        }
+                    };
+                    record(format!(
+                        "BATTLE finisher fallback id={id} level={level} clip={} primary_model={} \
+                         backup_model={} reason={}",
+                        short(&clip),
+                        self.video.model(),
+                        backup.model(),
+                        primary_reason.key(),
+                    ));
+                    let backup_request = FinisherRequest {
+                        prompt: finisher_prompt_for_model(
+                            backup.model(),
+                            &kill,
+                            &place,
+                            scene.as_ref(),
+                            refs,
+                            None,
+                        ),
+                        references: request.references.clone(),
+                        seconds: request.seconds,
+                        width_px: request.width_px,
+                        height_px: request.height_px,
+                    };
+                    let backup_result = match tokio::time::timeout(
+                        deadline,
+                        backup.generate(&backup_request, deadline),
+                    )
+                    .await
+                    {
+                        Err(_) => Err(FinisherReason::Deadline),
+                        Ok(Err(error)) => Err(self.failed(id, &error)),
+                        Ok(Ok(bytes)) => Ok(bytes),
+                    };
+                    match backup_result {
+                        Ok(bytes) => {
+                            let billed = backup_guard.commit(BattleSpendCharge {
+                                kind: ModelKind::Video,
+                                level: level.clone(),
+                                clip: clip.clone(),
+                                tier: "backup".to_owned(),
+                                provider: backup.provider().key().to_owned(),
+                                model: backup.model().to_owned(),
+                                fallback_from: Some(self.video.model().to_owned()),
+                                resolution_height_px: request.height_px,
+                                duration_seconds: request.seconds,
+                                supplier_micro_usd: backup_supplier,
+                                timestamp_ms: (self.now_ms)(),
+                            });
+                            record(format!(
+                                "BATTLE finisher billed id={id} level={level} clip={} \
+                                 provider={} model={} fallback_from={} supplier_micro_usd={} \
+                                 margin_bps={} billed_micro_usd={}",
+                                short(&clip),
+                                billed.provider,
+                                billed.model,
+                                self.video.model(),
+                                billed.supplier_micro_usd,
+                                billed.margin_bps,
+                                billed.billed_micro_usd,
+                            ));
+                            Ok(bytes)
+                        }
+                        Err(backup_reason) => {
+                            if backup.provider() == FinisherProvider::Fal
+                                && matches!(
+                                    backup_reason,
+                                    FinisherReason::Deadline | FinisherReason::InvalidClip
+                                )
+                            {
+                                let _ = backup_guard.commit(BattleSpendCharge {
+                                    kind: ModelKind::Video,
+                                    level: level.clone(),
+                                    clip: clip.clone(),
+                                    tier: "backup".to_owned(),
+                                    provider: backup.provider().key().to_owned(),
+                                    model: backup.model().to_owned(),
+                                    fallback_from: Some(self.video.model().to_owned()),
+                                    resolution_height_px: request.height_px,
+                                    duration_seconds: request.seconds,
+                                    supplier_micro_usd: backup_supplier,
+                                    timestamp_ms: (self.now_ms)(),
+                                });
+                            } else {
+                                backup_guard.release();
+                            }
+                            Err(backup_reason)
+                        }
+                    }
+                } else {
+                    Err(primary_reason)
+                }
+            }
+        };
+        let outcome = match generated {
+            Err(reason) => Err(reason),
+            Ok(bytes) => self.store(&clip, bytes).await,
         };
         let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let status = if outcome.is_ok() {
@@ -892,14 +1175,17 @@ fn short(clip: &str) -> &str {
 }
 
 /// The request for `kill`'s clip: both combatants' pictures from the sprite manifest (a
-/// silhouette is no picture) and the prompt naming them. Blocking.
+/// silhouette is no picture) and the prompt naming them in `model`'s reference convention.
+/// Blocking.
 fn prepare(
     assets: &Path,
+    model: &str,
     kill: &Kill,
     place: &str,
     scene: Option<&SceneView>,
     seconds: u32,
-) -> Result<FinisherRequest, FinisherReason> {
+    resolution: FinisherResolution,
+) -> Result<(FinisherRequest, FinisherReferences), FinisherReason> {
     let manifest = crate::vfx::read_manifest(assets).map_err(|error| {
         record(format!(
             "BATTLE finisher manifest_unreadable error={error:?}"
@@ -933,13 +1219,22 @@ fn prepare(
     if references.is_empty() {
         return Err(FinisherReason::NoReference);
     }
-    Ok(FinisherRequest {
-        prompt: finisher_prompt(kill, place, scene, attacker_image, target_image),
-        references,
-        seconds,
-        width_px: CLIP_WIDTH_PX,
-        height_px: CLIP_HEIGHT_PX,
-    })
+    let (width_px, height_px) = resolution.frame_px();
+    let refs = FinisherReferences {
+        attacker: attacker_image,
+        target: target_image,
+        scene: None,
+    };
+    Ok((
+        FinisherRequest {
+            prompt: finisher_prompt_for_model(model, kill, place, scene, refs, None),
+            references,
+            seconds,
+            width_px,
+            height_px,
+        },
+        refs,
+    ))
 }
 
 /// The kill a dev request stages on `combatants`: `attacker` (else the first hero standing) on

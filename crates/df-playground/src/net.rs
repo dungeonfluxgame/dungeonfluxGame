@@ -23,7 +23,11 @@ use web_sys::{AbortController, Headers, RequestInit, Response};
 use crate::dev_reply::{ErrorTag, HostReply, Rejection};
 use crate::dom::BrowserError;
 use crate::limits::{LONGEST_BROWSER_TIMER_MS, REQUEST_TIMEOUT_MS};
-use crate::path::{CLIENT_HEADER, MEDIA_LINKS_HEADER, SEAT_KEY_HEADER};
+use crate::path::{
+    CLIENT_HEADER, DISPLAY_HEADER, LINK_HEADER, MEDIA_LINKS_HEADER, PLAY_HELLO, PLAY_JOIN,
+    PLAY_JOIN_CODE, PLAY_JOIN_STATUS, PLAY_ROOM, SEAT_KEY_HEADER, scoped_path,
+    strip_session_prefix,
+};
 
 /// Why a request did not give text.
 #[derive(Debug, Clone, PartialEq)]
@@ -141,6 +145,10 @@ async fn response_of(address: &str, request: js_sys::Promise) -> Result<Response
 thread_local! {
     /// The page's name for itself, sent with every request so the host can say who asked.
     static CLIENT: RefCell<String> = const { RefCell::new(String::new()) };
+    /// Optional TV display bearer token (`DFDISP1:...`) sent in `x-df-display` on TV requests.
+    static DISPLAY_TOKEN: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Optional account/link grant token (`DFACCT1:...`) sent in `x-df-link` on phone entry calls.
+    static LINK_TOKEN: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// Names the page in every request from now on.
@@ -148,8 +156,42 @@ pub fn set_client(name: &str) {
     CLIENT.with(|client| *client.borrow_mut() = name.to_owned());
 }
 
-/// The headers every request carries: the page's name, when it has one.
-fn request_headers() -> Result<Headers, NetError> {
+/// Keeps the TV display token sent on every TV request (`x-df-display`).
+pub fn set_display_token(token: &str) {
+    let trimmed = token.trim();
+    DISPLAY_TOKEN.with(|cell| {
+        *cell.borrow_mut() = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+    });
+}
+
+/// Returns the active TV display token, if one was provided for this TV session.
+pub fn display_token() -> Option<String> {
+    DISPLAY_TOKEN.with(|cell| cell.borrow().clone())
+}
+
+/// Keeps the phone's initial signed link/account token sent on entry routes (`x-df-link`).
+pub fn set_link_token(token: &str) {
+    let trimmed = token.trim();
+    LINK_TOKEN.with(|cell| {
+        *cell.borrow_mut() = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+    });
+}
+
+/// Clears the phone's initial link/account token once it has been consumed or refused.
+pub fn clear_link_token() {
+    LINK_TOKEN.with(|cell| *cell.borrow_mut() = None);
+}
+
+fn is_entry_route(address: &str) -> bool {
+    let base = address.split_once('?').map_or(address, |(head, _)| head);
+    matches!(
+        strip_session_prefix(base),
+        PLAY_ROOM | PLAY_HELLO | PLAY_JOIN | PLAY_JOIN_CODE | PLAY_JOIN_STATUS
+    )
+}
+
+/// The headers every request carries: the page's name, plus TV display or phone entry tokens.
+fn request_headers(address: &str) -> Result<Headers, NetError> {
     let headers = Headers::new().map_err(request_error("make the request headers"))?;
     CLIENT.with(|client| {
         let name = client.borrow();
@@ -160,6 +202,24 @@ fn request_headers() -> Result<Headers, NetError> {
         }
         Ok(())
     })?;
+    DISPLAY_TOKEN.with(|cell| {
+        if let Some(token) = cell.borrow().as_deref() {
+            headers
+                .set(DISPLAY_HEADER, token)
+                .map_err(request_error("attach the display token"))?;
+        }
+        Ok(())
+    })?;
+    if is_entry_route(address) {
+        LINK_TOKEN.with(|cell| {
+            if let Some(token) = cell.borrow().as_deref() {
+                headers
+                    .set(LINK_HEADER, token)
+                    .map_err(request_error("attach the session link token"))?;
+            }
+            Ok(())
+        })?;
+    }
     Ok(headers)
 }
 
@@ -318,8 +378,10 @@ pub async fn text(call: Call<'_>) -> Result<String, NetError> {
         seat_key,
         timeout_ms,
     } = call;
+    let scoped = scoped_path(address);
+    let address = scoped.as_str();
     let window = web_sys::window().ok_or(NetError::NoWindow)?;
-    let headers = request_headers()?;
+    let headers = request_headers(address)?;
     if let Some(key) = seat_key {
         headers
             .set(SEAT_KEY_HEADER, key)

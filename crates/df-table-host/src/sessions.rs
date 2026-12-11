@@ -1,0 +1,664 @@
+//! Multi-session registry and `/s/<session_id>/...` router for isolated concurrent game tables.
+//!
+//! Each live session owns an isolated [`AppState`] (its own canvas, `PlaygroundState`,
+//! `SeatDesk`, room code, host key, display token, `MediaLinks` signing secret, `EngineHandle`,
+//! `WorldBook`, and `<assets>/sessions/<session_id>/players/` storage directory) while sharing
+//! read-only static assets, verified release packages, and the host event sink.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use axum::Router;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use df_campaign::account_grant::{is_valid_session_id, verify, verify_display};
+use df_playground::path::{
+    DISPLAY_FRAME, LINK_HEADER, PLAY, PLAY_ROOM, SESSION_ROUTE_PREFIX, TV, TV_AUTH,
+};
+use df_playground::seat::wire::{RoomReply, RoomState};
+use df_table::ports::Clock as _;
+use hyper::service::Service as _;
+use hyper_util::service::TowerToHyperService;
+use tokio::sync::{OnceCell, RwLock};
+
+use crate::observe::WallClock;
+use crate::player::PlayerTraffic;
+use crate::seat::PLAYERS_DIRECTORY;
+use crate::state::{AppState, display_token_from_headers};
+
+/// Environment variable opting into standalone multi-session engine startup (`true` / `1`).
+pub const STANDALONE_SESSIONS_ENV: &str = "DF_TABLE_STANDALONE_SESSIONS";
+/// Optional environment variable configuring the maximum concurrent isolated sessions.
+pub const MAX_SESSIONS_ENV: &str = "DF_MAX_SESSIONS";
+/// Default cap on concurrent isolated sessions in one host process.
+pub const DEFAULT_MAX_SESSIONS: usize = 32;
+/// Hard ceiling on concurrent isolated sessions to bound memory and engine threads.
+pub const HARD_MAX_SESSIONS: usize = 64;
+/// Sessions idle longer than 4 hours are eligible for eviction when capacity is needed.
+const IDLE_SESSION_TTL_MS: u64 = 4 * 60 * 60 * 1_000;
+/// Minimum inactivity window (15 minutes) before an LRU session can be evicted at capacity.
+const LRU_EVICTION_GRACE_MS: u64 = 15 * 60 * 1_000;
+
+/// Whether `DF_TABLE_STANDALONE_SESSIONS` is enabled in the environment (`true` or `1`).
+pub fn standalone_sessions_from_env() -> bool {
+    matches!(
+        crate::environment::text(STANDALONE_SESSIONS_ENV).as_deref(),
+        Some("true" | "1")
+    )
+}
+
+/// Resolves the bounded maximum active sessions from `DF_MAX_SESSIONS` (default 32, max 64).
+pub fn max_sessions_from_env() -> usize {
+    crate::environment::text(MAX_SESSIONS_ENV)
+        .and_then(|raw| raw.parse::<usize>().ok())
+        .map_or(DEFAULT_MAX_SESSIONS, |n| n.clamp(1, HARD_MAX_SESSIONS))
+}
+
+fn now_ms() -> u64 {
+    WallClock.now_ms()
+}
+
+async fn call_router(router: Router, request: Request) -> Response {
+    match TowerToHyperService::new(router).call(request).await {
+        Ok(response) => response,
+        Err(infallible) => match infallible {},
+    }
+}
+
+#[derive(Clone)]
+struct SessionEntry {
+    state: Arc<AppState>,
+    router: Router,
+    last_active_ms: Arc<AtomicU64>,
+    lobby_opened: Arc<OnceCell<()>>,
+}
+
+/// Bounded registry of isolated per-session `AppState` and Axum `Router` instances.
+#[derive(Clone)]
+pub struct SessionRegistry {
+    base: Arc<AppState>,
+    traffic: Arc<PlayerTraffic>,
+    max_sessions: usize,
+    sessions: Arc<RwLock<HashMap<String, SessionEntry>>>,
+}
+
+impl SessionRegistry {
+    /// Creates a registry backed by `base`'s shared assets, package, and event sink.
+    pub(crate) fn new(
+        base: Arc<AppState>,
+        traffic: Arc<PlayerTraffic>,
+        max_sessions: usize,
+    ) -> Self {
+        Self {
+            base,
+            traffic,
+            max_sessions: max_sessions.clamp(1, HARD_MAX_SESSIONS),
+            sessions: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    /// Returns an existing session's `AppState`, if currently active.
+    pub async fn get_state(&self, session_id: &str) -> Option<Arc<AppState>> {
+        let guard = self.sessions.read().await;
+        guard.get(session_id).map(|entry| Arc::clone(&entry.state))
+    }
+
+    /// Creates (if needed) and initializes an isolated session for `session_id` with its own
+    /// engine, world owner, look studio, and open TV lobby.
+    pub async fn ensure_session(&self, session_id: &str) -> Result<Arc<AppState>, StatusCode> {
+        if !is_valid_session_id(session_id) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let entry = self.get_or_create_entry(session_id, None).await?;
+        let Some(entry) = entry else {
+            return Err(StatusCode::FORBIDDEN);
+        };
+        Ok(entry.state)
+    }
+
+    /// Checks whether `headers` authorize creating a new session for `session_id` when
+    /// `DF_TABLE_ACCOUNT_SECRET` (or an explicit test secret) is configured.
+    fn has_creation_grant(&self, session_id: &str, headers: &HeaderMap) -> bool {
+        let Some(secret) = self.base.account_secret() else {
+            return true;
+        };
+        let now = now_ms();
+        if let Some(display_token) = display_token_from_headers(headers)
+            && verify_display(&secret, display_token, session_id, now).is_ok()
+        {
+            return true;
+        }
+        if let Some(link_token) = headers.get(LINK_HEADER).and_then(|v| v.to_str().ok())
+            && let Ok(claims) = verify(&secret, link_token, now)
+            && claims.table_id.as_deref().is_some_and(|tid| {
+                crate::state::constant_time_eq(tid.as_bytes(), session_id.as_bytes())
+            })
+        {
+            return true;
+        }
+        false
+    }
+
+    async fn get_or_create_entry(
+        &self,
+        session_id: &str,
+        creation_headers: Option<&HeaderMap>,
+    ) -> Result<Option<SessionEntry>, StatusCode> {
+        let now = now_ms();
+        {
+            let guard = self.sessions.read().await;
+            if let Some(entry) = guard.get(session_id) {
+                entry.last_active_ms.store(now, Ordering::Relaxed);
+                let cloned = entry.clone();
+                drop(guard);
+                ensure_lobby_open(&cloned).await;
+                return Ok(Some(cloned));
+            }
+        }
+        if let Some(headers) = creation_headers
+            && !self.has_creation_grant(session_id, headers)
+        {
+            return Ok(None);
+        }
+
+        let entry = {
+            let mut guard = self.sessions.write().await;
+            if let Some(existing) = guard.get(session_id) {
+                existing.last_active_ms.store(now, Ordering::Relaxed);
+                existing.clone()
+            } else {
+                // Evict stale sessions before enforcing capacity.
+                guard.retain(|_, entry| {
+                    now.saturating_sub(entry.last_active_ms.load(Ordering::Relaxed))
+                        < IDLE_SESSION_TTL_MS
+                });
+                if guard.len() >= self.max_sessions {
+                    let evict_key = guard
+                        .iter()
+                        .filter(|(_, entry)| {
+                            now.saturating_sub(entry.last_active_ms.load(Ordering::Relaxed))
+                                >= LRU_EVICTION_GRACE_MS
+                        })
+                        .min_by_key(|(_, entry)| entry.last_active_ms.load(Ordering::Relaxed))
+                        .map(|(key, _)| key.clone());
+                    let Some(key) = evict_key else {
+                        return Err(StatusCode::SERVICE_UNAVAILABLE);
+                    };
+                    guard.remove(&key);
+                }
+
+                let players_dir = self
+                    .base
+                    .playground()
+                    .files()
+                    .assets()
+                    .join("sessions")
+                    .join(session_id)
+                    .join(PLAYERS_DIRECTORY);
+                let state = Arc::new(AppState::new_for_session(
+                    &self.base,
+                    session_id.to_owned(),
+                    players_dir,
+                ));
+                let links = self.base.player_links();
+                if !links.is_empty() {
+                    state.set_player_links(links.to_vec());
+                }
+                if let Err(error) = crate::engine::routes::start_standalone_engine(&state) {
+                    state.record_line(format!(
+                        "SESSION engine_start_failed session={session_id} cause={}",
+                        error.cause().key()
+                    ));
+                }
+                crate::look::routes::start_studio(&state);
+                let _ = crate::playground::reconcile_fixtures(&state);
+                let router =
+                    crate::player::session_routes(Arc::clone(&state), Arc::clone(&self.traffic));
+                let created = SessionEntry {
+                    state,
+                    router,
+                    last_active_ms: Arc::new(AtomicU64::new(now)),
+                    lobby_opened: Arc::new(OnceCell::new()),
+                };
+                guard.insert(session_id.to_owned(), created.clone());
+                self.base.record_line(format!(
+                    "SESSION created id={session_id} active={}",
+                    guard.len()
+                ));
+                created
+            }
+        };
+
+        ensure_lobby_open(&entry).await;
+        Ok(Some(entry))
+    }
+}
+
+async fn ensure_lobby_open(entry: &SessionEntry) {
+    let state = Arc::clone(&entry.state);
+    entry
+        .lobby_opened
+        .get_or_init(|| async move {
+            crate::creation::reconcile_lobby(&state).await;
+            crate::seat::room::open_lobby(&state).await;
+        })
+        .await;
+}
+
+/// Splits `/s/<session_id>/<tail>` into `(session_id, inner_path)` where `inner_path` begins
+/// with `/`.
+fn split_session_path(path: &str) -> Option<(&str, String)> {
+    let rest = path.strip_prefix(SESSION_ROUTE_PREFIX)?;
+    let (session_id, tail) = rest.split_once('/')?;
+    if !is_valid_session_id(session_id) {
+        return None;
+    }
+    let inner = if tail.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("/{tail}")
+    };
+    Some((session_id, inner))
+}
+
+fn rewrite_request_uri(request: &mut Request, inner_path: &str) -> Result<(), StatusCode> {
+    let rewritten = match request.uri().query() {
+        Some(query) => format!("{inner_path}?{query}"),
+        None => inner_path.to_owned(),
+    };
+    let uri: Uri = rewritten.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
+    *request.uri_mut() = uri;
+    Ok(())
+}
+
+/// Axum handler mounted at `/s/{session_id}/{*tail}` on the player listener.
+pub(crate) async fn dispatch_session(
+    State(registry): State<SessionRegistry>,
+    mut request: Request,
+) -> Response {
+    let raw_path = request.uri().path().to_owned();
+    let Some((session_id, inner_path)) = split_session_path(&raw_path) else {
+        return (StatusCode::BAD_REQUEST, "invalid session id").into_response();
+    };
+    let session_id = session_id.to_owned();
+
+    // Static page loads (`GET /s/<sid>/tv`, `GET /s/<sid>/play`) never allocate a session entry
+    // before the browser presents its signed `#display_token` or `#account_token` grant.
+    if request.method() == Method::GET
+        && matches!(inner_path.as_str(), TV | "/tv/" | PLAY | "/play/")
+    {
+        return crate::playground::serve_page(
+            Arc::clone(&registry.base),
+            request.headers().clone(),
+        )
+        .await;
+    }
+
+    let entry = match registry
+        .get_or_create_entry(&session_id, Some(request.headers()))
+        .await
+    {
+        Ok(Some(entry)) => entry,
+        Ok(None) => {
+            if inner_path == PLAY_ROOM {
+                return crate::dev_http::reply::<RoomReply, crate::seat::request::SeatError>(Ok(
+                    RoomReply {
+                        adventure: None,
+                        picture: None,
+                        players: Vec::new(),
+                        state: RoomState::Closed,
+                    },
+                ));
+            }
+            if matches!(inner_path.as_str(), DISPLAY_FRAME | TV_AUTH) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    "display token or host seat authorization required",
+                )
+                    .into_response();
+            }
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        Err(status) => {
+            return (status, "maximum active sessions reached").into_response();
+        }
+    };
+
+    if let Err(status) = rewrite_request_uri(&mut request, &inner_path) {
+        return (status, "invalid session route").into_response();
+    }
+    call_router(entry.router, request).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::body::Body;
+    use axum::http::{HeaderValue, Method, Request, StatusCode, header};
+    use df_campaign::account_grant::{
+        AccountGrantClaims, AccountRole, DisplayGrantClaims, mint, mint_display, mint_session_id,
+    };
+    use df_playground::path::{DISPLAY_HEADER, LINK_HEADER, SEAT_KEY_HEADER, TV_AUTH};
+    use df_playground::seat::wire::{JoinRequest, JoinStatus, RoomReply, RoomState, hex_digits};
+    use df_table::ports::Clock as _;
+    use serde_json::Value;
+
+    use super::call_router;
+    use crate::guard::Audience;
+    use crate::observe::{HostEventSink, WallClock};
+    use crate::playground::PlaygroundFiles;
+    use crate::state::{AppState, DISPLAY_TOKEN_COOKIE};
+
+    const SECRET: &[u8] = b"session-isolation-test-secret-0123456789";
+
+    fn test_host(refuse_bare_tv: bool) -> (tempfile::TempDir, Arc<AppState>, axum::Router) {
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("assets");
+        let fixtures = assets.join("fixtures");
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(&fixtures).unwrap();
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(assets.join("index.html"), "<!doctype html><html>ok</html>").unwrap();
+        std::fs::write(
+            fixtures.join("painters_day.json"),
+            r#"{
+                "name": "Lobby",
+                "description": "Test lobby fixture",
+                "tv": {
+                    "place": "",
+                    "status": {"kind": "ok"},
+                    "caption": null,
+                    "backdrop": null,
+                    "card": null,
+                    "pills": {"logo": "inline"},
+                    "party": [],
+                    "seats": null,
+                    "roleplay": {"title": null, "bubbles": [], "caption": null},
+                    "elements": []
+                },
+                "phone": {
+                    "hero": "The painter",
+                    "goal": null,
+                    "status": {"kind": "ok"},
+                    "narration": [],
+                    "suggested": [],
+                    "groups": [],
+                    "unavailable": [],
+                    "note": null,
+                    "image": null
+                }
+            }"#,
+        )
+        .unwrap();
+        let files = PlaygroundFiles::new(assets, pkg);
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            HostEventSink::new(log, Arc::new(WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        state.set_public_origin("https://dungeonflux.com");
+        state.set_account_secret(SECRET.to_vec());
+        state.set_refuse_bare_tv(refuse_bare_tv);
+        let router = crate::player::router(
+            Arc::clone(&state),
+            Audience::Players {
+                addresses: Vec::new(),
+                port: 63309,
+            },
+        );
+        (dir, state, router)
+    }
+
+    async fn read_body(response: axum::response::Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[tokio::test]
+    async fn bare_tv_and_bare_tv_frame_are_refused_in_multi_session_mode() {
+        let (_dir, state, app) = test_host(true);
+
+        let tv_req = Request::builder()
+            .method(Method::GET)
+            .uri("/tv")
+            .header(header::HOST, "127.0.0.1:63309")
+            .body(Body::empty())
+            .unwrap();
+        let tv_resp = call_router(app.clone(), tv_req).await;
+        assert_eq!(tv_resp.status(), StatusCode::FORBIDDEN);
+        let tv_body = read_body(tv_resp).await;
+        assert!(tv_body.contains("/app/dashboard"), "{tv_body}");
+
+        let frame_req = Request::builder()
+            .method(Method::GET)
+            .uri("/tv/frame")
+            .header(header::HOST, "127.0.0.1:63309")
+            .header(DISPLAY_HEADER, state.display_token())
+            .body(Body::empty())
+            .unwrap();
+        let frame_resp = call_router(app, frame_req).await;
+        assert_eq!(frame_resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn two_sessions_are_strictly_isolated_for_tv_frames_tokens_room_and_qr_links() {
+        let (_dir, _state, app) = test_host(true);
+        let now = WallClock.now_ms();
+        let session_a = mint_session_id().unwrap();
+        let session_b = mint_session_id().unwrap();
+
+        let disp_a = mint_display(
+            SECRET,
+            &DisplayGrantClaims {
+                session_id: session_a.clone(),
+                issued_at_ms: now.saturating_sub(1_000),
+                expires_at_ms: now + 60_000,
+            },
+        )
+        .unwrap();
+        let disp_b = mint_display(
+            SECRET,
+            &DisplayGrantClaims {
+                session_id: session_b.clone(),
+                issued_at_ms: now.saturating_sub(1_000),
+                expires_at_ms: now + 60_000,
+            },
+        )
+        .unwrap();
+
+        let acct_a = mint(
+            SECRET,
+            &AccountGrantClaims {
+                account_id: "acct_alice".to_owned(),
+                display_name: "Alice".to_owned(),
+                role: AccountRole::Host,
+                table_id: Some(session_a.clone()),
+                issued_at_ms: now.saturating_sub(1_000),
+                expires_at_ms: now + 60_000,
+            },
+        )
+        .unwrap();
+        let acct_b = mint(
+            SECRET,
+            &AccountGrantClaims {
+                account_id: "acct_bob".to_owned(),
+                display_name: "Bob".to_owned(),
+                role: AccountRole::Host,
+                table_id: Some(session_b.clone()),
+                issued_at_ms: now.saturating_sub(1_000),
+                expires_at_ms: now + 60_000,
+            },
+        )
+        .unwrap();
+
+        // 1. Opening Session A's TV authorizes its display token, sets Path=/s/<session_a> cookie,
+        //    and renders a lobby QR/join link for https://dungeonflux.com/s/<session_a>/play.
+        let auth_a = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/s/{session_a}{TV_AUTH}"))
+            .header(header::HOST, "127.0.0.1:63309")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(DISPLAY_HEADER, &disp_a)
+            .body(Body::from("{}"))
+            .unwrap();
+        let auth_a_resp = call_router(app.clone(), auth_a).await;
+        assert_eq!(auth_a_resp.status(), StatusCode::OK);
+        let cookie_header = auth_a_resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .expect("Set-Cookie present");
+        assert!(
+            cookie_header.contains(&format!("{DISPLAY_TOKEN_COOKIE}={disp_a}")),
+            "{cookie_header}"
+        );
+        assert!(
+            cookie_header.contains(&format!("Path=/s/{session_a}")),
+            "{cookie_header}"
+        );
+
+        let frame_a_req = Request::builder()
+            .method(Method::GET)
+            .uri(format!("/s/{session_a}/tv/frame"))
+            .header(header::HOST, "127.0.0.1:63309")
+            .header(DISPLAY_HEADER, &disp_a)
+            .body(Body::empty())
+            .unwrap();
+        let frame_a_resp = call_router(app.clone(), frame_a_req).await;
+        assert_eq!(frame_a_resp.status(), StatusCode::OK);
+        let frame_a_body = read_body(frame_a_resp).await;
+        assert!(
+            frame_a_body.contains(&format!("https://dungeonflux.com/s/{session_a}/play?code=")),
+            "TV frame must carry session-scoped public join link: {frame_a_body}"
+        );
+
+        // 2. Session A's room is immediately open (gathering) and Alice joins seamlessly with her
+        //    session-bound DFACCT1 token (no room code required).
+        let room_a_req = Request::builder()
+            .method(Method::GET)
+            .uri(format!("/s/{session_a}/play/room"))
+            .header(header::HOST, "127.0.0.1:63309")
+            .body(Body::empty())
+            .unwrap();
+        let room_a_resp = call_router(app.clone(), room_a_req).await;
+        assert_eq!(room_a_resp.status(), StatusCode::OK);
+        let room_a_json: Value = serde_json::from_str(&read_body(room_a_resp).await).unwrap();
+        let room_a: RoomReply = serde_json::from_value(room_a_json["value"].clone()).unwrap();
+        assert_eq!(room_a.state, RoomState::Gathering);
+
+        let alice_seat_key = hex_digits(&[0x11; 32]);
+        let join_a_body = serde_json::to_string(&JoinRequest::Account {
+            code: String::new(),
+            token: Some(acct_a.clone()),
+        })
+        .unwrap();
+        let join_a_req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/s/{session_a}/play/join"))
+            .header(header::HOST, "127.0.0.1:63309")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(SEAT_KEY_HEADER, &alice_seat_key)
+            .header(LINK_HEADER, &acct_a)
+            .body(Body::from(join_a_body))
+            .unwrap();
+        let join_a_resp = call_router(app.clone(), join_a_req).await;
+        assert_eq!(join_a_resp.status(), StatusCode::OK);
+        let join_a_json: Value = serde_json::from_str(&read_body(join_a_resp).await).unwrap();
+        let join_a_status: JoinStatus =
+            serde_json::from_value(join_a_json["value"].clone()).unwrap();
+        assert!(matches!(join_a_status, JoinStatus::Seated { .. }));
+
+        // 3. Open Session B via Bob's TV display token.
+        let frame_b_req = Request::builder()
+            .method(Method::GET)
+            .uri(format!("/s/{session_b}/tv/frame"))
+            .header(header::HOST, "127.0.0.1:63309")
+            .header(DISPLAY_HEADER, &disp_b)
+            .body(Body::empty())
+            .unwrap();
+        let frame_b_resp = call_router(app.clone(), frame_b_req).await;
+        assert_eq!(frame_b_resp.status(), StatusCode::OK);
+        let frame_b_body = read_body(frame_b_resp).await;
+        assert!(
+            frame_b_body.contains(&format!("https://dungeonflux.com/s/{session_b}/play?code=")),
+            "Session B TV frame must carry Session B's own join link: {frame_b_body}"
+        );
+        assert!(
+            !frame_b_body.contains("Alice"),
+            "Session B TV frame must never leak Session A players: {frame_b_body}"
+        );
+
+        // 4. Cross-session isolation checks:
+        //    a) Session A's display token is refused on Session B's TV frame (403).
+        let cross_disp = Request::builder()
+            .method(Method::GET)
+            .uri(format!("/s/{session_b}/tv/frame"))
+            .header(header::HOST, "127.0.0.1:63309")
+            .header(DISPLAY_HEADER, &disp_a)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            call_router(app.clone(), cross_disp).await.status(),
+            StatusCode::FORBIDDEN
+        );
+
+        //    b) Session A's DFACCT1 token is refused on Session B's join endpoint.
+        let cross_join_body = serde_json::to_string(&JoinRequest::Account {
+            code: String::new(),
+            token: Some(acct_a.clone()),
+        })
+        .unwrap();
+        let cross_join = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/s/{session_b}/play/join"))
+            .header(header::HOST, "127.0.0.1:63309")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(SEAT_KEY_HEADER, hex_digits(&[0x22; 32]))
+            .header(LINK_HEADER, &acct_a)
+            .body(Body::from(cross_join_body))
+            .unwrap();
+        let cross_join_resp = call_router(app.clone(), cross_join).await;
+        assert_ne!(cross_join_resp.status(), StatusCode::OK);
+
+        //    c) Session B's room roster does NOT contain Alice, while Session A's DOES.
+        let room_b_req = Request::builder()
+            .method(Method::GET)
+            .uri(format!("/s/{session_b}/play/room"))
+            .header(header::HOST, "127.0.0.1:63309")
+            .body(Body::empty())
+            .unwrap();
+        let room_b_json: Value =
+            serde_json::from_str(&read_body(call_router(app.clone(), room_b_req).await).await)
+                .unwrap();
+        let room_b: RoomReply = serde_json::from_value(room_b_json["value"].clone()).unwrap();
+        assert_eq!(room_b.state, RoomState::Gathering);
+        assert!(room_b.players.is_empty(), "Bob's room must not show Alice");
+
+        //    d) Bob can join Session B cleanly with his own DFACCT1 token.
+        let bob_seat_key = hex_digits(&[0x33; 32]);
+        let join_b_body = serde_json::to_string(&JoinRequest::Account {
+            code: String::new(),
+            token: Some(acct_b.clone()),
+        })
+        .unwrap();
+        let join_b_req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/s/{session_b}/play/join"))
+            .header(header::HOST, "127.0.0.1:63309")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(SEAT_KEY_HEADER, &bob_seat_key)
+            .header(LINK_HEADER, HeaderValue::from_str(&acct_b).unwrap())
+            .body(Body::from(join_b_body))
+            .unwrap();
+        let join_b_resp = call_router(app, join_b_req).await;
+        assert_eq!(join_b_resp.status(), StatusCode::OK);
+    }
+}

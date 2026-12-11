@@ -179,14 +179,25 @@ pub(crate) async fn display_frame_json(
     frame_route(&state, &headers, query, FrameAudience::Shared).await
 }
 
-/// `frame_json` for the shared TV screen at `/tv/frame` on the public/LAN player listener:
-/// requires a valid display token (`X-DungeonFlux-Display-Token` / `df_display_token` cookie) or
-/// the seated host's seat key so unauthenticated callers cannot scrape room join codes/links.
+/// `frame_json` for the shared TV screen at `/tv/frame` (or `/s/<session_id>/tv/frame`) on the
+/// public/LAN player listener: refuses bare `/tv/frame` in multi-session/production mode and
+/// requires a valid display token (`X-DungeonFlux-Display-Token`, `x-df-display`, or
+/// `df_display_token` cookie) or the seated host's seat key so unauthenticated callers cannot
+/// scrape room join codes/links.
 pub(crate) async fn player_display_frame_json(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     query: Result<Query<FrameQuery>, QueryRejection>,
 ) -> Response {
+    if state.session_id().is_none() && state.refuses_bare_tv() {
+        state.record_line("HOST display_frame_refused reason=session_required".to_owned());
+        return (
+            StatusCode::FORBIDDEN,
+            "session-scoped TV path /s/<session_id>/tv/frame required; start a session from \
+             /app/dashboard",
+        )
+            .into_response();
+    }
     if !state.is_shared_display_authorized(&headers).await {
         state.record_line("HOST display_frame_refused reason=unauthorized".to_owned());
         return (
@@ -196,6 +207,85 @@ pub(crate) async fn player_display_frame_json(
             .into_response();
     }
     frame_route(&state, &headers, query, FrameAudience::Shared).await
+}
+
+/// `POST /tv/auth` (scoped to `/s/<session_id>/tv/auth` in multi-session mode): verifies the
+/// `x-df-display` / `X-DungeonFlux-Display-Token` header for this session and sets an `HttpOnly`,
+/// `SameSite=Strict`, path-scoped `df_display_token` cookie so WebSocket gRPC upgrades on
+/// `/s/<session_id>/playground/grpc` carry display authorization automatically.
+pub(crate) async fn player_display_auth(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if state.session_id().is_none() && state.refuses_bare_tv() {
+        state.record_line("HOST display_auth_refused reason=session_required".to_owned());
+        return (
+            StatusCode::FORBIDDEN,
+            "session-scoped TV path /s/<session_id>/tv required",
+        )
+            .into_response();
+    }
+    if !state.is_shared_display_authorized(&headers).await {
+        state.record_line("HOST display_auth_refused reason=unauthorized".to_owned());
+        return (
+            StatusCode::FORBIDDEN,
+            "display token or host seat authorization required",
+        )
+            .into_response();
+    }
+    let mut response = (
+        StatusCode::OK,
+        axum::Json(serde_json::json!({ "ok": true })),
+    )
+        .into_response();
+    if let Some(token) = crate::state::display_token_from_headers(&headers)
+        && !token.chars().any(|ch| ch.is_control() || ch == ';')
+    {
+        let path = match state.session_id() {
+            Some(sid) => format!("{}{sid}", df_playground::path::SESSION_ROUTE_PREFIX),
+            None => "/".to_owned(),
+        };
+        let secure = state.audience_is_https()
+            || matches!(
+                crate::guard::rightmost_forwarded_proto_https(&headers),
+                Ok(Some(true))
+            );
+        let mut cookie = format!(
+            "{}={token}; Path={path}; HttpOnly; SameSite=Strict",
+            crate::state::DISPLAY_TOKEN_COOKIE
+        );
+        if secure {
+            cookie.push_str("; Secure");
+        }
+        if let Ok(value) = HeaderValue::from_str(&cookie) {
+            response.headers_mut().insert(header::SET_COOKIE, value);
+        }
+    }
+    response
+}
+
+/// Refuses bare `GET /tv` in production/multi-session mode so `/tv` can never serve as a global
+/// shared screen for all visitors.
+pub(crate) fn refuse_bare_tv_page() -> Response {
+    let html = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
+        <title>DungeonFlux — Session Required</title>\
+        <body style=\"margin:0;background:#09131d;color:#f2e8d5;\
+        font:16px/1.6 system-ui,sans-serif;padding:40px\">\
+        <h1>Session-scoped TV link required</h1>\
+        <p>Every DungeonFlux table has its own isolated TV link \
+        (<code>/s/&lt;session_id&gt;/tv</code>).</p>\
+        <p><a href=\"/app/dashboard\" style=\"color:#f0c46c\">\
+        Start or open your session from your dashboard</a>.</p>\
+        </body></html>";
+    let mut response = (StatusCode::FORBIDDEN, html).into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 async fn frame_route(

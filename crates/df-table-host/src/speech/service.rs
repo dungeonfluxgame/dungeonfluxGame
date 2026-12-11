@@ -38,8 +38,8 @@ use super::provider::{
 };
 use super::request::{
     CastAnswerCause, CastRequest, ClipPlayed, MissingSetting, QueryCause, SpeakRequest,
-    SpeechError, SpeechFeature, SpeechStatus, Transcript, TtsState, VoiceCast, VoiceCastError,
-    Voiced, current_limits,
+    SpeechError, SpeechFeature, SpeechProviderCause, SpeechStatus, Transcript, TtsState, VoiceCast,
+    VoiceCastError, Voiced, current_limits,
 };
 use super::voices::{
     ResolvedVoice, VoiceBook, VoiceSource, change_voice, check_character, claim_voice, voices_path,
@@ -429,7 +429,27 @@ impl Speech {
                 })
             }
             Err(error) => {
-                pool_reservation.release();
+                if matches!(
+                    error,
+                    SpeechError::Provider {
+                        cause: SpeechProviderCause::Deadline | SpeechProviderCause::Unusable,
+                    }
+                ) {
+                    let port_status = self.port.status();
+                    let (entry, balance) = pool_reservation.commit(crate::spend::SpendCharge {
+                        kind: df_commerce::margin::ModelKind::Stt,
+                        provider: "speech".to_owned(),
+                        model: port_status.stt_model.to_owned(),
+                        supplier_micro_usd: stt_supplier,
+                        seat: None,
+                    });
+                    self.app
+                        .record_line_and_echo(crate::spend::format_spend_audit_line(
+                            &entry, balance,
+                        ));
+                } else {
+                    pool_reservation.release();
+                }
                 self.record_failure(SpeechVerb::Transcribe, &error, duration_ms);
                 Err(error)
             }
@@ -526,11 +546,36 @@ impl Speech {
                 });
             }
         };
+        if !self.tts_running() || *self.tts_stop.borrow() != start_generation {
+            pool_reservation.release();
+            self.app
+                .record_line("SPEECH cancelled verb=speak reason=tts_stopped".to_owned());
+            return Err(SpeechError::Disabled {
+                feature: SpeechFeature::Tts,
+            });
+        }
         let profile = resolved.profile(self.port.status().tts_model);
         let started = Instant::now();
         let made = tokio::select! {
             biased;
             _ = stop_rx.changed() => {
+                // Synthesis was already dispatched to the provider; commit supplier spend so a
+                // mid-flight stop never un-bills characters already sent to TTS.
+                let recorded = reservation.commit();
+                let port_status = self.port.status();
+                let (spend_entry, pool_balance) =
+                    pool_reservation.commit(crate::spend::SpendCharge {
+                        kind: df_commerce::margin::ModelKind::Tts,
+                        provider: "speech".to_owned(),
+                        model: port_status.tts_model.to_owned(),
+                        supplier_micro_usd: recorded.cost_micro_dollars,
+                        seat: None,
+                    });
+                self.app
+                    .record_line_and_echo(crate::spend::format_spend_audit_line(
+                        &spend_entry,
+                        pool_balance,
+                    ));
                 self.app.record_line("SPEECH cancelled verb=speak reason=tts_stopped".to_owned());
                 return Err(SpeechError::Disabled {
                     feature: SpeechFeature::Tts,
@@ -542,8 +587,37 @@ impl Speech {
             }) => result,
         };
         let synthesis_ms = saturating_millis(started.elapsed());
-        let made =
-            made.inspect_err(|error| self.record_failure(SpeechVerb::Speak, error, synthesis_ms))?;
+        let made = match made {
+            Ok(made) => made,
+            Err(error) => {
+                if matches!(
+                    error,
+                    SpeechError::Provider {
+                        cause: SpeechProviderCause::Deadline | SpeechProviderCause::Unusable,
+                    }
+                ) {
+                    let recorded = reservation.commit();
+                    let port_status = self.port.status();
+                    let (spend_entry, pool_balance) =
+                        pool_reservation.commit(crate::spend::SpendCharge {
+                            kind: df_commerce::margin::ModelKind::Tts,
+                            provider: "speech".to_owned(),
+                            model: port_status.tts_model.to_owned(),
+                            supplier_micro_usd: recorded.cost_micro_dollars,
+                            seat: None,
+                        });
+                    self.app
+                        .record_line_and_echo(crate::spend::format_spend_audit_line(
+                            &spend_entry,
+                            pool_balance,
+                        ));
+                } else {
+                    pool_reservation.release();
+                }
+                self.record_failure(SpeechVerb::Speak, &error, synthesis_ms);
+                return Err(error);
+            }
+        };
         let recorded = reservation.commit();
         let port_status = self.port.status();
         let (spend_entry, pool_balance) = pool_reservation.commit(crate::spend::SpendCharge {

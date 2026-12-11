@@ -44,32 +44,63 @@ clip, and the live adapter (Seedance 2 on fal) has never been called.
 - **Routes:**
   - `GET /battle/finisher-clip/{clip}` serves the clip as `video/mp4`.
   - `POST /battle/finisher-log/{level}` takes the page's play, end and skip reports.
-  - `GET /dev/battle/finisher` is the dev view: settings, ledger totals and prompts.
+  - `GET /battle/spend/{level}` (host-authorized) returns completed `VideoSpendRecord` items for
+    `df-table-host` (`battle_session::sync_battle_video_spend`) to deduct actual video generation
+    costs (`supplier + DF_PROFIT_MARGIN_BPS`, billed at the model that actually ran) from the
+    customer's Shared Session Compute Authorization pool (`SessionSpendLedger`, `ModelKind::Video`).
+  - `GET /dev/battle/finisher` is the dev view: tier, ladder, settings, ledger totals and prompts.
   - `POST /dev/battle/finisher?level=<id>[&attacker=<id>][&target=<id>]` asks for one finisher now,
     under the same caps.
 - **Log lines (`BATTLE finisher ...`):**
   - `enabled` and `disabled reason=` at start.
   - `request id= level= clip= provider= model= seconds= cost_micro_dollars=`, then
     `ready ... cache=hit|miss audio=true|false ms= since_kill_ms=`, or `skipped reason=`.
+  - `fallback id= level= clip= primary_model= backup_model= reason=` when a primary provider failure
+    or deadline automatically falls back to the `backup` ladder slot (rebuilding the prompt in the
+    backup model's reference tag syntax).
+  - `billed id= level= clip= provider= model= fallback_from= supplier_micro_usd= margin_bps= billed_micro_usd=`
+    plus `SPEND kind=video ...`.
   - `provider_failed cause= request= status=`, `passed` (below the least drama) and
     `ledger_unwritable`.
   - From the page: `play|end|skipped id= level= reason= waited_ms= duration_ms=`. A late clip
     logs `skipped reason=late_recap` when it misses its window, then `play reason=late_recap` in
     the recap.
 
+## 3-Tier Finisher Ladder & Automatic Backup Fallback
+
+Owner decision, 2026-12-10: **`good` = HappyWan**, **`best` = Seedance 2.5**, **`backup` = Wan 3.0**.
+
+- Selecting `good` (default, cheapest dev rate `480p`, `4s`) runs **HappyWan**
+  (`alibaba/happy-wan/reference-to-video`) with **Wan 3.0** (`alibaba/wan-3.0/reference-to-video`)
+  attached as the automatic backup.
+- Selecting `best` runs **Seedance 2.5** (`bytedance/seedance-2.5/reference-to-video`) with
+  **Wan 3.0** attached as the automatic backup.
+- Selecting `backup` runs **Wan 3.0** directly (no self-fallback loop).
+- Every slot in the ladder is overridable by environment variable so providers remain swappable
+  without code changes (`AGENTS.md`).
+- Customer billing always uses published Fal.ai **list rates** from the single canonical tariff in
+  `df_commerce::margin::video_tariff_micro_usd_per_second` (never temporary promo discounts), plus
+  `DF_PROFIT_MARGIN_BPS` (default `20%` / `2_000` bps), billed at the **actual model that produced
+  the clip** (primary or fallback).
+
 ## Settings (environment of `df-battle serve`)
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `DF_BATTLE_FINISHER` | `off` | `off`, `fake` (fixture clip) or `fal` (live). |
-| `DF_BATTLE_FINISHER_MODEL` | `bytedance/seedance-2.0/fast/reference-to-video` | Any of the four Seedance 2 endpoints below. |
-| `DF_BATTLE_FINISHER_SECONDS` | `5` | Clip length, 4 to 15. |
+| `DF_BATTLE_FINISHER_TIER` | `good` | Quality tier: `good` (HappyWan), `best` (Seedance 2.5), or `backup` (Wan 3.0). |
+| `DF_BATTLE_FINISHER_GOOD_MODEL` | `alibaba/happy-wan/reference-to-video` | Swappable model override for the `good` ladder slot. |
+| `DF_BATTLE_FINISHER_BEST_MODEL` | `bytedance/seedance-2.5/reference-to-video` | Swappable model override for the `best` ladder slot. |
+| `DF_BATTLE_FINISHER_BACKUP_MODEL` | `alibaba/wan-3.0/reference-to-video` | Swappable model override for the `backup` slot & automatic fallback. |
+| `DF_BATTLE_FINISHER_MODEL` | active tier's model | Explicit model override bypassing the selected tier slot. |
+| `DF_BATTLE_FINISHER_RESOLUTION` | `480p` | `480p` (cheapest dev default), `720p`, or `1080p`. |
+| `DF_BATTLE_FINISHER_SECONDS` | `4` | Clip length, 2 to 45 (model bounds enforced by `df_providers`). |
 | `DF_BATTLE_FINISHER_PER_BATTLE` | `1` | Most requests per battle; the last is held for the last foe or a boss. A restart is a new battle. |
 | `DF_BATTLE_FINISHER_PER_HOUR` | `2` | Most requests in any rolling hour, across restarts (ledger). |
 | `DF_BATTLE_FINISHER_SPEND_CAP_USD` | none | **Required for `fal`.** Total estimated spend the ledger allows, ever. Without it the finisher stays off. |
-| `DF_BATTLE_FINISHER_USD_PER_SECOND` | `0.2419` | Estimated price per clip second (fast tier, 720p). Use `0.3034` for the standard tier. |
+| `DF_BATTLE_FINISHER_USD_PER_SECOND` | canonical `df_commerce::margin` list rate | Estimated supplier price per clip second (overridable via env). |
 | `DF_BATTLE_FINISHER_LEAST_DRAMA` | `critical` | `killing_blow`, `critical`, `boss`, `last_foe`. |
-| `DF_BATTLE_FINISHER_DEADLINE_S` | `300` | Whole-call deadline. No retries. |
+| `DF_BATTLE_FINISHER_DEADLINE_S` | `300` | Whole-call deadline per attempt. Primary failure/timeout falls back once to `backup`. |
 | `DF_BATTLE_FINISHER_FAKE_DELAY_MS` | `4000` | The fake's stand-in for provider time. |
 | `DF_BATTLE_FINISHER_LEDGER` | `artifacts/battle/finisher-ledger.json` | Request ledger: spend, requests, cache hits, refusals, each entry's status and time. |
 | `DF_BATTLE_FINISHER_CLIPS` | `artifacts/battle/finisher-clips` | Cached clips, `<sha256>.mp4`. The same request is never paid twice. |

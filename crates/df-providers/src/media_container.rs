@@ -716,9 +716,16 @@ fn inspect_track(
         bytes(codec.payload, 78, codec.payload.len() - 78)?,
         codec.start + 78,
     )?;
-    only(&codec_children, &[b"avcC", b"btrt", b"pasp"])?;
+    only(&codec_children, &[b"avcC", b"btrt", b"pasp", b"colr"])?;
     let configuration = one(&codec_children, b"avcC")?.payload;
     validate_avcc(configuration)?;
+    if codec_children.iter().any(|c| {
+        c.kind == b"colr"
+            && !((c.payload.len() == 11 && c.payload.starts_with(b"nclx"))
+                || (c.payload.len() == 10 && c.payload.starts_with(b"nclc")))
+    }) {
+        return Err(MediaContainerCause::Unsupported);
+    }
     if codec_children.iter().any(|c| {
         c.kind == b"pasp"
             && (c.payload.len() != 8 || be32(c.payload, 0).ok() != be32(c.payload, 4).ok())

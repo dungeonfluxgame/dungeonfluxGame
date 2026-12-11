@@ -1,8 +1,8 @@
-//! The live finisher video: ByteDance Seedance 2 on fal, through `df_providers`' fal media
-//! adapter (submit, status until done, result and the clip's fetch; never a retry). It is built
-//! only when the settings name `fal` with a spend cap and a key (planning/battle-finisher.md), and
-//! no test runs it against fal. The provider's types stay in this module, and so does the clip
-//! check the fake's clips pass too ([`clip_audio`]).
+//! The live finisher video: HappyWan, Wan 3.0, Wan 2.7, or ByteDance Seedance 2 on fal, through
+//! `df_providers`' fal media adapter (submit, status until done, result and the clip's fetch;
+//! never a retry). It is built only when the settings name `fal` with a spend cap and a key
+//! (planning/battle-finisher.md), and no default test runs it against fal. The provider's types
+//! stay in this module, and so does the clip check the fake's clips pass too ([`clip_audio`]).
 use std::fmt;
 use std::future;
 use std::net::IpAddr;
@@ -20,7 +20,8 @@ use df_provider_api::{
 use df_providers::{
     FalCdnPin, FalMediaConfig, FalMediaError, FalMediaFamily, FalQueueObservation,
     FalReferenceFrame, FalVideoBasis, FalVideoProfile, FalVideoRequest, FalVideoSemantics,
-    NativeFalMediaProvider, ProviderFailureClass, ProviderLimits, registered_fal_media_provider,
+    NativeFalMediaProvider, ProviderFailureClass, ProviderLimits, is_valid_credential,
+    registered_fal_media_provider,
 };
 use df_types::{
     OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId, SessionRevision, Usage, UsageUnit,
@@ -46,30 +47,42 @@ const ADDRESSES_PER_HOST: usize = 4;
 const STATUS_EVERY: Duration = Duration::from_secs(4);
 /// One queue call's own bound, inside the whole call's deadline.
 const QUEUE_CALL_TIMEOUT: Duration = Duration::from_secs(60);
-/// The largest request body: the prompt and the inline reference pictures.
-const MAXIMUM_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+/// The largest request body: the prompt and inline multi-panel reference sheets.
+const MAXIMUM_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 /// The largest answer kept: the queue's replies and the clip.
 const MAXIMUM_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
 /// A clip may be this much shorter than asked, or a second longer.
 const SHORTER_SLACK: Duration = Duration::from_millis(500);
 const LONGER_SLACK: Duration = Duration::from_secs(1);
-/// The clip's resolution name for its 1280x720 frame.
-const RESOLUTION: &str = "720p";
+
+/// Maps a frame's short side to the fal resolution tier string (`480p`, `720p`, or `1080p`).
+fn resolution_label(width_px: u32, height_px: u32) -> Result<&'static str, FinisherVideoError> {
+    match width_px.min(height_px) {
+        480 => Ok("480p"),
+        720 => Ok("720p"),
+        1080 => Ok("1080p"),
+        _ => Err(contract()),
+    }
+}
 
 /// Whether a clip carries a sound track: `Some` when `bytes` are an MP4 the page can play (one
 /// H.264 video track and at most one AAC track, checked the same way the adapter checks a
-/// Seedance clip it fetched), `None` otherwise.
+/// Seedance or Wan R2V clip it fetched), `None` otherwise.
 pub fn clip_audio(bytes: &[u8]) -> Option<bool> {
     NativeFalMediaProvider::inspect_seedance_video(bytes)
         .ok()
         .map(|(_, audio)| audio)
 }
 
-/// Seedance 2 on fal, for one endpoint, with the fal key. The key is never printed.
+/// Live finisher video on fal (HappyWan, Wan 3.0, Wan 2.7, or Seedance 2), for one endpoint, with
+/// the fal key. The key is never printed.
 pub struct FalSeedanceVideo {
     model: String,
     credential: String,
 }
+
+/// Alias naming the multi-model fal finisher adapter (HappyWan, Wan 3.0, Wan 2.7, Seedance 2).
+pub type FalFinisherVideo = FalSeedanceVideo;
 
 impl fmt::Debug for FalSeedanceVideo {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -103,17 +116,12 @@ impl std::error::Error for FalSetupError {}
 impl FalSeedanceVideo {
     /// Checks the endpoint and the key; nothing is sent.
     pub fn new(model: &str, credential: &str) -> Result<Self, FalSetupError> {
-        let config = FalMediaConfig::live(FalMediaFamily::Video, Vec::new())
+        FalMediaConfig::live(FalMediaFamily::Video, Vec::new())
             .with_video_model(model)
             .map_err(|_| FalSetupError::InvalidModel)?;
-        let limits = ProviderLimits::new(
-            QUEUE_CALL_TIMEOUT,
-            MAXIMUM_REQUEST_BYTES,
-            MAXIMUM_RESPONSE_BYTES,
-        )
-        .build();
-        registered_fal_media_provider(config, credential, limits)
-            .map_err(|_| FalSetupError::InvalidKey)?;
+        if !is_valid_credential(credential) {
+            return Err(FalSetupError::InvalidKey);
+        }
         Ok(Self {
             model: model.to_owned(),
             credential: credential.to_owned(),
@@ -233,6 +241,20 @@ fn provider_error(error: FalMediaError) -> FinisherVideoError {
         | ProviderFailureClass::Cancelled
         | ProviderFailureClass::Unknown => ProviderCause::Failed,
     };
+    df_observe::record_audit_line(
+        "BATTLE",
+        format!(
+            "BATTLE finisher fal_error cause={:?} class={} request={} status={} detail={:?}",
+            error.cause,
+            cause.key(),
+            error.request_id.as_ref().map_or("none", |id| id.as_str()),
+            error
+                .http
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), |facts| facts.status.to_string()),
+            error.http.as_ref().map_or("", |facts| facts.body.as_str()),
+        ),
+    );
     FinisherVideoError::Provider {
         cause,
         request_id: error.request_id.map(|id| id.as_str().to_owned()),
@@ -240,17 +262,16 @@ fn provider_error(error: FalMediaError) -> FinisherVideoError {
     }
 }
 
-/// Pins each fal media host to the public addresses it resolves to now.
+/// Pins each resolvable fal media host to the public addresses it resolves to now.
+/// Hosts with no DNS record (e.g. apex `fal.media`) are skipped; if no host resolves at all,
+/// the call fails before submitting anything.
 async fn pinned_hosts() -> Result<Vec<FalCdnPin>, FinisherVideoError> {
     let mut pins = Vec::new();
     for host in FAL_MEDIA_HOSTS {
-        let addresses: Vec<IpAddr> = tokio::net::lookup_host((host, 443))
-            .await
-            .map_err(|_| FinisherVideoError::Provider {
-                cause: ProviderCause::Failed,
-                request_id: None,
-                http_status: None,
-            })?
+        let Ok(resolved) = tokio::net::lookup_host((host, 443)).await else {
+            continue;
+        };
+        let addresses: Vec<IpAddr> = resolved
             .map(|address| address.ip())
             .take(ADDRESSES_PER_HOST)
             .collect();
@@ -259,16 +280,24 @@ async fn pinned_hosts() -> Result<Vec<FalCdnPin>, FinisherVideoError> {
             pins.push(pin);
         }
     }
+    if pins.is_empty() {
+        return Err(FinisherVideoError::Provider {
+            cause: ProviderCause::Failed,
+            request_id: None,
+            http_status: None,
+        });
+    }
     Ok(pins)
 }
 
-/// What the endpoint is asked: the prompt, each picture inline, and a 1280x720 clip of the
-/// request's length.
-fn semantics(
+/// What the endpoint is asked: the prompt, each picture inline, and a clip of the request's
+/// shape (`480p`, `720p`, or `1080p`) and length.
+pub(crate) fn semantics(
     model: &str,
     request: &FinisherRequest,
 ) -> Result<FalVideoSemantics, FinisherVideoError> {
     let seconds = Duration::from_secs(u64::from(request.seconds));
+    let resolution = resolution_label(request.width_px, request.height_px)?;
     let reference_frames = request
         .references
         .iter()
@@ -281,7 +310,7 @@ fn semantics(
         output_profile: FalVideoProfile {
             model: model.to_owned(),
             duration_seconds: request.seconds,
-            resolution: RESOLUTION.to_owned(),
+            resolution: resolution.to_owned(),
             width: request.width_px,
             height: request.height_px,
             accepted_duration_min: seconds.saturating_sub(SHORTER_SLACK),

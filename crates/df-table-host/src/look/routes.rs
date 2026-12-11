@@ -536,7 +536,6 @@ pub(crate) fn player_router(state: Arc<AppState>) -> Router {
 /// process's environment asks for, and keeps it on `app` for the player listener: the production
 /// host's way to it, which has no services routes to start it (`router_with`). A picture that
 /// cannot be made leaves the hero to be made on text.
-#[cfg(not(feature = "dev-surfaces"))]
 pub(crate) fn start_studio(app: &Arc<AppState>) {
     let text = crate::locate::text_runtime(app);
     let generator = Arc::new(ImageGenerator::from_environment(app));

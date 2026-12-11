@@ -82,9 +82,9 @@ static SIGNED_LINK_CACHE: OnceLock<Mutex<SignedLinkCache>> = OnceLock::new();
 static MEDIA_DIR_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedMediaDir>>> = OnceLock::new();
 
 /// The fields of an answer that hold a media library file the host chose: a picture, a plate, a
-/// portrait, a pack item's picture, a sound or an image's media. Any other string, a player's own
-/// words among them, is never signed.
-const MEDIA_FIELDS: [&str; 4] = ["picture", "plate", "portrait", "media"];
+/// portrait, a pack item's picture, a campaign card art plate, a sound or an image's media. Any
+/// other string, a player's own words among them, is never signed.
+const MEDIA_FIELDS: [&str; 5] = ["picture", "plate", "portrait", "media", "art"];
 
 /// The domain tag of a media link's signature.
 const LINK_TAG: &str = "df-table media link";
@@ -222,10 +222,13 @@ fn field_media(field: &Value, found: &mut Vec<String>) {
     }
 }
 
-/// Whether the answer to `path` is a phone's own (`/play/..` or its frame), whose pictures it is
+/// Whether the answer to `path` is a phone's own (`/play/..` or its frame) or the authenticated
+/// TV display's frame (`/tv/frame`), optionally under `/s/<session_id>`, whose pictures it is
 /// given links to. A fixture, the theme and the other files of the page are signed for nothing.
 fn signs_answers_of(path: &str) -> bool {
+    let path = df_playground::path::strip_session_prefix(path);
     path == route::PLAYGROUND_FRAME
+        || path == df_playground::path::DISPLAY_FRAME
         || path
             .strip_prefix(PLAY)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -457,15 +460,110 @@ async fn media_file_set(directory: PathBuf, needed: &[String]) -> Arc<HashSet<St
     files
 }
 
-/// The player listener's middleware: a JSON answer of a phone's own routes gets a signed link
-/// for each library file its picture fields name (`MEDIA_LINKS_HEADER`, `name=link;..`). What the
-/// host put in those fields is what the phone may see.
+/// Returns the bytes of the host's currently selected fixture when one is active, so an
+/// authenticated shared TV frame can sign the static UI chrome artwork (e.g. `ui_home.json`'s
+/// hall backdrop and campaign card art) without signing arbitrary fixture routes.
+async fn active_fixture_bytes(state: &AppState) -> Option<Vec<u8>> {
+    let fixture_name = state.playground().snapshot().controls.fixture?;
+    if !is_plain_file_name(&fixture_name) {
+        return None;
+    }
+    #[cfg(not(feature = "dev-surfaces"))]
+    {
+        state
+            .playground()
+            .files()
+            .verified_fixture(&fixture_name)
+            .map(|bytes| bytes.to_vec())
+    }
+    #[cfg(feature = "dev-surfaces")]
+    {
+        let path = state
+            .playground()
+            .files()
+            .assets()
+            .join("fixtures")
+            .join(&fixture_name);
+        crate::blocking::run_blocking(move || Ok::<_, ()>(std::fs::read(path).ok()), ())
+            .await
+            .ok()
+            .flatten()
+    }
+}
+
+/// Signs every library media file referenced by `bytes` (and, for authenticated shared TV frames,
+/// the host's currently selected UI fixture) into a `name=link;...` header/field value.
+pub(crate) async fn sign_json_media_links(
+    state: &AppState,
+    bytes: &[u8],
+    include_active_fixture: bool,
+) -> Option<String> {
+    let mut names: Vec<String> = cached_media_names(bytes).to_vec();
+    if include_active_fixture && let Some(fixture_bytes) = active_fixture_bytes(state).await {
+        for name in cached_media_names(&fixture_bytes).iter() {
+            if !names.iter().any(|existing| existing == name) {
+                names.push(name.clone());
+            }
+        }
+    }
+    if names.is_empty() {
+        return None;
+    }
+    let media = media_directory(state.playground().files());
+    let existing = media_file_set(media, &names).await;
+    let now = now_seconds();
+    let links: Vec<String> = names
+        .iter()
+        .filter(|name| existing.contains(name.as_str()))
+        .filter_map(|name| {
+            let link = state.media_links().cached_link(name, now)?;
+            Some(format!("{name}={link}"))
+        })
+        .collect();
+    if links.is_empty() {
+        None
+    } else {
+        Some(links.join(";"))
+    }
+}
+
+/// Appends `"media_links":"<links>"` into a serialized JSON object payload for streaming gRPC
+/// frames that do not carry per-frame HTTP headers.
+pub(crate) fn inject_media_links_field(bytes: &mut Vec<u8>, links: &str) {
+    let Some(close_pos) = bytes.iter().rposition(|byte| !byte.is_ascii_whitespace()) else {
+        return;
+    };
+    if bytes[close_pos] != b'}' {
+        return;
+    }
+    let Ok(encoded) = serde_json::to_string(links) else {
+        return;
+    };
+    let is_empty_object = bytes[..close_pos]
+        .iter()
+        .rev()
+        .find(|byte| !byte.is_ascii_whitespace())
+        .is_some_and(|byte| *byte == b'{');
+    bytes.truncate(close_pos);
+    if !is_empty_object {
+        bytes.push(b',');
+    }
+    bytes.extend_from_slice(b"\"media_links\":");
+    bytes.extend_from_slice(encoded.as_bytes());
+    bytes.push(b'}');
+}
+
+/// The player listener's middleware: a JSON answer of a phone's own routes or the shared TV frame
+/// gets a signed link for each library file its picture fields name (`MEDIA_LINKS_HEADER`,
+/// `name=link;..`). What the host put in those fields is what the client may see.
 pub(crate) async fn sign_answers(
     State(state): State<Arc<AppState>>,
     request: Request,
     next: Next,
 ) -> Response {
-    let signs = signs_answers_of(request.uri().path());
+    let stripped = df_playground::path::strip_session_prefix(request.uri().path()).to_owned();
+    let signs = signs_answers_of(&stripped);
+    let include_active_fixture = stripped == df_playground::path::DISPLAY_FRAME;
     let response = next.run(request).await;
     if !signs {
         return response;
@@ -482,24 +580,10 @@ pub(crate) async fn sign_answers(
     let Ok(bytes) = to_bytes(body, MAXIMUM_RESPONSE_BYTES).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let names = cached_media_names(&bytes);
-    if !names.is_empty() {
-        let media = media_directory(state.playground().files());
-        let existing = media_file_set(media, &names).await;
-        let now = now_seconds();
-        let links: Vec<String> = names
-            .iter()
-            .filter(|name| existing.contains(name.as_str()))
-            .filter_map(|name| {
-                let link = state.media_links().cached_link(name, now)?;
-                Some(format!("{name}={link}"))
-            })
-            .collect();
-        if !links.is_empty()
-            && let Ok(value) = HeaderValue::from_str(&links.join(";"))
-        {
-            parts.headers.insert(MEDIA_LINKS_HEADER, value);
-        }
+    if let Some(joined) = sign_json_media_links(&state, &bytes, include_active_fixture).await
+        && let Ok(value) = HeaderValue::from_str(&joined)
+    {
+        parts.headers.insert(MEDIA_LINKS_HEADER, value);
     }
     let etag = json_etag(&bytes);
     parts.extensions.insert(CollectedJsonBody {

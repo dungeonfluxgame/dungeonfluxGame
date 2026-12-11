@@ -158,9 +158,27 @@ fn resolve_display_token() -> String {
     {
         return configured;
     }
+    random_display_token()
+}
+
+fn random_display_token() -> String {
     df_campaign::secrets::random_bytes::<32>()
         .map(|bytes| df_campaign::secrets::hex(&bytes))
         .unwrap_or_default()
+}
+
+/// Extracts a raw display token from `X-DungeonFlux-Display-Token`, `x-df-display`, or the
+/// `df_display_token` cookie.
+pub(crate) fn display_token_from_headers(headers: &HeaderMap) -> Option<&str> {
+    for name in [DISPLAY_TOKEN_HEADER, df_playground::path::DISPLAY_HEADER] {
+        if let Some(value) = headers.get(name).and_then(|v| v.to_str().ok()) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    cookie_value(headers, DISPLAY_TOKEN_COOKIE)
 }
 
 /// A frame as the pieces of its JSON: the canvas half is built once for a change count and shared
@@ -291,13 +309,6 @@ pub struct AppState {
     canvas: Mutex<Canvas>,
     sink: Arc<HostEventSink>,
     echo: Option<LineEcho>,
-    #[cfg_attr(
-        not(feature = "dev-surfaces"),
-        expect(
-            dead_code,
-            reason = "only the dev reload route reads the kind directory"
-        )
-    )]
     kind_directory: PathBuf,
     playground: PlaygroundState,
     /// Counts the host's changes. A reader waiting for news waits on this.
@@ -386,8 +397,21 @@ pub struct AppState {
     toggles: Arc<crate::mcp::ToggleRegistry>,
     /// Active 3D tactical battle bridge state (TV + phone overlays and watcher).
     battle_session: crate::battle_session::BattleSession,
-    /// Per-host CSPRNG (or `DF_DISPLAY_TOKEN`) bearer token authorizing shared TV frames.
+    /// Per-host CSPRNG (or `DF_DISPLAY_TOKEN` for single-table hosts) bearer token authorizing
+    /// shared TV frames.
     display_token: String,
+    /// Optional session identifier when this state backs one isolated `/s/<session_id>/...` room.
+    session_id: Option<String>,
+    /// Per-session (or single-table) players storage directory (`seats.json`, `heroes.json`,
+    /// `creation.json`, `looks/`, `session-pool.json`).
+    players_dir: PathBuf,
+    /// Public origin (`https://...`) used for TV QR codes and player join links.
+    public_origin: Mutex<Option<String>>,
+    /// Optional explicit HMAC secret override for `DFACCT1:` / `DFDISP1:` verification in tests;
+    /// falls back to `DF_TABLE_ACCOUNT_SECRET` when `None`.
+    account_secret: Mutex<Option<Vec<u8>>>,
+    /// Whether bare `/tv` and `/tv/frame` are refused on this host's player listener.
+    refuse_bare_tv: AtomicBool,
     /// Whether the player listener serves an HTTPS public table audience (`Audience::Table`).
     audience_https: AtomicBool,
     /// Bounded live concurrency semaphore for `/playground/grpc` WebSocket tunnels.
@@ -418,6 +442,56 @@ impl AppState {
         playground_files: PlaygroundFiles,
     ) -> Self {
         let players_dir = playground_files.assets().join(PLAYERS_DIRECTORY);
+        Self::build(
+            canvas,
+            Arc::new(sink),
+            echo,
+            kind_directory,
+            playground_files,
+            players_dir,
+            None,
+        )
+    }
+
+    /// Creates an isolated per-session `AppState` sharing the base host's event sink, kind
+    /// directory, and read-only playground assets/package, while isolating its own canvas,
+    /// `SeatDesk`, room code, display token, media-link secret, engine, world book, and players
+    /// storage under `players_dir`.
+    pub(crate) fn new_for_session(base: &Self, session_id: String, players_dir: PathBuf) -> Self {
+        let registry = base.canvas().registry().clone();
+        let state = Self::build(
+            Canvas::new(registry),
+            Arc::clone(&base.sink),
+            None,
+            base.kind_directory.clone(),
+            base.playground.files().clone(),
+            players_dir,
+            Some(session_id),
+        );
+        if let Some(origin) = base.public_origin() {
+            state.set_public_origin(&origin);
+        }
+        if let Some(secret) = base
+            .account_secret
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            state.set_account_secret(secret);
+        }
+        state.set_audience_https(base.audience_is_https());
+        state
+    }
+
+    fn build(
+        canvas: Canvas,
+        sink: Arc<HostEventSink>,
+        echo: Option<LineEcho>,
+        kind_directory: PathBuf,
+        playground_files: PlaygroundFiles,
+        players_dir: PathBuf,
+        session_id: Option<String>,
+    ) -> Self {
         let seats = SeatDesk::new(players_dir.clone());
         let audio_cost = Arc::new(crate::audio_cost::AudioCostLedger::from_environment(
             playground_files.assets(),
@@ -427,7 +501,9 @@ impl AppState {
         ));
         let playground = PlaygroundState::new(playground_files, new_boot_id());
         let runtime_logs = Arc::new(crate::mcp::RuntimeLogBuffer::default());
-        sink.log().attach_runtime_logs(Arc::clone(&runtime_logs));
+        if session_id.is_none() {
+            sink.log().attach_runtime_logs(Arc::clone(&runtime_logs));
+        }
         let toggles = Arc::new(crate::mcp::ToggleRegistry::with_builtin_defaults(
             &playground.snapshot().controls,
             sink.level() == crate::observe::EventLevel::Verbose,
@@ -445,10 +521,14 @@ impl AppState {
         let battle_ws_principal_limiter = Arc::new(PrincipalTunnelLimiter::new(
             crate::battle_proxy::MAX_BATTLE_WS_PER_PRINCIPAL,
         ));
-        let display_token = resolve_display_token();
+        let display_token = if session_id.is_some() {
+            random_display_token()
+        } else {
+            resolve_display_token()
+        };
         Self {
             canvas: Mutex::new(canvas),
-            sink: Arc::new(sink),
+            sink,
             echo,
             kind_directory,
             playground,
@@ -491,6 +571,11 @@ impl AppState {
             toggles,
             battle_session: crate::battle_session::BattleSession::default(),
             display_token,
+            session_id,
+            players_dir,
+            public_origin: Mutex::new(None),
+            account_secret: Mutex::new(None),
+            refuse_bare_tv: AtomicBool::new(false),
             audience_https: AtomicBool::new(false),
             grpc_live_permits,
             grpc_unauth_permits,
@@ -526,7 +611,6 @@ impl AppState {
 
     /// Remembers the engine its routes started. A second call keeps the first: the host runs one
     /// engine.
-    #[cfg(feature = "dev-surfaces")]
     pub(crate) fn set_engine(&self, engine: SharedEngine) {
         // The first call wins; a second router over the same state would start a second engine
         // that no phone should reach.
@@ -644,12 +728,92 @@ impl AppState {
         &self.display_token
     }
 
-    /// Constant-time verification of a candidate display token against this host's token.
+    /// Optional session identifier when this state serves an isolated `/s/<session_id>/...` room.
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    /// Per-session (or single-table) players directory (`seats.json`, `heroes.json`,
+    /// `creation.json`).
+    pub(crate) fn players_dir(&self) -> &std::path::Path {
+        &self.players_dir
+    }
+
+    /// Public origin (`https://...`) used when generating TV lobby QR codes and join URLs.
+    pub fn public_origin(&self) -> Option<String> {
+        self.public_origin
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Configures the public origin (`https://...`, trailing slashes trimmed) for join/QR links.
+    pub fn set_public_origin(&self, origin: &str) {
+        let trimmed = origin.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            *self
+                .public_origin
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(trimmed.to_owned());
+        }
+    }
+
+    /// Configures an explicit HMAC secret for `DFACCT1:` / `DFDISP1:` verification (tests).
+    pub fn set_account_secret(&self, secret: Vec<u8>) {
+        *self
+            .account_secret
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(secret);
+    }
+
+    /// Returns the active HMAC secret for `DFACCT1:` / `DFDISP1:` verification (explicit override
+    /// first, then `DF_TABLE_ACCOUNT_SECRET` from environment).
+    pub(crate) fn account_secret(&self) -> Option<Vec<u8>> {
+        if let Some(secret) = self
+            .account_secret
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        {
+            return Some(secret);
+        }
+        df_campaign::account_grant::secret_from_env()
+    }
+
+    /// Controls whether bare `/tv` and `/tv/frame` are refused on the player listener.
+    pub fn set_refuse_bare_tv(&self, refuse: bool) {
+        self.refuse_bare_tv.store(refuse, Ordering::Relaxed);
+    }
+
+    /// Whether bare `/tv` and `/tv/frame` are refused on the player listener.
+    pub fn refuses_bare_tv(&self) -> bool {
+        self.refuse_bare_tv.load(Ordering::Relaxed)
+    }
+
+    /// Constant-time verification of a candidate display token against this host's own random
+    /// display token or (for session-scoped states) a signed `DFDISP1:` display grant bound to
+    /// this exact `session_id`.
     pub(crate) fn matches_display_token(&self, candidate: &str) -> bool {
-        if self.display_token.is_empty() {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
             return false;
         }
-        constant_time_eq(candidate.trim().as_bytes(), self.display_token.as_bytes())
+        if !self.display_token.is_empty()
+            && constant_time_eq(trimmed.as_bytes(), self.display_token.as_bytes())
+        {
+            return true;
+        }
+        if let (Some(session_id), Some(secret)) =
+            (self.session_id.as_deref(), self.account_secret())
+        {
+            use df_table::ports::Clock as _;
+            let now_ms = crate::observe::WallClock.now_ms();
+            return df_campaign::account_grant::verify_display(
+                &secret, trimmed, session_id, now_ms,
+            )
+            .is_ok();
+        }
+        false
     }
 
     /// Whether `headers` carry a valid display token via `X-DungeonFlux-Display-Token`,
@@ -1280,7 +1444,6 @@ impl AppState {
 
     /// The host's sink as a shared handle, for the engine to record through (its fatal lines
     /// then reach the shared diagnostic path the host composed).
-    #[cfg(feature = "dev-surfaces")]
     pub(crate) fn shared_sink(&self) -> Arc<HostEventSink> {
         Arc::clone(&self.sink)
     }

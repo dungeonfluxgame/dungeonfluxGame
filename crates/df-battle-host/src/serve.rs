@@ -571,6 +571,7 @@ pub async fn run_serve(options: ServeOptions) -> Result<(), ServeError> {
         let catalog = LevelCatalog::load(&levels_directory).map_err(ServeError::Catalog)?;
         Ok(
             BattleHost::new(catalog, settings, package_directory, heroes, seats)
+                .with_spend_ledger(crate::spend::ledger())
                 .with_finisher(finisher),
         )
     })

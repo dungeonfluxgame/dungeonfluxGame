@@ -70,6 +70,22 @@ API and Sora 2 models as removed on **2026-09-24**, before this research date.
 Lingering model/changelog pages are not evidence of continued availability.
 [Official OpenAI deprecations](https://developers.openai.com/api/docs/deprecations).
 
+### Fal.ai multi-reference video finisher rates (snapshot 2026-12-10)
+
+Canonical list tariffs implemented in `crates/df-commerce/src/margin.rs`
+(`video_tariff_micro_usd_per_second`, `video_model_supplier_micro_usd`, `estimate_video_charge`)
+and `content/pricing.json`. Customer billing always applies `DF_PROFIT_MARGIN_BPS` (default `20%`)
+to **published list rates** (never temporary promo discounts), and bills at the model that actually
+executed (primary or automatic `backup` fallback):
+
+| Finisher tier | Fal.ai endpoint | 480p list | 720p list | 1080p list | 4K list | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| `good` (default) | `alibaba/happy-wan/reference-to-video` | $0.05/s | $0.10/s | $0.20/s | — | Up to 50 image refs (free); ref video billed at output rate; 2–45s; audio included. 50% promo ($0.025/s @ 480p) until 2027-01-14 is NOT used as customer baseline. |
+| `best` | `bytedance/seedance-2.5/reference-to-video` | $0.2205/s | $0.4730/s | $1.1640/s | $1.8400/s | Up to 30 image refs; 4–30s; audio included (~$0.0214/1k tokens). |
+| `backup` (fallback) | `alibaba/wan-3.0/reference-to-video` | $0.05/s | $0.10/s | $0.20/s | — | Up to 10 image refs (free); 2–30s; audio included. Automatic fallback when `good`/`best` fails or times out. |
+| Optional alt | `fal-ai/wan/v2.7/reference-to-video` | — | $0.10/s | $0.10/s | — | 720p/1080p only (no 480p); 2–10s. |
+| Legacy alt | `bytedance/seedance-2.0/fast/reference-to-video` | $0.107/s | $0.2419/s | — | — | Up to 9 image refs; 4–15s; audio included. |
+
 ## Server, database and delivery
 
 DigitalOcean examples are a $24/month 4 GiB/2 vCPU Droplet with 4,000 GiB transfer,

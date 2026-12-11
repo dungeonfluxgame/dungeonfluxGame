@@ -1039,3 +1039,81 @@ async fn the_references_line_says_the_soft_cap_and_the_backend_maximum() {
         "{references}"
     );
 }
+
+#[tokio::test]
+async fn imagegen_bills_post_generation_validation_failure_timeout_tokens_and_blocks_drained_pool()
+{
+    let rig = Rig::new().await;
+    let spend = rig.running.state.spend();
+    spend.set_enforced(true);
+    spend.set_profit_margin_bps(2_500).unwrap(); // 25% margin
+    spend.set_account_balance("seat-1", 10_000_000);
+    spend.contribute("seat-1", 100).unwrap(); // $1.00 = 1_000_000 micro-USD
+
+    // 1. High-token image (1_000 input, 4_000 output -> 128_000 supplier > 40_000 flat)
+    //    at 25% margin -> 160_000 billed.
+    let mut high_token = picture();
+    high_token.input_tokens = Some(1_000);
+    high_token.output_tokens = Some(4_000);
+    let generator = rig.generator(FakeBackend::new(Script::Picture(high_token)));
+    rig.run_to_end(&generator, request("token-billed"))
+        .await
+        .expect("stored");
+    assert_eq!(spend.pool_balance_micro_usd(), 1_000_000 - 160_000);
+
+    // 2. Provider returned corrupted picture bytes (check_picture fails) -> STILL debits pool!
+    let mut corrupt = picture();
+    corrupt.bytes = b"not-a-valid-png".to_vec();
+    let generator = rig.generator(FakeBackend::new(Script::Picture(corrupt)));
+    let err = rig
+        .run_to_end(&generator, request("corrupt-after-gen"))
+        .await
+        .expect_err("corrupt image rejected");
+    assert!(matches!(err, GenerateError::InvalidPicture { .. }));
+    // Flat 40_000 @ 25% = 50_000 billed even though local check failed.
+    assert_eq!(spend.pool_balance_micro_usd(), 1_000_000 - 160_000 - 50_000);
+
+    // 3. Post-egress Timeout -> STILL debits estimated supplier cost (40_000 @ 25% = 50_000)!
+    let generator = rig.generator(FakeBackend::new(Script::Fail(BackendError::Timeout)));
+    let err = rig
+        .run_to_end(&generator, request("timed-out"))
+        .await
+        .expect_err("timeout");
+    assert!(matches!(
+        err,
+        GenerateError::Backend {
+            backend: BackendError::Timeout,
+            ..
+        }
+    ));
+    assert_eq!(
+        spend.pool_balance_micro_usd(),
+        1_000_000 - 160_000 - 50_000 - 50_000
+    );
+
+    // 4. Drain pool -> enforced start() refuses BEFORE calling provider.
+    let rem = spend.pool_balance_micro_usd();
+    spend.record_call(crate::spend::SpendCharge {
+        kind: df_commerce::margin::ModelKind::Video,
+        provider: "fal".into(),
+        model: "drain".into(),
+        supplier_micro_usd: rem,
+        seat: None,
+    });
+    let backend = FakeBackend::new(Script::Picture(picture()));
+    let generator = rig.generator(Arc::clone(&backend));
+    let refused = rig
+        .refused_at_start(&generator, request("blocked-empty-pool"))
+        .await;
+    assert!(matches!(
+        refused,
+        GenerateError::Backend {
+            backend: BackendError::Unaccepted { .. },
+            ..
+        }
+    ));
+    assert!(
+        backend.asked().is_empty(),
+        "provider must never be called when pool is drained"
+    );
+}

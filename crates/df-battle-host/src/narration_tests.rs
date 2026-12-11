@@ -438,3 +438,117 @@ fn clip_ms_caps_extreme_headers_and_narration_state_saturates_instead_of_panicki
     let view = state.view(now).expect("view active");
     assert_eq!(view.caption_ms, u32::MAX);
 }
+
+#[tokio::test]
+async fn battle_narration_bills_llm_and_tts_into_spend_ledger_and_enforces_drained_pool() {
+    use df_commerce::margin::ModelKind;
+    use df_table_host::text::TextCallBilling;
+
+    use crate::spend::{BattlePoolBudget, BattleSpendLedger};
+
+    struct MeteredFakeText {
+        calls: Mutex<usize>,
+    }
+    impl NarrationText for MeteredFakeText {
+        fn write<'a>(&'a self, _ask: &'a Ask) -> NarrationFuture<'a, Result<NarratedText, String>> {
+            Box::pin(async {
+                *self.calls.lock().unwrap() += 1;
+                Ok(NarratedText {
+                    line: "Steel rings across the nave!".to_owned(),
+                    speaks_of: vec!["fighter-1".to_owned()],
+                })
+            })
+        }
+
+        fn estimate_supplier_micro_usd(&self, _ask: &Ask) -> u64 {
+            10_000
+        }
+
+        fn write_metered<'a>(
+            &'a self,
+            ask: &'a Ask,
+        ) -> NarrationFuture<'a, (Result<NarratedText, String>, TextCallBilling)> {
+            Box::pin(async move {
+                let res = self.write(ask).await;
+                (
+                    res,
+                    TextCallBilling {
+                        provider: "responses".to_owned(),
+                        model: "gpt-6-luna".to_owned(),
+                        supplier_micro_usd: 15_000,
+                        billable: true,
+                    },
+                )
+            })
+        }
+    }
+
+    let cache = tempfile::tempdir().expect("cache dir");
+    let text = Arc::new(MeteredFakeText {
+        calls: Mutex::new(0),
+    });
+    let speech = Arc::new(FakeSpeech {
+        delay: Duration::ZERO,
+        bytes: 4_000,
+        calls: Mutex::new(Vec::new()),
+    });
+    let ledger = Arc::new(BattleSpendLedger::new());
+    ledger.update_pool_budget(
+        "church",
+        BattlePoolBudget {
+            enforced: true,
+            available_micro_usd: 500_000,
+            profit_margin_bps: Some(2_000),
+            synced_through_id: None,
+        },
+    );
+    let narrator = Narration::new(
+        Arc::clone(&text) as Arc<dyn NarrationText>,
+        Arc::clone(&speech) as Arc<dyn SpeechPort>,
+        NarrationManifest {
+            version: 1,
+            voice_name: "narrator".to_owned(),
+            voice: "voice-1".to_owned(),
+        },
+        cache.path().to_path_buf(),
+        4,
+    )
+    .with_spend_ledger(Arc::clone(&ledger));
+
+    let voiced = narrator
+        .voice_line_for_level("church", &big_hit_ask())
+        .await
+        .expect("voiced");
+    assert_eq!(voiced.text, "Steel rings across the nave!");
+
+    let spend = ledger.records_for_level("church");
+    assert_eq!(spend.records.len(), 2, "must record both text LLM and TTS");
+    assert_eq!(spend.records[0].kind, ModelKind::Text);
+    assert_eq!(spend.records[0].supplier_micro_usd, 15_000);
+    assert_eq!(spend.records[0].billed_micro_usd, 18_000);
+    assert_eq!(spend.records[1].kind, ModelKind::Tts);
+    let expected_tts = u64::try_from(voiced.text.chars().count()).unwrap()
+        * df_commerce::margin::DEFAULT_TTS_MICRO_USD_PER_CHAR;
+    assert_eq!(spend.records[1].supplier_micro_usd, expected_tts);
+    assert_eq!(spend.pending_count, 0);
+
+    // Drained pool blocks BEFORE hitting LLM or TTS.
+    ledger.update_pool_budget(
+        "church",
+        BattlePoolBudget {
+            enforced: true,
+            available_micro_usd: 0,
+            profit_margin_bps: Some(2_000),
+            synced_through_id: Some(spend.records[1].id),
+        },
+    );
+    let calls_before = *text.calls.lock().unwrap();
+    let speech_before = speech.calls.lock().unwrap().len();
+    let refused = narrator
+        .voice_line_for_level("church", &big_hit_ask())
+        .await
+        .expect_err("drained pool must block narration");
+    assert!(matches!(refused, Skip::Text(_)));
+    assert_eq!(*text.calls.lock().unwrap(), calls_before);
+    assert_eq!(speech.calls.lock().unwrap().len(), speech_before);
+}

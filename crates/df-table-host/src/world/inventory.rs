@@ -2010,12 +2010,7 @@ impl OpenDeals {
         if !owner.starts_with("hero-") {
             return None;
         }
-        let path = app
-            .playground()
-            .files()
-            .assets()
-            .join(crate::seat::PLAYERS_DIRECTORY)
-            .join("creation.json");
+        let path = app.players_dir().join("creation.json");
         let bytes = std::fs::read(path).ok()?;
         let table: df_table::creation::CreationTable = serde_json::from_slice(&bytes).ok()?;
         let capacity = table.builds().find_map(|creation| {

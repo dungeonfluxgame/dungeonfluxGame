@@ -204,6 +204,12 @@ async fn build_frame_bytes(
     for chunk in chunks {
         out.extend_from_slice(&chunk);
     }
+    if let Some(links) =
+        crate::media_links::sign_json_media_links(state, &out, audience == FrameAudience::Shared)
+            .await
+    {
+        crate::media_links::inject_media_links_field(&mut out, &links);
+    }
     Ok((built.count(), out))
 }
 
@@ -217,7 +223,11 @@ async fn build_seat_bytes(state: &Arc<AppState>, seat_key: &str) -> Result<Vec<u
     let view = crate::seat::routes::build_seat_view(state, &headers)
         .await
         .map_err(|error| Status::failed_precondition(error.to_string()))?;
-    serde_json::to_vec(&view).map_err(|error| Status::internal(error.to_string()))
+    let mut out = serde_json::to_vec(&view).map_err(|error| Status::internal(error.to_string()))?;
+    if let Some(links) = crate::media_links::sign_json_media_links(state, &out, false).await {
+        crate::media_links::inject_media_links_field(&mut out, &links);
+    }
+    Ok(out)
 }
 
 #[tonic::async_trait]

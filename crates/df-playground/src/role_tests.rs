@@ -52,6 +52,21 @@ fn a_phone_draws_only_the_phone_and_a_tv_draws_only_the_tv() {
 }
 
 #[test]
+fn session_scoped_tv_and_play_paths_pick_expected_roles() {
+    let sid = "0123456789abcdef0123456789abcdef";
+    assert_eq!(PageRole::of_path(&format!("/s/{sid}/tv")), PageRole::Tv);
+    assert_eq!(PageRole::of_path(&format!("/s/{sid}/tv/")), PageRole::Tv);
+    assert_eq!(
+        PageRole::of_path(&format!("/s/{sid}/play")),
+        PageRole::Phone
+    );
+    assert_eq!(
+        PageRole::of_path(&format!("/s/{sid}/play/")),
+        PageRole::Phone
+    );
+}
+
+#[test]
 fn a_kept_phone_name_is_used_only_when_it_is_one_the_phone_makes() {
     let name = PageRole::Phone.client_name(0x00c0_ffee);
     assert_eq!(name, "phone-00c0ffee");

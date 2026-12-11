@@ -36,6 +36,10 @@ pub struct Frame {
     pub canvas: FrameCanvas,
     pub controls: ControlsReply,
     pub asset_revision: String,
+    /// Optional signed media links (`name=link;...`) attached for streaming transports
+    /// (`WatchFrame` over gRPC-over-WebSocket) that do not carry per-frame HTTP response headers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_links: Option<String>,
 }
 
 impl Frame {

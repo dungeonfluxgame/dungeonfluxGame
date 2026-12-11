@@ -359,6 +359,93 @@ async fn a_scan_without_a_picture_or_with_a_bad_mask_count_is_refused_before_any
     assert!(unknown_prompt.is_err(), "{unknown_prompt:?}");
 }
 
+#[tokio::test]
+async fn sam_scan_enforces_drained_pool_for_both_fal_and_forge_suppliers() {
+    use std::sync::Arc;
+
+    use super::scan::{SAM_SEGMENT_SUPPLIER_MICRO_USD, ScanSupplier, scan_stages};
+    use crate::spend::{SESSION_POOL_FILE_NAME, SessionSpendLedger};
+
+    let folder = tempfile::tempdir().unwrap();
+    // Write a minimal valid 1x1 PNG so read_picture succeeds and reaches pool reservation.
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, 1, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&[255, 0, 0, 255])
+        .unwrap();
+    std::fs::write(folder.path().join("plate.png"), &png).unwrap();
+
+    let spend = Arc::new(SessionSpendLedger::open(
+        folder.path().join(SESSION_POOL_FILE_NAME),
+    ));
+    spend.set_enforced(true);
+    let log = Arc::new(crate::event_log::EventLog::default());
+    let req = LocateRequest {
+        picture: "plate.png".to_owned(),
+        prompt: None,
+        masks: Some(2),
+    };
+
+    // 1. Drained pool refuses Fal SAM BEFORE any network call.
+    let fal_err = scan_stages(
+        folder.path(),
+        folder.path(),
+        &req,
+        ScanSupplier::Fal {
+            endpoint: "http://127.0.0.1:1".to_owned(),
+            credential: Some(zeroize::Zeroizing::new("test-key".to_owned())),
+        },
+        Some(Arc::clone(&spend)),
+        Some(Arc::clone(&log)),
+    )
+    .await
+    .expect_err("drained pool must refuse fal scan");
+    assert!(matches!(
+        fal_err.error,
+        LocateError::InsufficientPool { .. }
+    ));
+
+    // 2. Drained pool also refuses Forge SAM BEFORE any network call.
+    let forge_cfg = df_providers::ForgeConfig::new(
+        "http://127.0.0.1:9",
+        "41fbb3c9-ac91-4897-b890-7a056b4ae371",
+    )
+    .unwrap();
+    let forge_client = df_providers::ForgeClient::new(forge_cfg).unwrap();
+    let forge_err = scan_stages(
+        folder.path(),
+        folder.path(),
+        &req,
+        ScanSupplier::Forge(Ok(forge_client)),
+        Some(Arc::clone(&spend)),
+        Some(Arc::clone(&log)),
+    )
+    .await
+    .expect_err("drained pool must refuse forge scan");
+    assert!(matches!(
+        forge_err.error,
+        LocateError::InsufficientPool { .. }
+    ));
+
+    // Confirm SPEND refused audit lines were emitted for both fal and forge.
+    const { assert!(SAM_SEGMENT_SUPPLIER_MICRO_USD > 0) };
+    let lines: Vec<String> = log.newest(50).into_iter().map(|line| line.text).collect();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("SPEND refused kind=image provider=fal"))
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("SPEND refused kind=image provider=forge"))
+    );
+}
+
 #[test]
 fn an_identification_names_only_sure_unshared_matches_and_keeps_hand_names() {
     use df_imagery::identity_question::Identified;

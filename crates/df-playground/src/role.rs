@@ -40,13 +40,14 @@ impl PageRole {
 
     /// The role of a page loaded at `pathname` (the address without its query).
     pub fn of_path(pathname: &str) -> Self {
-        let is_tv = pathname
+        let inner = crate::path::strip_session_prefix(pathname);
+        let is_tv = inner
             .strip_prefix(TV)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
         if is_tv {
             return Self::Tv;
         }
-        let is_play = pathname
+        let is_play = inner
             .strip_prefix(PLAY)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
         // The release client is built without the `studio` feature: non-TV addresses are phones.

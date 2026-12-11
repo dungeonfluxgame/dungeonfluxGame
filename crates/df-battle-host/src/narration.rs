@@ -34,16 +34,18 @@ use tokio::time::Instant;
 use df_ai::text::{TextProfile, TextPurpose, TextRequest};
 use df_battle_script::BattleSnapshot;
 use df_battlefield::wire::{CombatantView, NarrationView, narration_address};
+use df_commerce::margin::ModelKind;
 use df_narrative::{
     CombatEventDigest, CombatMomentKind, GauntletWave, PlotSteeringState, StorySurprise,
 };
 use df_table_host::battle_bridge::translate_feed_event;
-use df_table_host::speech::SpeechPort;
 use df_table_host::speech::provider::{ClipFormat, SynthesisCall};
-use df_table_host::text::TextRuntime;
+use df_table_host::speech::{SpeechError, SpeechPort, SpeechProviderCause};
+use df_table_host::text::{TextCallBilling, TextRuntime, estimate_text_supplier_micro_usd};
 
 use crate::dice::{DicePoll, HoldClock};
 use crate::feed::{HIDDEN_EVENTS, actor_of, describe, target_of};
+use crate::spend::{BattleSpendCharge, BattleSpendLedger, now_unix_ms};
 use crate::view::combatant_view;
 
 /// The environment variable that turns narration on (`on`, `1` or `true`); off otherwise.
@@ -499,6 +501,29 @@ pub fn text_request(profile: &TextProfile, ask: &Ask) -> TextRequest {
 /// The words of a line: one checked answer for `ask`, or why there is none.
 pub trait NarrationText: Send + Sync {
     fn write<'a>(&'a self, ask: &'a Ask) -> NarrationFuture<'a, Result<NarratedText, String>>;
+
+    /// Conservative pre-call supplier cost estimate in micro-dollars for `ask`.
+    fn estimate_supplier_micro_usd(&self, _ask: &Ask) -> u64 {
+        0
+    }
+
+    /// Runs [`Self::write`] and reports observed supplier billing facts (provider, model,
+    /// micro-USD cost, and whether the call reached the provider).
+    fn write_metered<'a>(
+        &'a self,
+        ask: &'a Ask,
+    ) -> NarrationFuture<'a, (Result<NarratedText, String>, TextCallBilling)> {
+        Box::pin(async move {
+            let result = self.write(ask).await;
+            let billing = TextCallBilling {
+                provider: "narration".to_owned(),
+                model: "narration".to_owned(),
+                supplier_micro_usd: 0,
+                billable: false,
+            };
+            (result, billing)
+        })
+    }
 }
 
 /// The main game's text surface.
@@ -514,22 +539,49 @@ impl RuntimeText {
 
 impl NarrationText for RuntimeText {
     fn write<'a>(&'a self, ask: &'a Ask) -> NarrationFuture<'a, Result<NarratedText, String>> {
+        Box::pin(async move { self.write_metered(ask).await.0 })
+    }
+
+    fn estimate_supplier_micro_usd(&self, ask: &Ask) -> u64 {
+        let request = text_request(self.runtime.identity_profile(), ask);
+        estimate_text_supplier_micro_usd(&request)
+    }
+
+    fn write_metered<'a>(
+        &'a self,
+        ask: &'a Ask,
+    ) -> NarrationFuture<'a, (Result<NarratedText, String>, TextCallBilling)> {
         Box::pin(async move {
+            let profile = self.runtime.identity_profile();
             let operation = format!("narration:{}", ask.text_id());
-            let key = TextRuntime::key(NARRATION_SCOPE, &operation)
-                .ok_or_else(|| "the operation key was refused".to_owned())?;
-            let request = text_request(self.runtime.identity_profile(), ask);
-            self.runtime
-                .ask(&key, &request, |answer| read_line(answer, &ask.known))
-                .await
-                .map(|asked| asked.value)
-                .map_err(|error| {
-                    let (cause, why) = error.service_cause();
-                    match why {
-                        Some(why) => format!("{}: {why}", cause.key()),
-                        None => cause.key().to_owned(),
-                    }
-                })
+            let Some(key) = TextRuntime::key(NARRATION_SCOPE, &operation) else {
+                let (provider, model) = profile
+                    .as_str()
+                    .split_once(':')
+                    .unwrap_or((profile.as_str(), profile.as_str()));
+                return (
+                    Err("the operation key was refused".to_owned()),
+                    TextCallBilling {
+                        provider: provider.to_owned(),
+                        model: model.to_owned(),
+                        supplier_micro_usd: 0,
+                        billable: false,
+                    },
+                );
+            };
+            let request = text_request(profile, ask);
+            let (asked, billing) = self
+                .runtime
+                .ask_metered(&key, &request, |answer| read_line(answer, &ask.known))
+                .await;
+            let result = asked.map(|asked| asked.value).map_err(|error| {
+                let (cause, why) = error.service_cause();
+                match why {
+                    Some(why) => format!("{}: {why}", cause.key()),
+                    None => cause.key().to_owned(),
+                }
+            });
+            (result, billing)
         })
     }
 }
@@ -615,6 +667,7 @@ pub struct Narration {
     cache: PathBuf,
     most_lines: u32,
     deadline: Duration,
+    spend_ledger: Arc<BattleSpendLedger>,
 }
 
 impl Narration {
@@ -632,7 +685,21 @@ impl Narration {
             cache,
             most_lines,
             deadline: READY_DEADLINE,
+            spend_ledger: Arc::new(BattleSpendLedger::new()),
         }
+    }
+
+    /// Attaches a shared [`BattleSpendLedger`] so narration LLM and TTS calls enforce the synced
+    /// session pool and flow into `GET /battle/spend/{level}`.
+    #[must_use]
+    pub fn with_spend_ledger(mut self, spend_ledger: Arc<BattleSpendLedger>) -> Self {
+        self.spend_ledger = spend_ledger;
+        self
+    }
+
+    /// Returns the spend ledger attached to this narrator.
+    pub fn spend_ledger(&self) -> &Arc<BattleSpendLedger> {
+        &self.spend_ledger
     }
 
     /// The same narration with lines skipped after `deadline` (tests).
@@ -684,13 +751,16 @@ impl Narration {
             manifest.voice_name,
             cache.display().to_string()
         ));
-        Some(Self::new(
-            Arc::new(RuntimeText::new(runtime)),
-            speech,
-            manifest,
-            cache,
-            most,
-        ))
+        Some(
+            Self::new(
+                Arc::new(RuntimeText::new(runtime)),
+                speech,
+                manifest,
+                cache,
+                most,
+            )
+            .with_spend_ledger(crate::spend::ledger()),
+        )
     }
 
     pub fn most_lines(&self) -> u32 {
@@ -707,11 +777,69 @@ impl Narration {
 
     /// Writes and voices `ask`: the voiced line, or why it was skipped, never past the deadline.
     pub async fn voice_line(&self, ask: &Ask) -> Result<Voiced, Skip> {
+        self.voice_line_for_level("", ask).await
+    }
+
+    /// Writes and voices `ask` attributed to `level`, reserving and committing both text LLM and
+    /// TTS supplier costs against the shared [`BattleSpendLedger`].
+    pub async fn voice_line_for_level(&self, level: &str, ask: &Ask) -> Result<Voiced, Skip> {
         let asked = Instant::now();
-        let text = tokio::time::timeout(self.deadline, self.text.write(ask))
-            .await
-            .map_err(|_| Skip::Deadline)?
-            .map_err(Skip::Text)?;
+        let est_text_supplier = self.text.estimate_supplier_micro_usd(ask);
+        let text_guard = match self.spend_ledger.reserve(level, est_text_supplier) {
+            Ok(guard) => guard,
+            Err(refusal) => {
+                df_observe::record_audit_line(
+                    "SPEND",
+                    format!(
+                        "SPEND refused kind=text provider=narration level={level} \
+                         reason={refusal:?}"
+                    ),
+                );
+                return Err(Skip::Text(refusal.to_string()));
+            }
+        };
+        let text = match tokio::time::timeout(self.deadline, self.text.write_metered(ask)).await {
+            Err(_) => {
+                if est_text_supplier > 0 {
+                    let _ = text_guard.commit(BattleSpendCharge {
+                        kind: ModelKind::Text,
+                        level: level.to_owned(),
+                        clip: String::new(),
+                        tier: "narration".to_owned(),
+                        provider: "responses".to_owned(),
+                        model: "narration".to_owned(),
+                        fallback_from: None,
+                        resolution_height_px: 0,
+                        duration_seconds: 0,
+                        supplier_micro_usd: est_text_supplier,
+                        timestamp_ms: now_unix_ms(),
+                    });
+                } else {
+                    text_guard.release();
+                }
+                return Err(Skip::Deadline);
+            }
+            Ok((result, billing)) => {
+                if billing.billable && billing.supplier_micro_usd > 0 {
+                    let _ = text_guard.commit(BattleSpendCharge {
+                        kind: ModelKind::Text,
+                        level: level.to_owned(),
+                        clip: String::new(),
+                        tier: "narration".to_owned(),
+                        provider: billing.provider,
+                        model: billing.model,
+                        fallback_from: None,
+                        resolution_height_px: 0,
+                        duration_seconds: 0,
+                        supplier_micro_usd: billing.supplier_micro_usd,
+                        timestamp_ms: now_unix_ms(),
+                    });
+                } else {
+                    text_guard.release();
+                }
+                result.map_err(Skip::Text)?
+            }
+        };
         let worded = Instant::now();
         let text_ms = millis(worded - asked);
         let voice = self.manifest.voice.clone();
@@ -726,16 +854,91 @@ impl Narration {
                 characters: 0,
             });
         }
+        let characters = text.line.chars().count();
+        let tts_supplier = df_commerce::margin::tts_supplier_micro_usd(
+            u64::try_from(characters).unwrap_or(u64::MAX),
+            df_commerce::margin::DEFAULT_TTS_MICRO_USD_PER_CHAR,
+        );
+        let speech_status = self.speech.status();
+        let tts_guard = match self.spend_ledger.reserve(level, tts_supplier) {
+            Ok(guard) => guard,
+            Err(refusal) => {
+                df_observe::record_audit_line(
+                    "SPEND",
+                    format!(
+                        "SPEND refused kind=tts provider=speech model={} level={level} \
+                         reason={refusal:?}",
+                        speech_status.tts_model,
+                    ),
+                );
+                return Err(Skip::Voice(refusal.to_string()));
+            }
+        };
         let left = self.deadline.saturating_sub(asked.elapsed());
         let call = SynthesisCall {
             text: text.line.clone(),
             voice,
         };
-        let synthesis = tokio::time::timeout(left, self.speech.synthesize(call))
-            .await
-            .map_err(|_| Skip::Deadline)?
-            .map_err(|error| Skip::Voice(error.kind().key().to_owned()))?;
+        let synthesis = match tokio::time::timeout(left, self.speech.synthesize(call)).await {
+            Err(_) => {
+                let _ = tts_guard.commit(BattleSpendCharge {
+                    kind: ModelKind::Tts,
+                    level: level.to_owned(),
+                    clip: String::new(),
+                    tier: "narration".to_owned(),
+                    provider: "speech".to_owned(),
+                    model: speech_status.tts_model.to_owned(),
+                    fallback_from: None,
+                    resolution_height_px: 0,
+                    duration_seconds: 0,
+                    supplier_micro_usd: tts_supplier,
+                    timestamp_ms: now_unix_ms(),
+                });
+                return Err(Skip::Deadline);
+            }
+            Ok(Err(error)) => {
+                if matches!(
+                    error,
+                    SpeechError::Provider {
+                        cause: SpeechProviderCause::Deadline | SpeechProviderCause::Unusable,
+                    }
+                ) {
+                    let _ = tts_guard.commit(BattleSpendCharge {
+                        kind: ModelKind::Tts,
+                        level: level.to_owned(),
+                        clip: String::new(),
+                        tier: "narration".to_owned(),
+                        provider: "speech".to_owned(),
+                        model: speech_status.tts_model.to_owned(),
+                        fallback_from: None,
+                        resolution_height_px: 0,
+                        duration_seconds: 0,
+                        supplier_micro_usd: tts_supplier,
+                        timestamp_ms: now_unix_ms(),
+                    });
+                } else {
+                    tts_guard.release();
+                }
+                return Err(Skip::Voice(error.kind().key().to_owned()));
+            }
+            Ok(Ok(synthesis)) => synthesis,
+        };
         let clip = format!("{name}{}", synthesis.format.suffix());
+        // Commit TTS spend immediately once the supplier returns audio (BEFORE local cache write
+        // so a disk IO error never un-bills a succeeded synthesis call).
+        let _ = tts_guard.commit(BattleSpendCharge {
+            kind: ModelKind::Tts,
+            level: level.to_owned(),
+            clip: clip.clone(),
+            tier: "narration".to_owned(),
+            provider: "speech".to_owned(),
+            model: speech_status.tts_model.to_owned(),
+            fallback_from: None,
+            resolution_height_px: 0,
+            duration_seconds: 0,
+            supplier_micro_usd: tts_supplier,
+            timestamp_ms: now_unix_ms(),
+        });
         let duration_ms = clip_ms(&synthesis.audio, synthesis.format);
         let path = self.cache.join(&clip);
         let audio = synthesis.audio;
@@ -748,18 +951,6 @@ impl Narration {
         .await
         .map_err(|_| Skip::Cache("the write stopped".to_owned()))?
         .map_err(|error| Skip::Cache(error.to_string()))?;
-        let characters = text.line.chars().count();
-        let tts_supplier = df_commerce::margin::tts_supplier_micro_usd(
-            u64::try_from(characters).unwrap_or(u64::MAX),
-            df_commerce::margin::DEFAULT_TTS_MICRO_USD_PER_CHAR,
-        );
-        let speech_status = self.speech.status();
-        let _ = crate::spend::bill_and_log(
-            "narration",
-            "speech",
-            speech_status.tts_model,
-            tts_supplier,
-        );
         Ok(Voiced {
             characters,
             text: text.line,

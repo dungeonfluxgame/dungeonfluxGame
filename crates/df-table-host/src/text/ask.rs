@@ -9,11 +9,14 @@
 
 use std::fmt;
 
-use df_ai::text::{TextOutcome, TextRequest, UnavailableReason};
+use df_ai::text::{TextOutcome, TextRequest, TextUsage, UnavailableReason};
 use df_ai::text_attempts::{DurableTextError, OperationKey, Qualification, Submission, Verdict};
 
 use super::codex_text::{GateClass, in_class};
-use super::{ServiceReason, TextRoute, TextRuntime, TextServiceCause};
+use super::{
+    ServiceReason, TextRoute, TextRuntime, TextServiceCause, estimate_text_supplier_micro_usd,
+    profile_provider_model, text_usage_charge,
+};
 
 /// What the text service gave for a question: the reader's value, and whether it was a replay of
 /// an answer the service had already qualified.
@@ -21,6 +24,80 @@ use super::{ServiceReason, TextRoute, TextRuntime, TextServiceCause};
 pub struct Asked<T> {
     pub value: T,
     pub replayed: bool,
+}
+
+/// Supplier cost observed for one [`TextRoute::ask_metered`] call so cross-process callers (such
+/// as `df-battle-host` narration) bill exact provider usage without duplicating token pricing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextCallBilling {
+    pub provider: String,
+    pub model: String,
+    pub supplier_micro_usd: u64,
+    /// `true` when the call reached the provider (even if the answer failed validation or timed
+    /// out); `false` for cached replays or pre-egress refusals.
+    pub billable: bool,
+}
+
+impl TextCallBilling {
+    fn unbilled(profile: &str) -> Self {
+        let (provider, model) = profile_provider_model(profile);
+        Self {
+            provider,
+            model,
+            supplier_micro_usd: 0,
+            billable: false,
+        }
+    }
+
+    fn from_usage_or_estimate(request: &TextRequest, usage: Option<&TextUsage>) -> Self {
+        let profile = request.profile.as_str();
+        let (provider, model, supplier_micro_usd) = match usage {
+            Some(usage) => text_usage_charge(profile, usage),
+            None => {
+                let (provider, model) = profile_provider_model(profile);
+                (provider, model, estimate_text_supplier_micro_usd(request))
+            }
+        };
+        Self {
+            provider,
+            model,
+            supplier_micro_usd,
+            billable: true,
+        }
+    }
+}
+
+fn billing_for_submission(request: &TextRequest, submitted: &Submission) -> TextCallBilling {
+    match submitted {
+        Submission::Candidate { usage, .. } => {
+            TextCallBilling::from_usage_or_estimate(request, usage.as_ref())
+        }
+        Submission::Settled {
+            outcome,
+            usage,
+            replayed,
+            ..
+        } => {
+            if !replayed
+                && matches!(
+                    outcome,
+                    TextOutcome::Answered(_)
+                        | TextOutcome::Deadline
+                        | TextOutcome::Invalid
+                        | TextOutcome::Unknown
+                        | TextOutcome::Stale
+                )
+            {
+                TextCallBilling::from_usage_or_estimate(request, usage.as_ref())
+            } else {
+                TextCallBilling::unbilled(request.profile.as_str())
+            }
+        }
+        Submission::Unknown => TextCallBilling::from_usage_or_estimate(request, None),
+        Submission::Rejected { .. } | Submission::InFlight | Submission::Cancelled => {
+            TextCallBilling::unbilled(request.profile.as_str())
+        }
+    }
 }
 
 /// Why the text service gave no usable answer; `E` is the reader's own error.
@@ -127,6 +204,17 @@ impl TextRuntime {
     ) -> Result<Asked<T>, TextAskError<E>> {
         self.default_route.ask(key, request, read).await
     }
+
+    /// [`TextRoute::ask_metered`] over the default route, returning exact provider billing facts
+    /// alongside the answer or refusal.
+    pub async fn ask_metered<T, E: fmt::Display>(
+        &self,
+        key: &OperationKey,
+        request: &TextRequest,
+        read: impl Fn(&serde_json::Value) -> Result<T, E>,
+    ) -> (Result<Asked<T>, TextAskError<E>>, TextCallBilling) {
+        self.default_route.ask_metered(key, request, read).await
+    }
 }
 
 impl TextRoute {
@@ -189,6 +277,54 @@ impl TextRoute {
             Submission::Unknown => Err(service(TextServiceCause::Lost)),
             Submission::Cancelled => Err(service(TextServiceCause::Cancelled)),
         }
+    }
+
+    /// Like [`Self::ask`], also returning [`TextCallBilling`] describing whether the call reached
+    /// the provider and the exact supplier cost (even when validation fails or the call timed out).
+    pub async fn ask_metered<T, E: fmt::Display>(
+        &self,
+        key: &OperationKey,
+        request: &TextRequest,
+        read: impl Fn(&serde_json::Value) -> Result<T, E>,
+    ) -> (Result<Asked<T>, TextAskError<E>>, TextCallBilling) {
+        let submitted = match self.submit(key, request).await {
+            Ok(submitted) => submitted,
+            Err(error) => {
+                return (
+                    Err(with_reason(
+                        TextServiceCause::Refused,
+                        refusal_reason(error),
+                    )),
+                    TextCallBilling::unbilled(request.profile.as_str()),
+                );
+            }
+        };
+        let billing = billing_for_submission(request, &submitted);
+        let result = match submitted {
+            Submission::Candidate { answer, .. } => match read(&answer) {
+                Ok(value) => self.keep(key, request, value).await,
+                Err(error) => {
+                    let _ = self.service.qualify(key, request, Verdict::Rejected).await;
+                    Err(TextAskError::AnswerRefused(error))
+                }
+            },
+            Submission::Settled {
+                outcome: TextOutcome::Answered(answer),
+                replayed,
+                ..
+            } => read(&answer)
+                .map(|value| Asked { value, replayed })
+                .map_err(TextAskError::ReplayRefused),
+            Submission::Settled { outcome, .. } => Err(with_reason(
+                TextServiceCause::NoAnswer,
+                outcome_reason(&outcome),
+            )),
+            Submission::Rejected { .. } => Err(service(TextServiceCause::RejectedBefore)),
+            Submission::InFlight => Err(service(TextServiceCause::InFlight)),
+            Submission::Unknown => Err(service(TextServiceCause::Lost)),
+            Submission::Cancelled => Err(service(TextServiceCause::Cancelled)),
+        };
+        (result, billing)
     }
 
     /// Tells the service to keep the checked answer `value`.

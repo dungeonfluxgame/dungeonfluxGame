@@ -118,6 +118,8 @@ pub struct BattleHost {
     seats: Arc<dyn HeroSeats>,
     /// The finishing-move clips, when they are on (`finisher`).
     finisher: Option<Arc<FinisherDirector>>,
+    /// Shared spend & session-pool budget ledger for all outbound battle AI calls.
+    spend_ledger: Arc<crate::spend::BattleSpendLedger>,
     /// Active multi-wave gauntlets per level (`gauntlet`).
     gauntlets: tokio::sync::Mutex<GauntletBook>,
     /// Monotonic state-version notifier bumped on every battle, hand, or gauntlet mutation.
@@ -311,6 +313,7 @@ rows={rows}",
             party: std::sync::Mutex::new(party),
             seats,
             finisher: None,
+            spend_ledger: Arc::new(crate::spend::BattleSpendLedger::new()),
             gauntlets: tokio::sync::Mutex::new(GauntletBook::default()),
             state_version: Arc::new(tokio::sync::watch::channel(1).0),
             host_revision: AtomicU64::new(1),
@@ -322,6 +325,43 @@ rows={rows}",
             log_sink: Arc::new(LogSink::new()),
             toggles: Arc::new(ToggleRegistry::new()),
         }
+    }
+
+    /// Attaches a shared [`crate::spend::BattleSpendLedger`] to this host.
+    #[must_use]
+    pub fn with_spend_ledger(mut self, spend_ledger: Arc<crate::spend::BattleSpendLedger>) -> Self {
+        self.spend_ledger = spend_ledger;
+        self
+    }
+
+    /// Returns the shared spend & session-pool ledger for this host.
+    pub fn spend_ledger(&self) -> &Arc<crate::spend::BattleSpendLedger> {
+        &self.spend_ledger
+    }
+
+    /// Updates the synced session pool budget for `level` across this host's spend ledger and
+    /// any independently constructed finisher director.
+    pub fn update_pool_budget(&self, level: &str, budget: crate::spend::BattlePoolBudget) {
+        self.spend_ledger.update_pool_budget(level, budget);
+        if let Some(finisher) = &self.finisher
+            && !Arc::ptr_eq(&self.spend_ledger, finisher.spend_ledger())
+        {
+            finisher.spend_ledger().update_pool_budget(level, budget);
+        }
+    }
+
+    /// Returns all completed battle spend records (video, narration LLM & TTS, music) and active
+    /// in-flight job count for `level`.
+    pub fn spend_for_level(&self, level: &str) -> crate::spend::BattleSpendList {
+        let mut combined = self.spend_ledger.records_for_level(level);
+        if let Some(finisher) = &self.finisher
+            && !Arc::ptr_eq(&self.spend_ledger, finisher.spend_ledger())
+        {
+            let extra = finisher.spend_for_level(level);
+            combined.records.extend(extra.records);
+            combined.pending_count = combined.pending_count.saturating_add(extra.pending_count);
+        }
+        combined
     }
 
     /// Returns the bounded structured log sink shared by this host and its arenas.
@@ -1097,6 +1137,11 @@ pub fn play_router(host: Arc<BattleHost>) -> Router {
         .route(finisher_path::LIST, get(finisher::routes::list))
         .route(finisher_path::CLIP, get(finisher::routes::clip))
         .route(finisher_path::LOG, post(finisher::routes::log))
+        .route(finisher::routes::SPEND_PATH, get(finisher::routes::spend))
+        .route(
+            finisher::routes::POOL_PATH,
+            post(finisher::routes::update_pool),
+        )
         .route("/battle/gauntlet/{level}", get(gauntlet_status))
         .route(hand_path::NEXT_WAVE, post(gauntlet_play_next))
         .route(crate::grpc::GRPC_PATH, get(crate::grpc::ws_upgrade))

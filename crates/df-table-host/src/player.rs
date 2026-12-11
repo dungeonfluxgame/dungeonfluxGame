@@ -45,7 +45,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use axum::extract::DefaultBodyLimit;
-use axum::routing::get;
+use axum::routing::{any, get, post};
 use axum::{Router, middleware};
 use tokio::net::{TcpListener, UdpSocket};
 
@@ -84,6 +84,9 @@ pub struct PlayerListener {
     /// A placed host's public origin: the listener then answers only requests for that origin
     /// and its links are built from it.
     public_origin: Option<String>,
+    /// Public origins accepted by a standalone player listener behind a reverse proxy
+    /// (`DF_GAMEPLAY_PUBLIC_URL` + `DF_GAMEPLAY_ALLOWED_ORIGINS`).
+    public_origins: Vec<String>,
 }
 
 impl PlayerListener {
@@ -91,6 +94,9 @@ impl PlayerListener {
     /// none (the page then opens on this machine only).
     pub fn links(&self) -> Vec<String> {
         if let Some(origin) = &self.public_origin {
+            return vec![format!("{origin}{}", df_playground::path::PLAY)];
+        }
+        if let Some(origin) = self.public_origins.first() {
             return vec![format!("{origin}{}", df_playground::path::PLAY)];
         }
         if self.addresses.is_empty() {
@@ -111,6 +117,18 @@ impl PlayerListener {
         self
     }
 
+    /// Configures public reverse-proxy origins for a standalone multi-session player listener
+    /// (first entry is the canonical public origin for announced links).
+    #[must_use]
+    pub fn with_public_origins(mut self, public_origins: Vec<String>) -> Self {
+        self.public_origins = public_origins
+            .into_iter()
+            .map(|origin| origin.trim().trim_end_matches('/').to_owned())
+            .filter(|origin| !origin.is_empty())
+            .collect();
+        self
+    }
+
     /// The port this listener is bound to (the one asked for, or the free one chosen for port
     /// zero).
     pub fn port(&self) -> u16 {
@@ -121,6 +139,13 @@ impl PlayerListener {
     pub fn audience(&self) -> Audience {
         if let Some(origin) = &self.public_origin {
             return Audience::table(origin);
+        }
+        if !self.public_origins.is_empty() {
+            return Audience::public_players(
+                self.addresses.clone(),
+                self.port,
+                &self.public_origins,
+            );
         }
         Audience::Players {
             addresses: self.addresses.clone(),
@@ -199,6 +224,7 @@ pub async fn listen_on(address: SocketAddr) -> io::Result<PlayerListener> {
         addresses,
         missing_address,
         public_origin: None,
+        public_origins: Vec::new(),
     })
 }
 
@@ -229,20 +255,9 @@ pub fn router(state: Arc<AppState>, audience: Audience) -> Router {
     routes(state, audience, Arc::default())
 }
 
-/// The player listener's routes, counting what they send in `traffic`: a JSON answer a phone
-/// already has is a bodiless 304 (`traffic`).
-pub(crate) fn routes(
-    state: Arc<AppState>,
-    audience: Audience,
-    traffic: Arc<PlayerTraffic>,
-) -> Router {
-    if matches!(audience, Audience::Table { https: true, .. }) {
-        state.set_audience_https(true);
-    }
-    if matches!(audience, Audience::Table { .. }) {
-        state.spend().set_enforced(true);
-    }
-    let guard = ListenerGuard::new(Arc::clone(&state), audience);
+/// Builds the per-table player routes for a single `AppState` (used both at the root and inside
+/// each isolated `/s/<session_id>/...` session router).
+pub(crate) fn session_routes(state: Arc<AppState>, traffic: Arc<PlayerTraffic>) -> Router {
     let reads = Router::new()
         // A phone is sent the frame as a phone draws it, never the shared screen's whole frame.
         .route(
@@ -253,6 +268,12 @@ pub(crate) fn routes(
         .route(
             df_playground::path::DISPLAY_FRAME,
             get(crate::server::player_display_frame_json),
+        )
+        // Exchanges a verified TV display token header for a session-scoped HttpOnly cookie so
+        // browser WebSocket gRPC upgrades carry display authorization without query secrets.
+        .route(
+            df_playground::path::TV_AUTH,
+            post(crate::server::player_display_auth),
         )
         // A phone is served only the media its answers gave it signed links to.
         .route(
@@ -278,13 +299,45 @@ pub(crate) fn routes(
         ))
         .merge(grpc)
         .merge(crate::battle_proxy::router(Arc::clone(&state)))
-        .layer(DefaultBodyLimit::max(MAXIMUM_PLAYER_REQUEST_BYTES))
         // A phone's own change (a line, a note, a lobby action) wakes the pages waiting for a
         // frame, as a change sent to the dev API does.
         .layer(middleware::from_fn_with_state(
-            Arc::clone(&state),
+            state,
             crate::server::announce_changes,
         ))
+}
+
+/// The player listener's routes, counting what they send in `traffic`: a JSON answer a phone
+/// already has is a bodiless 304 (`traffic`).
+pub(crate) fn routes(
+    state: Arc<AppState>,
+    audience: Audience,
+    traffic: Arc<PlayerTraffic>,
+) -> Router {
+    if matches!(
+        audience,
+        Audience::Table { https: true, .. } | Audience::PublicPlayers { https: true, .. }
+    ) {
+        state.set_audience_https(true);
+    }
+    if matches!(audience, Audience::Table { .. }) {
+        state.spend().set_enforced(true);
+    }
+    let guard = ListenerGuard::new(Arc::clone(&state), audience);
+    let registry = crate::sessions::SessionRegistry::new(
+        Arc::clone(&state),
+        Arc::clone(&traffic),
+        crate::sessions::max_sessions_from_env(),
+    );
+    let scoped = Router::new()
+        .route(
+            "/s/{session_id}/{*tail}",
+            any(crate::sessions::dispatch_session),
+        )
+        .with_state(registry);
+    session_routes(Arc::clone(&state), Arc::clone(&traffic))
+        .merge(scoped)
+        .layer(DefaultBodyLimit::max(MAXIMUM_PLAYER_REQUEST_BYTES))
         .layer(middleware::from_fn_with_state(
             (Arc::clone(&state), Arc::clone(&traffic)),
             traffic::bounded_requests,

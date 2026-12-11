@@ -544,3 +544,73 @@ fn enter_live_play_mints_account_token_and_falls_back_when_unavailable() {
     );
     assert!(has_effect(&effects, &Effect::Leave("/play".to_owned())));
 }
+
+#[test]
+fn start_live_session_mints_session_scoped_tv_and_player_links_without_bare_tv() {
+    use crate::view::view;
+    use crate::wire::{LiveSessionRequest, LiveSessionView};
+
+    let mut model = booted(Route::Dashboard, signed_in(true));
+    let before = view(&model);
+    let before_links = collect_hrefs(&before);
+    assert!(
+        !before_links.iter().any(|href| href == "/tv"),
+        "dashboard must never expose a bare /tv link: {before_links:?}"
+    );
+
+    let effects = click(&mut model, Intent::StartLiveSession { session_id: None });
+    assert_eq!(
+        first_call(&effects),
+        Some(&ApiCall::LiveSession(LiveSessionRequest {
+            session_id: None,
+        }))
+    );
+
+    let view_payload = LiveSessionView {
+        session_id: "0123456789abcdef0123456789abcdef".to_owned(),
+        play_url: "/s/0123456789abcdef0123456789abcdef/play#account_token=DFACCT1:secret-acct"
+            .to_owned(),
+        tv_url: "/s/0123456789abcdef0123456789abcdef/tv#display_token=DFDISP1:secret-disp"
+            .to_owned(),
+        join_url: "https://dungeonflux.test/s/0123456789abcdef0123456789abcdef/play".to_owned(),
+        expires_at_ms: 9_999_999,
+    };
+    let debug_text = format!("{view_payload:?}");
+    assert!(
+        !debug_text.contains("secret-acct") && !debug_text.contains("secret-disp"),
+        "LiveSessionView Debug must redact URL token fragments: {debug_text}"
+    );
+
+    let _ = deliver(&mut model, Reply::LiveSession(Ok(view_payload.clone())));
+    let after = view(&model);
+    let after_links = collect_hrefs(&after);
+    assert!(
+        after_links.contains(&view_payload.tv_url),
+        "dashboard must render session-scoped TV link: {after_links:?}"
+    );
+    assert!(
+        after_links.contains(&view_payload.play_url),
+        "dashboard must render session-scoped player handset link: {after_links:?}"
+    );
+    assert!(
+        !after_links.iter().any(|href| href == "/tv"),
+        "dashboard must never link to bare /tv: {after_links:?}"
+    );
+}
+
+fn collect_hrefs(node: &crate::node::Node) -> Vec<String> {
+    let mut out = Vec::new();
+    collect_hrefs_rec(node, &mut out);
+    out
+}
+
+fn collect_hrefs_rec(node: &crate::node::Node, out: &mut Vec<String>) {
+    if let crate::node::Node::Element(el) = node {
+        if let Some(href) = el.attribute("href") {
+            out.push(href.to_owned());
+        }
+        for child in &el.children {
+            collect_hrefs_rec(child, out);
+        }
+    }
+}

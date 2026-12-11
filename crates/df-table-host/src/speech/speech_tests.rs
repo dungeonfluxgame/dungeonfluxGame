@@ -1091,3 +1091,180 @@ async fn tts_daily_budget_blocks_live_provider_call_and_reports_spend() {
             .any(|line| line.starts_with("SPEECH budget_capped "))
     );
 }
+
+#[tokio::test]
+async fn speech_tts_and_stt_enforce_session_pool_and_bill_mid_flight_cancel_and_timeouts() {
+    use super::provider::{
+        ClipFormat, PortFuture, PortStatus, SpeechPort, Synthesis, SynthesisCall, Transcription,
+        TranscriptionCall, VoiceListing,
+    };
+    use super::request::SpeechProviderCause;
+    use super::service::TtsUtterance;
+
+    struct FailingPort {
+        stt_error: SpeechProviderCause,
+        tts_error: SpeechProviderCause,
+    }
+    impl SpeechPort for FailingPort {
+        fn status(&self) -> PortStatus {
+            PortStatus {
+                configured: true,
+                missing: None,
+                tts_model: "eleven_flash_v2_5",
+                stt_model: "scribe_v2",
+            }
+        }
+        fn synthesize(
+            &self,
+            _call: SynthesisCall,
+        ) -> PortFuture<'_, Result<Synthesis, SpeechError>> {
+            let cause = self.tts_error;
+            Box::pin(async move { Err(SpeechError::Provider { cause }) })
+        }
+        fn transcribe(
+            &self,
+            _call: TranscriptionCall,
+        ) -> PortFuture<'_, Result<Transcription, SpeechError>> {
+            let cause = self.stt_error;
+            Box::pin(async move { Err(SpeechError::Provider { cause }) })
+        }
+        fn voices(&self) -> PortFuture<'_, Result<VoiceListing, SpeechError>> {
+            Box::pin(async { Ok(VoiceListing::Unlisted) })
+        }
+    }
+
+    let running = start(&STARTER_FILES).await;
+    running.write_asset("voices.json", VOICES);
+    running.switch_speech_on();
+    running.state.spend().set_enforced(true);
+    running.state.spend().set_profit_margin_bps(2_000).unwrap();
+    running
+        .state
+        .spend()
+        .set_account_balance("seat-1", 10_000_000);
+    running.state.spend().contribute("seat-1", 10).unwrap(); // $0.10 = 100_000 micro-USD
+
+    let port: Arc<dyn SpeechPort> = Arc::new(FailingPort {
+        stt_error: SpeechProviderCause::Deadline,
+        tts_error: SpeechProviderCause::Unusable,
+    });
+    let speech = super::service::Speech::new(Arc::clone(&running.state), port);
+    speech.start_tts();
+
+    // 1. STT post-egress Deadline (1s = 100 supplier @ 20% = 120 billed) STILL debits pool.
+    let err = speech
+        .transcribe(vec![0; ONE_SECOND], Vec::new())
+        .await
+        .expect_err("stt deadline");
+    assert!(matches!(
+        err,
+        SpeechError::Provider {
+            cause: SpeechProviderCause::Deadline
+        }
+    ));
+    assert_eq!(
+        running.state.spend().pool_balance_micro_usd(),
+        100_000 - 120
+    );
+
+    // 2. TTS post-egress Unusable (10 chars = 1_500 supplier @ 20% = 1_800 billed) STILL debits.
+    let err = speech
+        .speak_utterance(TtsUtterance::default_voice("1234567890"))
+        .await
+        .expect_err("tts unusable");
+    assert!(matches!(
+        err,
+        SpeechError::Provider {
+            cause: SpeechProviderCause::Unusable
+        }
+    ));
+    assert_eq!(
+        running.state.spend().pool_balance_micro_usd(),
+        100_000 - 120 - 1_800
+    );
+
+    // 3. Mid-flight TTS stop AFTER dispatch STILL debits pool (10 chars = 1_800 billed).
+    struct HangingTtsPort {
+        entered: Arc<tokio::sync::Notify>,
+    }
+    impl SpeechPort for HangingTtsPort {
+        fn status(&self) -> PortStatus {
+            PortStatus {
+                configured: true,
+                missing: None,
+                tts_model: "eleven_flash_v2_5",
+                stt_model: "scribe_v2",
+            }
+        }
+        fn synthesize(
+            &self,
+            _call: SynthesisCall,
+        ) -> PortFuture<'_, Result<Synthesis, SpeechError>> {
+            let entered = Arc::clone(&self.entered);
+            Box::pin(async move {
+                entered.notify_one();
+                std::future::pending::<Result<Synthesis, SpeechError>>().await
+            })
+        }
+        fn transcribe(
+            &self,
+            _call: TranscriptionCall,
+        ) -> PortFuture<'_, Result<Transcription, SpeechError>> {
+            Box::pin(async { unreachable!() })
+        }
+        fn voices(&self) -> PortFuture<'_, Result<VoiceListing, SpeechError>> {
+            Box::pin(async { Ok(VoiceListing::Unlisted) })
+        }
+    }
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let hang_speech = super::service::Speech::new(
+        Arc::clone(&running.state),
+        Arc::new(HangingTtsPort {
+            entered: Arc::clone(&entered),
+        }),
+    );
+    hang_speech.start_tts();
+    let call_speech = hang_speech.clone();
+    let task = tokio::spawn(async move {
+        call_speech
+            .speak_utterance(TtsUtterance::default_voice("1234567890"))
+            .await
+    });
+    entered.notified().await;
+    hang_speech.stop_tts();
+    assert!(matches!(
+        task.await.unwrap(),
+        Err(SpeechError::Disabled {
+            feature: SpeechFeature::Tts
+        })
+    ));
+    assert_eq!(
+        running.state.spend().pool_balance_micro_usd(),
+        100_000 - 120 - 1_800 - 1_800
+    );
+
+    // 4. Drained pool blocks both TTS and STT BEFORE calling provider.
+    let rem = running.state.spend().pool_balance_micro_usd();
+    running
+        .state
+        .spend()
+        .record_call(crate::spend::SpendCharge {
+            kind: df_commerce::margin::ModelKind::Video,
+            provider: "fal".into(),
+            model: "drain".into(),
+            supplier_micro_usd: rem,
+            seat: None,
+        });
+    assert!(matches!(
+        speech.transcribe(vec![0; ONE_SECOND], Vec::new()).await,
+        Err(SpeechError::BudgetExceeded { .. })
+    ));
+    speech.start_tts();
+    assert!(matches!(
+        speech
+            .speak_utterance(TtsUtterance::default_voice("hello"))
+            .await,
+        Err(SpeechError::BudgetExceeded { .. })
+    ));
+    let _ = ClipFormat::Mp3;
+}

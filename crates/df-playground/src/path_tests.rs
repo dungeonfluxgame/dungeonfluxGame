@@ -105,4 +105,50 @@ fn scrub_secret_query_params_strips_bearer_secrets_and_preserves_safe_params() {
         None
     );
     assert_eq!(scrub_secret_query_params("/play", "", ""), None);
+    assert_eq!(
+        scrub_secret_query_params(
+            "/s/0123456789abcdef0123456789abcdef/tv",
+            "",
+            "#display_token=DFDISP1:abc.123",
+        ),
+        Some("/s/0123456789abcdef0123456789abcdef/tv".to_owned())
+    );
+}
+
+#[test]
+fn session_scoped_paths_prefix_stateful_routes_and_leave_static_assets_global() {
+    use crate::path::{
+        PLAY_ROOM, THEME, TV_AUTH, current_session_id, is_valid_session_id, media_file,
+        scoped_path, session_id_of_path, set_session_id, strip_session_prefix,
+    };
+
+    let sid = "0123456789abcdef0123456789abcdef";
+    assert!(is_valid_session_id(sid));
+    assert!(!is_valid_session_id("123"));
+    assert!(!is_valid_session_id("../escape/session"));
+    assert_eq!(session_id_of_path(&format!("/s/{sid}/tv")), Some(sid));
+    assert_eq!(session_id_of_path(&format!("/s/{sid}/play")), Some(sid));
+    assert_eq!(session_id_of_path("/tv"), None);
+    assert_eq!(
+        strip_session_prefix(&format!("/s/{sid}/tv/frame")),
+        "/tv/frame"
+    );
+    assert_eq!(strip_session_prefix("/tv/frame"), "/tv/frame");
+
+    set_session_id(Some(sid));
+    assert_eq!(current_session_id().as_deref(), Some(sid));
+    assert_eq!(scoped_path(PLAY_ROOM), format!("/s/{sid}/play/room"));
+    assert_eq!(scoped_path(TV_AUTH), format!("/s/{sid}/tv/auth"));
+    assert_eq!(
+        scoped_path("/playground/grpc"),
+        format!("/s/{sid}/playground/grpc")
+    );
+    assert_eq!(
+        media_file("plate.png"),
+        format!("/s/{sid}/playground/media/plate.png")
+    );
+    // Static cacheable assets stay at root.
+    assert_eq!(scoped_path(THEME), THEME);
+    set_session_id(None);
+    assert_eq!(scoped_path(PLAY_ROOM), PLAY_ROOM);
 }

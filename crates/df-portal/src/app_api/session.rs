@@ -5,10 +5,12 @@ use axum::extract::State;
 use serde::{Deserialize, Serialize};
 
 use df_account_app::wire::{
-    AccountView, CSRF_FORM, DevSignIn, ErrorCode, OperationView, OperatorView, SessionView,
+    AccountView, CSRF_FORM, DevSignIn, ErrorCode, LiveSessionRequest, LiveSessionView,
+    OperationView, OperatorView, SessionView,
 };
 use df_campaign::account_grant::{
-    AccountGrantClaims, AccountRole, DEFAULT_GRANT_TTL_MS, mint, secret_from_env,
+    AccountGrantClaims, AccountRole, DEFAULT_DISPLAY_TTL_MS, DEFAULT_GRANT_TTL_MS,
+    DisplayGrantClaims, mint, mint_display, mint_session_id, secret_from_env,
 };
 use df_customer::{AccountStore, Authenticated, EmailSender};
 use df_types::SessionId;
@@ -207,5 +209,97 @@ pub(super) async fn mint_table_token_with_secret<S: AccountStore, M: EmailSender
         role,
         table_id,
         expires_at_ms,
+    })
+}
+
+/// `POST /app/api/live-session`: starts (or re-authorizes) an isolated live game session and
+/// returns session-scoped TV and player URLs carrying session-bound `DFDISP1:` and `DFACCT1:`
+/// grants in their URL fragments.
+pub(super) async fn create_live_session<S: AccountStore, M: EmailSender, P: Ports>(
+    State(state): State<AppApiState<S, M, P>>,
+    SignedIn(caller): SignedIn,
+    _post: SessionPost,
+    ApiBody(body): ApiBody<LiveSessionRequest>,
+) -> ApiResult<LiveSessionView> {
+    let Some(secret) = secret_from_env() else {
+        return Err(ApiFailure::of(ErrorCode::Unavailable));
+    };
+    reply(create_live_session_with_secret(&state, &caller, body, &secret).await?)
+}
+
+pub(super) async fn create_live_session_with_secret<S: AccountStore, M: EmailSender, P: Ports>(
+    state: &AppApiState<S, M, P>,
+    caller: &Authenticated,
+    body: LiveSessionRequest,
+    secret: &[u8],
+) -> Result<LiveSessionView, ApiFailure> {
+    if !caller.account.is_verified {
+        return Err(ApiFailure::of(ErrorCode::Forbidden));
+    }
+    let session_id = match body
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        Some(raw_session) => {
+            let session = SessionId::from_hex(raw_session)
+                .map_err(|_| ApiFailure::of(ErrorCode::Forbidden))?;
+            let actor = super::campaign::actor(caller);
+            let snapshot = match state.ports.placement().table(&actor, session).await {
+                Ok(snapshot) => snapshot,
+                Err(error @ (PortError::Unavailable | PortError::Busy)) => {
+                    return Err(ApiFailure::from(error));
+                }
+                Err(_) => return Err(ApiFailure::of(ErrorCode::Forbidden)),
+            };
+            if !snapshot.scope.can_manage || snapshot.scope.phase == TablePhase::Ended {
+                return Err(ApiFailure::of(ErrorCode::Forbidden));
+            }
+            hex(session.as_bytes())
+        }
+        None => mint_session_id().map_err(|_| ApiFailure::of(ErrorCode::Unavailable))?,
+    };
+    let account_id = super::ids::account_text(caller.account.id);
+    let display_name = caller
+        .account
+        .display_name
+        .as_ref()
+        .map(|name| name.as_str().to_owned())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "Adventurer".to_owned());
+    let issued_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let account_expires_at_ms = issued_at_ms.saturating_add(DEFAULT_GRANT_TTL_MS);
+    let display_expires_at_ms = issued_at_ms.saturating_add(DEFAULT_DISPLAY_TTL_MS);
+    let account_token = mint(
+        secret,
+        &AccountGrantClaims {
+            account_id,
+            display_name,
+            role: AccountRole::Host,
+            table_id: Some(session_id.clone()),
+            issued_at_ms,
+            expires_at_ms: account_expires_at_ms,
+        },
+    )
+    .map_err(|_| ApiFailure::of(ErrorCode::Unavailable))?;
+    let display_token = mint_display(
+        secret,
+        &DisplayGrantClaims {
+            session_id: session_id.clone(),
+            issued_at_ms,
+            expires_at_ms: display_expires_at_ms,
+        },
+    )
+    .map_err(|_| ApiFailure::of(ErrorCode::Unavailable))?;
+    let public_origin = state.origin.as_str().trim_end_matches('/');
+    Ok(LiveSessionView {
+        play_url: format!("/s/{session_id}/play#account_token={account_token}"),
+        tv_url: format!("/s/{session_id}/tv#display_token={display_token}"),
+        join_url: format!("{public_origin}/s/{session_id}/play"),
+        session_id,
+        expires_at_ms: account_expires_at_ms,
     })
 }
