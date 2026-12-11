@@ -30,7 +30,8 @@ use self::capture::Capture;
 use super::state::{App, log_error, try_with_app, with_app, with_app_mut};
 use crate::composer::{
     ComposerEvent, ComposerInputs, ComposerState, ComposerView, MicLook, Note, SpeechAvailability,
-    SttGeneration, TranscribeFailure, step, targets_for,
+    SttGeneration, SubmitDecision, TranscribeFailure, gate_for_phone, is_submit_key, step,
+    targets_for,
 };
 use crate::copy::status_blocks_input;
 use crate::dom::js_message;
@@ -46,6 +47,7 @@ use crate::net::{Call, CallError};
 use crate::page_log::{now_ms, with_log};
 use crate::pages::screens::TalkMic;
 use crate::path;
+use crate::role::PageRole;
 use crate::seat::wire::{SayKind, SeatErrorKind, SeatStt};
 use crate::timeline::{EndReason, ErrorSource, TimelineKind, cut};
 use crate::view;
@@ -116,8 +118,13 @@ pub fn composer_inputs(app: &App) -> (ComposerView, String) {
     // itself. The Act composer's line goes to whom the player picked with it, else to the room:
     // the Talk page's choice is that page's own and never carries over to an Act line.
     let seated = app.seat_play.is_some();
-    let (blocked, cast_names) = match app.shown.as_deref() {
+    let session_ended = app
+        .seat_play
+        .as_ref()
+        .is_some_and(|play| play.session_ended);
+    let (has_fixture, status_blocked, cast_names) = match app.shown.as_deref() {
         Some(Ok(fixture)) => (
+            true,
             status_blocks_input(&app.controls.status_for(&fixture.phone.status)),
             fixture
                 .tv
@@ -125,8 +132,15 @@ pub fn composer_inputs(app: &App) -> (ComposerView, String) {
                 .map(|layout| cast(layout).into_iter().map(|member| member.name).collect())
                 .unwrap_or_default(),
         ),
-        _ => (true, Vec::new()),
+        _ => (false, true, Vec::new()),
     };
+    let gate = gate_for_phone(
+        app.role == PageRole::Phone,
+        has_fixture,
+        seated,
+        session_ended,
+        status_blocked,
+    );
     let voice = &app.voice;
     // A seat talks by voice by its own switch, which the host keeps; the dev bar's is the
     // playground's.
@@ -153,7 +167,7 @@ pub fn composer_inputs(app: &App) -> (ComposerView, String) {
     let view = ComposerView::of(&ComposerInputs {
         state: voice.state,
         has_text: voice.has_text(),
-        blocked,
+        gate,
         speech,
         targets: &targets,
         chosen,
@@ -647,10 +661,11 @@ fn send() {
     let Some((view, draft)) = try_with_app(composer_inputs) else {
         return;
     };
-    let (true, Some(character)) = (view.send_enabled, view.selected) else {
+    let SubmitDecision::Send { target, text } = view.submit_decision(&draft) else {
         return;
     };
-    let question = draft.trim().to_owned();
+    let character = target.to_owned();
+    let question = text.to_owned();
     let started = with_voice(|voice| {
         voice.state = step(voice.state, ComposerEvent::SendPressed, voice.has_text());
         if voice.state != ComposerState::Sending {
@@ -789,7 +804,8 @@ pub fn on_input(event: &Event) {
     sync();
 }
 
-/// Enter in the box sends the draft.
+/// Enter in the box sends the draft when submission is allowed, and keeps the draft intact when
+/// sending is blocked (for example while another player's action is resolving).
 pub fn on_enter(event: &Event) {
     if field_of(event).is_none() {
         return;
@@ -797,7 +813,7 @@ pub fn on_enter(event: &Event) {
     let Some(key) = event.dyn_ref::<KeyboardEvent>() else {
         return;
     };
-    if key.key() == "Enter" && !key.shift_key() && !key.is_composing() {
+    if is_submit_key(&key.key(), key.shift_key(), key.is_composing()) {
         key.prevent_default();
         send();
     }

@@ -476,6 +476,16 @@ fn redraw_parts(
     };
     for part in parts {
         if let Some(slot) = page.slots.get(&part) {
+            // Update the composer in place whenever its DOM already exists so live status flips
+            // (e.g. another player's turn starting or finishing) never replace the text input,
+            // drop the mobile keyboard, or disturb the player's draft and caret.
+            if part == Part::PhoneComposer {
+                let (view, draft) = super::voice::composer_inputs(app);
+                if !view::composer::sync_in(slot, &view)? {
+                    fill(slot, Some(view::composer::build(document, &view, &draft)?))?;
+                }
+                continue;
+            }
             let built = build_part(document, part, fixture, app)?;
             match part {
                 // A new plate fades in over the old one (`view::plate_fade`).

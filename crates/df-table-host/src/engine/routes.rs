@@ -228,10 +228,37 @@ fn start_scripted_engine(app: &Arc<AppState>) -> Result<Started, EngineStartErro
 
 /// Starts an isolated in-memory engine + world owner for a standalone session (works in both
 /// development and production `--no-default-features` builds when standalone multi-session mode
-/// is enabled).
+/// is enabled). Restores `<players_dir>/world-state.json` when present, hydrates any missing hero
+/// inventories from `hero-states.json`, and persists subsequent committed world updates atomically.
 pub(crate) fn start_standalone_engine(
     app: &Arc<AppState>,
 ) -> Result<crate::state::SharedEngine, EngineStartError> {
+    let players_dir = app.seats().directory().to_path_buf();
+    let mut doc = match crate::world::book::load_world_state(&players_dir) {
+        Ok(Some(loaded)) => {
+            app.record_line(format!(
+                "WORLD state_loaded inventories={}",
+                loaded.inventories.len()
+            ));
+            loaded
+        }
+        Ok(None) => (*app.world_book().snapshot()).clone(),
+        Err(error) => {
+            app.record_line(format!("WORLD state_load_failed reason={}", error.reason()));
+            (*app.world_book().snapshot()).clone()
+        }
+    };
+    let healed = crate::creation::hydrate_document_from_hero_states(app, &mut doc);
+    app.world_book().seed_document(Arc::new(doc));
+    app.world_book().enable_snapshot_persistence(
+        players_dir,
+        Arc::clone(app.log()),
+        app.session_tag().map(str::to_owned),
+    );
+    if healed > 0 {
+        app.world_book().persist_snapshot();
+    }
+
     let store = OpenedStore::open(
         Box::new(MemoryCommitStore::default()),
         std::time::Duration::from_millis(STORE_OPEN_DEADLINE_MS),

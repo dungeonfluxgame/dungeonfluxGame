@@ -29,7 +29,7 @@ use crate::imagegen::model::PictureSize;
 use crate::imagegen::{Aspect, ImageRequest, JobState, JobView, Purpose};
 use crate::locate::{
     CharacterRequest, IdentifyRequest, LAYOUT_DIRECTORY, LocateRequest, SCAN_BACKEND_VARIABLE,
-    ask_identity, check_picture_name, identity_submission, prepare_identity, scan_picture,
+    ask_identity, check_picture_name, identity_submission, prepare_identity, scan_picture_metered,
     store_identification,
 };
 use crate::look::LookStudio;
@@ -48,8 +48,25 @@ pub(super) const UPDATING_SCENE_TITLE: &str = "Updating the scene...";
 /// Maximum time waited for one live scene-plate render before releasing the waiter task.
 pub(super) const SCENE_PLATE_TIMEOUT: Duration = Duration::from_secs(180);
 /// Safe prompt length cap well below backend text limits (4,000 chars) so room blueprints,
-/// seated heroes, and photorealism closing rules are never clipped (`ALPHA-068`).
-const MAXIMUM_SCENE_PROMPT_CHARS: usize = 3_400;
+/// seated heroes, gaze/eye-line direction, and photorealism closing rules are never clipped
+/// (`ALPHA-068`, `ALPHA-122`).
+pub(super) const MAXIMUM_SCENE_PROMPT_CHARS: usize = 3_400;
+/// Gaze, eye-line, and focal-point composition directive preserved in every scene-plate prompt
+/// (`ALPHA-122`).
+pub(super) const HOUSE_EYE_LINE_DIRECTION: &str = concat!(
+    "Gaze & focal point: every visible hero and NPC directs their eye-line, head turn, and ",
+    "body posture naturally toward the scene's active focal person, speaking character, focal ",
+    "object, or point of tension—never staring blankly off-camera or at unrelated walls or ",
+    "empty corners."
+);
+/// Default standing/non-seated posture directive preserved in every scene-plate prompt so the
+/// image generator never spontaneously seats standing heroes around an invented table
+/// (`ALPHA-123`).
+pub(super) const HOUSE_POSTURE_DIRECTION: &str = concat!(
+    "Posture & staging: keep characters in the exact posture described by current action and ",
+    "staging—standing on foot by default, never spontaneously seated around a table unless ",
+    "explicitly stated."
+);
 /// Photorealistic live-action 35mm closing directive appended to every scene-plate prompt
 /// (`ALPHA-068`).
 const HOUSE_PHOTOREALISM_CLOSING: &str = concat!(
@@ -61,6 +78,10 @@ const HOUSE_PHOTOREALISM_CLOSING: &str = concat!(
 /// Character cap on per-turn `visual_beat` inside [`build_room_plate_prompt`] so locked room
 /// blueprint details and house closing rules are never crowded out.
 const MAXIMUM_VISUAL_BEAT_CHARS: usize = 320;
+/// Character cap on each hero's inline visual summary inside `append_party_visuals` so verbose
+/// Look Studio paragraphs never starve room staging, occupants, or blueprint body text (full hero
+/// reference sheets `ref-*.png` are attached as image inputs; `ALPHA-123`).
+pub(super) const MAXIMUM_HERO_INLINE_CHARS: usize = 180;
 /// Native OpenAI/Codex landscape dimensions (`1536x1024` = `3:2`) so delivered plates match
 /// requested framing without reshaping or distortion.
 const NATIVE_LANDSCAPE_WIDTH_PX: u32 = 1_536;
@@ -396,7 +417,9 @@ pub(super) async fn cached_plate_covers_npcs(
 ) -> bool {
     let files = app.playground().files();
     let media_dir = media_directory(files);
-    if !is_existing_media_picture(&media_dir, media) {
+    if !is_existing_media_picture(&media_dir, media)
+        || crate::world::atlas::is_legacy_colliding_plate_name(media)
+    {
         return false;
     }
     if present_npcs.iter().all(|name| name.trim().is_empty()) {
@@ -754,7 +777,8 @@ impl CameraShot {
             }
             Self::TwoShot => {
                 "50mm lens at f/2.8, natural shallow depth-of-field over-the-shoulder two-shot \
-                 framing an active exchange between characters"
+                 framing an active exchange between characters in their current staged posture \
+                 without inventing a table or seating standing characters"
             }
             Self::TightDramatic => {
                 "85mm telephoto lens at f/2.0, tight dramatic medium close-up with creamy \
@@ -767,7 +791,9 @@ impl CameraShot {
             }
             Self::DetailInsert => {
                 "50mm lens at f/2.8, close mid-ground character-and-action framing centered on \
-                 hands, props, and faces around a focal object while keeping speakers visible"
+                 hands, props, and faces around a focal object while keeping speakers visible in \
+                 their current staged posture without inventing a table or seating standing \
+                 characters"
             }
         }
     }
@@ -835,6 +861,7 @@ pub(super) fn should_break_continuity_for_action(
 pub(super) fn choose_continuity_base(
     app: &AppState,
     plate_slot: &PlateSlot,
+    place_id: &str,
     location: &str,
     cached_plate: Option<&CachedPlate>,
     location_changed: bool,
@@ -844,23 +871,36 @@ pub(super) fn choose_continuity_base(
         return None;
     }
     let media_dir = media_directory(app.playground().files());
+    let safe_for_place = |candidate: &str| {
+        if !is_existing_media_picture(&media_dir, candidate) {
+            return false;
+        }
+        if crate::world::atlas::plate_media_matches_place(candidate, place_id) {
+            true
+        } else {
+            app.record_line(format!(
+                "NARRATIVE plate_base_rejected place_id={place_id} media={candidate}"
+            ));
+            false
+        }
+    };
     if mode == ContinuityMode::PreferAnchor
         && let Some(anchor) = cached_plate
             .and_then(|plate| plate.anchor_media.as_deref())
-            .filter(|candidate| is_existing_media_picture(&media_dir, candidate))
+            .filter(|candidate| safe_for_place(candidate))
     {
         return Some(anchor.to_owned());
     }
     if !location_changed
         && let Some(slot_media) = plate_slot
             .continuity_base_for(location)
-            .filter(|candidate| is_existing_media_picture(&media_dir, candidate))
+            .filter(|candidate| safe_for_place(candidate))
     {
         return Some(slot_media);
     }
     cached_plate
         .map(|plate| plate.media.as_str())
-        .filter(|candidate| is_existing_media_picture(&media_dir, candidate))
+        .filter(|candidate| safe_for_place(candidate))
         .map(str::to_owned)
 }
 
@@ -934,13 +974,14 @@ pub(super) fn gendered_npc_look(look: &str, voice_gender: Option<&str>) -> Strin
 
 /// Deterministically builds a scene-plate prompt grounded in a place's locked [`RoomBlueprint`],
 /// persistent [`RoomState`], and active [`CameraShot`] (`ALPHA-062`, `ALPHA-063`, `ALPHA-068`,
-/// `ALPHA-071`, `ALPHA-091`):
+/// `ALPHA-071`, `ALPHA-091`, `ALPHA-122`, `ALPHA-123`):
 /// - Emits camera lens/framing header (fresh or continuity re-frame), followed immediately by
-///   `Current action:` (`visual_beat`) so live action beats lead prompt attention before static
-///   room geometry, then locked architecture, lighting, materials/tones, fixed spatial zones,
-///   server-tracked [`PartyStaging`], anchored occupants (by visual look without proper names),
-///   persistent `state_changes`, seated heroes, and photorealism closing rules (both heroes and
-///   closing always preserved before truncation).
+///   `Current action:` (`visual_beat`), server-tracked [`PartyStaging`] with focal eye-line
+///   direction, and anchored `Room occupants:` (by visual look without proper names) so live
+///   action, posture, and visible NPCs are never clipped by verbose room geometry; then locked
+///   architecture, lighting, materials/tones, entry threshold, fixed spatial zones, persistent
+///   `state_changes`, capped inline hero summaries, gaze/eye-line rules, and photorealism closing
+///   rules (heroes, gaze/eye-line, and closing always preserved before truncation).
 pub(super) fn build_room_plate_prompt(
     place_name: &str,
     blueprint: &RoomBlueprint,
@@ -976,6 +1017,94 @@ pub(super) fn build_room_plate_prompt(
         if !beat.ends_with('.') {
             body.push('.');
         }
+    }
+
+    let zone_label = |zone_id: &str| -> String {
+        blueprint
+            .zones
+            .iter()
+            .find(|zone| zone.id == zone_id)
+            .map_or_else(
+                || zone_id.to_owned(),
+                |zone| format!("{} ({})", zone.name.trim(), zone.screen_position.key()),
+            )
+    };
+
+    let mut occupant_anchors: Vec<String> = Vec::new();
+    for occ in &room_state.occupants {
+        let anchor = zone_label(&occ.zone_id);
+        if !anchor.is_empty() && !occupant_anchors.contains(&anchor) {
+            occupant_anchors.push(anchor);
+        }
+    }
+
+    match &room_state.party_staging {
+        PartyStaging::Threshold { entrance } => {
+            body.push_str(" Party staging: standing on foot together at the entrance threshold (");
+            body.push_str(entrance.trim());
+            if occupant_anchors.is_empty() {
+                body.push_str(
+                    "), never seated at a table, facing inward with gaze focused on the room's \
+                     central focal point and current action before moving inward.",
+                );
+            } else {
+                body.push_str(
+                    "), never seated at a table, facing inward with gaze locked on the active \
+                     occupants at ",
+                );
+                body.push_str(&occupant_anchors.join(", "));
+                body.push_str(" and the current action before moving inward.");
+            }
+        }
+        PartyStaging::InZone { zone_id, posture } => {
+            let trimmed_posture = posture.trim();
+            if trimmed_posture.is_empty() {
+                body.push_str(" Party staging: standing on foot at ");
+                body.push_str(&zone_label(zone_id));
+                body.push_str(", never seated at a table");
+            } else {
+                body.push_str(" Party staging: at ");
+                body.push_str(&zone_label(zone_id));
+                body.push_str(" (");
+                body.push_str(trimmed_posture);
+                body.push(')');
+            }
+            if occupant_anchors.is_empty() {
+                body.push_str(", facing the active focal point of the current action.");
+            } else {
+                body.push_str(", oriented toward the active occupants at ");
+                body.push_str(&occupant_anchors.join(", "));
+                body.push_str(" and the current action.");
+            }
+        }
+        PartyStaging::ForcedEvent { description } => {
+            body.push_str(" Party staging: ");
+            body.push_str(description.trim().trim_end_matches('.'));
+            body.push_str(", all eyes snapped toward the sudden threat or focal action.");
+        }
+    }
+
+    if !room_state.occupants.is_empty() {
+        let figures: Vec<String> = room_state
+            .occupants
+            .iter()
+            .map(|occ| {
+                let look = gendered_npc_look(&occ.look, occ.voice_gender.as_deref());
+                let anchor = zone_label(&occ.zone_id);
+                let activity = occ.activity.trim();
+                if activity.is_empty() {
+                    format!("{look} at {anchor}")
+                } else {
+                    format!("{look} at {anchor} ({activity})")
+                }
+            })
+            .collect();
+        body.push_str(" Room occupants: ");
+        body.push_str(&figures.join("; "));
+        body.push_str(
+            ". Visible heroes and occupants hold coherent mutual eye-lines focused on the \
+             active exchange or focal action.",
+        );
     }
 
     if !blueprint.architecture.trim().is_empty() {
@@ -1021,60 +1150,6 @@ pub(super) fn build_room_plate_prompt(
         body.push('.');
     }
 
-    let zone_label = |zone_id: &str| -> String {
-        blueprint
-            .zones
-            .iter()
-            .find(|zone| zone.id == zone_id)
-            .map_or_else(
-                || zone_id.to_owned(),
-                |zone| format!("{} ({})", zone.name.trim(), zone.screen_position.key()),
-            )
-    };
-
-    match &room_state.party_staging {
-        PartyStaging::Threshold { entrance } => {
-            body.push_str(" Party staging: standing together at the entrance threshold (");
-            body.push_str(entrance.trim());
-            body.push_str("), observing the room before moving inward.");
-        }
-        PartyStaging::InZone { zone_id, posture } => {
-            body.push_str(" Party staging: at ");
-            body.push_str(&zone_label(zone_id));
-            if !posture.trim().is_empty() {
-                body.push_str(" (");
-                body.push_str(posture.trim());
-                body.push(')');
-            }
-            body.push('.');
-        }
-        PartyStaging::ForcedEvent { description } => {
-            body.push_str(" Party staging: ");
-            body.push_str(description.trim());
-            body.push('.');
-        }
-    }
-
-    if !room_state.occupants.is_empty() {
-        let figures: Vec<String> = room_state
-            .occupants
-            .iter()
-            .map(|occ| {
-                let look = gendered_npc_look(&occ.look, occ.voice_gender.as_deref());
-                let anchor = zone_label(&occ.zone_id);
-                let activity = occ.activity.trim();
-                if activity.is_empty() {
-                    format!("{look} at {anchor}")
-                } else {
-                    format!("{look} at {anchor} ({activity})")
-                }
-            })
-            .collect();
-        body.push_str(" Room occupants: ");
-        body.push_str(&figures.join("; "));
-        body.push('.');
-    }
-
     if !room_state.state_changes.is_empty() {
         body.push_str(" Persistent room changes: ");
         body.push_str(&room_state.state_changes.join("; "));
@@ -1091,11 +1166,23 @@ fn append_tail_preserving_heroes_and_closing(
 ) -> String {
     let mut tail = String::new();
     append_party_visuals(&mut tail, heroes);
+    append_eye_line_direction(&mut tail);
+    append_posture_direction(&mut tail);
     append_house_closing(&mut tail, style);
     let budget = MAXIMUM_SCENE_PROMPT_CHARS.saturating_sub(tail.chars().count());
     let mut prompt = truncate_chars(body, budget);
     prompt.push_str(&tail);
     prompt
+}
+
+fn append_eye_line_direction(prompt: &mut String) {
+    prompt.push(' ');
+    prompt.push_str(HOUSE_EYE_LINE_DIRECTION);
+}
+
+fn append_posture_direction(prompt: &mut String) {
+    prompt.push(' ');
+    prompt.push_str(HOUSE_POSTURE_DIRECTION);
 }
 
 fn append_party_visuals(prompt: &mut String, heroes: &[SeatedHeroVisual]) {
@@ -1105,7 +1192,10 @@ fn append_party_visuals(prompt: &mut String, heroes: &[SeatedHeroVisual]) {
     let figures: Vec<String> = heroes
         .iter()
         .take(6)
-        .map(|hero| format!("a person ({})", hero.description.trim()))
+        .map(|hero| {
+            let summary = truncate_chars(hero.description.trim(), MAXIMUM_HERO_INLINE_CHARS);
+            format!("a person ({summary})")
+        })
         .collect();
     prompt.push_str(" People in the scene: ");
     prompt.push_str(&figures.join("; "));
@@ -1136,8 +1226,11 @@ fn truncate_chars(text: &str, maximum_chars: usize) -> String {
     text.chars().take(maximum_chars).collect()
 }
 
-fn next_plate_media_name(app: &AppState, kind: &str) -> String {
+pub(super) fn next_plate_media_name(app: &AppState, place_id: &str, kind: &str) -> String {
     let ordinal = NEXT_PLATE_ORDINAL.fetch_add(1, Ordering::Relaxed);
+    let epoch_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs());
     let prefix = app
         .session_tag()
         .filter(|tag| {
@@ -1151,7 +1244,8 @@ fn next_plate_media_name(app: &AppState, kind: &str) -> String {
         .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-')
         .take(12)
         .collect();
-    format!("plate-{prefix}{clean_kind}-{ordinal}")
+    let slug = crate::world::atlas::plate_place_slug(place_id);
+    format!("plate-{prefix}{clean_kind}-{slug}-{epoch_secs}-{ordinal}")
 }
 
 /// Parameters for spawning one live scene-plate render job.
@@ -1179,7 +1273,9 @@ pub(super) async fn restore_cached_plate(
 ) -> bool {
     let files = app.playground().files();
     let media_dir = media_directory(files);
-    if !is_existing_media_picture(&media_dir, media) {
+    if !is_existing_media_picture(&media_dir, media)
+        || !crate::world::atlas::plate_media_matches_place(media, place_id)
+    {
         return false;
     }
 
@@ -1269,7 +1365,7 @@ pub(super) fn spawn_scene_plate_render(
     }
 
     let my_generation = plate_slot.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    let media_name = next_plate_media_name(&app, spec.kind);
+    let media_name = next_plate_media_name(&app, &spec.place_id, spec.kind);
     let kind = spec.kind;
     let title_indicator = spec.title_indicator;
     let place_id = spec.place_id;
@@ -1501,16 +1597,17 @@ fn spawn_sam3_background_scan(
             prompt: None,
             masks: None,
         };
-        let scanned = match scan_picture(&media_dir, &layouts_dir, &request).await {
-            Ok(scanned) => scanned,
-            Err(error) => {
-                task_app.record_line(format!(
-                    "NARRATIVE sam_scan_failed media={media_file} error={}",
-                    error.key()
-                ));
-                return;
-            }
-        };
+        let scanned =
+            match scan_picture_metered(&task_app, &media_dir, &layouts_dir, &request).await {
+                Ok(scanned) => scanned,
+                Err(error) => {
+                    task_app.record_line(format!(
+                        "NARRATIVE sam_scan_failed media={media_file} error={}",
+                        error.key()
+                    ));
+                    return;
+                }
+            };
         if task_slot.current_generation() != generation {
             task_app.record_line(format!(
                 "NARRATIVE sam_scan_discarded media={media_file} generation={generation}"

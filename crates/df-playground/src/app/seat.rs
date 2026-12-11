@@ -956,6 +956,7 @@ fn follow_play() {
     });
     if changed {
         render();
+        super::voice::refresh();
         super::pages::on_story_updated();
     }
     if act_changed {

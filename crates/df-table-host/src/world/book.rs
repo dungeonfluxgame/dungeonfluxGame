@@ -15,15 +15,24 @@
 //! for a change that no store holds. The in-memory book of the unit tests (`in_memory`) is the one
 //! that applies a change to its own document, and exists only in test builds.
 
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::document::{WorldDelta, WorldDocument, WorldPart, WorldRefusal};
+use super::document::{
+    SavedWorld, WorldDecodeError, WorldDelta, WorldDocument, WorldPart, WorldRefusal,
+};
 use crate::engine::WorldLink;
 use crate::engine::fence::FenceClaim;
+use crate::event_log::EventLog;
+
+/// Snapshot filename inside `<players_dir>/` holding the standalone session's world document
+/// (`ALPHA-108`).
+pub(crate) const WORLD_STATE_FILE: &str = "world-state.json";
 
 /// The longest a writer waits for the owner's answer: the owner's fault deadline
 /// (`DEFAULT_COMMIT_FAULT_MS`) and a margin. The owner always answers a command it took, or drops
@@ -117,11 +126,88 @@ impl WorldCommitError {
     }
 }
 
+/// Why `<players_dir>/world-state.json` could not be loaded on session startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorldStateLoadError {
+    Io(ErrorKind),
+    Malformed,
+    Invalid(WorldDecodeError),
+}
+
+impl WorldStateLoadError {
+    /// Short stable reason token for structured audit logs.
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::Io(_) => "io",
+            Self::Malformed => "malformed",
+            Self::Invalid(_) => "invalid",
+        }
+    }
+}
+
+/// Loads and validates `<directory>/world-state.json` when present. Returns `Ok(None)` when no
+/// snapshot file exists yet.
+pub(crate) fn load_world_state(
+    directory: &Path,
+) -> Result<Option<WorldDocument>, WorldStateLoadError> {
+    let path = directory.join(WORLD_STATE_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(WorldStateLoadError::Io(error.kind())),
+    };
+    let saved: SavedWorld =
+        serde_json::from_slice(&bytes).map_err(|_| WorldStateLoadError::Malformed)?;
+    WorldDocument::from_saved(saved)
+        .map(Some)
+        .map_err(WorldStateLoadError::Invalid)
+}
+
+#[derive(Clone)]
+struct SnapshotStore {
+    directory: PathBuf,
+    log: Arc<EventLog>,
+    session_tag: Option<String>,
+    write_lock: Arc<Mutex<()>>,
+}
+
+impl SnapshotStore {
+    fn record_line(&self, text: String) {
+        let line = match self.session_tag.as_deref() {
+            Some(tag) => format!("session={tag} {text}"),
+            None => text,
+        };
+        self.log.push(line);
+    }
+
+    fn save(&self, document: &WorldDocument) {
+        let saved = document.to_saved();
+        let bytes = match serde_json::to_vec_pretty(&saved) {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                self.record_line("WORLD state_save_failed reason=serialize".to_owned());
+                return;
+            }
+        };
+        if let Err(error) =
+            crate::atomic_file::write_atomically(&self.directory, WORLD_STATE_FILE, &bytes)
+        {
+            self.record_line(format!(
+                "WORLD state_save_failed reason=io cause={}",
+                error.kind()
+            ));
+        }
+    }
+}
+
 struct Inner {
     current: Arc<WorldDocument>,
     link: Option<WorldLink>,
     /// Whether an unowned book applies a change to its own document (test builds only).
     in_memory: bool,
+    /// Optional atomic JSON persistence target (`<players_dir>/world-state.json`) for standalone
+    /// sessions backed by an in-memory commit store.
+    snapshot_store: Option<SnapshotStore>,
 }
 
 /// The committed world of one campaign, and the way to change it.
@@ -169,6 +255,7 @@ impl WorldBook {
                 current: Arc::new(document),
                 link: None,
                 in_memory,
+                snapshot_store: None,
             })),
             claim: None,
         }
@@ -176,6 +263,46 @@ impl WorldBook {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Replaces the initial document before an owner attaches, without writing a snapshot to disk.
+    pub(crate) fn seed_document(&self, document: Arc<WorldDocument>) {
+        self.lock().current = document;
+    }
+
+    /// Enables atomic JSON snapshot persistence into `<directory>/world-state.json` on every
+    /// published world commit.
+    pub(crate) fn enable_snapshot_persistence(
+        &self,
+        directory: PathBuf,
+        log: Arc<EventLog>,
+        session_tag: Option<String>,
+    ) {
+        self.lock().snapshot_store = Some(SnapshotStore {
+            directory,
+            log,
+            session_tag,
+            write_lock: Arc::new(Mutex::new(())),
+        });
+    }
+
+    /// Atomically persists the current committed snapshot when persistence is enabled.
+    pub(crate) fn persist_snapshot(&self) {
+        let store = self.lock().snapshot_store.clone();
+        if let Some(store) = store {
+            self.persist_latest(&store);
+        }
+    }
+
+    /// Serializes writes through `store.write_lock` and reads the newest committed snapshot under
+    /// that lock so concurrent publishes can never overwrite a newer document with an older one.
+    fn persist_latest(&self, store: &SnapshotStore) {
+        let _writing = store
+            .write_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let latest = self.snapshot();
+        store.save(&latest);
     }
 
     /// This book as seen by one caller: every change made through the returned handle claims
@@ -204,7 +331,14 @@ impl WorldBook {
     /// Makes `document` the committed one: the owner calls it after the checkpoint that holds it
     /// is durable, and nothing else does.
     pub(crate) fn publish(&self, document: Arc<WorldDocument>) {
-        self.lock().current = document;
+        let store = {
+            let mut inner = self.lock();
+            inner.current = document;
+            inner.snapshot_store.clone()
+        };
+        if let Some(store) = store {
+            self.persist_latest(&store);
+        }
     }
 
     /// Makes `delta`, planned over a snapshot, and answers when it is durable.
@@ -220,6 +354,11 @@ impl WorldBook {
                 let mut next = (*inner.current).clone();
                 next.apply(&delta).map_err(WorldCommitError::from)?;
                 inner.current = Arc::new(next);
+                let store = inner.snapshot_store.clone();
+                drop(inner);
+                if let Some(store) = store {
+                    self.persist_latest(&store);
+                }
                 return Ok(());
             };
             link

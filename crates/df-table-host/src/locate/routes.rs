@@ -28,7 +28,7 @@ use super::request::{
     FindRequest, FoundRegions, IdentifiedLayout, IdentifyRequest, LabelRequest, LocateError,
     LocateRequest, LocateStage, LocateStageError, LocatedLayout, ShowQuery, StoredLayout,
 };
-use super::scan::{ScanSupplier, find_regions, scan_stages};
+use super::scan::{ScanAudit, ScanSupplier, find_regions, scan_stages};
 use super::storage::LAYOUT_WRITES;
 use super::{check_picture_name, layout_file_name, relabel, write_layout};
 use crate::blocking::run_blocking;
@@ -208,9 +208,9 @@ async fn scan(
     };
     let (directory, stored_in) = (media(app), layouts(app));
     let spend = Some(Arc::clone(app.spend()));
-    let log = Some(Arc::clone(app.log()));
+    let audit = Some(ScanAudit::for_app(app));
     let scanned = run_scan_task(async move {
-        scan_stages(&directory, &stored_in, &request, supplier, spend, log).await
+        scan_stages(&directory, &stored_in, &request, supplier, spend, audit).await
     })
     .await
     .map_err(|failed| failure.record(app, failed))?;
@@ -413,9 +413,9 @@ pub(super) async fn find_answer(app: &AppState, bytes: &[u8], supplier: ScanSupp
         };
         let directory = media(app);
         let spend = Some(Arc::clone(app.spend()));
-        let log = Some(Arc::clone(app.log()));
+        let audit = Some(ScanAudit::for_app(app));
         let found = run_scan_task(async move {
-            find_regions(&directory, &request, supplier, spend, log)
+            find_regions(&directory, &request, supplier, spend, audit)
                 .await
                 .map_err(LocateStageError::at(LocateStage::Scan))
         })

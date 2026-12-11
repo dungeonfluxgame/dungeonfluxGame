@@ -1315,6 +1315,40 @@ mod play {
         );
         assert_eq!(waiting.act.prompt.as_deref(), Some("Vex's turn"));
         assert!(waiting.act.note.is_some());
+        assert!(!waiting.session_ended);
+
+        // End-to-end composer gate: while another player's action is resolving, the phone
+        // composer stays editable and disables only Send until the table asks this player.
+        let gate_waiting = crate::composer::gate_for_phone(
+            true,
+            true,
+            true,
+            waiting.session_ended,
+            crate::copy::status_blocks_input(&waiting.phone.status),
+        );
+        assert_eq!(gate_waiting, crate::composer::ComposerGate::WaitForTable);
+        let targets = vec![crate::composer::Target {
+            id: String::new(),
+            name: "Everyone".to_owned(),
+        }];
+        let composer_waiting =
+            crate::composer::ComposerView::of(&crate::composer::ComposerInputs {
+                state: crate::composer::ComposerState::Draft,
+                has_text: true,
+                gate: gate_waiting,
+                speech: &crate::composer::SpeechAvailability::Ready,
+                targets: &targets,
+                chosen: Some(""),
+                elapsed_ms: 0,
+                level_permille: 0,
+                note: None,
+            });
+        assert!(composer_waiting.field_enabled);
+        assert!(!composer_waiting.send_enabled);
+        assert_eq!(
+            composer_waiting.submit_decision("I ready my torch"),
+            crate::composer::SubmitDecision::Refused
+        );
     }
 
     #[test]
@@ -1347,6 +1381,17 @@ mod play {
         stopped.day_end = Some(DayEnd::Failed);
         let play = play_of(&stopped).expect("in play");
         assert_eq!(play.phone.status, Status::Ok);
+        assert!(play.session_ended);
+        assert_eq!(
+            crate::composer::gate_for_phone(
+                true,
+                true,
+                true,
+                play.session_ended,
+                crate::copy::status_blocks_input(&play.phone.status),
+            ),
+            crate::composer::ComposerGate::Disabled
+        );
         assert_eq!(play.act.prompt.as_deref(), Some("The day stopped early."));
         assert!(play.act.note.is_some_and(|note| note.contains("host")));
     }

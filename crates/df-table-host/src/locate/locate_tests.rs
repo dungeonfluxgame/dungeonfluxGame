@@ -359,25 +359,96 @@ async fn a_scan_without_a_picture_or_with_a_bad_mask_count_is_refused_before_any
     assert!(unknown_prompt.is_err(), "{unknown_prompt:?}");
 }
 
-#[tokio::test]
-async fn sam_scan_enforces_drained_pool_for_both_fal_and_forge_suppliers() {
-    use std::sync::Arc;
-
-    use super::scan::{SAM_SEGMENT_SUPPLIER_MICRO_USD, ScanSupplier, scan_stages};
-    use crate::spend::{SESSION_POOL_FILE_NAME, SessionSpendLedger};
-
-    let folder = tempfile::tempdir().unwrap();
-    // Write a minimal valid 1x1 PNG so read_picture succeeds and reaches pool reservation.
+fn tiny_png(width: u32, height: u32) -> Vec<u8> {
     let mut png = Vec::new();
-    let mut encoder = png::Encoder::new(&mut png, 1, 1);
+    let mut encoder = png::Encoder::new(&mut png, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
+    let pixels = vec![255u8; (width * height * 4) as usize];
     encoder
         .write_header()
         .unwrap()
-        .write_image_data(&[255, 0, 0, 255])
+        .write_image_data(&pixels)
         .unwrap();
-    std::fs::write(folder.path().join("plate.png"), &png).unwrap();
+    png
+}
+
+/// Minimal loopback HTTP server replying to a fixed sequence of requests and counting how many
+/// connections arrived (used to prove zero outbound HTTP traffic on pre-flight refusal and full
+/// end-to-end metering on paid `fal.ai` SAM3 scans).
+fn spawn_mock_fal_server(
+    responses: Vec<(&'static str, String)>,
+) -> (
+    std::net::SocketAddr,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    std::thread::JoinHandle<()>,
+) {
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let server_hits = Arc::clone(&hits);
+    let handle = std::thread::spawn(move || {
+        for (status, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            server_hits.fetch_add(1, Ordering::SeqCst);
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut bytes = Vec::new();
+            let mut chunk = [0u8; 65_536];
+            let header_end = loop {
+                let count = stream.read(&mut chunk).unwrap();
+                assert_ne!(count, 0);
+                bytes.extend_from_slice(&chunk[..count]);
+                if let Some(at) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                    break at + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&bytes[..header_end]).to_ascii_lowercase();
+            let length: usize = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .map_or(0, |value| value.trim().parse().unwrap());
+            while bytes.len() < header_end + length {
+                let count = stream.read(&mut chunk).unwrap();
+                assert_ne!(count, 0);
+                bytes.extend_from_slice(&chunk[..count]);
+            }
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+        }
+    });
+    (address, hits, handle)
+}
+
+#[tokio::test]
+async fn sam_scan_refuses_drained_pool_before_fal_http_call_and_leaves_forge_free() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::request::FindRequest;
+    use super::scan::{
+        SAM_SEGMENT_SUPPLIER_MICRO_USD, ScanAudit, ScanSupplier, find_regions, scan_stages,
+    };
+    use crate::spend::{SESSION_POOL_FILE_NAME, SessionSpendLedger};
+
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("plate.png"), tiny_png(10, 10)).unwrap();
+
+    // Non-blocking listener to prove ZERO outbound connections reach fal.ai on a $0 pool.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
 
     let spend = Arc::new(SessionSpendLedger::open(
         folder.path().join(SESSION_POOL_FILE_NAME),
@@ -390,26 +461,56 @@ async fn sam_scan_enforces_drained_pool_for_both_fal_and_forge_suppliers() {
         masks: Some(2),
     };
 
-    // 1. Drained pool refuses Fal SAM BEFORE any network call.
+    // 1. Drained ($0) pool refuses paid Fal SAM3 scan BEFORE any outbound HTTP call.
     let fal_err = scan_stages(
         folder.path(),
         folder.path(),
         &req,
         ScanSupplier::Fal {
-            endpoint: "http://127.0.0.1:1".to_owned(),
+            endpoint: format!("http://{address}"),
             credential: Some(zeroize::Zeroizing::new("test-key".to_owned())),
         },
         Some(Arc::clone(&spend)),
-        Some(Arc::clone(&log)),
+        Some(ScanAudit::event_log(Arc::clone(&log))),
     )
     .await
-    .expect_err("drained pool must refuse fal scan");
+    .expect_err("drained pool must refuse paid fal scan");
     assert!(matches!(
         fal_err.error,
         LocateError::InsufficientPool { .. }
     ));
 
-    // 2. Drained pool also refuses Forge SAM BEFORE any network call.
+    // 2. Drained ($0) pool also refuses paid Fal `find_regions` BEFORE any outbound HTTP call.
+    let find_req = FindRequest {
+        picture: "plate.png".to_owned(),
+        noun: "lantern".to_owned(),
+        masks: Some(2),
+    };
+    let find_err = find_regions(
+        folder.path(),
+        &find_req,
+        ScanSupplier::Fal {
+            endpoint: format!("http://{address}"),
+            credential: Some(zeroize::Zeroizing::new("test-key".to_owned())),
+        },
+        Some(Arc::clone(&spend)),
+        Some(ScanAudit::event_log(Arc::clone(&log))),
+    )
+    .await
+    .expect_err("drained pool must refuse paid fal find");
+    assert!(matches!(find_err, LocateError::InsufficientPool { .. }));
+
+    // Confirm zero connections ever arrived at the mock fal.ai listener.
+    if listener.accept().is_ok() {
+        accepted.fetch_add(1, Ordering::SeqCst);
+    }
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        0,
+        "no HTTP traffic may reach fal.ai when pool is empty"
+    );
+
+    // 3. Local self-hosted Forge ($0) is NOT blocked by a drained $0 pool (reaches transport).
     let forge_cfg = df_providers::ForgeConfig::new(
         "http://127.0.0.1:9",
         "41fbb3c9-ac91-4897-b890-7a056b4ae371",
@@ -422,28 +523,229 @@ async fn sam_scan_enforces_drained_pool_for_both_fal_and_forge_suppliers() {
         &req,
         ScanSupplier::Forge(Ok(forge_client)),
         Some(Arc::clone(&spend)),
-        Some(Arc::clone(&log)),
+        Some(ScanAudit::event_log(Arc::clone(&log))),
     )
     .await
-    .expect_err("drained pool must refuse forge scan");
-    assert!(matches!(
-        forge_err.error,
-        LocateError::InsufficientPool { .. }
-    ));
+    .expect_err("unreachable loopback Forge should fail with transport/scan error, not pool");
+    assert!(
+        matches!(forge_err.error, LocateError::ScanFailed { .. }),
+        "local Forge ($0) must not be blocked by InsufficientPool, got: {:?}",
+        forge_err.error
+    );
 
-    // Confirm SPEND refused audit lines were emitted for both fal and forge.
-    const { assert!(SAM_SEGMENT_SUPPLIER_MICRO_USD > 0) };
+    // Confirm canonical SAM3 supplier cost ($0.01 = 10_000 micro-USD) and audit lines.
+    assert_eq!(SAM_SEGMENT_SUPPLIER_MICRO_USD, 10_000);
+    let lines: Vec<String> = log.newest(50).into_iter().map(|line| line.text).collect();
+    let expected_refused = "SPEND refused kind=image provider=fal model=fal-ai/sam-3-1/image-rle";
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.contains(expected_refused))
+            .count(),
+        2
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("provider=forge")),
+        "local Forge ($0) must not emit SPEND refused"
+    );
+    assert!(spend.snapshot().entries.is_empty());
+    assert_eq!(spend.reserved_micro_usd(), 0);
+}
+
+#[tokio::test]
+async fn sam_scan_meters_paid_fal_call_with_live_margin_and_session_tagged_audit_line() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    use serde_json::json;
+
+    use super::scan::{SAM_SEGMENT_SUPPLIER_MICRO_USD, ScanAudit, ScanSupplier, scan_stages};
+    use crate::event_log::EventLog;
+    use crate::observe::{HostEventSink, WallClock};
+    use crate::playground::PlaygroundFiles;
+    use crate::state::AppState;
+
+    let folder = tempfile::tempdir().unwrap();
+    let files = PlaygroundFiles::new(folder.path().join("assets"), folder.path().join("pkg"));
+    let log = Arc::new(EventLog::default());
+    let app = AppState::new(
+        df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+        HostEventSink::new(Arc::clone(&log), Arc::new(WallClock)),
+        None,
+        folder.path().to_path_buf(),
+        files,
+    );
+    app.set_session_tag("41e7f720".to_owned());
+    app.spend().set_enforced(true);
+    app.spend().set_profit_margin_bps(2_500).unwrap(); // 25% live margin -> 12_500 micro-USD billed
+    app.spend().set_account_balance("seat-1", 1_000_000);
+    app.spend().contribute("seat-1", 100).unwrap(); // $1.00 = 1_000_000 micro-USD
+
+    let media_dir = folder.path().join("media");
+    let layouts_dir = folder.path().join("layouts");
+    std::fs::create_dir_all(&media_dir).unwrap();
+    std::fs::create_dir_all(&layouts_dir).unwrap();
+    std::fs::write(media_dir.join("plate.png"), tiny_png(10, 10)).unwrap();
+
+    // Bind first so status_url/response_url embed the exact bound port.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let server_hits = Arc::clone(&hits);
+    let submit_body = json!({
+        "request_id": "req_sam_1",
+        "status_url": format!("http://{address}/fal-ai/sam-3-1/requests/req_sam_1/status"),
+        "response_url": format!("http://{address}/fal-ai/sam-3-1/requests/req_sam_1"),
+    })
+    .to_string();
+    let status_body = json!({
+        "status": "COMPLETED",
+        "request_id": "req_sam_1",
+    })
+    .to_string();
+    let result_body = json!({
+        "rle": ["12 4 22 4 32 4"],
+        "scores": [0.95],
+    })
+    .to_string();
+    let server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        use std::time::Duration;
+
+        for body in [submit_body, status_body, result_body] {
+            let (mut stream, _) = listener.accept().unwrap();
+            server_hits.fetch_add(1, Ordering::SeqCst);
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut bytes = Vec::new();
+            let mut chunk = [0u8; 65_536];
+            let header_end = loop {
+                let count = stream.read(&mut chunk).unwrap();
+                assert_ne!(count, 0);
+                bytes.extend_from_slice(&chunk[..count]);
+                if let Some(at) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                    break at + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&bytes[..header_end]).to_ascii_lowercase();
+            let length: usize = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .map_or(0, |value| value.trim().parse().unwrap());
+            while bytes.len() < header_end + length {
+                let count = stream.read(&mut chunk).unwrap();
+                assert_ne!(count, 0);
+                bytes.extend_from_slice(&chunk[..count]);
+            }
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+        }
+    });
+
+    let req = LocateRequest {
+        picture: "plate.png".to_owned(),
+        prompt: None,
+        masks: Some(4),
+    };
+    let scanned = scan_stages(
+        &media_dir,
+        &layouts_dir,
+        &req,
+        ScanSupplier::Fal {
+            endpoint: format!("http://{address}"),
+            credential: Some(zeroize::Zeroizing::new("test-key".to_owned())),
+        },
+        Some(Arc::clone(app.spend())),
+        Some(ScanAudit::for_app(&app)),
+    )
+    .await
+    .expect("funded fal SAM3 scan succeeds");
+    server.join().unwrap();
+
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+    assert_eq!(scanned.layout.regions().len(), 1);
+
+    // Supplier = 10_000 ($0.01), margin 25% = 2_500, billed = 12_500.
+    let snap = app.spend().snapshot();
+    assert_eq!(
+        snap.total_supplier_micro_usd,
+        SAM_SEGMENT_SUPPLIER_MICRO_USD
+    );
+    assert_eq!(snap.total_margin_micro_usd, 2_500);
+    assert_eq!(snap.total_billed_micro_usd, 12_500);
+    assert_eq!(snap.pool_balance_micro_usd, 1_000_000 - 12_500);
+    assert_eq!(app.spend().reserved_micro_usd(), 0);
+    assert_eq!(snap.entries.len(), 1);
+    assert_eq!(snap.entries[0].provider, "fal");
+    assert_eq!(snap.entries[0].model, "fal-ai/sam-3-1/image-rle");
+    assert_eq!(snap.entries[0].billed_micro_usd, 12_500);
+
+    let expected_prefix =
+        "session=41e7f720 SPEND kind=image provider=fal model=fal-ai/sam-3-1/image-rle";
     let lines: Vec<String> = log.newest(50).into_iter().map(|line| line.text).collect();
     assert!(
-        lines
-            .iter()
-            .any(|l| l.contains("SPEND refused kind=image provider=fal"))
+        lines.iter().any(|l| {
+            l.starts_with(expected_prefix)
+                && l.contains("supplier_micro_usd=10000")
+                && l.contains("margin_bps=2500")
+                && l.contains("billed_micro_usd=12500")
+                && l.contains("pool_balance_micro_usd=987500")
+        }),
+        "expected session-tagged SPEND audit line, got: {lines:?}"
     );
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.contains("SPEND refused kind=image provider=forge"))
-    );
+}
+
+#[tokio::test]
+async fn sam_scan_releases_pool_reservation_when_fal_rejects_with_429() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    use super::scan::{ScanAudit, ScanSupplier, scan_stages};
+    use crate::spend::{SESSION_POOL_FILE_NAME, SessionSpendLedger};
+
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("plate.png"), tiny_png(10, 10)).unwrap();
+
+    let spend = Arc::new(SessionSpendLedger::open(
+        folder.path().join(SESSION_POOL_FILE_NAME),
+    ));
+    spend.set_enforced(true);
+    spend.set_account_balance("seat-1", 1_000_000);
+    spend.contribute("seat-1", 100).unwrap();
+    let log = Arc::new(crate::event_log::EventLog::default());
+
+    let (address, hits, server) =
+        spawn_mock_fal_server(vec![("429 Too Many Requests", "{}".to_owned())]);
+    let req = LocateRequest {
+        picture: "plate.png".to_owned(),
+        prompt: None,
+        masks: Some(2),
+    };
+    let err = scan_stages(
+        folder.path(),
+        folder.path(),
+        &req,
+        ScanSupplier::Fal {
+            endpoint: format!("http://{address}"),
+            credential: Some(zeroize::Zeroizing::new("test-key".to_owned())),
+        },
+        Some(Arc::clone(&spend)),
+        Some(ScanAudit::event_log(Arc::clone(&log))),
+    )
+    .await
+    .expect_err("429 from fal should fail scan");
+    server.join().unwrap();
+
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert!(matches!(err.error, LocateError::ScanFailed { .. }));
+    assert_eq!(spend.pool_balance_micro_usd(), 1_000_000);
+    assert_eq!(spend.reserved_micro_usd(), 0);
+    assert!(spend.snapshot().entries.is_empty());
 }
 
 #[test]

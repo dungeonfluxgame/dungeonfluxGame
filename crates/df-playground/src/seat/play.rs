@@ -38,6 +38,8 @@ pub struct SeatPlay {
     /// What the character saw when they last looked, shown under their private note.
     pub seen: Vec<String>,
     pub act: SeatAct,
+    /// Whether the day/session has ended (`SeatView::day_end.is_some()`).
+    pub session_ended: bool,
 }
 
 /// The seat's last roll as the phone first saw it: the roll's id, the ask it saw beside it, and
@@ -170,5 +172,6 @@ pub fn play_of(view: &SeatView) -> Option<SeatPlay> {
         phone,
         seen,
         act,
+        session_ended: view.day_end.is_some(),
     })
 }

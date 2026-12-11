@@ -1070,8 +1070,15 @@ pub(crate) async fn pages(State(state): State<Arc<AppState>>, headers: HeaderMap
         let ask = state.seats().talk().ask_of(seat).cloned();
         // Everything the page says about what the hero and the shops hold is read from this one
         // snapshot: a purchase that commits while the page is built cannot show the old bag
-        // beside the depleted shop.
-        let world = state.world_book().snapshot();
+        // beside the depleted shop. If a seated hero's inventory is missing from the live world
+        // (e.g. a legacy session resumed before `world-state.json` existed), self-heal it once
+        // before capturing the page snapshot (`ALPHA-108`).
+        let mut world = state.world_book().snapshot();
+        if !world.inventories.contains_key(&hero)
+            && crate::creation::hydrate_missing_hero_inventory(&state, &hero).await
+        {
+            world = state.world_book().snapshot();
+        }
         let (reader, owner, held) = (Arc::clone(&state), hero.clone(), Arc::clone(&world));
         let (place, (items, purse), offered, wares) = run_blocking(
             move || {
@@ -1369,6 +1376,14 @@ pub(crate) async fn bag_act(
                 count: applied.first().map_or(0, |applied| applied.after),
                 offered: false,
             });
+        }
+        if !state
+            .world_book()
+            .snapshot()
+            .inventories
+            .contains_key(&hero)
+        {
+            let _ = crate::creation::hydrate_missing_hero_inventory(state, &hero).await;
         }
         let (reader, owner) = (Arc::clone(state), hero.clone());
         let held = run_blocking(

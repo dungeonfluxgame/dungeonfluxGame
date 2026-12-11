@@ -334,7 +334,8 @@
 }
 .ph-screen .composer-send { --rim: var(--ph-rim-lit); --fill: var(--ph-glass-lit); --glow: #f1c46a8c; color: var(--ui-brass-hi); }
 .ph-screen .composer[data-state="recording"] .composer-mic { --rim: linear-gradient(135deg, #ffd0cc, var(--ui-danger) 50%, #8f2a2d 75%, #ffb4af); --fill: linear-gradient(180deg, #3a0f12b3, #1a080acc); --glow: var(--ui-danger); color: var(--ph-danger-soft-ink); animation: ph-throb 1.2s ease-in-out infinite; }
-.ph-screen .composer-mic:disabled, .ph-screen .composer-send:disabled { opacity: .45; }
+.ph-screen .composer-mic:disabled, .ph-screen .composer-send:disabled { opacity: .45; cursor: not-allowed; }
+.ph-screen .composer-send:disabled { --rim: var(--ph-rim-idle); --fill: var(--ph-glass-fill); --glow: transparent; color: var(--ph-off-ink); }
 
 /* Talk: compact single-row horizontal cast strip and the conversation transcript. */
 .ph-cast-wrap { flex: 0 0 auto; display: flex; flex-direction: column; gap: 6px; }

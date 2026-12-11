@@ -406,3 +406,81 @@ async fn a_kit_recorded_before_its_key_keeps_the_bag_and_is_recorded_as_given() 
         "Ready can follow: the kit is recorded as given"
     );
 }
+
+#[tokio::test]
+async fn give_kit_persists_through_standalone_restart_and_heals_when_world_state_missing() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let make_app = || {
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = std::sync::Arc::new(crate::event_log::EventLog::default());
+        std::sync::Arc::new(crate::state::AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, std::sync::Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ))
+    };
+
+    let state = make_app();
+    crate::engine::routes::start_standalone_engine(&state).expect("starts standalone engine");
+    std::fs::create_dir_all(store::directory(&state)).expect("creates players dir");
+    store::change(&state, |_| Ok((built_pair(), ())))
+        .await
+        .expect("writes creation table");
+
+    assert_eq!(
+        give_kit(&state, ROGUE).await.expect("gives rogue kit"),
+        KitOutcome::Given
+    );
+    let rogue_before = inventory_of(&state, "hero-31");
+    assert!(
+        rogue_before
+            .iter()
+            .any(|item| item.id == "arrows" && item.count == 20)
+    );
+    assert!(
+        rogue_before
+            .iter()
+            .any(|item| item.id == "gold-piece" && item.count == 24)
+    );
+
+    // 1. Restart with world-state.json intact: exact bag & stowed containers restored.
+    let restarted = make_app();
+    crate::engine::routes::start_standalone_engine(&restarted).expect("restarts engine");
+    assert_eq!(inventory_of(&restarted, "hero-31"), rogue_before);
+    assert_eq!(
+        give_kit(&restarted, ROGUE).await.expect("idempotent"),
+        KitOutcome::AlreadyGiven
+    );
+
+    // 2. Delete world-state.json to simulate a legacy session that only has hero-states.json:
+    //    boot must self-heal hero-31 from kit_bag without duplication.
+    std::fs::remove_file(store::directory(&restarted).join(crate::world::book::WORLD_STATE_FILE))
+        .expect("removes world-state.json");
+    let healed = make_app();
+    crate::engine::routes::start_standalone_engine(&healed).expect("restarts legacy session");
+    assert_eq!(inventory_of(&healed, "hero-31"), rogue_before);
+
+    // 3. Lazy fallback from creation.json when a seated hero has neither world-state.json nor
+    //    kit_bag (e.g. WIZARD never had kit_bag written yet).
+    assert!(inventory_of(&healed, "hero-32").is_empty());
+    assert!(super::vitals::hydrate_missing_hero_inventory(&healed, "hero-32").await);
+    let wizard_bag = inventory_of(&healed, "hero-32");
+    assert!(
+        wizard_bag
+            .iter()
+            .any(|item| item.id == "spellbook" && item.count == 1)
+    );
+    assert!(
+        wizard_bag
+            .iter()
+            .any(|item| item.id == "gold-piece" && item.count == 55)
+    );
+    // Second call is a no-op and never duplicates items or coins.
+    assert!(!super::vitals::hydrate_missing_hero_inventory(&healed, "hero-32").await);
+    assert_eq!(inventory_of(&healed, "hero-32"), wizard_bag);
+}

@@ -647,8 +647,8 @@ fn the_stages_begin_at_the_times_of_the_schedule_less_the_age() {
         "--roll-faces-at:3500ms;",
         "--roll-sum-at:4200ms;",
         "--roll-verdict-at:4800ms;",
-        "--roll-off-at:10800ms;",
-        "--roll-exit:400ms;",
+        "--roll-off-at:11800ms;",
+        "--roll-exit:650ms;",
     ] {
         assert!(vars.contains(expected), "{expected} is not in {vars}");
     }

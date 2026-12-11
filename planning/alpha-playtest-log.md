@@ -389,7 +389,7 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-100` — Paid `fal.ai` SAM3 Segmentation Calls (`queue.fal.run`) Are Completely Unmetered & Un-Gated
 - **Severity:** High (direct supplier cost leak; runs even after session pool hits `$0.00`)
 - **Area:** Billing / ImageGen / SAM3 (`crates/df-table-host/src/locate/**`, `crates/df-table-host/src/spend/**`)
-- **Status:** Open
+- **Status:** Fixed in `v0.6.2`
 - **Observed (2026-12-11 Cost Ledger Audit, `session=41e7f720`):** All **29** `queue.fal.run` SAM3 segmentation submissions (`252` HTTP exchanges) executed with **0 `SPEND` entries** and **0 `InsufficientPool` check**. At `19:20:49.885 UTC`, `pool_balance_micro_usd` hit `0` (deficit `$0.032269`), yet at `19:20:50.481 UTC` `df-table-host` still submitted a paid `queue.fal.run` job (`request_bytes=649524`, `status=200`) before `SPEND refused kind=text` blocked the follow-up `character_identity` call.
 - **Expected:** Gate every paid `fal.ai` SAM3 segmentation job through the session spend pool pre-flight check (`InsufficientPool` halts the scan cleanly) and record its exact supplier cost + 20% margin as a metered `SPEND` event.
 
@@ -452,7 +452,7 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-108` — Hero Bags Empty After Container Restart (`WorldBook` In-Memory Only vs. `hero-states.json` `kit_given: true`)
 - **Severity:** High (every deploy/restart wipes all heroes' bags & coins to empty even though `hero-states.json` holds their full `kit_bag`)
 - **Area:** Phone / Inventory / Session Persistence (`crates/df-table-host/src/{sessions.rs, seat/live_state.rs, seat_pages.rs, creation/vitals.rs}`)
-- **Status:** Root cause confirmed (`2026-12-11` live droplet check); queued next wave
+- **Status:** Fixed in `v0.6.2`
 - **Observed (`session=41e7f720`, 2026-12-11):** `hero-states.json` on disk already has `"kit_given": true` and every hero's full starting `kit_bag` (e.g., Kaelen's Chain Mail, Greatsword, Flail, 8 Javelins, Backpack, 54 gp), yet `Bag` shows empty because standalone sessions start an in-memory `WorldBook` that resets on container deploy/restart without persisting/restoring `WorldDocument` inventories or re-hydrating from `hero-states.json` (`bag_view_in` returns `UnknownOwner`).
 - **Expected:** Persist per-session `WorldBook` inventory snapshots atomically alongside `live-state.json` and restore them in `sessions.rs::ensure_lobby_open`, plus self-heal any seated hero whose `WorldBook` entry is missing on boot by calling `give_kit_again` from `hero-states.json` (and continue toward rich item descriptions/images per `ALPHA-081`).
 
@@ -484,12 +484,12 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 - **Observed (`session=41e7f720`, 2026-12-11):** Bob Marley and Rihanna submitted overlapping `Say`/`Do` inputs; `Talk` left the open party `ask` active mid-turn and caused a `say`/`do` collision in the turn queue.
 - **Expected:** Serialize and clearly attribute concurrent `Say` and `Do` submissions per seat without dropping, colliding, or leaving stale `ask` locks open across turns.
 
-### `ALPHA-113` — Semi-Permanent NPC Character Reference Sheet Generation for Visual Consistency
-- **Severity:** High (recurring/semi-permanent NPCs drift in face, outfit, hair, and gender presentation across scene plates)
-- **Area:** Story/DM / ImageGen (`crates/df-table-host/src/narrative/{turn_loop.rs, scene_plate.rs}`, `crates/df-table-host/src/world/atlas.rs`)
-- **Status:** Open
-- **Observed (2026-12-11):** Heroes have locked-in Look Studio reference portraits (`ref-sheet` / `profile`) passed into every scene-plate render so they stay visually consistent, whereas recurring/semi-permanent NPCs (like tavern keepers, guild clerks, quest-givers, recurring rivals) only have a short text `look` string — causing their appearance to drift between scene updates and camera angles.
-- **Expected:** Whenever a new semi-permanent / named recurring NPC is introduced into the Living Atlas / room state (`scene_npcs` / `OccupantDelta::Upsert`, tagged with permanence or named role rather than anonymous background extras), automatically generate and persist a canonical NPC character reference image (`sessions/<sid>/npc-refs/<npc_id>.png`, bounded & cached once per NPC, respecting session spend pool and voice_gender presentation) and attach that reference image alongside seated hero refs to every subsequent scene-plate render featuring that NPC so their face, clothing, build, and accessories remain visually consistent across the entire adventure.
+### `ALPHA-113` — Semi-Permanent NPC Portrait Generation (Visual Consistency + `"Who is here"` Talk Portraits)
+- **Severity:** High (recurring/semi-permanent NPCs drift across scene plates AND show plain letter boxes in `"Who is here"` on the Talk page)
+- **Area:** Story/DM / ImageGen / Phone (`crates/df-table-host/src/narrative/{turn_loop.rs, scene_plate.rs}`, `crates/df-table-host/src/{world/atlas.rs, seat_pages.rs}`, `crates/df-playground`)
+- **Status:** Priority next (`v0.6.3`, right behind `v0.6.2`)
+- **Observed (2026-12-11):** Heroes have locked-in Look Studio reference portraits (`ref-sheet` / `profile`) passed into every scene-plate render and shown on the phone, whereas named NPCs (like Merren Flint, Corren Vale, Baker, Finn Venn) only have a short text `look` string — causing both appearance drift between scenes AND plain single-letter monogram boxes (`M`, `C`) in `"Who is here"` on the Talk tab whenever an NPC lacks a SAM3 crop.
+- **Expected:** Whenever a named NPC enters `scene_npcs` / `OccupantDelta::Upsert`, automatically generate and persist (100% metered & gated through `SessionSpendLedger`, cached once per NPC as `npc-portrait-<slug>.png` with signed `?ml=` media links, respecting `voice_gender` and `look`) a canonical NPC portrait, immediately display that portrait in `"Who is here"` on the Talk tab (eliminating letter-only boxes), and reuse the same cached portrait for `ALPHA-116` Talk bubbles / Cast Dossier and scene-plate character consistency.
 
 ### `ALPHA-114` — NPC-to-NPC Dialogue & Bounded Conversational Exchanges (Interruptible by Players)
 - **Severity:** High (living world immersion — when one NPC asks another present NPC a question, silence breaks realism)
@@ -546,16 +546,71 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-121` — Keep Input Box Editable While Another Player's Action Resolves (Prevent Submission Only)
 - **Severity:** High (typing gets locked out / disrupted whenever another player submits an action)
 - **Area:** Phone UI (`crates/df-playground/src/{seat/, phone_kit/, app/seat.rs}`)
-- **Status:** Open
+- **Status:** Fixed in `v0.6.2`
 - **Observed (2026-12-11):** While another player's action is resolving on the table, the mobile composer input blocks players from typing/drafting their next message instead of simply preventing submission.
 - **Expected:** Always keep the `"Say or do something"` text input (and draft state) editable for all seated players even while another player's turn/action is in flight; disable ONLY the **`Send`** button (with a subtle `"Waiting..."` / busy state on Send) until submission is open again.
 
 ### `ALPHA-122` — Scene Plate Character Gaze / Eye-Line & Focal-Point Direction
 - **Severity:** Medium (visual storytelling coherence — heroes stare off at random directions instead of looking at the focal person, object, or action in the scene)
 - **Area:** ImageGen / Story/DM (`crates/df-table-host/src/narrative/{scene_plate.rs, turn_loop.rs}`)
-- **Status:** Open
+- **Status:** Fixed in `v0.6.2`
 - **Observed (2026-12-11):** In rendered live TV scene plates, player characters often look off at random empty corners or away from the action rather than directing their gaze and body language toward the specific person, clue, weapon, doorway, or threat currently central to the scene.
-- **Expected:** Require explicit gaze/eye-line & focal-point direction in `STORYTELLER_TURN_INSTRUCTION` (`scene_prompt` guidance) and in `build_room_plate_prompt` / `build_turn_plate_prompt` so every visible hero and NPC has a coherent eye-line aimed at a specific focal person, prop, or point of tension in the scene (never staring blankly off-camera or at random unrelated walls).
+- **Expected:** Require explicit gaze/eye-line & focal-point direction in `STORYTELLER_TURN_INSTRUCTION` (`scene_prompt` guidance) and in `build_room_plate_prompt` / `build_turn_plate_prompt` so every visible hero and NPC has a coherent eye-line aimed at a specific focal person, prop, or point of tension in the scene (never staring blankly off-camera or at unrelated walls).
+
+### `ALPHA-123` — `3,400`-Char Prompt Truncation Drops `Party staging` & `Room occupants`, Causing ImageGen to Invent Seated Table Poses
+- **Severity:** High (heroes who are standing at a doorway/threshold get hallucinated sitting around an invented table, and room NPCs like the Baker & Finn vanish)
+- **Area:** ImageGen (`crates/df-table-host/src/narrative/scene_plate.rs`)
+- **Status:** Fixed in `v0.6.2`
+- **Observed (2026-12-11, `session=41e7f720`, `plate-41e7f720-turn-16.png`):** `blue_shutter_bakery` had `party_staging: Threshold` (`"Open wooden doorway beneath a blue lintel, facing the bread counter"`) and 3 `room_state.occupants` (Brown-haired Boy, Baker, Finn Venn), yet `turn-16` hit `prompt_chars=3400` because verbose hero descriptions in `append_party_visuals` + closing consumed ~2,000 chars of the 3,400-char budget. `truncate_chars(body, budget)` silently chopped off `Party staging`, `Room occupants`, and `Persistent room changes`, and combined with `shot=detail_insert` (`"centered on hands, props, and faces around a focal object"`), Codex ImageGen invented a wooden table and sat all three standing heroes down around a parchment while dropping the Baker and Finn.
+- **Expected:** Place `Party staging` (explicit standing/posture) and concise `Room occupants` immediately after `Current action` (or preserve `Party staging` in the non-truncatable section), cap per-hero inline text in `append_party_visuals` (since `ref-*.png` sheets are already attached) so 3–6 heroes never crowd out staging or occupants, and instruct `DetailInsert` never to invent tables or seat standing characters.
+
+### `ALPHA-124` — Child / Age-Matched NPC Voices (`voice_age: child | adult | elder`) via ElevenLabs Voice Library
+- **Severity:** Medium (child NPCs like Finn Venn sound like adult men because the premade pool has 0 child voices and schema only tracks `voice_gender`)
+- **Area:** Voice/Audio / Story/DM (`crates/df-table-host/src/speech/service.rs`, `crates/df-table-host/src/narrative/turn_loop.rs`)
+- **Status:** Open
+- **Observed (2026-12-11, `session=41e7f720`):** Finn Venn (a small boy in Blue Shutter Bakery) spoke with an adult male premade voice because our ElevenLabs account only has the 21 premade adult voices and NPC voice selection only takes `voice_gender` (`male | female | neutral`) with no age tier.
+- **Expected:** Add dedicated child boy/girl voices from the ElevenLabs Voice Library (e.g., `Austin - Timid and Casual` `Xb3zeLrTi6F4ziIcXdwk`, `Valf` `loY1uopAz31XyhAEhNSa`, `Emmaline - young British girl` `nDJIICjR9zfJExIFeSCN`, `Tilly` `MkTSSXNgnBULS6ek4pon`, `Georgia K` `h5EerLZbdVHFXe9rEGjM`, or bespoke Voice Design child voices) to the ElevenLabs account, extend the closed NPC voice schema with `voice_age: "child" | "adult" | "elder"` (default `"adult"`), and route child NPCs strictly to child voices.
+
+### `ALPHA-125` — Generated Clue Visual Evidence Images (1 or Many Per Clue) & Click-to-Inspect Gallery
+- **Severity:** Medium (high-immersion tabletop feature — clues are currently text-only instead of tangible visual evidence players can inspect)
+- **Area:** ImageGen / Story/DM / Phone / TV (`planning/clue-visual-gallery.md`, `crates/df-table-host/src/{narrative/, seat/live_state.rs, seat_pages.rs}`, `crates/df-playground`)
+- **Status:** Research blueprint in progress
+- **Observed (2026-12-11):** Clues tracked in the Clues widget/tab only display short text summaries with no visual prop/evidence imagery to click and inspect.
+- **Expected:** Automatically generate one or multiple photorealistic evidence/prop images per discovered clue (e.g. close-up of a wax-sealed letter, sketched map fragment, locket, signet ring, or newly uncovered detail appended as the clue evolves), 100% metered & gated through `SessionSpendLedger` and rendered asynchronously without blocking turn latency, so clicking any clue opens a crisp visual viewer/gallery displaying all images attached to that clue.
+
+### `ALPHA-126` — Delete / Dismiss Clues From the Clues Board for Long Sessions
+- **Severity:** Medium (long-session clutter — resolved or redundant clues pile up on the TV Clues widget and Phone Clues tab with no way to remove them)
+- **Area:** Phone / TV / Story/DM (`crates/df-table-host/src/{seat/routes.rs, seat/live_state.rs, seat_pages.rs, narrative/turn_loop.rs}`, `crates/df-playground`)
+- **Status:** Open
+- **Observed (2026-12-11):** Over long multi-hour sessions, clues accumulate in `story_leads` / the Clues board with no player/host way to delete or dismiss stale/resolved clues.
+- **Expected:** Add a clean **Delete / Dismiss** action on each clue card in the Phone `Clues` tab (backed by a session-scoped server route e.g. `DELETE /play/seat/clues/{id}` or `POST /play/seat/clues/delete` persisted in `live-state.json` and immediately pushed to the TV Clues widget + all phones, plus preventing the Storyteller from immediately re-adding a dismissed clue unless genuinely new information arises).
+
+### `ALPHA-127` — Hero Display Name Occasionally Leaks Internal Slug `"hero-3"` / `"Hero 3"` Instead of `"Rihanna"`
+- **Severity:** High (immersion glitch — Seat 3's internal persona id `"hero-3"` gets orphaned as a sticky TV Speaker Card)
+- **Area:** TV / Phone / SAM3 / ImageGen (`crates/df-scene-layout/src/lib.rs`, `crates/df-playground/src/{lobby/change/roleplay.rs, speaker_card.rs}`, `crates/df-table-host/src/{imagegen/limits.rs, narrative/turn_loop.rs, narrative/scene_plate.rs, seat/routes.rs, seat_pages.rs}`)
+- **Status:** Root cause confirmed (`2026-12-11` research); queued for `v0.6.3`
+- **Root Cause (3-part chain hitting Seat 3 specifically):**
+  1. `DEFAULT_REFERENCE_CAP = 3` (`imagegen/limits.rs:37`) minus `1` continuity base plate leaves only `2` reference slots, so Seat 3 (`ref-3.png`) is ALWAYS dropped (`left_out=1`) on 3-player continuity plates, causing SAM3 to miss Rihanna on the new plate.
+  2. `CharacterCue` / `cue_bubble` stores the raw `"hero-3"` slug in `bubble.speaker`, so when a new plate arrives with `layout: None` (or misses `"hero-3"`), `speaker_card` falls back to `&bubble.speaker` (`"hero-3"`).
+  3. `find_speaker_region` only quiets `others` from the *new* plate's `layout.names()`, leaving `"hero-3"`'s stale bubble permanently orphaned as a bottom-right `"hero-3"` Speaker Card.
+- **Expected:** Carry `display_name` on `CharacterCue` so bubbles never fall back to raw internal IDs, clear stale anchored bubbles on plate swaps and speaker switches, raise `DEFAULT_REFERENCE_CAP` `3 -> 5` (matching `CODEX_MAXIMUM_PICTURES = 5`) so Seat 3 (`ref-3.png`) is never dropped on 3–4 player tables, and harden `hero_name` / `is_seated_hero`.
+
+### `ALPHA-128` — `NEXT_PLATE_ORDINAL` Resets to `1` on Container Deploy/Restart, Overwriting Other Rooms' Anchor Plates & Corrupting Cross-Room Visual Continuity
+- **Severity:** Blocker / High (after any deploy/restart, `plate-<sid>-turn-N.png` filenames collide with earlier rooms' cached `anchor_media` on disk, causing Market Lane / Bakery edits to inherit the Clerk's Office plate!)
+- **Area:** ImageGen / Living Atlas (`crates/df-table-host/src/narrative/scene_plate.rs`, `crates/df-table-host/src/world/atlas.rs`)
+- **Status:** Fixed in `v0.6.2` (3-layer defense + live self-heal)
+- **Observed (`session=41e7f720`, `2026-12-11`):** After container deploys reset `NEXT_PLATE_ORDINAL` back to `1`, new renders generated `plate-41e7f720-turn-7.png` / `turn-8.png` / `turn-13.png` — colliding with and overwriting earlier rooms' cached `anchor_media` (e.g., `carters_guild_office` vs. `market_lane`'s `anchor_media = plate-41e7f720-turn-13.png`), so subsequent Market Lane edits passed the Clerk's Office image as their continuity `base`!
+- **Fix (3 layers):**
+  1. `next_plate_media_name` embeds the sanitized `place_id` slug + Unix epoch seconds + monotonic ordinal (`plate-<sid>-<kind>-<place_slug>-<epoch_secs>-<ordinal>.png`) so filenames are globally unique across restarts and explicitly bound to one room.
+  2. `choose_continuity_base`, `restore_cached_plate`, and `cached_plate_covers_npcs` reject BOTH any plate whose embedded room slug belongs to a different `place_id` AND any legacy colliding `plate-<8hex>-<kind>-<num>.png` filename — forcing a fresh clean render instead of ever reusing a corrupted cross-room base.
+  3. `WorldAtlas::record_plate` automatically purges and replaces any legacy colliding or foreign-room `anchor_media` with the new clean room-scoped plate on the very first render (immediately self-healing existing live sessions like `41e7f720`).
+
+### `ALPHA-129` — One-Tap `"Roll Initiative"` Button in the Phone `Roll` Tab to Start a 3D Battle Instantly
+- **Severity:** Medium (high-value tabletop UX — players naturally look in the `Roll` tab to start combat instead of hunting in Host controls)
+- **Area:** Phone / 3D Battle (`crates/df-playground/src/{pages/screens.rs, phone_kit/, app/seat.rs}`, `crates/df-table-host/src/{battle_session.rs, seat/routes.rs}`)
+- **Status:** Open (queued for `v0.6.3`)
+- **Observed (2026-12-11):** Starting a 3D battle on demand currently requires opening `More -> Host controls -> Launch 3D battle` or waiting for the Storyteller to emit `combat_trigger`.
+- **Expected:** Add a prominent **`Roll Initiative`** button directly inside the Phone `Roll` tab that immediately launches a live 3D battle (`df-battle` sidecar, picking the matching scene/preset for the current location) and transitions the TV and all phones into combat immediately.
 
 ---
 

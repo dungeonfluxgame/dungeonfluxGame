@@ -238,14 +238,18 @@ pub(crate) async fn restore_live_session(
     let _ = super::lobby::engine_started(state).await;
 
     // 1. Open seat book (restoring persisted host_seat) and ensure seated personas are bound.
-    let seat_ids = match state.seats().open().await {
+    let (seat_ids, hero_ids) = match state.seats().open().await {
         Ok(mut open) => {
             let mut records = open.books().records().to_vec();
             records.sort_by_key(|record| record.seat);
             let mut changed = false;
             let mut seat_ids = Vec::with_capacity(records.len());
+            let mut hero_ids = Vec::new();
             for record in &records {
                 seat_ids.push(record.seat);
+                if let Some(hero_id) = record.hero {
+                    hero_ids.push(hero_id);
+                }
                 if record.persona.is_none() {
                     let persona = record.hero.map_or_else(
                         || format!("seat-{}", record.seat),
@@ -263,9 +267,9 @@ pub(crate) async fn restore_live_session(
             if changed {
                 let _ = open.save(Book::Seats).await;
             }
-            seat_ids
+            (seat_ids, hero_ids)
         }
-        Err(_) => Vec::new(),
+        Err(_) => (Vec::new(), Vec::new()),
     };
 
     // 2. Seat and ready every player in the standalone engine, then transition lobby -> play.
@@ -283,6 +287,19 @@ pub(crate) async fn restore_live_session(
             .or_else(|| seat_ids.first().copied());
         if let Some(seat) = starter {
             let _ = super::table::act(engine, seat, LobbyAction::Start).await;
+        }
+    }
+
+    // 2b. Self-heal any seated hero whose inventory is missing from `WorldBook` (`ALPHA-108`).
+    for hero_id in hero_ids {
+        let owner = crate::creation::rules::sheet_id(hero_id);
+        if !state
+            .world_book()
+            .snapshot()
+            .inventories
+            .contains_key(&owner)
+        {
+            let _ = crate::creation::hydrate_missing_hero_inventory(state, &owner).await;
         }
     }
 

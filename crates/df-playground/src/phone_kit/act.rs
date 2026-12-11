@@ -7,7 +7,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::choices::ChoiceListView;
-use crate::composer::{ComposerInputs, ComposerState, ComposerView, SpeechAvailability, Target};
+use crate::composer::{
+    ComposerGate, ComposerInputs, ComposerState, ComposerView, SpeechAvailability, Target,
+};
 use crate::fixture::Choice;
 use crate::overlay::Glyph;
 
@@ -151,7 +153,7 @@ impl ComposerSample {
         ComposerView::of(&ComposerInputs {
             state,
             has_text: !self.text.trim().is_empty(),
-            blocked: false,
+            gate: ComposerGate::Open,
             speech: &SpeechAvailability::Ready,
             targets: &targets,
             chosen: None,

@@ -2599,6 +2599,7 @@ fn choose_continuity_base_prefers_clean_anchor_plate_to_prevent_compounding() {
         scene_plate::choose_continuity_base(
             &app,
             &slot,
+            "lantern_crossroads",
             "Lantern Crossroads",
             Some(&cached),
             false,
@@ -2612,6 +2613,7 @@ fn choose_continuity_base_prefers_clean_anchor_plate_to_prevent_compounding() {
         scene_plate::choose_continuity_base(
             &app,
             &slot,
+            "lantern_crossroads",
             "Lantern Crossroads",
             Some(&cached),
             false,
@@ -2625,6 +2627,7 @@ fn choose_continuity_base_prefers_clean_anchor_plate_to_prevent_compounding() {
         scene_plate::choose_continuity_base(
             &app,
             &slot,
+            "lantern_crossroads",
             "Lantern Crossroads",
             Some(&cached),
             false,
@@ -2637,6 +2640,7 @@ fn choose_continuity_base_prefers_clean_anchor_plate_to_prevent_compounding() {
         scene_plate::choose_continuity_base(
             &app,
             &slot,
+            "brand_new_room",
             "Brand New Room",
             None,
             true,
@@ -2645,6 +2649,112 @@ fn choose_continuity_base_prefers_clean_anchor_plate_to_prevent_compounding() {
         None,
         "first arrival in a new place must render fresh with no continuity base"
     );
+
+    // ALPHA-128: legacy colliding anchor plates and foreign-room plates must be rejected.
+    let legacy = "plate-41e7f720-turn-13.png";
+    let foreign = "plate-41e7f720-turn-carters_guild_office-1797025000-4.png";
+    let own = "plate-41e7f720-turn-lantern_crossroads-1797025000-5.png";
+    std::fs::write(media_dir.join(legacy), valid_3x2_png()).unwrap();
+    std::fs::write(media_dir.join(foreign), valid_3x2_png()).unwrap();
+    std::fs::write(media_dir.join(own), valid_3x2_png()).unwrap();
+
+    atlas
+        .record_plate("lantern_crossroads", legacy, true, 10)
+        .unwrap();
+    let legacy_cached = atlas
+        .node("lantern_crossroads")
+        .and_then(|node| node.cached_plate.as_ref())
+        .cloned()
+        .unwrap();
+    let bad_cached = crate::world::atlas::CachedPlate {
+        media: legacy.to_owned(),
+        anchor_media: Some(legacy.to_owned()),
+        ..legacy_cached
+    };
+    assert_eq!(
+        scene_plate::choose_continuity_base(
+            &app,
+            &slot,
+            "lantern_crossroads",
+            "Lantern Crossroads",
+            Some(&bad_cached),
+            true,
+            scene_plate::ContinuityMode::PreferAnchor,
+        ),
+        None,
+        "legacy restart-colliding plate names must never be reused as continuity base"
+    );
+    let foreign_cached = crate::world::atlas::CachedPlate {
+        media: foreign.to_owned(),
+        anchor_media: Some(foreign.to_owned()),
+        has_layout: true,
+        captured_turn: 11,
+        dirty: false,
+    };
+    assert_eq!(
+        scene_plate::choose_continuity_base(
+            &app,
+            &slot,
+            "lantern_crossroads",
+            "Lantern Crossroads",
+            Some(&foreign_cached),
+            true,
+            scene_plate::ContinuityMode::PreferAnchor,
+        ),
+        None,
+        "a plate belonging to a different room must be rejected as continuity base"
+    );
+    let own_cached = crate::world::atlas::CachedPlate {
+        media: own.to_owned(),
+        anchor_media: Some(own.to_owned()),
+        has_layout: true,
+        captured_turn: 12,
+        dirty: false,
+    };
+    assert_eq!(
+        scene_plate::choose_continuity_base(
+            &app,
+            &slot,
+            "lantern_crossroads",
+            "Lantern Crossroads",
+            Some(&own_cached),
+            true,
+            scene_plate::ContinuityMode::PreferAnchor,
+        )
+        .as_deref(),
+        Some(own),
+        "a matching room-scoped timestamped plate must be accepted as continuity anchor"
+    );
+    // Recording a new clean room-scoped plate must purge a legacy colliding anchor permanently.
+    atlas.node_mut("lantern_crossroads").unwrap().cached_plate = Some(bad_cached);
+    atlas
+        .record_plate("lantern_crossroads", own, true, 13)
+        .unwrap();
+    assert_eq!(
+        atlas
+            .node("lantern_crossroads")
+            .unwrap()
+            .cached_plate
+            .as_ref()
+            .unwrap()
+            .anchor_media
+            .as_deref(),
+        Some(own),
+        "record_plate must replace legacy colliding anchor_media with the clean room-scoped plate"
+    );
+    let generated = scene_plate::next_plate_media_name(&app, "market_lane", "turn");
+    assert!(
+        generated.starts_with("plate-turn-market_lane-"),
+        "generated plate name must embed kind and room slug: {generated}"
+    );
+    assert!(crate::world::atlas::plate_media_matches_place(
+        &format!("{generated}.png"),
+        "market_lane"
+    ));
+    assert!(!crate::world::atlas::plate_media_matches_place(
+        &format!("{generated}.png"),
+        "carters_guild_office"
+    ));
 }
 
 #[test]
@@ -4267,4 +4377,470 @@ async fn post_roll_reaction_beat_suppresses_recursive_rolls_and_voices_npc_react
     );
 
     app.narrative().stop_dm_session();
+}
+
+#[test]
+fn scene_plate_prompts_and_storyteller_instruction_enforce_gaze_and_focal_point_for_alpha_122() {
+    use crate::world::atlas::{
+        PartyStaging, RoomBlueprint, RoomOccupant, RoomState, RoomZone, ScreenPosition,
+    };
+
+    assert!(
+        STORYTELLER_TURN_INSTRUCTION.contains("concrete visual focal point")
+            && STORYTELLER_TURN_INSTRUCTION.contains("eye-lines converge naturally")
+            && STORYTELLER_TURN_INSTRUCTION.contains("staring blankly off-camera"),
+        "STORYTELLER_TURN_INSTRUCTION must require concrete focal point and character eye-lines"
+    );
+
+    let heroes = vec![
+        scene_plate::SeatedHeroVisual {
+            persona_id: "hero-1".to_owned(),
+            display_name: "Kaelen".to_owned(),
+            species: "Human".to_owned(),
+            class: "Rogue".to_owned(),
+            description: "lean human scout in weathered charcoal wool cloak".to_owned(),
+            reference_picture: None,
+        },
+        scene_plate::SeatedHeroVisual {
+            persona_id: "hero-2".to_owned(),
+            display_name: "Bram".to_owned(),
+            species: "Dwarf".to_owned(),
+            class: "Cleric".to_owned(),
+            description: "stocky bearded dwarf in dull mail hauberk".to_owned(),
+            reference_picture: None,
+        },
+    ];
+
+    let opening = scene_plate::build_opening_plate_prompt(
+        "Lantern Crossroads",
+        "Mist clings to wet flagstones around an iron lantern post.",
+        &heroes,
+    );
+    let turn_fresh = scene_plate::build_turn_plate_prompt(
+        "The Wayfarer's Rest",
+        "An innkeeper holds up a wax-sealed ledger across the oak bar.",
+        &heroes,
+        false,
+        scene_plate::CameraShot::TwoShot,
+    );
+    let turn_edit = scene_plate::build_turn_plate_prompt(
+        "The Wayfarer's Rest",
+        "The innkeeper taps a red wax seal on the oak counter as the heroes lean closer.",
+        &heroes,
+        true,
+        scene_plate::CameraShot::DetailInsert,
+    );
+
+    let blueprint = RoomBlueprint {
+        architecture: "Timber-framed common room with low oak beams and flagstone floor."
+            .to_owned(),
+        lighting: "Amber hearth fire and tallow candles.".to_owned(),
+        palette: "Smoked oak, warm brass, charcoal slate.".to_owned(),
+        entry_threshold: "Heavy plank doorway facing the square.".to_owned(),
+        zones: vec![
+            RoomZone {
+                id: "oak_bar".to_owned(),
+                name: "Oak Counter".to_owned(),
+                screen_position: ScreenPosition::Right,
+                description: "Long polished bar stacked with pewter tankards.".to_owned(),
+            },
+            RoomZone {
+                id: "hearth".to_owned(),
+                name: "Stone Hearth".to_owned(),
+                screen_position: ScreenPosition::Left,
+                description: "Wide stone fireplace with iron kettle.".to_owned(),
+            },
+        ],
+    };
+
+    let state_threshold_with_occupant = RoomState {
+        party_staging: PartyStaging::Threshold {
+            entrance: "Heavy plank doorway facing the square.".to_owned(),
+        },
+        occupants: vec![RoomOccupant {
+            name: "Nella Voss".to_owned(),
+            look: "warm tavern keeper in a linen apron".to_owned(),
+            voice_gender: Some("female".to_owned()),
+            zone_id: "oak_bar".to_owned(),
+            activity: "lifting a ledger from beneath the counter".to_owned(),
+        }],
+        state_changes: Vec::new(),
+    };
+    let room_threshold_occupied = scene_plate::build_room_plate_prompt(
+        "The Wayfarer's Rest",
+        &blueprint,
+        &state_threshold_with_occupant,
+        "The tavern keeper holds up the stained ledger from behind the counter.",
+        &heroes,
+        false,
+        scene_plate::CameraShot::EstablishingWide,
+    );
+    assert!(
+        room_threshold_occupied
+            .contains("gaze locked on the active occupants at Oak Counter (right)"),
+        "threshold room prompt with occupants must lock gaze onto occupant zone: \
+         {room_threshold_occupied}"
+    );
+    assert!(
+        room_threshold_occupied.contains("coherent mutual eye-lines focused on the active"),
+        "occupied room prompt must reinforce mutual eye-lines: {room_threshold_occupied}"
+    );
+    assert!(
+        !room_threshold_occupied.contains("Nella Voss"),
+        "NPC proper names must stay out of room plate prompt"
+    );
+
+    let state_threshold_empty = RoomState {
+        party_staging: PartyStaging::Threshold {
+            entrance: "Heavy plank doorway facing the square.".to_owned(),
+        },
+        occupants: Vec::new(),
+        state_changes: Vec::new(),
+    };
+    let room_threshold_empty = scene_plate::build_room_plate_prompt(
+        "The Wayfarer's Rest",
+        &blueprint,
+        &state_threshold_empty,
+        "A wax-sealed note pinned with a dagger trembles on the oak post.",
+        &heroes,
+        false,
+        scene_plate::CameraShot::EstablishingWide,
+    );
+    assert!(
+        room_threshold_empty.contains("gaze focused on the room's central focal point"),
+        "empty threshold room prompt must direct gaze toward central focal point: \
+         {room_threshold_empty}"
+    );
+
+    let state_in_zone = RoomState {
+        party_staging: PartyStaging::InZone {
+            zone_id: "hearth".to_owned(),
+            posture: "leaning across the timber bench".to_owned(),
+        },
+        occupants: state_threshold_with_occupant.occupants.clone(),
+        state_changes: Vec::new(),
+    };
+    let room_in_zone = scene_plate::build_room_plate_prompt(
+        "The Wayfarer's Rest",
+        &blueprint,
+        &state_in_zone,
+        "The heroes question the tavern keeper over the missing toll ledger.",
+        &heroes,
+        true,
+        scene_plate::CameraShot::TwoShot,
+    );
+    assert!(
+        room_in_zone.contains("oriented toward the active occupants at Oak Counter (right)"),
+        "in-zone room prompt with occupants must orient heroes toward occupants: {room_in_zone}"
+    );
+
+    for (label, prompt) in [
+        ("opening", &opening),
+        ("turn_fresh", &turn_fresh),
+        ("turn_edit", &turn_edit),
+        ("room_threshold_occupied", &room_threshold_occupied),
+        ("room_threshold_empty", &room_threshold_empty),
+        ("room_in_zone", &room_in_zone),
+    ] {
+        assert!(
+            prompt.contains(scene_plate::HOUSE_EYE_LINE_DIRECTION),
+            "{label} prompt must include HOUSE_EYE_LINE_DIRECTION: {prompt}"
+        );
+        assert!(
+            prompt.contains(scene_plate::HOUSE_POSTURE_DIRECTION),
+            "{label} prompt must include HOUSE_POSTURE_DIRECTION: {prompt}"
+        );
+        assert!(
+            prompt.chars().count() <= scene_plate::MAXIMUM_SCENE_PROMPT_CHARS,
+            "{label} prompt exceeded MAXIMUM_SCENE_PROMPT_CHARS: {}",
+            prompt.chars().count()
+        );
+        assert!(
+            !prompt.contains("Kaelen") && !prompt.contains("Bram"),
+            "{label} prompt must omit hero proper names: {prompt}"
+        );
+        assert!(
+            prompt.contains("real 35mm film")
+                && prompt.ends_with("Strictly PG-13 with no explicit content."),
+            "{label} prompt must preserve photorealism closing: {prompt}"
+        );
+    }
+
+    // Overly verbose RoomBlueprint must still preserve heroes, gaze/eye-line directive, and
+    // photorealism closing intact within MAXIMUM_SCENE_PROMPT_CHARS.
+    let verbose_zones = (1..=6)
+        .map(|idx| RoomZone {
+            id: format!("zone_{idx}"),
+            name: format!("Verbose Hallway Zone {idx}"),
+            screen_position: ScreenPosition::Midground,
+            description: format!(
+                "Long architectural gallery section {idx} lined with timber arches, iron \
+                 sconces, weathered stone benches, and stacked merchant crates stretching down \
+                 the nave. {}",
+                "Detailed stone masonry and carved oak lintels. ".repeat(10)
+            ),
+        })
+        .collect();
+    let verbose_blueprint = RoomBlueprint {
+        architecture: "Vast vaulted stone and timber hall with recessed alcoves. ".repeat(25),
+        lighting: "Layered practical candlelight and smoky hearth embers. ".repeat(15),
+        palette: "Charcoal flagstone, smoked oak beams, tarnished brass fittings. ".repeat(15),
+        entry_threshold: "Tall arched timber double doors bound in iron straps. ".repeat(10),
+        zones: verbose_zones,
+    };
+    let verbose_prompt = scene_plate::build_room_plate_prompt(
+        "The Grand Exchange Hall",
+        &verbose_blueprint,
+        &state_threshold_with_occupant,
+        &"The clerk unrolls a torn guild ledger across the counter while shadows shift. ".repeat(8),
+        &heroes,
+        false,
+        scene_plate::CameraShot::MediumEnsemble,
+    );
+    assert!(
+        verbose_prompt.chars().count() <= scene_plate::MAXIMUM_SCENE_PROMPT_CHARS,
+        "verbose blueprint prompt must stay within cap: {}",
+        verbose_prompt.chars().count()
+    );
+    assert!(
+        verbose_prompt.contains("lean human scout in weathered charcoal wool cloak")
+            && verbose_prompt.contains("stocky bearded dwarf in dull mail hauberk"),
+        "verbose blueprint prompt must preserve all seated heroes: {verbose_prompt}"
+    );
+    assert!(
+        verbose_prompt.contains(scene_plate::HOUSE_EYE_LINE_DIRECTION),
+        "verbose blueprint prompt must preserve HOUSE_EYE_LINE_DIRECTION: {verbose_prompt}"
+    );
+    assert!(
+        verbose_prompt.contains("real 35mm film")
+            && verbose_prompt.ends_with("Strictly PG-13 with no explicit content."),
+        "verbose blueprint prompt must preserve HOUSE_PHOTOREALISM_CLOSING: {verbose_prompt}"
+    );
+}
+
+#[test]
+fn room_plate_preserves_staging_and_occupants_with_verbose_blueprint_and_heroes_for_alpha_123() {
+    use crate::world::atlas::{
+        PartyStaging, RoomBlueprint, RoomOccupant, RoomState, RoomZone, ScreenPosition,
+    };
+
+    let detail_spec = scene_plate::CameraShot::DetailInsert.lens_spec();
+    assert!(
+        detail_spec.contains("without inventing a table or seating standing characters"),
+        "DetailInsert lens_spec must forbid inventing tables or seating standing heroes: \
+         {detail_spec}"
+    );
+    let two_shot_spec = scene_plate::CameraShot::TwoShot.lens_spec();
+    assert!(
+        two_shot_spec.contains("without inventing a table or seating standing characters"),
+        "TwoShot lens_spec must forbid inventing tables or seating standing heroes: {two_shot_spec}"
+    );
+    assert!(
+        STORYTELLER_TURN_INSTRUCTION.contains("Standing-by-default party staging")
+            && STORYTELLER_TURN_INSTRUCTION.contains("NEVER describe or stage player characters")
+            && STORYTELLER_TURN_INSTRUCTION.contains("Default hero posture is standing on foot"),
+        "STORYTELLER_TURN_INSTRUCTION must enforce standing-by-default party staging"
+    );
+
+    let verbose_zones = (1..=6)
+        .map(|idx| RoomZone {
+            id: if idx == 1 {
+                "bread_counter".to_owned()
+            } else {
+                format!("bakery_zone_{idx}")
+            },
+            name: if idx == 1 {
+                "Bread Counter".to_owned()
+            } else {
+                format!("Bakery Shelf Alcove {idx}")
+            },
+            screen_position: if idx == 1 {
+                ScreenPosition::Center
+            } else {
+                ScreenPosition::Midground
+            },
+            description: format!(
+                "Flour-dusted timber bakery section {idx} packed with wicker bread baskets, \
+                 iron cooling racks, brass scales, and stacked grain sacks. {}",
+                "Warm stone brick and worn oak shelving. ".repeat(12)
+            ),
+        })
+        .collect();
+    let blueprint = RoomBlueprint {
+        architecture: "Low-beamed timber bakery with brick hearth ovens and blue-shuttered \
+                       mullioned windows. "
+            .repeat(20),
+        lighting: "Warm hearth glow mixed with morning light through blue shutters. ".repeat(15),
+        palette: "Dusty flour white, warm brick, faded blue painted wood, dark oak. ".repeat(15),
+        entry_threshold: "Open wooden doorway beneath a blue lintel, facing the bread counter. "
+            .repeat(10),
+        zones: verbose_zones,
+    };
+    let room_state = RoomState {
+        party_staging: PartyStaging::Threshold {
+            entrance: "Open wooden doorway beneath a blue lintel, facing the bread counter"
+                .to_owned(),
+        },
+        occupants: vec![
+            RoomOccupant {
+                name: "Baker".to_owned(),
+                look: "stout flour-dusted baker in rolled linen sleeves".to_owned(),
+                voice_gender: Some("male".to_owned()),
+                zone_id: "bread_counter".to_owned(),
+                activity: "sliding hot loaves onto a wooden peel".to_owned(),
+            },
+            RoomOccupant {
+                name: "Finn Venn".to_owned(),
+                look: "wiry errand runner in a patched wool vest".to_owned(),
+                voice_gender: Some("male".to_owned()),
+                zone_id: "bread_counter".to_owned(),
+                activity: "leaning beside the bread counter listening closely".to_owned(),
+            },
+            RoomOccupant {
+                name: "Brown-haired Boy".to_owned(),
+                look: "quick-eyed apprentice boy holding a linen bread sack".to_owned(),
+                voice_gender: Some("male".to_owned()),
+                zone_id: "bread_counter".to_owned(),
+                activity: "tucking warm rolls into a basket".to_owned(),
+            },
+        ],
+        state_changes: vec!["Fresh loaves steaming across the timber counter".to_owned()],
+    };
+
+    // Three verbose 800-char Look Studio hero descriptions — must be capped inline so they never
+    // starve Party staging or Room occupants out of the 3,400-char prompt budget.
+    let overflow_sentinel = "VERBOSE_TAIL_SENTINEL_MUST_BE_CAPPED";
+    let make_verbose_hero = |id: &str, name: &str, lead: &str| {
+        let padding =
+            "Weathered travel gear, scuffed leather straps, fine woolen weave. ".repeat(12);
+        let description = format!("{lead} {padding} {overflow_sentinel}");
+        assert!(
+            description.chars().count() > 800,
+            "test fixture hero description must exceed 800 chars"
+        );
+        scene_plate::SeatedHeroVisual {
+            persona_id: id.to_owned(),
+            display_name: name.to_owned(),
+            species: "Human".to_owned(),
+            class: "Ranger".to_owned(),
+            description,
+            reference_picture: None,
+        }
+    };
+    let heroes = vec![
+        make_verbose_hero(
+            "hero-1",
+            "Kaelen",
+            "lean human scout in weathered charcoal cloak",
+        ),
+        make_verbose_hero(
+            "hero-2",
+            "Bram",
+            "stocky bearded dwarf in dull mail hauberk",
+        ),
+        make_verbose_hero(
+            "hero-3",
+            "Lyra",
+            "tall elf herbalist in moss-dyed wool tunic",
+        ),
+    ];
+
+    let prompt = scene_plate::build_room_plate_prompt(
+        "Blue Shutter Bakery",
+        &blueprint,
+        &room_state,
+        "The baker pauses with his wooden peel while Finn speaks across the bread counter.",
+        &heroes,
+        false,
+        scene_plate::CameraShot::DetailInsert,
+    );
+
+    assert!(
+        prompt.chars().count() <= scene_plate::MAXIMUM_SCENE_PROMPT_CHARS,
+        "prompt must stay within MAXIMUM_SCENE_PROMPT_CHARS: {}",
+        prompt.chars().count()
+    );
+    assert!(
+        prompt.contains(
+            "standing on foot together at the entrance threshold (Open wooden doorway beneath a \
+             blue lintel, facing the bread counter), never seated at a table"
+        ),
+        "standing threshold posture must survive verbose blueprint and heroes: {prompt}"
+    );
+    assert!(
+        prompt.contains("man, stout flour-dusted baker in rolled linen sleeves")
+            && prompt.contains("man, wiry errand runner in a patched wool vest")
+            && prompt.contains("man, quick-eyed apprentice boy holding a linen bread sack"),
+        "all 3 Room occupants must survive verbose blueprint and heroes: {prompt}"
+    );
+    assert!(
+        prompt.contains("People in the scene:")
+            && prompt.contains("lean human scout in weathered charcoal cloak")
+            && prompt.contains("stocky bearded dwarf in dull mail hauberk")
+            && prompt.contains("tall elf herbalist in moss-dyed wool tunic"),
+        "all 3 heroes must survive in People in the scene: {prompt}"
+    );
+    assert!(
+        !prompt.contains(overflow_sentinel),
+        "inline hero descriptions must be capped at MAXIMUM_HERO_INLINE_CHARS ({}): {prompt}",
+        scene_plate::MAXIMUM_HERO_INLINE_CHARS
+    );
+    assert!(
+        prompt.contains(scene_plate::HOUSE_EYE_LINE_DIRECTION),
+        "gaze/eye-line directive must survive: {prompt}"
+    );
+    assert!(
+        prompt.contains(scene_plate::HOUSE_POSTURE_DIRECTION),
+        "standing/non-seated posture directive must survive: {prompt}"
+    );
+    assert!(
+        prompt.contains("real 35mm film")
+            && prompt.ends_with("Strictly PG-13 with no explicit content."),
+        "HOUSE_PHOTOREALISM_CLOSING must survive: {prompt}"
+    );
+
+    let action_idx = prompt
+        .find("Current action:")
+        .expect("Current action present");
+    let staging_idx = prompt
+        .find("Party staging:")
+        .expect("Party staging present");
+    let occupants_idx = prompt
+        .find("Room occupants:")
+        .expect("Room occupants present");
+    let arch_idx = prompt.find("Architecture:").expect("Architecture present");
+    assert!(
+        action_idx < staging_idx && staging_idx < occupants_idx && occupants_idx < arch_idx,
+        "Priority order must be Current action -> Party staging -> Room occupants -> Architecture: \
+         {prompt}"
+    );
+
+    // Empty posture on PartyStaging::InZone must also default explicitly to standing on foot.
+    let empty_posture_state = RoomState {
+        party_staging: PartyStaging::InZone {
+            zone_id: "bread_counter".to_owned(),
+            posture: "   ".to_owned(),
+        },
+        occupants: room_state.occupants.clone(),
+        state_changes: Vec::new(),
+    };
+    let in_zone_empty_prompt = scene_plate::build_room_plate_prompt(
+        "Blue Shutter Bakery",
+        &blueprint,
+        &empty_posture_state,
+        "The heroes question the baker across the counter.",
+        &heroes,
+        true,
+        scene_plate::CameraShot::TwoShot,
+    );
+    assert!(
+        in_zone_empty_prompt.contains(
+            "Party staging: standing on foot at Bread Counter (center), never seated at a table"
+        ),
+        "empty InZone posture must default explicitly to standing on foot: {in_zone_empty_prompt}"
+    );
+    assert!(
+        in_zone_empty_prompt.contains(scene_plate::HOUSE_POSTURE_DIRECTION),
+        "empty InZone prompt must preserve HOUSE_POSTURE_DIRECTION: {in_zone_empty_prompt}"
+    );
 }

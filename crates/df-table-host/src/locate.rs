@@ -13,8 +13,9 @@
 //! `media locate identify` (the text service). A new scan keeps the names of the regions it finds
 //! again (by overlap). The supplier key is read from `DF_FAL_KEY` or `FAL_KEY` in the host's
 //! environment when a scan starts, passed to the imagery API and never written anywhere; an audit
-//! line holds names, counts and times only. A scan is spend that is recorded and never blocked
-//! (owner decision: no spend caps). Every refusal is a typed [`LocateError`].
+//! line holds names, counts and times only. Paid `fal` scans enforce session pool admission before
+//! any outbound request and meter supplier + profit margin spend through `SessionSpendLedger`.
+//! Every refusal is a typed [`LocateError`].
 
 #[cfg(feature = "dev-surfaces")]
 pub mod cli;
@@ -56,7 +57,7 @@ pub use self::routes::{router, router_with, text_runtime};
 pub(crate) use self::routes::{router, router_with, text_runtime};
 pub use self::scan::{
     FAL_KEY_VARIABLES, KEEP_LABEL_OVERLAP_PERMILLE, SCAN_BACKEND_VARIABLE, Scanned, keep_labels,
-    layout_from, relabel, scan_picture,
+    layout_from, relabel, scan_picture, scan_picture_metered, scan_picture_with_spend,
 };
 pub use self::storage::{
     LAYOUT_DIRECTORY, LAYOUT_SUFFIX, attach_layout, current_layout, layout_file_name, read_layout,

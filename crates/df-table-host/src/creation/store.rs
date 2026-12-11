@@ -374,6 +374,14 @@ pub(super) async fn load_both(
     Ok((table, heroes))
 }
 
+/// Synchronously reads `hero-states.json` for `app` under `RECORD_LOCK`; returns an empty map when
+/// the file does not exist yet.
+pub(super) fn load_heroes_sync(app: &AppState) -> Result<HeroStates, CreationRouteError> {
+    let dir = directory(app);
+    let _held = RECORD_LOCK.lock();
+    read_heroes(&dir)
+}
+
 /// Every built hero's live state; none recorded yet is an empty record.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) async fn load_heroes(app: &AppState) -> Result<HeroStates, CreationRouteError> {

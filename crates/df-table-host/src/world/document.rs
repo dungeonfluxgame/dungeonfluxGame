@@ -408,6 +408,67 @@ impl WorldDocument {
             names: (*self.names).clone(),
         }
     }
+
+    /// Validates a persisted [`SavedWorld`] snapshot using the same checks as
+    /// [`Self::from_segments`] and reconstructs a [`WorldDocument`].
+    pub(crate) fn from_saved(saved: SavedWorld) -> Result<Self, WorldDecodeError> {
+        if !inventories_are_whole(&saved.inventories) {
+            return Err(WorldDecodeError::Invalid {
+                segment: SEGMENT_INVENTORY,
+            });
+        }
+        if !memory_is_whole(&saved.memory, &saved.galleries) {
+            return Err(WorldDecodeError::Invalid {
+                segment: SEGMENT_MEMORY,
+            });
+        }
+        if !names_are_whole(&saved.names) {
+            return Err(WorldDecodeError::Invalid {
+                segment: SEGMENT_NAMES,
+            });
+        }
+        if !personas_are_whole(&saved.personas) {
+            return Err(WorldDecodeError::Invalid {
+                segment: SEGMENT_PERSONA,
+            });
+        }
+        Ok(Self {
+            place: Arc::new(saved.place),
+            inventories: Arc::new(saved.inventories),
+            memory: Arc::new(saved.memory),
+            galleries: Arc::new(saved.galleries),
+            personas: Arc::new(saved.personas),
+            names: Arc::new(saved.names),
+            ..Self::default()
+        })
+    }
+}
+
+fn inventories_are_whole(owners: &BTreeMap<String, Inventory>) -> bool {
+    owners.iter().all(|(key, held)| {
+        inventory::check_owner(key).is_ok() && held.check().is_ok() && held.owner == *key
+    })
+}
+
+fn memory_is_whole(
+    books: &BTreeMap<String, MemoryBook>,
+    galleries: &BTreeMap<String, GallerySidecar>,
+) -> bool {
+    let books_are_whole = books.iter().all(|(key, book)| {
+        memory::check_owner(key).is_ok() && book.check().is_ok() && book.owner == *key
+    });
+    let sheets_are_ids = galleries.keys().all(|name| is_valid_id(name));
+    books_are_whole && sheets_are_ids && galleries.len() <= MAXIMUM_GALLERIES
+}
+
+fn names_are_whole(names: &BTreeSet<String>) -> bool {
+    names.len() <= MAXIMUM_NAMES && names.iter().all(|name| !name.trim().is_empty())
+}
+
+fn personas_are_whole(states: &BTreeMap<String, PersonaState>) -> bool {
+    states
+        .iter()
+        .all(|(key, state)| PersonaId::new(key).is_ok() && state.id == *key)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -950,15 +1011,12 @@ impl WorldDocument {
         let personas = decoded::<PersonaWire>(segments, SEGMENT_PERSONA, |wire| wire.schema)?;
         let place = decoded::<PlaceWire>(segments, SEGMENT_PLACE, |wire| wire.schema)?;
 
-        let held_inventories_are_whole = inventories.owners.iter().all(|(key, held)| {
-            inventory::check_owner(key).is_ok() && held.check().is_ok() && held.owner == *key
-        });
         let inventory_index: Vec<_> = inventories
             .owners
             .values()
             .map(Inventory::summary)
             .collect();
-        if !held_inventories_are_whole
+        if !inventories_are_whole(&inventories.owners)
             || inventories.index != inventory_index
             || inventories.operations.len() > MAXIMUM_OPERATIONS
             || inventories
@@ -973,28 +1031,14 @@ impl WorldDocument {
         {
             return Err(invalid(SEGMENT_INVENTORY));
         }
-        let books_are_whole = memory.books.iter().all(|(key, book)| {
-            memory::check_owner(key).is_ok() && book.check().is_ok() && book.owner == *key
-        });
         let memory_index: Vec<_> = memory.books.values().map(MemoryBook::summary).collect();
-        let sheets_are_ids = memory.galleries.keys().all(|name| is_valid_id(name));
-        if !books_are_whole
-            || memory.index != memory_index
-            || !sheets_are_ids
-            || memory.galleries.len() > MAXIMUM_GALLERIES
-        {
+        if !memory_is_whole(&memory.books, &memory.galleries) || memory.index != memory_index {
             return Err(invalid(SEGMENT_MEMORY));
         }
-        if names.names.len() > MAXIMUM_NAMES
-            || names.names.iter().any(|name| name.trim().is_empty())
-        {
+        if !names_are_whole(&names.names) {
             return Err(invalid(SEGMENT_NAMES));
         }
-        if !personas
-            .states
-            .iter()
-            .all(|(key, state)| PersonaId::new(key).is_ok() && state.id == *key)
-        {
+        if !personas_are_whole(&personas.states) {
             return Err(invalid(SEGMENT_PERSONA));
         }
         Ok(Self {

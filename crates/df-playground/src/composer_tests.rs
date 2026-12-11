@@ -1,6 +1,7 @@
 use crate::composer::{
-    ComposerEvent, ComposerInputs, ComposerState, ComposerView, MicLook, Note, SpeechAvailability,
-    SttGeneration, Target, TranscribeFailure, format_elapsed, resolve_target, step, targets_for,
+    ComposerEvent, ComposerGate, ComposerInputs, ComposerState, ComposerView, MicLook, Note,
+    SpeechAvailability, SttGeneration, SubmitDecision, Target, TranscribeFailure, format_elapsed,
+    gate_for_phone, is_submit_key, resolve_target, step, targets_for,
 };
 use crate::voice_capture::MicrophoneError;
 use crate::voice_wire::{MissingSetting, PersonaSummary, SpeechErrorKind};
@@ -187,7 +188,7 @@ fn view(state: State, has_text: bool, speech: &SpeechAvailability) -> ComposerVi
     ComposerView::of(&ComposerInputs {
         state,
         has_text,
-        blocked: false,
+        gate: ComposerGate::Open,
         speech,
         targets: &targets,
         chosen: None,
@@ -253,7 +254,7 @@ fn send_is_enabled_only_for_a_draft_with_text_and_a_target() {
     let no_one = ComposerView::of(&ComposerInputs {
         state: State::Draft,
         has_text: true,
-        blocked: false,
+        gate: ComposerGate::Open,
         speech: &SpeechAvailability::Ready,
         targets: &[],
         chosen: None,
@@ -278,12 +279,16 @@ fn a_question_in_flight_shows_a_pending_send_and_locks_the_box() {
 }
 
 #[test]
-fn a_blocked_phone_turns_everything_off() {
+fn while_another_player_or_scene_resolves_input_stays_editable_and_only_send_is_disabled() {
     let targets = vec![target("innkeeper")];
-    let blocked = ComposerView::of(&ComposerInputs {
+    let draft = "I check behind the bar";
+
+    // Another player's action / turn is resolving: text box stays editable without `disabled`,
+    // while Send is disabled and Enter/submit is refused without clearing the draft.
+    let waiting = ComposerView::of(&ComposerInputs {
         state: State::Draft,
         has_text: true,
-        blocked: true,
+        gate: ComposerGate::WaitForTable,
         speech: &SpeechAvailability::Ready,
         targets: &targets,
         chosen: None,
@@ -291,9 +296,116 @@ fn a_blocked_phone_turns_everything_off() {
         level_permille: 0,
         note: None,
     });
-    assert!(!blocked.field_enabled);
-    assert!(!blocked.send_enabled);
-    assert!(matches!(blocked.mic, MicLook::Unavailable { .. }));
+    assert!(waiting.field_enabled);
+    assert!(waiting.clear_visible);
+    assert!(!waiting.send_enabled);
+    assert!(waiting.send_waiting);
+    assert_eq!(waiting.field_placeholder, "Say or do something");
+    assert_eq!(waiting.mic, MicLook::Ready);
+    assert_eq!(waiting.submit_decision(draft), SubmitDecision::Refused);
+
+    // An idle box while waiting is also editable so the player can start typing anytime.
+    let waiting_idle = ComposerView::of(&ComposerInputs {
+        state: State::Idle,
+        has_text: false,
+        gate: ComposerGate::WaitForTable,
+        speech: &SpeechAvailability::Ready,
+        targets: &targets,
+        chosen: None,
+        elapsed_ms: 0,
+        level_permille: 0,
+        note: None,
+    });
+    assert!(waiting_idle.field_enabled);
+    assert!(!waiting_idle.send_enabled);
+    assert!(waiting_idle.send_waiting);
+
+    // Once the table is ready again, Send immediately re-enables for the existing draft.
+    let ready = ComposerView::of(&ComposerInputs {
+        state: State::Draft,
+        has_text: true,
+        gate: ComposerGate::Open,
+        speech: &SpeechAvailability::Ready,
+        targets: &targets,
+        chosen: None,
+        elapsed_ms: 0,
+        level_permille: 0,
+        note: None,
+    });
+    assert!(ready.field_enabled);
+    assert!(ready.send_enabled);
+    assert!(!ready.send_waiting);
+    assert_eq!(
+        ready.submit_decision(draft),
+        SubmitDecision::Send {
+            target: "innkeeper",
+            text: draft,
+        }
+    );
+}
+
+#[test]
+fn an_unseated_or_ended_composer_disables_input_send_and_microphone() {
+    let targets = vec![target("innkeeper")];
+    let disabled = ComposerView::of(&ComposerInputs {
+        state: State::Draft,
+        has_text: true,
+        gate: ComposerGate::Disabled,
+        speech: &SpeechAvailability::Ready,
+        targets: &targets,
+        chosen: None,
+        elapsed_ms: 0,
+        level_permille: 0,
+        note: None,
+    });
+    assert!(!disabled.field_enabled);
+    assert!(!disabled.clear_visible);
+    assert!(!disabled.send_enabled);
+    assert!(!disabled.send_waiting);
+    assert!(matches!(disabled.mic, MicLook::Unavailable { .. }));
+    assert_eq!(disabled.submit_decision("hello"), SubmitDecision::Refused);
+}
+
+#[test]
+fn gate_for_phone_distinguishes_table_busy_from_unseated_or_ended_sessions() {
+    // Seated in active play while another player's action resolves -> WaitForTable.
+    assert_eq!(
+        gate_for_phone(true, true, true, false, true),
+        ComposerGate::WaitForTable
+    );
+    // Seated in active play and table asks this player -> Open.
+    assert_eq!(
+        gate_for_phone(true, true, true, false, false),
+        ComposerGate::Open
+    );
+    // Real phone before seating / game start -> Disabled.
+    assert_eq!(
+        gate_for_phone(true, true, false, false, false),
+        ComposerGate::Disabled
+    );
+    // Seated phone after session/day ended -> Disabled.
+    assert_eq!(
+        gate_for_phone(true, true, true, true, false),
+        ComposerGate::Disabled
+    );
+    // No loaded fixture -> Disabled.
+    assert_eq!(
+        gate_for_phone(false, false, false, false, true),
+        ComposerGate::Disabled
+    );
+    // Studio previewing a blocking status -> WaitForTable.
+    assert_eq!(
+        gate_for_phone(false, true, false, false, true),
+        ComposerGate::WaitForTable
+    );
+}
+
+#[test]
+fn enter_without_shift_or_ime_composition_is_the_only_submit_key() {
+    assert!(is_submit_key("Enter", false, false));
+    assert!(!is_submit_key("Enter", true, false));
+    assert!(!is_submit_key("Enter", false, true));
+    assert!(!is_submit_key("a", false, false));
 }
 
 #[test]
@@ -315,7 +427,7 @@ fn the_note_says_why_in_a_short_sentence() {
     let shown = ComposerView::of(&ComposerInputs {
         state: State::Idle,
         has_text: false,
-        blocked: false,
+        gate: ComposerGate::Open,
         speech: &SpeechAvailability::Ready,
         targets: &targets,
         chosen: None,

@@ -1235,7 +1235,81 @@ impl WorldAtlas {
         let current = self.party_location.clone();
         self.node_mut(&current)
     }
+}
 
+/// Returns a compact, filename-safe room slug used to scope scene-plate media files to a single
+/// place (`ALPHA-128`).
+#[must_use]
+pub(crate) fn plate_place_slug(place_id: &str) -> String {
+    let slug: String = place_id
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' {
+                ch.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .take(24)
+        .collect();
+    if slug.is_empty() {
+        "room".to_owned()
+    } else {
+        slug
+    }
+}
+
+/// Detects legacy un-timestamped multi-session plate names (`plate-<8hex>-<kind>-<ordinal>.png`)
+/// whose in-memory ordinal reset to `1` across container deploys and could overwrite earlier
+/// rooms' anchor plates (`ALPHA-128`).
+#[must_use]
+pub(crate) fn is_legacy_colliding_plate_name(media: &str) -> bool {
+    let stem = media
+        .trim()
+        .rsplit_once('.')
+        .map_or(media.trim(), |(base, _)| base);
+    let parts: Vec<&str> = stem.split('-').collect();
+    parts.len() == 4
+        && parts[0] == "plate"
+        && parts[1].len() == 8
+        && parts[1].bytes().all(|byte| byte.is_ascii_hexdigit())
+        && matches!(parts[2], "opening" | "turn" | "clock")
+        && !parts[3].is_empty()
+        && parts[3].bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Verifies that `media` is neither a legacy restart-colliding plate filename nor a room-scoped
+/// plate belonging to a different `place_id` (`ALPHA-128`).
+#[must_use]
+pub(crate) fn plate_media_matches_place(media: &str, place_id: &str) -> bool {
+    if is_legacy_colliding_plate_name(media) {
+        return false;
+    }
+    if place_id.trim().is_empty() {
+        return true;
+    }
+    let stem = media
+        .trim()
+        .rsplit_once('.')
+        .map_or(media.trim(), |(base, _)| base);
+    let parts: Vec<&str> = stem.split('-').collect();
+    if parts.first() == Some(&"plate") && parts.len() >= 5 {
+        let ordinal = parts[parts.len() - 1];
+        let epoch_secs = parts[parts.len() - 2];
+        let embedded_slug = parts[parts.len() - 3];
+        if !ordinal.is_empty()
+            && ordinal.bytes().all(|byte| byte.is_ascii_digit())
+            && epoch_secs.len() >= 9
+            && epoch_secs.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return embedded_slug == plate_place_slug(place_id);
+        }
+    }
+    true
+}
+
+impl WorldAtlas {
     /// Stores a fresh rendered scene plate on `place_id`, clearing its `dirty` flag.
     pub fn record_plate(
         &mut self,
@@ -1257,9 +1331,13 @@ impl WorldAtlas {
                 existing
                     .anchor_media
                     .as_deref()
-                    .filter(|name| !name.trim().is_empty())
+                    .filter(|name| {
+                        !name.trim().is_empty() && plate_media_matches_place(name, place_id)
+                    })
                     .or_else(|| {
-                        (!existing.media.trim().is_empty()).then_some(existing.media.as_str())
+                        (!existing.media.trim().is_empty()
+                            && plate_media_matches_place(&existing.media, place_id))
+                        .then_some(existing.media.as_str())
                     })
                     .map(str::to_owned)
             })

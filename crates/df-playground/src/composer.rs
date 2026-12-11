@@ -344,6 +344,52 @@ impl SttGeneration {
     }
 }
 
+/// Whether the table is currently ready for this composer to draft and send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ComposerGate {
+    /// Seated and ready: the player may draft and send.
+    #[default]
+    Open,
+    /// Another player's action or a turn/roll/scene is resolving: the text input stays editable so
+    /// the player can draft their next line, while Send and Enter submission are blocked until the
+    /// table is ready again.
+    WaitForTable,
+    /// Not seated, game has not started, or session has ended: the composer is disabled.
+    Disabled,
+}
+
+/// Decides the composer's [`ComposerGate`] for the current page state.
+pub fn gate_for_phone(
+    is_phone_role: bool,
+    has_fixture: bool,
+    seated: bool,
+    session_ended: bool,
+    status_blocked: bool,
+) -> ComposerGate {
+    if !has_fixture || (is_phone_role && !seated) || session_ended {
+        ComposerGate::Disabled
+    } else if status_blocked {
+        ComposerGate::WaitForTable
+    } else {
+        ComposerGate::Open
+    }
+}
+
+/// Whether a key press in the composer text box represents a submit gesture (`Enter` without Shift
+/// or active IME composition).
+pub fn is_submit_key(key: &str, shift_key: bool, is_composing: bool) -> bool {
+    key == "Enter" && !shift_key && !is_composing
+}
+
+/// Result of attempting to submit the composer's current draft (via Send button or Enter key).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubmitDecision<'a> {
+    /// Ready to send `text` to `target`.
+    Send { target: &'a str, text: &'a str },
+    /// Submission is blocked (table busy, empty draft, in-flight, or disabled): keep draft intact.
+    Refused,
+}
+
 /// Everything the composer's elements show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposerView {
@@ -366,7 +412,11 @@ pub struct ComposerView {
     pub clear_visible: bool,
     pub field_placeholder: &'static str,
     pub send_enabled: bool,
+    /// True when sending is held only because another player's action or a turn/roll is resolving,
+    /// while the text box remains editable for drafting.
+    pub send_waiting: bool,
     pub send_label: &'static str,
+    pub send_title: &'static str,
     /// Longest question, in characters.
     pub field_limit: usize,
     pub note: Option<String>,
@@ -376,8 +426,9 @@ pub struct ComposerView {
 pub struct ComposerInputs<'a> {
     pub state: ComposerState,
     pub has_text: bool,
-    /// The phone's status says input is not possible now.
-    pub blocked: bool,
+    /// Whether the composer is open, waiting on the table (drafting allowed, sending blocked), or
+    /// disabled (not seated / game not started / session ended).
+    pub gate: ComposerGate,
     pub speech: &'a SpeechAvailability,
     pub targets: &'a [Target],
     pub chosen: Option<&'a str>,
@@ -393,7 +444,7 @@ pub fn format_elapsed(elapsed_ms: u64) -> String {
 }
 
 fn unavailable_reason(inputs: &ComposerInputs<'_>, has_target: bool) -> Option<String> {
-    if inputs.blocked {
+    if inputs.gate == ComposerGate::Disabled {
         return Some("Not available right now".to_owned());
     }
     match inputs.speech {
@@ -432,11 +483,21 @@ impl ComposerView {
             ComposerState::Idle | ComposerState::Draft => "Say or do something",
         };
         let in_flight = matches!(state, ComposerState::Transcribing | ComposerState::Sending);
-        let field_enabled = !inputs.blocked && !in_flight;
+        let field_enabled = inputs.gate != ComposerGate::Disabled && !in_flight;
         let cancel_visible = matches!(
             state,
             ComposerState::RequestingMic | ComposerState::Recording | ComposerState::Transcribing
         );
+        let send_waiting = inputs.gate == ComposerGate::WaitForTable;
+        let send_title = if state == ComposerState::Sending {
+            "Sending..."
+        } else if send_waiting {
+            "Waiting for the table — you can keep drafting"
+        } else if inputs.gate == ComposerGate::Disabled {
+            "Not available right now"
+        } else {
+            "Send"
+        };
         Self {
             state,
             targets: inputs.targets.to_vec(),
@@ -455,15 +516,35 @@ impl ComposerView {
             field_placeholder,
             send_enabled: state == ComposerState::Draft
                 && inputs.has_text
-                && !inputs.blocked
+                && inputs.gate == ComposerGate::Open
                 && target.is_some(),
+            send_waiting,
             send_label: if state == ComposerState::Sending {
                 "Sending..."
             } else {
                 "Send"
             },
+            send_title,
             field_limit: MAXIMUM_QUESTION_CHARACTERS,
             note: inputs.note.map(Note::text),
         }
+    }
+
+    /// Decides whether a Send button tap or Enter key press may submit `draft` right now.
+    ///
+    /// When sending is blocked (for example while another player's action is resolving), this
+    /// returns [`SubmitDecision::Refused`] so the caller neither submits nor clears the draft.
+    pub fn submit_decision<'a>(&'a self, draft: &'a str) -> SubmitDecision<'a> {
+        if !self.send_enabled {
+            return SubmitDecision::Refused;
+        }
+        let Some(target) = self.selected.as_deref() else {
+            return SubmitDecision::Refused;
+        };
+        let text = draft.trim();
+        if text.is_empty() {
+            return SubmitDecision::Refused;
+        }
+        SubmitDecision::Send { target, text }
     }
 }

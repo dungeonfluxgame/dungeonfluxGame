@@ -41,9 +41,11 @@ pub const FAL_BACKEND: &str = "fal";
 /// How much a new region must overlap an old one (intersection over union, in thousandths) to
 /// keep its name.
 pub const KEEP_LABEL_OVERLAP_PERMILLE: u16 = 500;
-/// Conservative supplier cost in micro-dollars for one paid fal.ai SAM segmentation call
-/// (`$0.05` = `50_000` micro-USD).
-pub(crate) const SAM_SEGMENT_SUPPLIER_MICRO_USD: u64 = 50_000;
+/// Supplier cost in micro-dollars for one paid fal.ai SAM 3.1 segmentation call
+/// (`$0.01` = `10_000` micro-USD for `df_imagery::oneshot_segment::DEFAULT_MODEL` =
+/// `"fal-ai/sam-3-1/image-rle"` at `DEFAULT_ENDPOINT` = `"https://queue.fal.run"`,
+/// per `content/pricing.json` / `https://fal.ai/models/fal-ai/sam-3-1/image-rle`).
+pub(crate) const SAM_SEGMENT_SUPPLIER_MICRO_USD: u64 = 10_000;
 /// The share of the picture's height whose topmost rows are averaged for a head point.
 const HEAD_ROWS_DIVISOR: u32 = 100;
 
@@ -245,9 +247,87 @@ impl ScanSupplier {
     }
 }
 
-/// Scans `picture` of `media` through the imagery API and stores its layout in `layouts`. Reading
-/// the picture and storing the layout each run on the blocking pool (a step that stopped without
-/// an answer is `Stopped`); the scan itself is awaited here.
+/// Audit sink for SAM scan spend lines, preserving the session tag prefix in multi-session mode
+/// so telemetry attributes every `SPEND` / `SPEND refused` line to its session.
+pub(super) struct ScanAudit {
+    log: Arc<EventLog>,
+    session_tag: Option<String>,
+}
+
+impl ScanAudit {
+    pub(super) fn event_log(log: Arc<EventLog>) -> Self {
+        Self {
+            log,
+            session_tag: None,
+        }
+    }
+
+    pub(super) fn for_app(app: &crate::state::AppState) -> Self {
+        Self {
+            log: Arc::clone(app.log()),
+            session_tag: app.session_tag().map(str::to_owned),
+        }
+    }
+
+    fn push(&self, text: String) {
+        let line = match self.session_tag.as_deref() {
+            Some(tag) => format!("session={tag} {text}"),
+            None => text,
+        };
+        self.log.push(line);
+    }
+}
+
+/// Scans `picture` of `media` through the imagery API and stores its layout in `layouts`,
+/// enforcing pre-flight session pool admission and recording post-call `SPEND` metering in
+/// `spend` and `log` for paid `fal.ai` scans.
+pub async fn scan_picture_with_spend(
+    media: &Path,
+    layouts: &Path,
+    request: &LocateRequest,
+    spend: Arc<SessionSpendLedger>,
+    log: Arc<EventLog>,
+) -> Result<Scanned, LocateError> {
+    scan_stages(
+        media,
+        layouts,
+        request,
+        ScanSupplier::from_environment(),
+        Some(spend),
+        Some(ScanAudit::event_log(log)),
+    )
+    .await
+    .map_err(|failed| failed.error)
+}
+
+/// Scans `picture` of `media` through the imagery API and stores its layout in `layouts`,
+/// enforcing `app.spend()` pre-flight admission and recording session-tagged `SPEND` audit lines
+/// to `app.log()`. All production callers with an [`crate::state::AppState`] must use this entry
+/// point (or [`scan_picture_with_spend`]) so no paid `fal.ai` scan runs unmetered.
+pub async fn scan_picture_metered(
+    app: &crate::state::AppState,
+    media: &Path,
+    layouts: &Path,
+    request: &LocateRequest,
+) -> Result<Scanned, LocateError> {
+    scan_stages(
+        media,
+        layouts,
+        request,
+        ScanSupplier::from_environment(),
+        Some(Arc::clone(app.spend())),
+        Some(ScanAudit::for_app(app)),
+    )
+    .await
+    .map_err(|failed| failed.error)
+}
+
+/// Scans `picture` of `media` through the imagery API and stores its layout in `layouts` without
+/// attaching a spend ledger. Reading the picture and storing the layout each run on the blocking
+/// pool (a step that stopped without an answer is `Stopped`); the scan itself is awaited here.
+///
+/// Production callers MUST use [`scan_picture_metered`] or [`scan_picture_with_spend`] so paid
+/// `fal.ai` scans enforce session pool admission and emit `SPEND` audit lines.
 pub async fn scan_picture(
     media: &Path,
     layouts: &Path,
@@ -273,9 +353,9 @@ pub(super) async fn scan_stages(
     request: &LocateRequest,
     supplier: ScanSupplier,
     spend: Option<Arc<SessionSpendLedger>>,
-    log: Option<Arc<EventLog>>,
+    audit: Option<ScanAudit>,
 ) -> Result<Scanned, LocateStageError> {
-    let scanned = scan_masks(media, request, None, supplier, spend, log)
+    let scanned = scan_masks(media, request, None, supplier, spend, audit)
         .await
         .map_err(LocateStageError::at(LocateStage::Scan))?;
     store_scan(layouts, request, scanned)
@@ -300,7 +380,7 @@ pub(super) async fn find_regions(
     request: &FindRequest,
     supplier: ScanSupplier,
     spend: Option<Arc<SessionSpendLedger>>,
-    log: Option<Arc<EventLog>>,
+    audit: Option<ScanAudit>,
 ) -> Result<FoundRegions, LocateError> {
     let noun = request.noun.trim();
     let scan = LocateRequest {
@@ -308,7 +388,7 @@ pub(super) async fn find_regions(
         prompt: None,
         masks: request.masks,
     };
-    let scanned = scan_masks(media, &scan, Some(noun), supplier, spend, log).await?;
+    let scanned = scan_masks(media, &scan, Some(noun), supplier, spend, audit).await?;
     Ok(FoundRegions {
         picture: request.picture.clone(),
         duration_ms: scanned.duration_ms,
@@ -333,10 +413,10 @@ fn is_billable_segment_outcome(outcome: &Result<oneshot_segment::Segmented, Segm
     }
 }
 
-/// Reserves session pool capacity for one SAM segmentation call when a ledger is attached.
+/// Reserves session pool capacity for one paid SAM segmentation call when a ledger is attached.
 fn reserve_scan_pool<'a>(
     spend: Option<&'a SessionSpendLedger>,
-    log: Option<&EventLog>,
+    audit: Option<&ScanAudit>,
     provider: &str,
     model: &str,
 ) -> Result<Option<crate::spend::PoolReservation<'a>>, LocateError> {
@@ -346,8 +426,8 @@ fn reserve_scan_pool<'a>(
     match ledger.reserve_pool(SAM_SEGMENT_SUPPLIER_MICRO_USD) {
         Ok(reservation) => Ok(Some(reservation)),
         Err(refusal) => {
-            if let Some(event_log) = log {
-                event_log.push(format!(
+            if let Some(audit) = audit {
+                audit.push(format!(
                     "SPEND refused kind=image provider={provider} model={model} reason={refusal:?}"
                 ));
             }
@@ -366,7 +446,7 @@ async fn scan_masks(
     noun: Option<&str>,
     supplier: ScanSupplier,
     spend: Option<Arc<SessionSpendLedger>>,
-    log: Option<Arc<EventLog>>,
+    audit: Option<ScanAudit>,
 ) -> Result<ScannedMasks, LocateError> {
     check_picture_name(&request.picture)?;
     let prompt = request.prompt.unwrap_or_default();
@@ -402,7 +482,7 @@ async fn scan_masks(
                 .as_str()
                 .to_owned();
             let model = oneshot_segment::DEFAULT_MODEL.to_owned();
-            let reservation = reserve_scan_pool(spend.as_deref(), log.as_deref(), "fal", &model)?;
+            let reservation = reserve_scan_pool(spend.as_deref(), audit.as_ref(), "fal", &model)?;
             let config = SegmentConfig {
                 endpoint,
                 model: model.clone(),
@@ -419,8 +499,8 @@ async fn scan_masks(
                         supplier_micro_usd: SAM_SEGMENT_SUPPLIER_MICRO_USD,
                         seat: None,
                     });
-                    if let Some(event_log) = log.as_deref() {
-                        event_log.push(format_spend_audit_line(&entry, balance));
+                    if let Some(audit) = audit.as_ref() {
+                        audit.push(format_spend_audit_line(&entry, balance));
                     }
                 } else {
                     reservation.release();
@@ -429,30 +509,11 @@ async fn scan_masks(
             outcome
         }
         ScanSupplier::Forge(client) => {
+            // Local self-hosted Forge GPU ($0 external API cost): never gated or billed as paid
+            // fal.ai spend.
             let client =
                 client.map_err(|error| LocateError::ForgeNotConfigured { cause: error.cause })?;
-            let model = "sam-3.1".to_owned();
-            let reservation =
-                reserve_scan_pool(spend.as_deref(), log.as_deref(), FORGE_BACKEND, &model)?;
-            let outcome =
-                oneshot_segment::segment_with_forge(&client, segment_request, SCAN_TIMEOUT).await;
-            if let Some(reservation) = reservation {
-                if is_billable_segment_outcome(&outcome) {
-                    let (entry, balance) = reservation.commit(SpendCharge {
-                        kind: ModelKind::Image,
-                        provider: FORGE_BACKEND.to_owned(),
-                        model,
-                        supplier_micro_usd: SAM_SEGMENT_SUPPLIER_MICRO_USD,
-                        seat: None,
-                    });
-                    if let Some(event_log) = log.as_deref() {
-                        event_log.push(format_spend_audit_line(&entry, balance));
-                    }
-                } else {
-                    reservation.release();
-                }
-            }
-            outcome
+            oneshot_segment::segment_with_forge(&client, segment_request, SCAN_TIMEOUT).await
         }
         #[cfg(feature = "dev-surfaces")]
         ScanSupplier::Fixture => {

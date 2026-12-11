@@ -21,8 +21,10 @@ use super::rules::{HeroRules, sheet_id};
 use super::store::{self, HeroState, HeroStates};
 use crate::blocking::run_blocking;
 use crate::state::AppState;
+use crate::world::book::WorldCommitError;
+use crate::world::document::{WorldDelta, WorldDocument};
 use crate::world::inventory::routes::held_items;
-use crate::world::inventory::{gain_starting_coins, receive};
+use crate::world::inventory::{Inventory, OwnerKind, gain_starting_coins, receive};
 use crate::world::{InventoryChange, InventoryError, InventoryItem, ItemUse, change_own};
 
 /// The vitals of hero `hero` fresh from its finished build; none when no seat built it.
@@ -326,6 +328,15 @@ async fn hand_out_kit(
     again: bool,
 ) -> Result<KitOutcome, CreationRouteError> {
     let _one_at_a_time = KIT_LOCK.lock().await;
+    hand_out_kit_locked(app, hero, again).await
+}
+
+/// Runs [`hand_out_kit`] with [`KIT_LOCK`] already held by the caller.
+async fn hand_out_kit_locked(
+    app: &Arc<AppState>,
+    hero: u64,
+    again: bool,
+) -> Result<KitOutcome, CreationRouteError> {
     let table = store::load(app).await?;
     let waits = |reason: &str| Ok(KitOutcome::Waits(reason.to_owned()));
     let Some(build) = table.as_ref().and_then(|table| table.build_of(hero)) else {
@@ -339,14 +350,15 @@ async fn hand_out_kit(
     };
     let key = kit_key(&kit);
     let before = store::load_heroes(app).await?.get(&hero).cloned();
+    let owner = sheet_id(hero);
     if !again
         && before
             .as_ref()
             .is_some_and(|state| state.kit_given && state.kit_key.as_deref() == Some(key.as_str()))
+        && app.world_book().snapshot().inventories.contains_key(&owner)
     {
         return Ok(KitOutcome::AlreadyGiven);
     }
-    let owner = sheet_id(hero);
     let held = match held_items(app, &owner).await {
         Ok(held) => held,
         Err(error) => {
@@ -538,4 +550,172 @@ pub async fn hero_gear(app: &AppState, hero: u64) -> Result<Option<String>, Crea
         .filter(|build| matches!(build.derivation, Some(Derivation::Complete { .. })))
         .and_then(|build| starting_kit(build.draft.picks()).ok())
         .and_then(|kit| kit.gear_words()))
+}
+
+/// Parses a canonical hero inventory owner id (`hero-<id>`) back into its numeric hero id.
+fn parse_sheet_id(owner: &str) -> Option<u64> {
+    let id = owner.strip_prefix("hero-")?.parse::<u64>().ok()?;
+    (sheet_id(id) == owner).then_some(id)
+}
+
+/// Hydrates any hero inventories missing from `doc` using saved `kit_bag` entries in
+/// `<players_dir>/hero-states.json` (`ALPHA-108`).
+///
+/// Only populates owners that are absent from `doc.inventories`, so an existing persisted
+/// inventory (including any post-kit purchases, drops, or consumption) is never overwritten.
+/// Returns the number of heroes hydrated.
+pub(crate) fn hydrate_document_from_hero_states(app: &AppState, doc: &mut WorldDocument) -> usize {
+    let heroes = match store::load_heroes_sync(app) {
+        Ok(heroes) => heroes,
+        Err(error) => {
+            app.record_line(format!(
+                "CREATION kit_heal_failed source=hero_states error={}",
+                error.key()
+            ));
+            return 0;
+        }
+    };
+    let mut healed = 0;
+    for (hero, state) in heroes {
+        let owner = sheet_id(hero);
+        if doc.inventories.contains_key(&owner) {
+            continue;
+        }
+        let Some(items) = state.kit_bag.as_ref().filter(|items| !items.is_empty()) else {
+            continue;
+        };
+        let inventory = match Inventory::new(&owner, OwnerKind::Character, items.clone()) {
+            Ok(inventory) => inventory,
+            Err(error) => {
+                app.record_line(format!(
+                    "CREATION kit_heal_failed hero={hero} source=hero_states error={}",
+                    error.key()
+                ));
+                continue;
+            }
+        };
+        let count = inventory.items.len();
+        let delta = WorldDelta::inventories(vec![(owner, None)], vec![inventory]);
+        match doc.apply(&delta) {
+            Ok(()) => {
+                app.record_line(format!(
+                    "CREATION kit_healed hero={hero} items={count} source=hero_states"
+                ));
+                healed += 1;
+            }
+            Err(refusal) => {
+                app.record_line(format!(
+                    "CREATION kit_heal_failed hero={hero} source=hero_states refusal={refusal}"
+                ));
+            }
+        }
+    }
+    healed
+}
+
+/// Lazily self-heals a missing hero inventory (`owner == "hero-<id>"`) in `app`'s [`WorldBook`]
+/// from `hero-states.json`'s `kit_bag`, or from `creation.json`'s completed build starting kit
+/// when `kit_bag` is absent (`ALPHA-108`).
+///
+/// Strictly idempotent: returns `false` without mutating when `owner` is already registered in
+/// `WorldBook` or is not a hero id, and uses an `expect: None` inventory delta under `KIT_LOCK` so
+/// concurrent readers can never duplicate items or coins. Returns `true` when the inventory is
+/// present in `WorldBook` after this call healed (or raced with another healer on) it.
+pub(crate) async fn hydrate_missing_hero_inventory(app: &Arc<AppState>, owner: &str) -> bool {
+    let Some(hero) = parse_sheet_id(owner) else {
+        return false;
+    };
+    if app.world_book().snapshot().inventories.contains_key(owner) {
+        return false;
+    }
+    let _one_at_a_time = KIT_LOCK.lock().await;
+    if app.world_book().snapshot().inventories.contains_key(owner) {
+        return true;
+    }
+    let (table, heroes) = match store::load_both(app).await {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            app.record_line(format!(
+                "CREATION kit_heal_failed hero={hero} source=load error={}",
+                error.key()
+            ));
+            return false;
+        }
+    };
+    if let Some(items) = heroes
+        .get(&hero)
+        .and_then(|state| state.kit_bag.as_ref())
+        .filter(|items| !items.is_empty())
+    {
+        match Inventory::new(owner, OwnerKind::Character, items.clone()) {
+            Ok(inventory) => {
+                let count = inventory.items.len();
+                let book = app.world_book().clone();
+                let owner_key = owner.to_owned();
+                let commit = run_blocking(
+                    move || {
+                        book.commit(WorldDelta::inventories(
+                            vec![(owner_key, None)],
+                            vec![inventory],
+                        ))
+                    },
+                    WorldCommitError::Unavailable,
+                )
+                .await;
+                match commit {
+                    Ok(()) => {
+                        app.record_line(format!(
+                            "CREATION kit_healed hero={hero} items={count} source=kit_bag"
+                        ));
+                        return true;
+                    }
+                    Err(WorldCommitError::Conflict { .. }) => {
+                        return app.world_book().snapshot().inventories.contains_key(owner);
+                    }
+                    Err(error) => {
+                        app.record_line(format!(
+                            "CREATION kit_heal_failed hero={hero} source=kit_bag cause={}",
+                            error.key()
+                        ));
+                        return false;
+                    }
+                }
+            }
+            Err(error) => {
+                app.record_line(format!(
+                    "CREATION kit_heal_failed hero={hero} source=kit_bag error={}",
+                    error.key()
+                ));
+            }
+        }
+    }
+    let has_complete_kit = table
+        .as_ref()
+        .and_then(|table| table.build_of(hero))
+        .filter(|build| matches!(build.derivation, Some(Derivation::Complete { .. })))
+        .is_some_and(|build| starting_kit(build.draft.picks()).is_ok());
+    if !has_complete_kit {
+        return false;
+    }
+    match hand_out_kit_locked(app, hero, true).await {
+        Ok(KitOutcome::Given | KitOutcome::AlreadyGiven) => {
+            app.record_line(format!(
+                "CREATION kit_healed hero={hero} source=starting_kit"
+            ));
+            true
+        }
+        Ok(KitOutcome::Waits(reason)) => {
+            app.record_line(format!(
+                "CREATION kit_heal_failed hero={hero} source=starting_kit reason={reason}"
+            ));
+            false
+        }
+        Err(error) => {
+            app.record_line(format!(
+                "CREATION kit_heal_failed hero={hero} source=starting_kit error={}",
+                error.key()
+            ));
+            false
+        }
+    }
 }

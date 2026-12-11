@@ -137,6 +137,17 @@ pub fn sync(view: &ComposerView) -> Result<(), JsValue> {
     apply(&bar, view)
 }
 
+/// Brings the composer inside `slot` up to date with `view` in place, without replacing DOM nodes
+/// or touching the text box's value, focus, or caret. Returns `true` when an existing composer was
+/// updated, or `false` when `slot` has no composer yet and must be built.
+pub fn sync_in(slot: &Element, view: &ComposerView) -> Result<bool, JsValue> {
+    let Some(bar) = slot.query_selector(".composer")? else {
+        return Ok(false);
+    };
+    apply(&bar, view)?;
+    Ok(true)
+}
+
 /// The attribute on the box while it is disabled after it had the focus: enabled again, it takes
 /// the focus back, so a box the table blocked for a moment does not drop the person typing.
 const REFOCUS_MARK: &str = "data-refocus";
@@ -211,6 +222,7 @@ pub fn set_text(text: &str, focus: bool) -> Result<(), JsValue> {
 fn apply(bar: &Element, view: &ComposerView) -> Result<(), JsValue> {
     let document = document()?;
     bar.set_attribute("data-state", view.state.key())?;
+    set_flag(bar, "data-waiting", view.send_waiting)?;
 
     set_flag(&find(bar, "who")?, "hidden", view.targets.is_empty())?;
     let menu = find(bar, "menu")?;
@@ -284,10 +296,12 @@ fn apply(bar: &Element, view: &ComposerView) -> Result<(), JsValue> {
     set_flag(&mic, "disabled", !view.mic.enabled())?;
 
     let field = find(bar, "field")?.dyn_into::<HtmlInputElement>()?;
-    field.set_placeholder(view.field_placeholder);
-    // Blocked while the person types (the table asks nothing for a moment), the box takes the
-    // focus back when it is enabled again, unless they moved on to something else meanwhile. A
-    // box disabled for a question on its way does not: the answer leaves it empty.
+    if field.placeholder() != view.field_placeholder {
+        field.set_placeholder(view.field_placeholder);
+    }
+    // Disabled while the person types (e.g. session end), the box takes the focus back if it is
+    // enabled again, unless they moved on to something else meanwhile. A box disabled for a
+    // question on its way does not: the answer leaves it empty.
     let focused = document
         .active_element()
         .is_some_and(|active| active.is_same_node(Some(&field)));
@@ -298,7 +312,9 @@ fn apply(bar: &Element, view: &ComposerView) -> Result<(), JsValue> {
     if !view.field_enabled && focused && !in_flight {
         field.set_attribute(REFOCUS_MARK, "")?;
     }
-    field.set_disabled(!view.field_enabled);
+    if field.disabled() != !view.field_enabled {
+        field.set_disabled(!view.field_enabled);
+    }
     if view.field_enabled && field.has_attribute(REFOCUS_MARK) {
         field.remove_attribute(REFOCUS_MARK)?;
         let elsewhere = document.active_element().is_some_and(|active| {
@@ -310,7 +326,10 @@ fn apply(bar: &Element, view: &ComposerView) -> Result<(), JsValue> {
             field.focus()?;
         }
     }
-    field.set_max_length(i32::try_from(view.field_limit).unwrap_or(i32::MAX));
+    let limit = i32::try_from(view.field_limit).unwrap_or(i32::MAX);
+    if field.max_length() != limit {
+        field.set_max_length(limit);
+    }
 
     let field_wrap = find(bar, "field-wrap")?;
     set_flag(&field_wrap, "data-has-clear", view.clear_visible)?;
@@ -318,7 +337,12 @@ fn apply(bar: &Element, view: &ComposerView) -> Result<(), JsValue> {
     set_flag(&clear, "hidden", !view.clear_visible)?;
 
     let send = find(bar, "send")?;
-    send.set_text_content(Some(view.send_label));
+    if send.text_content().as_deref() != Some(view.send_label) {
+        send.set_text_content(Some(view.send_label));
+    }
+    send.set_attribute("title", view.send_title)?;
+    send.set_attribute("aria-label", view.send_title)?;
     set_flag(&send, "disabled", !view.send_enabled)?;
+    set_flag(&send, "data-waiting", view.send_waiting)?;
     Ok(())
 }
