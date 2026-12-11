@@ -146,7 +146,7 @@ mod controls;
 mod dice_stage;
 #[cfg(target_arch = "wasm32")]
 mod dice_surround;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 mod fetch;
 #[cfg(target_arch = "wasm32")]
 mod finisher_play;

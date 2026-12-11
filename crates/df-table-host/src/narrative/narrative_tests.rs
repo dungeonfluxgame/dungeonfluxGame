@@ -3646,3 +3646,62 @@ fn npc_epistemic_facts_include_legitimate_knowledge_and_leads_while_blocking_sec
         "derived ClueBoard must pass playground range validation"
     );
 }
+
+#[test]
+fn combat_trigger_schema_parses_closed_enums_and_rejects_invalid_values() {
+    let schema = storyteller_turn_schema();
+    let required = schema["required"].as_array().expect("required array");
+    assert!(required.iter().any(|field| field == "combat_trigger"));
+    assert!(STORYTELLER_TURN_INSTRUCTION.contains("combat_trigger"));
+
+    let with_combat = json!({
+        "narration": "Bandits kick open the heavy tavern doors with drawn blades!",
+        "speaker": "Storyteller",
+        "speaker_kind": "storyteller",
+        "npc_speech": null,
+        "scene_npcs": [],
+        "location": "Wayfarer's Rest",
+        "prompt_for_party": "Steel rings out — prepare for battle!",
+        "suggested_actions": [],
+        "story_lead_update": null,
+        "music_mood": "combat_start",
+        "camera_shot": "low_angle_heroic",
+        "render_scene_plate": false,
+        "scene_visual_prompt": "",
+        "roll_request": null,
+        "combat_trigger": {
+            "preset": "bandit_captain",
+            "scene": "barn",
+            "title": "Ambush at the Toll House"
+        },
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "forced",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+    let parsed = parse_turn_response(&with_combat, &[1]).expect("valid combat_trigger");
+    let trigger = parsed.combat_trigger.expect("combat_trigger present");
+    assert_eq!(trigger.preset, turn_loop::BattlePreset::BanditCaptain);
+    assert_eq!(trigger.preset.key(), "bandit_captain");
+    assert_eq!(trigger.scene, turn_loop::BattleScene::Barn);
+    assert_eq!(trigger.scene.level_id(), "58d333ae");
+    assert_eq!(turn_loop::BattleScene::Church.level_id(), "34eb266d");
+    assert_eq!(trigger.title, "Ambush at the Toll House");
+
+    // Empty title is rejected.
+    let mut empty_title = with_combat.clone();
+    empty_title["combat_trigger"]["title"] = json!("   ");
+    assert!(parse_turn_response(&empty_title, &[1]).is_err());
+
+    // Unknown preset is rejected by closed schema.
+    let mut bad_preset = with_combat.clone();
+    bad_preset["combat_trigger"]["preset"] = json!("dragon_boss");
+    assert!(parse_turn_response(&bad_preset, &[1]).is_err());
+
+    // Unknown scene is rejected by closed schema.
+    let mut bad_scene = with_combat;
+    bad_scene["combat_trigger"]["scene"] = json!("volcano");
+    assert!(parse_turn_response(&bad_scene, &[1]).is_err());
+}

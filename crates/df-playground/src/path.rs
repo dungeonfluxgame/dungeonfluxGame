@@ -148,6 +148,10 @@ pub const PLAY_CREATION_ACCOUNT: &str = "/play/creation/account";
 pub const PLAY_SEAT_HOST_SKIP: &str = "/play/seat/host/skip";
 /// Host phone removes/kicks another seat from the table (POST `{ "seat": N }`).
 pub const PLAY_SEAT_HOST_KICK: &str = "/play/seat/host/kick";
+/// Host phone launches a 3D tactical battle from the tabletop (POST optional JSON).
+pub const PLAY_SEAT_HOST_BATTLE: &str = "/play/seat/host/battle";
+/// Host phone closes an active 3D tactical battle and returns to the tabletop (POST `{}`).
+pub const PLAY_SEAT_HOST_BATTLE_FINISH: &str = "/play/seat/host/battle/finish";
 /// Player chooses at run end whether to keep the adventure's story/loot on their hero
 /// (POST `seat::wire::ChronicleDecision`, `seat::wire::HeroCard`).
 pub const PLAY_HERO_CHRONICLE: &str = "/play/seat/hero/chronicle";
@@ -290,6 +294,8 @@ fn is_session_scoped_route(path: &str) -> bool {
         || base == "/playground/grpc"
         || base == CAPABILITIES
         || base.starts_with("/playground/media/")
+        || base == "/battle"
+        || base == "/hand"
 }
 
 /// Prefixes stateful routes with `/s/<session_id>` when the page is running inside a session.

@@ -541,7 +541,10 @@ pub(crate) fn safe_battle_tv_iframe_src(battle: &ActiveBattle) -> Option<String>
     validate_active_battle(battle).ok()?;
     let base = battle.battle_url.trim_end_matches('/');
     if base.is_empty() {
-        Some(format!("/battle?level={}&embedded=1", battle.level))
+        Some(crate::path::scoped_path(&format!(
+            "/battle?level={}&embedded=1",
+            battle.level
+        )))
     } else {
         Some(format!("{base}/?level={}&embedded=1", battle.level))
     }
@@ -553,12 +556,16 @@ pub(crate) fn safe_battle_tv_iframe_src(battle: &ActiveBattle) -> Option<String>
 pub(crate) fn safe_battle_phone_iframe_src(battle: &ActiveBattle) -> Option<String> {
     validate_active_battle(battle).ok()?;
     let base = battle.battle_url.trim_end_matches('/');
-    match battle.actor_id.as_deref() {
-        Some(actor) if !actor.is_empty() => Some(format!(
-            "{base}/hand?level={}&hero={actor}&embedded=1",
-            battle.level
-        )),
-        _ => Some(format!("{base}/hand?level={}&embedded=1", battle.level)),
+    let path = match battle.actor_id.as_deref() {
+        Some(actor) if !actor.is_empty() => {
+            format!("/hand?level={}&hero={actor}&embedded=1", battle.level)
+        }
+        _ => format!("/hand?level={}&embedded=1", battle.level),
+    };
+    if base.is_empty() {
+        Some(crate::path::scoped_path(&path))
+    } else {
+        Some(format!("{base}{path}"))
     }
 }
 
@@ -742,5 +749,43 @@ mod active_battle_and_scene_security_tests {
                 "hostile media must not be formatted into inline style: {hostile:?}"
             );
         }
+    }
+
+    #[test]
+    fn battle_iframe_srcs_prefix_active_session_id_and_keep_loopback_unchanged() {
+        let sid = "41e7f720afe55301cbeb78c9b979b019";
+        crate::path::set_session_id(Some(sid));
+        let same_origin_with_actor = battle("34eb266d", "", Some("hero-1"));
+        let same_origin_without_actor = battle("34eb266d", "", None);
+        let loopback = battle("34eb266d", "http://127.0.0.1:7892", Some("hero-1"));
+
+        let tv_scoped = safe_battle_tv_iframe_src(&same_origin_with_actor);
+        let phone_scoped = safe_battle_phone_iframe_src(&same_origin_with_actor);
+        let phone_no_actor = safe_battle_phone_iframe_src(&same_origin_without_actor);
+        let tv_loopback = safe_battle_tv_iframe_src(&loopback);
+        let phone_loopback = safe_battle_phone_iframe_src(&loopback);
+
+        crate::path::set_session_id(None);
+
+        assert_eq!(
+            tv_scoped.as_deref(),
+            Some("/s/41e7f720afe55301cbeb78c9b979b019/battle?level=34eb266d&embedded=1")
+        );
+        assert_eq!(
+            phone_scoped.as_deref(),
+            Some("/s/41e7f720afe55301cbeb78c9b979b019/hand?level=34eb266d&hero=hero-1&embedded=1")
+        );
+        assert_eq!(
+            phone_no_actor.as_deref(),
+            Some("/s/41e7f720afe55301cbeb78c9b979b019/hand?level=34eb266d&embedded=1")
+        );
+        assert_eq!(
+            tv_loopback.as_deref(),
+            Some("http://127.0.0.1:7892/?level=34eb266d&embedded=1")
+        );
+        assert_eq!(
+            phone_loopback.as_deref(),
+            Some("http://127.0.0.1:7892/hand?level=34eb266d&hero=hero-1&embedded=1")
+        );
     }
 }

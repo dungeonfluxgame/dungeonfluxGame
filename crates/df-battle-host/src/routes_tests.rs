@@ -1511,3 +1511,187 @@ return turns"#;
         "1-hour Short Rest ends Concentration"
     );
 }
+
+async fn request_with_grant_body(
+    address: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    body: &str,
+    grant: Option<&str>,
+) -> (u16, Vec<u8>) {
+    let mut stream = TcpStream::connect(address).await.expect("connected");
+    let grant_line = grant.map_or_else(String::new, |token| {
+        format!("{BATTLE_SEAT_GRANT_HEADER}: {token}\r\n")
+    });
+    let content_type = if body.is_empty() {
+        ""
+    } else {
+        "Content-Type: application/json\r\n"
+    };
+    let raw = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{content_type}{grant_line}\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(raw.as_bytes()).await.expect("sent");
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.expect("read");
+    let split = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("a header end");
+    let status = String::from_utf8_lossy(&response[9..12])
+        .parse()
+        .expect("status");
+    (status, response[split + 4..].to_vec())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn host_launch_on_play_router_requires_matching_host_grant_and_applies_preset_and_party() {
+    const SECRET: &str = "0123456789abcdef-host-launch-route-secret";
+    let turns = r#"local turns = {}
+function turns.start(encounter)
+    local cfg = ecs.get_resource("battle.config") or {}
+    local party = ecs.get_resource("battle.party") or {}
+    local hero_name = (party[1] and party[1].name) or "DefaultHero"
+    local foe_name = cfg.preset or "default_preset"
+    local hero = ecs.spawn()
+    ecs.set(hero, "Combatant", {
+        id = "hero", name = hero_name, side = "heroes", kind = "hero", size = "medium",
+    })
+    ecs.set(hero, "Position", { col = 0, row = 0 })
+    ecs.set(hero, "Health", { hp = 20, max = 20, temp = 0 })
+    local foe = ecs.spawn()
+    ecs.set(foe, "Combatant", {
+        id = "foe", name = foe_name, side = "enemies", kind = "goblin", size = "medium",
+    })
+    ecs.set(foe, "Position", { col = 5, row = 0 })
+    ecs.set(foe, "Health", { hp = 12, max = 12, temp = 0 })
+    ecs.set_resource("battle.turn", {
+        round = 1, order = { "hero", "foe" }, index = 1, active = "hero",
+    })
+    ecs.set_resource("battle.state", { phase = "running" })
+end
+function turns.tick() end
+return turns"#;
+
+    let seats: Arc<dyn HeroSeats> = Arc::new(SignedBattleSeats::new(Some(SECRET)));
+    let (host, _folders) = host_with_seats(Duration::from_secs(3600), turns, seats);
+    let host = Arc::new(host);
+    let address = listen(play_router(Arc::clone(&host))).await;
+
+    let future_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .saturating_add(60_000);
+    let display_grant = sign_battle_seat_grant(SECRET, 0, BATTLE_ROLE_DISPLAY, future_ms).unwrap();
+    let hero_grant = sign_battle_seat_grant(SECRET, 2, "hero", future_ms).unwrap();
+    let other_level_host_grant = crate::hand::seats::sign_battle_seat_grant_for_level(
+        SECRET,
+        1,
+        BATTLE_ROLE_HOST,
+        "bbbbbbbb",
+        future_ms,
+    )
+    .unwrap();
+    let host_grant = crate::hand::seats::sign_battle_seat_grant_for_level(
+        SECRET,
+        1,
+        BATTLE_ROLE_HOST,
+        LEVEL,
+        future_ms,
+    )
+    .unwrap();
+
+    let payload = serde_json::json!({
+        "preset": "wolves",
+        "party": [{ "id": "hero", "name": "Ser Veyra", "class": "paladin", "level": 5 }],
+    })
+    .to_string();
+
+    // Missing grant, `*display`, hero seat grant, and wrong-level `*host` grant MUST return 403.
+    for (label, grant) in [
+        ("none", None),
+        ("display", Some(display_grant.as_str())),
+        ("hero", Some(hero_grant.as_str())),
+        ("other-level host", Some(other_level_host_grant.as_str())),
+    ] {
+        assert_eq!(
+            request_with_grant(address, "POST", "/battle/launch/aaaaaaaa", &payload, grant).await,
+            403,
+            "POST /battle/launch/aaaaaaaa with {label} grant must return 403"
+        );
+    }
+    assert!(
+        host.running(LEVEL).await.is_none(),
+        "rejected launch requests must not start the arena"
+    );
+
+    // Valid matching `*host` grant succeeds (200) and starts the level with custom preset & party.
+    let (status, body) = request_with_grant_body(
+        address,
+        "POST",
+        "/battle/launch/aaaaaaaa",
+        &payload,
+        Some(&host_grant),
+    )
+    .await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let reply: DevReply = serde_json::from_slice(&body).expect("dev reply");
+    assert_eq!(reply.levels, vec![LEVEL.to_owned()]);
+    assert!(reply.errors.is_empty(), "{:?}", reply.errors);
+
+    let (state_status, state_body) = request_with_grant_body(
+        address,
+        "GET",
+        "/battle/state/aaaaaaaa",
+        "",
+        Some(&display_grant),
+    )
+    .await;
+    assert_eq!(
+        state_status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&state_body)
+    );
+    let view: BattleView = serde_json::from_slice(&state_body).expect("battle view");
+    assert_eq!(
+        view.combatants
+            .iter()
+            .find(|c| c.id == "hero")
+            .map(|c| c.name.as_str()),
+        Some("Ser Veyra")
+    );
+    assert_eq!(
+        view.combatants
+            .iter()
+            .find(|c| c.id == "foe")
+            .map(|c| c.name.as_str()),
+        Some("wolves")
+    );
+    let arena = host.running(LEVEL).await.expect("arena started");
+    assert_eq!(arena.party().len(), 1);
+    assert_eq!(arena.party()[0]["name"], serde_json::json!("Ser Veyra"));
+
+    // Empty body POST with valid `*host` grant resets the arena cleanly keeping the host's party.
+    let (empty_status, empty_body) = request_with_grant_body(
+        address,
+        "POST",
+        "/battle/launch/aaaaaaaa",
+        "",
+        Some(&host_grant),
+    )
+    .await;
+    assert_eq!(
+        empty_status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&empty_body)
+    );
+    let empty_reply: DevReply = serde_json::from_slice(&empty_body).expect("dev reply");
+    assert!(empty_reply.errors.is_empty(), "{:?}", empty_reply.errors);
+    let reset_arena = host.running(LEVEL).await.expect("arena reset");
+    assert_ne!(reset_arena.id(), arena.id(), "launch starts a fresh arena");
+    assert_eq!(reset_arena.party().len(), 1);
+}

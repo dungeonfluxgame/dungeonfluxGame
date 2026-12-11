@@ -1118,6 +1118,7 @@ pub fn play_router(host: Arc<BattleHost>) -> Router {
         .route(path::LEVELS, get(levels))
         .route(path::LEVEL_FILE, get(level_file))
         .route(path::STATE, get(battle_state))
+        .route("/battle/launch/{level}", post(host_launch))
         .route("/battle/hero-states/{level}", get(battle_hero_states))
         .route(path::INSPECT, get(inspect))
         .route(path::VFX_FILE, get(vfx::file))
@@ -1699,9 +1700,9 @@ async fn dev_battle_hero_states(
     }
 }
 
-/// Optional JSON body for `POST /dev/battle/reset` to inject a live tabletop party (1-6 heroes),
-/// encounter preset override, and/or live [`HeroBattleState`] resources without restarting
-/// `df-battle`.
+/// Optional JSON body for `POST /dev/battle/reset` and `POST /battle/launch/{level}` to inject a
+/// live tabletop party (1-6 heroes), encounter preset override, and/or live [`HeroBattleState`]
+/// resources without restarting `df-battle`.
 #[derive(Default, Deserialize)]
 pub struct ResetBody {
     #[serde(default)]
@@ -1712,63 +1713,97 @@ pub struct ResetBody {
     pub hero_states: Option<Vec<HeroBattleState>>,
 }
 
+fn parse_reset_body(body: &[u8]) -> Result<ResetBody, (StatusCode, String)> {
+    if body.is_empty() {
+        return Ok(ResetBody::default());
+    }
+    serde_json::from_slice(body).map_err(|error| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("invalid reset JSON body: {error}"),
+        )
+    })
+}
+
+async fn launch_or_reset_level(
+    host: &BattleHost,
+    level: &str,
+    parsed: ResetBody,
+    action: &str,
+) -> Response {
+    let party = match parsed.party {
+        Some(heroes) if !heroes.is_empty() => {
+            log_party(&heroes);
+            let mut guard = host
+                .party
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = heroes.clone();
+            heroes
+        }
+        _ => host.party(),
+    };
+    let hero_states = parsed.hero_states.unwrap_or_default();
+    let synced_count = hero_states.len();
+    let outcome = match parsed.preset {
+        Some(preset) if !preset.trim().is_empty() => {
+            host.start_preset_with_states(level, preset.trim().to_owned(), party, hero_states)
+                .await
+        }
+        _ => host.start_with_states(level, party, hero_states).await,
+    };
+    let mut reply = DevReply {
+        levels: vec![level.to_owned()],
+        paused: host.toggles.is_enabled("paused"),
+        errors: Vec::new(),
+    };
+    if let Err(error) = outcome {
+        reply.errors.push(format!("{level}: {error}"));
+    }
+    record(format!(
+        "BATTLE {action} level={} ok={} dynamic_party=true hero_states={} paused={}",
+        sanitize_log_token(level),
+        reply.errors.is_empty(),
+        synced_count,
+        reply.paused
+    ));
+    Json(reply).into_response()
+}
+
+async fn host_launch(
+    State(host): State<Arc<BattleHost>>,
+    Path(level): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if host
+        .seats()
+        .check_host_for_level(&headers, &level)
+        .await
+        .is_err()
+    {
+        return (StatusCode::FORBIDDEN, "host authorization required").into_response();
+    }
+    let parsed = match parse_reset_body(&body) {
+        Ok(parsed) => parsed,
+        Err(error) => return error.into_response(),
+    };
+    launch_or_reset_level(&host, &level, parsed, "launch").await
+}
+
 async fn dev_reset(
     State(host): State<Arc<BattleHost>>,
     Query(query): Query<DevQuery>,
     body: axum::body::Bytes,
 ) -> Response {
-    let parsed: ResetBody = if body.is_empty() {
-        ResetBody::default()
-    } else {
-        match serde_json::from_slice(&body) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    format!("invalid reset JSON body: {error}"),
-                )
-                    .into_response();
-            }
-        }
+    let parsed = match parse_reset_body(&body) {
+        Ok(parsed) => parsed,
+        Err(error) => return error.into_response(),
     };
     if let Some(level) = query.level.as_deref()
         && (parsed.party.is_some() || parsed.preset.is_some() || parsed.hero_states.is_some())
     {
-        let party = match parsed.party {
-            Some(heroes) if !heroes.is_empty() => {
-                log_party(&heroes);
-                if let Ok(mut guard) = host.party.lock() {
-                    *guard = heroes.clone();
-                }
-                heroes
-            }
-            _ => host.party(),
-        };
-        let hero_states = parsed.hero_states.unwrap_or_default();
-        let synced_count = hero_states.len();
-        let outcome = match parsed.preset {
-            Some(preset) if !preset.trim().is_empty() => {
-                host.start_preset_with_states(level, preset.trim().to_owned(), party, hero_states)
-                    .await
-            }
-            _ => host.start_with_states(level, party, hero_states).await,
-        };
-        let mut reply = DevReply {
-            levels: vec![level.to_owned()],
-            paused: host.toggles.is_enabled("paused"),
-            errors: Vec::new(),
-        };
-        if let Err(error) = outcome {
-            reply.errors.push(format!("{level}: {error}"));
-        }
-        record(format!(
-            "BATTLE dev action=reset level={} ok={} dynamic_party=true hero_states={} paused={}",
-            sanitize_log_token(level),
-            reply.errors.is_empty(),
-            synced_count,
-            reply.paused
-        ));
-        return Json(reply).into_response();
+        return launch_or_reset_level(&host, level, parsed, "dev action=reset").await;
     }
     dev_action(State(host), Query(query), DevAction::Reset).await
 }

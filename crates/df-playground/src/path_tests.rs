@@ -118,8 +118,9 @@ fn scrub_secret_query_params_strips_bearer_secrets_and_preserves_safe_params() {
 #[test]
 fn session_scoped_paths_prefix_stateful_routes_and_leave_static_assets_global() {
     use crate::path::{
-        PLAY_ROOM, PLAY_SEAT_TRANSCRIBE, THEME, TV_AUTH, current_session_id, is_valid_session_id,
-        media_file, scoped_path, session_id_of_path, set_session_id, strip_session_prefix,
+        PLAY_ROOM, PLAY_SEAT_HOST_BATTLE, PLAY_SEAT_HOST_BATTLE_FINISH, PLAY_SEAT_TRANSCRIBE,
+        THEME, TV_AUTH, current_session_id, is_valid_session_id, media_file, scoped_path,
+        session_id_of_path, set_session_id, strip_session_prefix,
     };
 
     let sid = "0123456789abcdef0123456789abcdef";
@@ -150,6 +151,22 @@ fn session_scoped_paths_prefix_stateful_routes_and_leave_static_assets_global() 
     assert_eq!(
         media_file("plate.png"),
         format!("/s/{sid}/playground/media/plate.png")
+    );
+    assert_eq!(
+        scoped_path("/battle?level=34eb266d&embedded=1"),
+        format!("/s/{sid}/battle?level=34eb266d&embedded=1")
+    );
+    assert_eq!(
+        scoped_path("/hand?level=34eb266d&hero=hero-1&embedded=1"),
+        format!("/s/{sid}/hand?level=34eb266d&hero=hero-1&embedded=1")
+    );
+    assert_eq!(
+        scoped_path(PLAY_SEAT_HOST_BATTLE),
+        format!("/s/{sid}/play/seat/host/battle")
+    );
+    assert_eq!(
+        scoped_path(PLAY_SEAT_HOST_BATTLE_FINISH),
+        format!("/s/{sid}/play/seat/host/battle/finish")
     );
     // Static cacheable assets stay at root.
     assert_eq!(scoped_path(THEME), THEME);

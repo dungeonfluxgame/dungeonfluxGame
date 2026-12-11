@@ -14,7 +14,7 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{ConnectInfo, State};
 use axum::http::header::RETRY_AFTER;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
 use serde::Deserialize;
@@ -26,8 +26,9 @@ use df_playground::pages::wire::{BuyDone, PagesErrorKind};
 use df_playground::path::{
     PLAY_HELLO, PLAY_HERO_ACCOUNT, PLAY_HERO_CHRONICLE, PLAY_HERO_DELETE, PLAY_HERO_EXPORT,
     PLAY_HERO_IMPORT, PLAY_HERO_RENAME, PLAY_HEROES, PLAY_JOIN, PLAY_JOIN_CODE, PLAY_JOIN_STATUS,
-    PLAY_ROOM, PLAY_SEAT_ACTION, PLAY_SEAT_HOST, PLAY_SEAT_POOL, PLAY_SEAT_POOL_CONTRIBUTE,
-    PLAY_SEAT_PRIVACY, PLAY_SEAT_TRANSCRIBE, PLAY_SEAT_VIEW,
+    PLAY_ROOM, PLAY_SEAT_ACTION, PLAY_SEAT_HOST, PLAY_SEAT_HOST_BATTLE,
+    PLAY_SEAT_HOST_BATTLE_FINISH, PLAY_SEAT_POOL, PLAY_SEAT_POOL_CONTRIBUTE, PLAY_SEAT_PRIVACY,
+    PLAY_SEAT_TRANSCRIBE, PLAY_SEAT_VIEW,
 };
 use df_playground::scene::SceneChange;
 use df_playground::seat::wire::{
@@ -3237,6 +3238,118 @@ async fn host_kick_seat(
     answer_phone(&state, result)
 }
 
+/// Optional JSON request body for `POST PLAY_SEAT_HOST_BATTLE`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostBattleLaunchBody {
+    #[serde(default)]
+    scene: Option<String>,
+    #[serde(default)]
+    preset: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+/// `POST PLAY_SEAT_HOST_BATTLE`: lets the host seat launch a live 3D tactical battle directly from
+/// their phone's Host controls drawer.
+async fn host_launch_battle(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let auth_and_req = async {
+        let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        check_seat_custody(&state, record.seat).await?;
+        if state.seats().host_seat() != Some(record.seat) {
+            return Err(SeatError::NotHost);
+        }
+        let parsed: HostBattleLaunchBody = match body {
+            Ok(raw) if raw.iter().all(u8::is_ascii_whitespace) => HostBattleLaunchBody::default(),
+            other => read_body(other).map_err(SeatError::from)?,
+        };
+        Ok::<_, SeatError>((record.seat, parsed))
+    }
+    .await;
+    let (host_seat, req) = match auth_and_req {
+        Ok(pair) => pair,
+        Err(error) => return answer_phone::<()>(&state, Err(error)),
+    };
+    let level = match req
+        .scene
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some("barn") => "58d333ae".to_owned(),
+        Some("church") | None => "34eb266d".to_owned(),
+        Some(other) => other.to_owned(),
+    };
+    let preset = req
+        .preset
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("bandit_captain")
+        .to_owned();
+    let title = req
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Tactical Skirmish")
+        .to_owned();
+    match crate::battle_session::launch_battle(
+        &state,
+        crate::battle_session::LaunchBattleRequest {
+            level: level.clone(),
+            title: Some(title),
+            encounter_id: None,
+            battle_url: None,
+            preset: Some(preset.clone()),
+        },
+    )
+    .await
+    {
+        Ok(reply) => {
+            state.record_line_and_echo(format!(
+                "SEAT host_battle_launch host={host_seat} level={level} preset={preset}"
+            ));
+            (StatusCode::OK, axum::Json(reply)).into_response()
+        }
+        Err(error) => {
+            state.record_line_and_echo(format!(
+                "SEAT host_battle_launch_failed host={host_seat} level={level} cause={error}"
+            ));
+            (
+                StatusCode::BAD_GATEWAY,
+                axum::Json(serde_json::json!({ "error": error.to_string() })),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// `POST PLAY_SEAT_HOST_BATTLE_FINISH`: lets the host seat close an active 3D tactical battle
+/// overlay and return TV + phones to tabletop play.
+async fn host_finish_battle(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let auth = async {
+        let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        check_seat_custody(&state, record.seat).await?;
+        if state.seats().host_seat() != Some(record.seat) {
+            return Err(SeatError::NotHost);
+        }
+        Ok::<_, SeatError>(record.seat)
+    }
+    .await;
+    let host_seat = match auth {
+        Ok(seat) => seat,
+        Err(error) => return answer_phone::<()>(&state, Err(error)),
+    };
+    let reply = crate::battle_session::finish_battle(&state, None).await;
+    state.record_line_and_echo(format!("SEAT host_battle_finish host={host_seat}"));
+    (StatusCode::OK, axum::Json(reply)).into_response()
+}
+
 /// `POST PLAY_HERO_CHRONICLE`: player's end-of-run choice to keep the adventure's story (and
 /// optionally earned loot/progression) in their saved hero's backstory, or discard it ("it never
 /// happened").
@@ -3676,6 +3789,8 @@ pub(crate) fn player_router(state: Arc<AppState>) -> Router {
         .route(PLAY_SEAT_HOST, post(host_claim))
         .route(path::PLAY_SEAT_HOST_SKIP, post(host_skip_seat))
         .route(path::PLAY_SEAT_HOST_KICK, post(host_kick_seat))
+        .route(PLAY_SEAT_HOST_BATTLE, post(host_launch_battle))
+        .route(PLAY_SEAT_HOST_BATTLE_FINISH, post(host_finish_battle))
         // A recording is larger than any other body a phone sends: its route takes the speech
         // service's own bound.
         .route(
@@ -4685,5 +4800,110 @@ mod rate_limit_tests {
                 .is_some_and(|n| n.contains("paused and saved")),
             "expected paused and saved notice"
         );
+    }
+
+    #[tokio::test]
+    async fn host_battle_routes_enforce_host_seat_and_finish_active_battle() {
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        use crate::seat::book::Book;
+        use crate::seat::key::KeyHash;
+        use crate::state::AppState;
+
+        async fn post_route(addr: std::net::SocketAddr, uri: &str, seat_key: &str) -> u16 {
+            let mut stream = TcpStream::connect(addr).await.expect("connect");
+            let req = format!(
+                "POST {uri} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
+                 {}: {seat_key}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}",
+                df_playground::path::SEAT_KEY_HEADER
+            );
+            stream.write_all(req.as_bytes()).await.expect("write");
+            let mut raw = Vec::new();
+            stream.read_to_end(&mut raw).await.expect("read");
+            let text = String::from_utf8_lossy(&raw);
+            text.lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|code| code.parse::<u16>().ok())
+                .expect("status code")
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::testkit::registry_from(&[
+                df_table::testkit::MARKER_KIND,
+            ])),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        let host_key = "1111111111111111111111111111111111111111111111111111111111111111";
+        let guest_key = "2222222222222222222222222222222222222222222222222222222222222222";
+        {
+            let mut open = state.seats().open().await.expect("opens books");
+            open.books().seat(
+                &KeyHash::of(host_key),
+                1,
+                crate::seat::book::Holder::Guest,
+                "Host",
+                1,
+            );
+            open.books().seat(
+                &KeyHash::of(guest_key),
+                2,
+                crate::seat::book::Holder::Guest,
+                "Guest",
+                2,
+            );
+            open.save(Book::Seats).await.expect("saves seats");
+        }
+        let _ = state.seats().take_host(1);
+
+        let router = super::player_router(Arc::clone(&state));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        // Non-host seat is refused on both launch and finish routes.
+        for uri in [
+            df_playground::path::PLAY_SEAT_HOST_BATTLE,
+            df_playground::path::PLAY_SEAT_HOST_BATTLE_FINISH,
+        ] {
+            let status = post_route(addr, uri, guest_key).await;
+            assert_eq!(status, 403, "non-host must be forbidden on {uri}");
+        }
+
+        // Host seat can cleanly finish an active battle via POST /play/seat/host/battle/finish.
+        state.battle_session().set_test_active_level_url(
+            "34eb266d",
+            crate::battle_session::DEFAULT_BATTLE_URL.to_owned(),
+            BTreeMap::from([(1, "hero-1".to_owned())]),
+        );
+        assert!(state.battle_session().status().active);
+        let status = post_route(
+            addr,
+            df_playground::path::PLAY_SEAT_HOST_BATTLE_FINISH,
+            host_key,
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(
+            !state.battle_session().status().active,
+            "host finish route must clear active battle"
+        );
+
+        server.abort();
     }
 }

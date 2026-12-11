@@ -37,7 +37,7 @@ pub(crate) fn paint_portrait(
         let _ = portrait.set_attribute("data-mark", &initial);
         return false;
     };
-    let address = vfx_file_address(&art.file);
+    let address = crate::fetch::scoped(&vfx_file_address(&art.file));
     let _ = portrait
         .style()
         .set_property("--art", &format!("url(\"{address}\")"));

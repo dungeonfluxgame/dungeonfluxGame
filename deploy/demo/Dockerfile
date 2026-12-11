@@ -41,7 +41,18 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     python3 /src/deploy/demo/build-playground-pkg.py \
       /src /opt/dungeonflux/pkg-staging /opt/dungeonflux/pkg-release \
       /opt/dungeonflux/bin/df-table && \
-    rm -rf /opt/dungeonflux/pkg-staging
+    rm -rf /opt/dungeonflux/pkg-staging && \
+    cargo rustc --locked --release -p df-battle-host --bin df-battle -- -C link-arg=-lstdc++ && \
+    cp /src/target/release/df-battle /opt/dungeonflux/bin/ && \
+    mkdir -p /opt/dungeonflux/battle-pkg && \
+    cargo build --locked --profile battle-wasm -p df-battlefield --lib --target wasm32-unknown-unknown && \
+    wasm-bindgen --target web --no-typescript --out-dir /opt/dungeonflux/battle-pkg \
+      /src/target/wasm32-unknown-unknown/battle-wasm/df_battlefield.wasm && \
+    cp crates/df-battlefield/static/* /opt/dungeonflux/battle-pkg/ && \
+    cargo build --locked --profile battle-wasm -p df-battle-hand --lib --target wasm32-unknown-unknown && \
+    wasm-bindgen --target web --no-typescript --out-dir /opt/dungeonflux/battle-pkg \
+      /src/target/wasm32-unknown-unknown/battle-wasm/df_battle_hand.wasm && \
+    cp crates/df-battle-hand/static/* /opt/dungeonflux/battle-pkg/
 
 ENV CARGO_PROFILE_RELEASE_OPT_LEVEL=z \
     CARGO_PROFILE_RELEASE_LTO=true \
@@ -70,6 +81,7 @@ RUN mkdir -p /opt/dungeonflux/site /opt/dungeonflux/assets && \
     cp -a assets/ui /opt/dungeonflux/assets/ui && \
     cp -a assets/canvas /opt/dungeonflux/assets/canvas && \
     cp -a assets/playground /opt/dungeonflux/assets/playground && \
+    cp -a assets/battle /opt/dungeonflux/assets/battle && \
     if [ -d assets/music ]; then cp -a assets/music /opt/dungeonflux/assets/music; fi
 
 FROM scratch AS web-export
@@ -105,9 +117,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=build --chown=10001:10001 /opt/dungeonflux/bin/df-transport-fixture /usr/local/bin/df-transport-fixture
 COPY --from=build --chown=10001:10001 /opt/dungeonflux/bin/df-table /usr/local/bin/df-table
+COPY --from=build --chown=10001:10001 /opt/dungeonflux/bin/df-battle /usr/local/bin/df-battle
 COPY --from=build /src/deploy/profiles/check-profile.sh /usr/local/bin/check-profile.sh
 COPY --from=build --chown=10001:10001 /opt/dungeonflux/web /opt/dungeonflux/web
 COPY --from=build --chown=10001:10001 /opt/dungeonflux/pkg-release /opt/dungeonflux/pkg-release
+COPY --from=build --chown=10001:10001 /opt/dungeonflux/battle-pkg /opt/dungeonflux/battle-pkg
 COPY --from=build --chown=10001:10001 /opt/dungeonflux/assets /opt/dungeonflux/assets
 COPY --from=build --chown=10001:10001 /opt/dungeonflux/site /opt/dungeonflux/site
 COPY --from=build --chown=10001:10001 /opt/dungeonflux/app /opt/dungeonflux/app
@@ -117,7 +131,9 @@ COPY --from=build --chown=10001:10001 /src/content /opt/dungeonflux/content
 RUN ldd /usr/local/bin/df-transport-fixture && \
     ! ldd /usr/local/bin/df-transport-fixture | grep -q 'not found' && \
     ldd /usr/local/bin/df-table && \
-    ! ldd /usr/local/bin/df-table | grep -q 'not found'
+    ! ldd /usr/local/bin/df-table | grep -q 'not found' && \
+    ldd /usr/local/bin/df-battle && \
+    ! ldd /usr/local/bin/df-battle | grep -q 'not found'
 
 USER 10001:10001
 WORKDIR /opt/dungeonflux

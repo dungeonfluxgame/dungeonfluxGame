@@ -11,7 +11,7 @@ pub mod wire;
 mod app;
 #[cfg(target_arch = "wasm32")]
 mod draw;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 mod fetch;
 
 #[cfg(test)]

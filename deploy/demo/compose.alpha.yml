@@ -87,6 +87,7 @@ services:
       DF_IMAGERY_CODEX_EXECUTABLE: ${DF_IMAGERY_CODEX_EXECUTABLE:-/usr/local/bin/codex}
       DF_TEXT_CODEX_WORKDIR: ${DF_TEXT_CODEX_WORKDIR:-/var/lib/dungeonflux-table/codex-text-work}
       DF_IMAGERY_CODEX_WORKDIR: ${DF_IMAGERY_CODEX_WORKDIR:-/var/lib/dungeonflux-table/codex-img-work}
+      DF_BATTLE_URL: ${DF_BATTLE_URL:-http://127.0.0.1:7892}
     secrets:
       - db_password
     volumes:
@@ -101,6 +102,56 @@ services:
       interval: 30s
       timeout: 5s
       start_period: 60s
+      retries: 3
+
+  battle:
+    image: ghcr.io/dungeonfluxgame/dungeonflux-demo@${DEMO_DIGEST:?Set DEMO_DIGEST to a sha256 image digest}
+    container_name: dungeonflux-demo-battle
+    restart: unless-stopped
+    init: true
+    read_only: true
+    network_mode: "service:game"
+    depends_on:
+      game:
+        condition: service_started
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    working_dir: /var/lib/dungeonflux-battle
+    entrypoint:
+      - /usr/local/bin/df-battle
+      - serve
+      - --bind
+      - 127.0.0.1
+      - --port
+      - "7892"
+      - --levels
+      - /var/lib/dungeonflux-battle/levels
+      - --package
+      - /opt/dungeonflux/battle-pkg
+      - --assets
+      - /opt/dungeonflux/assets/battle
+      - --replays
+      - /var/lib/dungeonflux-battle/replays
+      - --prod
+    mem_limit: 512m
+    memswap_limit: 1024m
+    cpus: 1.0
+    pids_limit: 128
+    env_file:
+      - /etc/dungeonflux/demo.env
+    environment:
+      MALLOC_ARENA_MAX: "2"
+      DF_BATTLE_PRODUCTION: "true"
+    volumes:
+      - /var/lib/dungeonflux-battle:/var/lib/dungeonflux-battle
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    healthcheck:
+      test: [CMD, /usr/bin/curl, --fail, --silent, --show-error, http://127.0.0.1:7892/healthz]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
       retries: 3
 
   portal:

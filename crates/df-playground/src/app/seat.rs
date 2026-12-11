@@ -47,7 +47,8 @@ use crate::pages::wire::PagesErrorKind;
 use crate::path::{
     PLAY_HELLO, PLAY_HERO_ACCOUNT, PLAY_HERO_CHRONICLE, PLAY_HERO_DELETE, PLAY_HERO_EXPORT,
     PLAY_HERO_IMPORT, PLAY_HERO_RENAME, PLAY_HEROES, PLAY_JOIN, PLAY_JOIN_CODE, PLAY_JOIN_STATUS,
-    PLAY_ROOM, PLAY_SEAT_ACTION, PLAY_SEAT_HOST, PLAY_SEAT_HOST_KICK, PLAY_SEAT_HOST_SKIP,
+    PLAY_ROOM, PLAY_SEAT_ACTION, PLAY_SEAT_HOST, PLAY_SEAT_HOST_BATTLE,
+    PLAY_SEAT_HOST_BATTLE_FINISH, PLAY_SEAT_HOST_KICK, PLAY_SEAT_HOST_SKIP,
     PLAY_SEAT_POOL_CONTRIBUTE, PLAY_SEAT_PRIVACY, PLAY_SEAT_VIEW, scrub_secret_query_params,
     url_param_value,
 };
@@ -966,28 +967,41 @@ fn follow_play() {
 }
 
 /// Keeps a compact collapsible Host Controls drawer on Seat 1's phone during active play so the
-/// host can skip an AFK player's turn or kick a dropped seat without leaving their phone.
+/// host can launch/end a 3D tactical battle, skip an AFK player's turn, or kick a dropped seat
+/// without leaving their phone.
 fn sync_host_table_bar() {
-    let host_others: Option<Vec<(u64, String, bool)>> =
-        with_seat(|page| match page.machine.state() {
-            SeatState::Seated {
-                view: Some(view), ..
-            } if view.is_host && view.stage == crate::seat::wire::TableStage::Playing => {
-                let others: Vec<(u64, String, bool)> = view
-                    .players
-                    .iter()
-                    .filter(|player| !player.you && player.seat != 0)
-                    .map(|player| (player.seat, player.name.clone(), player.present))
-                    .collect();
-                if others.is_empty() {
-                    None
-                } else {
-                    Some(others)
-                }
-            }
-            _ => None,
-        })
-        .flatten();
+    struct HostOtherSeat {
+        seat: u64,
+        name: String,
+        present: bool,
+    }
+    struct HostBarState {
+        battle_active: bool,
+        others: Vec<HostOtherSeat>,
+    }
+
+    let host_state = with_seat(|page| match page.machine.state() {
+        SeatState::Seated {
+            view: Some(view), ..
+        } if view.is_host && view.stage == crate::seat::wire::TableStage::Playing => {
+            let others = view
+                .players
+                .iter()
+                .filter(|player| !player.you && player.seat != 0)
+                .map(|player| HostOtherSeat {
+                    seat: player.seat,
+                    name: player.name.clone(),
+                    present: player.present,
+                })
+                .collect();
+            Some(HostBarState {
+                battle_active: view.active_battle.is_some(),
+                others,
+            })
+        }
+        _ => None,
+    })
+    .flatten();
 
     let Some(window) = web_sys::window() else {
         return;
@@ -996,18 +1010,25 @@ fn sync_host_table_bar() {
         return;
     };
     let existing = document.get_element_by_id("phone-host-controls");
-    let Some(others) = host_others else {
+    let Some(HostBarState {
+        battle_active,
+        others,
+    }) = host_state
+    else {
         if let Some(node) = existing {
             node.remove();
         }
         return;
     };
 
-    let sig = others
-        .iter()
-        .map(|(seat, name, present)| format!("{seat}:{name}:{present}"))
-        .collect::<Vec<_>>()
-        .join("|");
+    let sig = format!(
+        "battle:{battle_active}|{}",
+        others
+            .iter()
+            .map(|other| format!("{}:{}:{}", other.seat, other.name, other.present))
+            .collect::<Vec<_>>()
+            .join("|")
+    );
     let was_open = existing
         .as_ref()
         .is_some_and(|node| node.has_attribute("open"));
@@ -1029,12 +1050,51 @@ fn sync_host_table_bar() {
     }
     if let Ok(summary) = document.create_element("summary") {
         let _ = summary.set_attribute("class", "phone-host-summary");
-        summary.set_text_content(Some(&format!("Host · {} players", others.len() + 1)));
+        let summary_text = if others.is_empty() {
+            "Host".to_owned()
+        } else {
+            format!("Host · {} players", others.len() + 1)
+        };
+        summary.set_text_content(Some(&summary_text));
         let _ = details.append_child(&summary);
     }
     if let Ok(list) = document.create_element("div") {
         let _ = list.set_attribute("class", "phone-host-list");
-        for (seat, name, present) in &others {
+        if let Ok(row) = document.create_element("div") {
+            let _ = row.set_attribute("class", "phone-host-row");
+            if let Ok(label) = document.create_element("span") {
+                let _ = label.set_attribute("class", "phone-host-name");
+                label.set_text_content(Some("3D Tactical Battle"));
+                let _ = row.append_child(&label);
+            }
+            if let Ok(actions) = document.create_element("div") {
+                let _ = actions.set_attribute("class", "phone-host-actions");
+                if let Ok(battle_btn) = document.create_element("button") {
+                    let _ = battle_btn.set_attribute("type", "button");
+                    if battle_active {
+                        let _ = battle_btn
+                            .set_attribute("class", "phone-host-btn phone-host-btn-danger");
+                        let _ = battle_btn
+                            .set_attribute("data-action", &SeatTap::HostBattleFinish.action());
+                        battle_btn.set_text_content(Some("End 3D battle"));
+                    } else {
+                        let _ = battle_btn.set_attribute("class", "phone-host-btn");
+                        let _ = battle_btn
+                            .set_attribute("data-action", &SeatTap::HostBattleLaunch.action());
+                        battle_btn.set_text_content(Some("Launch 3D battle"));
+                    }
+                    let _ = actions.append_child(&battle_btn);
+                }
+                let _ = row.append_child(&actions);
+            }
+            let _ = list.append_child(&row);
+        }
+        for HostOtherSeat {
+            seat,
+            name,
+            present,
+        } in &others
+        {
             let Ok(row) = document.create_element("div") else {
                 continue;
             };
@@ -1093,10 +1153,13 @@ fn sync_host_table_bar() {
 /// Keeps a persistent full-viewport 3D battle handset iframe mounted on the phone while the table
 /// is inside an active 3D tactical encounter, and removes it cleanly when combat finishes.
 fn sync_phone_battle_overlay() {
-    let battle = with_seat(|page| match page.machine.state() {
+    let battle_state = with_seat(|page| match page.machine.state() {
         SeatState::Seated {
             view: Some(view), ..
-        } => view.active_battle.clone(),
+        } => view
+            .active_battle
+            .clone()
+            .map(|battle| (battle, view.is_host)),
         _ => None,
     })
     .flatten();
@@ -1107,7 +1170,7 @@ fn sync_phone_battle_overlay() {
         return;
     };
     let existing = document.get_element_by_id("phone-battle-overlay");
-    let Some(battle) = battle else {
+    let Some((battle, is_host)) = battle_state else {
         if let Some(node) = existing {
             node.remove();
         }
@@ -1119,8 +1182,11 @@ fn sync_phone_battle_overlay() {
         }
         return;
     };
+    let host_flag = if is_host { "1" } else { "0" };
     if let Some(node) = existing {
-        if node.get_attribute("data-src").as_deref() == Some(src.as_str()) {
+        if node.get_attribute("data-src").as_deref() == Some(src.as_str())
+            && node.get_attribute("data-host").as_deref() == Some(host_flag)
+        {
             return;
         }
         node.remove();
@@ -1131,6 +1197,7 @@ fn sync_phone_battle_overlay() {
     let _ = overlay.set_attribute("id", "phone-battle-overlay");
     let _ = overlay.set_attribute("class", "phone-battle-overlay");
     let _ = overlay.set_attribute("data-src", &src);
+    let _ = overlay.set_attribute("data-host", host_flag);
     let _ = overlay.set_attribute("data-battle-level", &battle.level);
     let Ok(frame) = document.create_element("iframe") else {
         return;
@@ -1140,6 +1207,25 @@ fn sync_phone_battle_overlay() {
     let _ = frame.set_attribute("title", &battle.title);
     let _ = frame.set_attribute("allow", "autoplay");
     let _ = overlay.append_child(&frame);
+    if is_host && let Ok(exit_btn) = document.create_element("button") {
+        let _ = exit_btn.set_attribute("type", "button");
+        let _ = exit_btn.set_attribute("id", "phone-battle-host-exit");
+        let _ = exit_btn.set_attribute("class", "phone-host-btn phone-host-btn-danger");
+        let _ = exit_btn.set_attribute(
+            "style",
+            "position:fixed;top:8px;right:8px;z-index:970;box-shadow:0 4px 16px rgba(0,0,0,0.55);",
+        );
+        let _ = exit_btn.set_attribute("data-action", &SeatTap::HostBattleFinish.action());
+        exit_btn.set_text_content(Some("Return to tabletop"));
+        let handler = Closure::<dyn Fn(web_sys::Event)>::new(|event: web_sys::Event| {
+            event.prevent_default();
+            let _ = on_action(&SeatTap::HostBattleFinish.action());
+        });
+        let _ =
+            exit_btn.add_event_listener_with_callback("click", handler.as_ref().unchecked_ref());
+        handler.forget();
+        let _ = overlay.append_child(&exit_btn);
+    }
     if let Some(body) = document.body() {
         let _ = body.append_child(&overlay);
     }
@@ -1785,6 +1871,44 @@ async fn on_tap(tap: SeatTap) {
                     ErrorSource::Net,
                     &format!("could not kick seat {seat}: {}", player_words(&error)),
                 );
+            }
+            poll_once().await;
+        }
+        SeatTap::HostBattleLaunch | SeatTap::HostBattleFinish => {
+            let Some(key) = seat_key() else {
+                return;
+            };
+            let (route, verb) = match tap {
+                SeatTap::HostBattleLaunch => (PLAY_SEAT_HOST_BATTLE, "launch"),
+                SeatTap::HostBattleFinish => (PLAY_SEAT_HOST_BATTLE_FINISH, "end"),
+                _ => return,
+            };
+            #[derive(serde::Serialize)]
+            struct EmptyBody {}
+            match crate::net::text(Call::post(route, &EmptyBody {}).with_seat_key(&key)).await {
+                Ok(_) => seat_link_back(),
+                Err(error) => {
+                    let detail = match &error {
+                        NetError::Status { body, .. } => {
+                            serde_json::from_str::<serde_json::Value>(body)
+                                .ok()
+                                .and_then(|v| {
+                                    v.get("error")
+                                        .or_else(|| v.get("message"))
+                                        .and_then(serde_json::Value::as_str)
+                                        .map(str::to_owned)
+                                })
+                                .unwrap_or_else(|| SEAT_TROUBLE_WORDS.to_owned())
+                        }
+                        _ => SEAT_TROUBLE_WORDS.to_owned(),
+                    };
+                    let message = format!("Could not {verb} 3D battle: {detail}");
+                    log_error(ErrorSource::Net, &message);
+                    if in_game() {
+                        super::pages::note_problem(Some(message.clone()));
+                        super::voice::show_refusal(&message);
+                    }
+                }
             }
             poll_once().await;
         }

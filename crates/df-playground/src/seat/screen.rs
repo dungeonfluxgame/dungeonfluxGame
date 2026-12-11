@@ -54,6 +54,10 @@ pub enum SeatTap {
     HostSkip(u64),
     /// Host phone removes/kicks another seat from the table (`PLAY_SEAT_HOST_KICK`).
     HostKick(u64),
+    /// Host phone launches a 3D tactical battle (`PLAY_SEAT_HOST_BATTLE`).
+    HostBattleLaunch,
+    /// Host phone closes an active 3D tactical battle (`PLAY_SEAT_HOST_BATTLE_FINISH`).
+    HostBattleFinish,
     /// Keep end-of-run story memory AND earned carry-over loot (`PLAY_HERO_CHRONICLE`).
     ChronicleKeepAll,
     /// Keep end-of-run story memory only (`PLAY_HERO_CHRONICLE`).
@@ -115,6 +119,8 @@ impl SeatTap {
             Self::DeleteSave(index) => format!("delete-save-{index}"),
             Self::HostSkip(seat) => format!("host-skip-{seat}"),
             Self::HostKick(seat) => format!("host-kick-{seat}"),
+            Self::HostBattleLaunch => "host-battle-launch".to_owned(),
+            Self::HostBattleFinish => "host-battle-finish".to_owned(),
             Self::ChronicleKeepAll => "chronicle-keep-all".to_owned(),
             Self::ChronicleKeepStory => "chronicle-keep-story".to_owned(),
             Self::ChronicleDiscard => "chronicle-discard".to_owned(),
@@ -160,6 +166,8 @@ impl SeatTap {
             "hero-panel-close" => Some(Self::CloseHeroPanel),
             "hero-import" => Some(Self::ImportHero),
             "hero-inspect-close" => Some(Self::CloseHeroInspect),
+            "host-battle-launch" => Some(Self::HostBattleLaunch),
+            "host-battle-finish" => Some(Self::HostBattleFinish),
             _ => numbered("friend-pick-")
                 .map(Self::PickFriend)
                 .or_else(|| numbered("hero-manage-").map(Self::OpenHeroManage))

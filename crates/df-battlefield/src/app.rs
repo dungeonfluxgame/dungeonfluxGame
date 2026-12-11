@@ -1145,7 +1145,8 @@ fn grpc_url(window: &Window) -> Option<String> {
     let protocol = location.protocol().ok()?;
     let host = location.host().ok()?;
     let scheme = if protocol == "https:" { "wss" } else { "ws" };
-    Some(format!("{scheme}://{host}{GRPC_PATH}"))
+    let path = fetch::scoped(GRPC_PATH);
+    Some(format!("{scheme}://{host}{path}"))
 }
 
 /// Streams `BattleView` snapshots from `BattleService.WatchBattle` over WebSocket for as long as

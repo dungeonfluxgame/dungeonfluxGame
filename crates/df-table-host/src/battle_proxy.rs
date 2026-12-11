@@ -755,6 +755,12 @@ async fn forward_http(state: &AppState, request: Request, target: String) -> Res
     if has_dot_dot_segment(&target) {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    if is_internal_host_battle_path(&target) {
+        return battle_reject(
+            "host_internal_route",
+            "Internal host battle routes are not accessible through the proxy.".to_owned(),
+        );
+    }
 
     // Strip any client-supplied battle seat grant header before authorization and forwarding.
     let mut headers = request.headers().clone();
@@ -1431,6 +1437,14 @@ fn has_dot_dot_segment(target: &str) -> bool {
         let decoded = segment.replace("%2e", ".");
         decoded == ".." || decoded == "."
     })
+}
+
+fn is_internal_host_battle_path(target: &str) -> bool {
+    let path = target.split('?').next().unwrap_or(target);
+    matches!(path, "/battle/launch" | "/battle/pool" | "/battle/spend")
+        || path.starts_with("/battle/launch/")
+        || path.starts_with("/battle/pool/")
+        || path.starts_with("/battle/spend/")
 }
 
 fn is_hand_path(target: &str) -> bool {
@@ -3266,5 +3280,49 @@ mod tests {
 
         drop(clean_server);
         drop(dirty_server);
+    }
+
+    #[tokio::test]
+    async fn proxy_blocks_internal_host_only_battle_routes_with_403() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        state.battle_session().set_test_active_level_url(
+            "34eb266d",
+            crate::battle_session::DEFAULT_BATTLE_URL.to_owned(),
+            std::collections::BTreeMap::from([(1, "hero-1".to_owned())]),
+        );
+
+        for (method, path) in [
+            (Method::POST, "/battle/launch/34eb266d"),
+            (Method::POST, "/battle/launch"),
+            (Method::POST, "/battle/pool/34eb266d"),
+            (Method::POST, "/battle/pool"),
+            (Method::GET, "/battle/spend/34eb266d"),
+            (Method::GET, "/battle/spend"),
+        ] {
+            let req = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(crate::state::DISPLAY_TOKEN_HEADER, state.display_token())
+                .body(Body::empty())
+                .unwrap();
+            let resp = forward_http(&state, req, path.to_owned()).await;
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "internal host battle path {path} must be blocked with 403"
+            );
+        }
     }
 }

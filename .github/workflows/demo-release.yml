@@ -337,9 +337,9 @@ jobs:
           version=$4
           demo_dir=/opt/dungeonflux/demo
 
-          mkdir -p "$demo_dir" /var/lib/dungeonflux-portal/telemetry /var/lib/dungeonflux-portal/outbox /var/lib/dungeonflux-table/playground /var/lib/dungeonflux-table/telemetry
-          chown -R 10001:10001 /var/lib/dungeonflux-portal /var/lib/dungeonflux-table
-          chmod 0750 /var/lib/dungeonflux-portal /var/lib/dungeonflux-table
+          mkdir -p "$demo_dir" /var/lib/dungeonflux-portal/telemetry /var/lib/dungeonflux-portal/outbox /var/lib/dungeonflux-table/playground /var/lib/dungeonflux-table/telemetry /var/lib/dungeonflux-battle/levels /var/lib/dungeonflux-battle/replays /var/lib/dungeonflux-battle/artifacts/battle
+          chown -R 10001:10001 /var/lib/dungeonflux-portal /var/lib/dungeonflux-table /var/lib/dungeonflux-battle
+          chmod 0750 /var/lib/dungeonflux-portal /var/lib/dungeonflux-table /var/lib/dungeonflux-battle
           chmod 0700 /var/lib/dungeonflux-portal/outbox
 
           prev_demo=""
@@ -406,6 +406,23 @@ jobs:
               docker compose --env-file "$demo_dir/.env" -f "$demo_dir/compose.alpha.yml" up -d game || true
             fi
             exit 1
+          fi
+          if [[ -s /var/lib/dungeonflux-battle/levels/catalog.json ]]; then
+            docker compose --env-file "$demo_dir/.env" -f "$demo_dir/compose.alpha.yml" up -d --force-recreate battle
+            battle_ok=0
+            for _ in $(seq 1 20); do
+              if docker exec dungeonflux-demo-battle /usr/bin/curl -fsS --max-time 3 http://127.0.0.1:7892/readyz >/dev/null 2>&1; then
+                battle_ok=1
+                break
+              fi
+              sleep 2
+            done
+            if [[ "$battle_ok" == "1" ]]; then
+              echo "Battle sidecar container healthy (v${version})."
+            else
+              echo "WARNING: Battle sidecar failed readiness check (game remains live); logs:" >&2
+              docker logs --tail 40 dungeonflux-demo-battle >&2 || true
+            fi
           fi
           [[ -n "$prev_demo" ]] && printf '%s\n' "$prev_demo" > "$demo_dir/previous.digest"
           printf '%s\n' "$demo_digest" > "$demo_dir/current.digest"

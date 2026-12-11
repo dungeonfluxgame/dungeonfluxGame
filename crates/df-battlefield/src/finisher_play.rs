@@ -262,7 +262,10 @@ impl Player {
             None => format!("The finishing blow on {}", entry.target),
         };
         self.move_line.set_text_content(Some(&move_text));
-        let started = self.video.set_attribute("src", &clip_address(clip)).is_ok()
+        let started = self
+            .video
+            .set_attribute("src", &fetch::scoped(&clip_address(clip)))
+            .is_ok()
             && self.call_video("play").is_some_and(|promise| {
                 let ending = Rc::clone(&self.ending);
                 spawn_local(async move {

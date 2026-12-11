@@ -24,7 +24,7 @@ use zeroize::Zeroizing;
 
 use df_battle_script::HeroBattleState;
 use df_commerce::margin::ModelKind;
-use df_playground::overlay::ActiveBattle;
+use df_playground::overlay::{ActiveBattle, Edit, Glyph};
 use df_playground::scene::SceneChange;
 
 use crate::battle_bridge::{
@@ -67,10 +67,10 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
-/// Request payload for `POST /dev/battle/launch`.
+/// Request payload for `POST /dev/battle/launch` and `POST /play/seat/host/battle`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchBattleRequest {
-    /// Preset level id on `df-battle` (e.g. `bell_before_dusk_gate`).
+    /// Preset or scene level id on `df-battle` (e.g. `34eb266d` or `bell_before_dusk_gate`).
     pub level: String,
     /// Optional human-readable banner title (defaults to humanized level name).
     #[serde(default)]
@@ -81,6 +81,9 @@ pub struct LaunchBattleRequest {
     /// Optional override for the `df-battle` base URL.
     #[serde(default)]
     pub battle_url: Option<String>,
+    /// Optional encounter preset key forwarded to `df-battle-host` (e.g. `bandit_captain`).
+    #[serde(default)]
+    pub preset: Option<String>,
 }
 
 /// Final HP snapshot for one hero combatant at battle end.
@@ -518,6 +521,46 @@ async fn sync_battle_results_to_tabletop(
     }
 }
 
+fn host_grant_header(app: &AppState, level: &str) -> Option<String> {
+    mint_battle_seat_grant(
+        app.battle_session().seat_secret(),
+        1,
+        BATTLE_ROLE_HOST,
+        level,
+        now_epoch_ms().saturating_add(30_000),
+    )
+}
+
+fn format_battle_chronicle_beat(summary: &BattleSummary) -> String {
+    let headline = match summary.winner.as_deref() {
+        Some("heroes") => "Victory!",
+        Some("enemies") => "Defeat",
+        _ => "Draw",
+    };
+    let round_word = if summary.rounds == 1 {
+        "round"
+    } else {
+        "rounds"
+    };
+    if summary.hero_hp.is_empty() {
+        format!(
+            "Battle ended ({headline}) after {} {round_word}.",
+            summary.rounds
+        )
+    } else {
+        let hp_list = summary
+            .hero_hp
+            .iter()
+            .map(|hero| format!("{} {}/{} HP", hero.name, hero.hit_points, hero.maximum))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "Battle ended ({headline}) after {} {round_word} — {hp_list}.",
+            summary.rounds
+        )
+    }
+}
+
 /// Launches a live 3D battle on `df-battle`, switches TV and all seated phones into battle mode,
 /// and spawns a bounded watcher that returns the party to the tabletop when combat ends.
 pub async fn launch_battle(
@@ -586,16 +629,18 @@ pub async fn launch_battle(
             party_sheets.push(sheet);
         }
     }
-    let preset_override = if resolved_level != level {
-        Some(level.clone())
-    } else {
-        None
-    };
+    let preset_override = request
+        .preset
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| (resolved_level != level).then(|| level.clone()));
 
-    // Reset the level on df-battle so combat always starts fresh at Round 1 with the live party
-    // and hydrated HeroBattleState resources (HP, spell slots, ammo, Exhaustion, Concentration,
-    // and costly materials).
-    let reset_path = format!("/dev/battle/reset?level={resolved_level}");
+    // Launch/reset the level on df-battle with a signed `*host` grant so combat always starts
+    // fresh at Round 1 with the live party and hydrated HeroBattleState resources (HP, spell
+    // slots, ammo, Exhaustion, Concentration, and costly materials). Falls back to legacy
+    // `/dev/battle/reset` when talking to an older dev host or mock server.
     let reset_payload =
         if !party_sheets.is_empty() || preset_override.is_some() || !initial_hero_states.is_empty()
         {
@@ -615,20 +660,41 @@ pub async fn launch_battle(
         } else {
             None
         };
-    let (reset_status, reset_body) = match reset_payload.as_deref() {
-        Some(bytes) => http_post_json(&battle_url, &reset_path, bytes).await?,
-        None => http_request(&battle_url, "POST", &reset_path).await?,
-    };
-    if !(200..300).contains(&reset_status) {
+    let host_grant = host_grant_header(app, &resolved_level);
+    let grant_header = host_grant
+        .as_deref()
+        .map(|token| (BATTLE_SEAT_GRANT_HEADER, token));
+    let launch_path = format!("/battle/launch/{resolved_level}");
+    let (mut launch_status, mut launch_body) = http_exchange(
+        &battle_url,
+        "POST",
+        &launch_path,
+        reset_payload.as_deref(),
+        grant_header,
+    )
+    .await?;
+    if matches!(launch_status, 404 | 405) {
+        let reset_path = format!("/dev/battle/reset?level={resolved_level}");
+        (launch_status, launch_body) = http_exchange(
+            &battle_url,
+            "POST",
+            &reset_path,
+            reset_payload.as_deref(),
+            grant_header,
+        )
+        .await?;
+    }
+    if !(200..300).contains(&launch_status) {
         return Err(BattleSessionError::HttpStatus {
-            status: reset_status,
-            detail: reset_body,
+            status: launch_status,
+            detail: launch_body,
         });
     }
 
     // Fetch initial BattleView to discover hero actor ids for seated players.
     let state_path = format!("/battle/state/{resolved_level}");
-    let (state_status, state_body) = http_request(&battle_url, "GET", &state_path).await?;
+    let (state_status, state_body) =
+        http_exchange(&battle_url, "GET", &state_path, None, grant_header).await?;
     if !(200..300).contains(&state_status) {
         return Err(BattleSessionError::HttpStatus {
             status: state_status,
@@ -770,12 +836,21 @@ pub async fn finish_battle(
     app.battle_session().status()
 }
 
-async fn fetch_final_hero_states(battle_url: &str, level: &str) -> Vec<HeroBattleState> {
+async fn fetch_final_hero_states(
+    app: &AppState,
+    battle_url: &str,
+    level: &str,
+) -> Vec<HeroBattleState> {
+    let host_grant = host_grant_header(app, level);
+    let grant_header = host_grant
+        .as_deref()
+        .map(|token| (BATTLE_SEAT_GRANT_HEADER, token));
     for path in [
-        format!("/dev/battle/hero-states/{level}"),
         format!("/battle/hero-states/{level}"),
+        format!("/dev/battle/hero-states/{level}"),
     ] {
-        if let Ok((status, body)) = http_request(battle_url, "GET", &path).await
+        if let Ok((status, body)) =
+            http_exchange(battle_url, "GET", &path, None, grant_header).await
             && (200..300).contains(&status)
             && let Ok(parsed) = serde_json::from_str::<BattleHeroStatesPayload>(&body)
         {
@@ -970,7 +1045,13 @@ async fn watch_battle_until_end(
         if poll_ticks.is_multiple_of(4) {
             let _ = sync_battle_spend_shared(&app, &battle_url, &level, &billed_ids).await;
         }
-        let Ok((status, body)) = http_request(&battle_url, "GET", &state_path).await else {
+        let poll_grant = host_grant_header(&app, &level);
+        let poll_header = poll_grant
+            .as_deref()
+            .map(|token| (BATTLE_SEAT_GRANT_HEADER, token));
+        let Ok((status, body)) =
+            http_exchange(&battle_url, "GET", &state_path, None, poll_header).await
+        else {
             continue;
         };
         if !(200..300).contains(&status) {
@@ -985,7 +1066,7 @@ async fn watch_battle_until_end(
         let (_, pending_at_end) =
             sync_battle_spend_shared(&app, &battle_url, &level, &billed_ids).await;
         if !tracked_heroes.is_empty() {
-            let final_states = fetch_final_hero_states(&battle_url, &level).await;
+            let final_states = fetch_final_hero_states(&app, &battle_url, &level).await;
             if !final_states.is_empty() {
                 sync_battle_results_to_tabletop(&app, &tracked_heroes, &final_states).await;
             }
@@ -1016,6 +1097,7 @@ async fn watch_battle_until_end(
             hero_hp,
             finished_at_ms: now_epoch_ms(),
         };
+        let chronicle_beat = format_battle_chronicle_beat(&summary);
 
         // Mark encounter triggered in the stored story so it does not re-trigger.
         if let Some(enc_id) = encounter_id.as_deref() {
@@ -1034,7 +1116,8 @@ async fn watch_battle_until_end(
             .await;
         }
 
-        // Clear the active battle overlay on TV and phones.
+        // Clear the active battle overlay on TV and phones and append the outcome chronicle beat
+        // so both the Storyteller and players see the result on return to tabletop.
         {
             let mut guard = app
                 .battle_session()
@@ -1045,9 +1128,28 @@ async fn watch_battle_until_end(
             guard.active = None;
             guard.last_result = Some(summary);
         }
-        let _ =
-            crate::playground::apply_scene_changes(&app, vec![SceneChange::ClearActiveBattle {}])
-                .await;
+        app.seats().hear(None, &chronicle_beat);
+        let _ = crate::playground::apply_scene_changes(
+            &app,
+            vec![
+                SceneChange::ClearActiveBattle {},
+                SceneChange::Narration {
+                    text: Some(chronicle_beat.clone()),
+                    speaker: Edit::Set("Storyteller".to_owned()),
+                    badge: Edit::Set(Glyph::Star),
+                    continue_label: Edit::Keep,
+                    voice: None,
+                    placement: None,
+                    progress: Edit::Keep,
+                },
+            ],
+        )
+        .await;
+        app.schedule_dm_narration_clear_with_bytes(
+            None,
+            None,
+            crate::persona::routes::rest_of_narration(&chronicle_beat),
+        );
         app.record_line_and_echo(format!(
             "BATTLE finished level={level} encounter={} outcome={outcome} rounds={}",
             encounter_id.as_deref().unwrap_or("-"),
@@ -1278,6 +1380,7 @@ async fn http_request(
     http_exchange(base_url, method, path, None, None).await
 }
 
+#[cfg(test)]
 async fn http_post_json(
     base_url: &str,
     path: &str,
@@ -1501,6 +1604,7 @@ mod tests {
                     title: None,
                     encounter_id: None,
                     battle_url: Some(bad.to_owned()),
+                    preset: None,
                 },
             )
             .await
@@ -2157,6 +2261,149 @@ mod tests {
         assert_eq!(pushed[0]["available_micro_usd"], 5_000_000 - 412_500);
         assert_eq!(pushed[0]["profit_margin_bps"], 2_500);
         assert_eq!(pushed[0]["synced_through_id"], 13);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn launch_battle_uses_host_grant_launch_route_with_preset_and_records_chronicle_beat() {
+        use axum::http::HeaderMap;
+        use axum::routing::{get, post};
+        use tokio::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("assets");
+        let fixtures = assets.join("fixtures");
+        std::fs::create_dir_all(&fixtures).unwrap();
+        std::fs::write(
+            fixtures.join("table.json"),
+            concat!(
+                r#"{"name":"T","tv":{"place":"P","status":{"kind":"ok"},"elements":[]},"#,
+                r#""phone":{"hero":"H","status":{"kind":"ok"}}}"#,
+            ),
+        )
+        .unwrap();
+        let files = crate::playground::PlaygroundFiles::new(assets, dir.path().join("pkg"));
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let app = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::testkit::registry_from(&[
+                df_table::testkit::MARKER_KIND,
+            ])),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        crate::playground::reconcile_fixtures(&app).expect("reconcile fixtures");
+
+        let secret = app.battle_session().seat_secret().to_owned();
+        let launch_secret = secret.clone();
+        let state_secret = secret.clone();
+        let captured_launch: Arc<Mutex<Option<serde_json::Value>>> = Arc::new(Mutex::new(None));
+        let captured_slot = Arc::clone(&captured_launch);
+
+        let mock_router = axum::Router::new()
+            .route(
+                "/battle/levels.json",
+                get(|| async { Json(serde_json::json!({ "levels": [{ "id": "34eb266d" }] })) }),
+            )
+            .route(
+                "/battle/launch/34eb266d",
+                post(
+                    move |headers: HeaderMap, Json(body): Json<serde_json::Value>| {
+                        let secret = launch_secret.clone();
+                        let slot = Arc::clone(&captured_slot);
+                        async move {
+                            let token = headers
+                                .get(BATTLE_SEAT_GRANT_HEADER)
+                                .and_then(|v| v.to_str().ok())
+                                .expect("host grant required on /battle/launch");
+                            let parsed = verify_battle_seat_grant(&secret, token, now_epoch_ms())
+                                .expect("valid host grant");
+                            assert_eq!(parsed.1, BATTLE_ROLE_HOST);
+                            assert_eq!(parsed.2, "34eb266d");
+                            *slot.lock().unwrap() = Some(body);
+                            Json(serde_json::json!({ "ok": true }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/battle/state/34eb266d",
+                get(move |headers: HeaderMap| {
+                    let secret = state_secret.clone();
+                    async move {
+                        let token = headers
+                            .get(BATTLE_SEAT_GRANT_HEADER)
+                            .and_then(|v| v.to_str().ok())
+                            .expect("host grant required on /battle/state");
+                        let parsed = verify_battle_seat_grant(&secret, token, now_epoch_ms())
+                            .expect("valid host grant");
+                        assert_eq!(parsed.1, BATTLE_ROLE_HOST);
+                        assert_eq!(parsed.2, "34eb266d");
+                        Json(serde_json::json!({
+                            "round": 2,
+                            "phase": "ended",
+                            "winner": "heroes",
+                            "combatants": [{
+                                "id": "hero-1",
+                                "name": "Brannoch",
+                                "side": "heroes",
+                                "hit_points": 19,
+                                "maximum": 28
+                            }]
+                        }))
+                    }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_router).await;
+        });
+        let base_url = format!("http://{addr}");
+
+        let status = launch_battle(
+            &app,
+            LaunchBattleRequest {
+                level: "34eb266d".to_owned(),
+                title: Some("Ambush at the Toll House".to_owned()),
+                encounter_id: None,
+                battle_url: Some(base_url.clone()),
+                preset: Some("bandit_captain".to_owned()),
+            },
+        )
+        .await
+        .expect("launch_battle succeeds via /battle/launch");
+        assert!(status.active);
+        let recorded = captured_launch
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("launch payload captured");
+        assert_eq!(recorded["preset"], "bandit_captain");
+
+        // Wait briefly for watcher to observe phase="ended" and append the chronicle beat.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            if !app.battle_session().status().active {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "watcher did not settle ended battle in time"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let heard = app.seats().talk().snapshot_heard();
+        assert!(
+            heard.iter().any(|line| {
+                line.text.contains("Victory!")
+                    && line.text.contains("2 rounds")
+                    && line.text.contains("Brannoch 19/28 HP")
+            }),
+            "expected battle chronicle beat in story transcript, got: {heard:?}"
+        );
 
         server.abort();
     }

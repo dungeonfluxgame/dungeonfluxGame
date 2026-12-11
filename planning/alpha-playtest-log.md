@@ -45,7 +45,7 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 | `ALPHA-027` | High | In-Game `More` Menu Controls | Fixed in `v0.5.2` | No in-game `"Add $5 to session pool"`, `"Leave the table"`, or audio mute button once play starts (only shown in Lobby) |
 | `ALPHA-028` | High | Host Pause & Save (Production) | Fixed in `v0.5.4` | `"Pause & save"` in-game returns `409 NothingToContinue` in standalone production sessions |
 | `ALPHA-029` | Medium | Dice RNG Seed | Fixed in `v0.5.2` | `start_standalone_engine` uses hardcoded `DEV_DICE_SEED` instead of OS CSPRNG entropy |
-| `ALPHA-030` | Blocker (Battle) | 3D Combat `/s/<sid>/battle` | Open | Battle iframe URLs omit `/s/<sid>` prefix, `compose.alpha.yml` doesn't run `df-battle`, and battle proxy needs session-scoped routing |
+| `ALPHA-030` | Blocker (Battle) | 3D Combat `/s/<sid>/battle` | Fixed in `v0.6.0` | Built & wired `df-battle` sidecar (`network_mode: "service:game"`, `127.0.0.1:7892`, `--prod`) with CounterSplat levels (`34eb266d` Church, `58d333ae` Barn), session-scoped `/s/<sid>/battle` & `/s/<sid>/hand` iframe/fetch/WS URLs, `*host`-authenticated `POST /battle/launch/{level}`, proxy block on internal host routes, and Host one-tap Launch/End 3D battle controls |
 | `ALPHA-031` | Medium | Session Lifecycle / Cleanup | Fixed in `v0.5.2` | Add Host **"End session"** action (API + dashboard/in-game button) to cleanly kill older/unused sessions and free `SessionRegistry` slots + idle session eviction |
 | `ALPHA-032` | Medium | Look Studio / Small & Large Poses | Fixed in `v0.5.4` | `poses.json` only defines `"medium"` (`pose-medium.png`), so Small species (Gnome, Halfling) show `"The table has no picture of the body for your hero's size yet"` and cannot render portraits |
 | `ALPHA-033` | Medium | Look Studio / Over-Strict Pre-Filter | Fixed in `v0.5.4` | `judge_look` (`look/jev.rs`) over-classifies harmless celebrity-inspired looks (e.g. `"Bob Marley"`) as `category=unsupported` (`LOOK held`) before reaching imagegen |
@@ -105,7 +105,7 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 | `ALPHA-087` | High | Story / `"The Storyteller paused briefly"` (`reason=answer_refused`) Drops Parse Error & Never Retries | Fixed in `v0.5.9` | Preserved exact `serde_json::Error` details, clamped `dc_or_ac` into `5..=30`, logged `NARRATIVE turn_answer_rejected reason=...`, and added 1 fast corrective retry passing `previous_validation_error` |
 | `ALPHA-088` | High | Audio / Tempo Engine Never Cools Off (`mystery`/`scene_change` Peg Intensity to `1000`), Abrupt Loop/Track Endings & Stair-Stepped Crossfades | Fixed in `v0.5.9` | Fixed `df-tempo` mood-band impulses to pull intensity down toward `target` with `Momentum::Falling`, collapsed server `fade_plan` to 1 clean switch, and implemented browser dual-deck equal-power crossfading (`2.8s` track switches + `2.5s` loop-tail crossfades) |
 | `ALPHA-089` | High | Audio / Music Ducking Missing When Storyteller or NPC Is Speaking | Fixed in `v0.5.9` | Added smooth `DuckEnvelope` (`1.0 -> 0.28` over `200ms` attack / `600ms` release) tied to `VoiceQueue` & autoplay gate across every music deck volume update in `df-playground/src/audio.rs` |
-| `ALPHA-090` | Blocker (Combat) | Story & Combat / Autonomous Combat-Phase Trigger (Initiative + Battle Transition) Missing in `turn_loop.rs` (Pairs with `ALPHA-030`) | Open | Even during an active bar brawl with live attack & damage rolls (`narrative-seat2-0-damage`), `turn_loop.rs` stays in Free Roam narration and never triggers a Combat Phase because `StorytellerTurn` has no structured `combat_trigger` (hostiles, arena/room mapping, initiative order) wired to `battle_session` / inline `/s/<sid>/tv` battle overlay (`ALPHA-030`). Add closed-schema `combat_trigger` on `StorytellerTurn`, roll Initiative for party + hostiles, and transition cleanly into the inline `/s/<sid>/tv` combat phase (with `df-battle` sidecar + session-scoped proxy in `compose.alpha.yml`) |
+| `ALPHA-090` | Blocker (Combat) | Story & Combat / Autonomous Combat-Phase Trigger (Initiative + Battle Transition) Missing in `turn_loop.rs` (Pairs with `ALPHA-030`) | Fixed in `v0.6.0` | Added closed-schema `combat_trigger: Option<CombatTrigger>` (`BattlePreset`, `BattleScene`, `title`) to `StorytellerTurn` wired to `battle_session::launch_battle(...)`, with post-battle tabletop chronicle write-back and graceful fallback if `df-battle` is offline |
 | `ALPHA-091` | High | Scene Plates / Live Action Beat Buried Below Static Room Zones & Locked to Static Base Pose During Dynamic Fights | Fixed in `v0.5.9` | Promoted `Current action:` immediately below camera lens in `build_room_plate_prompt`, and added `ContinuityMode::FreshAction` (`should_break_continuity_for_action`) so combat/dramatic shifts render fresh from locked `RoomBlueprint` + hero refs instead of static standing poses |
 | `ALPHA-092` | High | Phone Act Tab & Storyteller / Contextual Storyline Suggestions, Checkpoint Restore Wiping Cards (`cards: Vec::new()`), & No Manual Dice Math Prompts | Fixed in `v0.5.9` | Added required closed-schema 3 contextual `suggested_actions` on `StorytellerTurn`, forbade manual dice-math prompts, persisted/restored `active_cards` in `live-state.json`, and fixed `"Say or do something"` mobile input clipping |
 | `ALPHA-093` | Medium | Phone UI / Separate Story (Spoiler-Free Adventure Journal & Leads Summary) from Talk (Full Chat Transcript Auto-Scrolled to Latest) | Fixed in `v0.5.9` | Turned **Story** into a spoiler-free Adventure Journal (current place, leads, distilled Storyteller beats, quick chips), kept **Talk** as full chronological chat, and auto-scrolled **Talk** to latest message |
@@ -435,19 +435,96 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-106` — Dice Roll Card Clears Too Quickly (+3s Hold Extension Needed)
 - **Severity:** Medium (players miss reading the settled dice total & verdict before it disappears)
 - **Area:** TV / Dice (`crates/df-playground/src/limits.rs:166`, `crates/df-table-host/src/persona/check/flow.rs:1586-1643`)
-- **Status:** Fixed in `v0.5.9` (pending push)
+- **Status:** Fixed in `v0.5.9`
 - **Observed (`session=41e7f720`, 2026-12-11):** `MINIMUM_ROLL_HOLD_MS` was `6_000 ms`, AND `spawn_narrative_roll_card_lifecycle` slept only `MINIMUM_ROLL_HOLD_MS` from initial dispatch without adding `RESULT_LEAD_MS` (`4_500 ms` call + tumble + settle), clearing the roll card barely ~1 second after the verdict appeared!
 - **Fix:** Raised `MINIMUM_ROLL_HOLD_MS` by `+3s` (`6_000` → **`9_000 ms`**) and updated `spawn_narrative_roll_card_lifecycle` to sleep `RESULT_LEAD_MS + MINIMUM_ROLL_HOLD_MS` (`13.5s` total from dispatch = full `9s` visible hold after the dice settle, plus `RESULT_LEAD_MS + 3_000 ms` before swapping attack → damage).
 
 ### `ALPHA-107` — Location Move Refused on `parent_id = region_id` & Hard Display-Plate Update Check Missing
 - **Severity:** High (party moves to a new location in narration while TV stays stuck on the previous room's plate)
 - **Area:** Story/DM / Living Atlas / Scene Plate (`crates/df-table-host/src/world/atlas.rs`, `crates/df-table-host/src/narrative/{turn_loop.rs, scene_plate.rs}`)
-- **Status:** Fixed in `v0.5.9` (pending push)
+- **Status:** Fixed in `v0.5.9`
 - **Observed (`session=41e7f720`, Turns 47–48, `2026-12-11T19:44Z`):** Rihanna moved to investigate the Old Tollhouse; the Storyteller narrated arriving at the moss-covered stone bridge & old tollhouse, **but** emitted `parent_id: "lantern_crossroads_region"` (the `region_id`, not a `place_id`), causing `WorldAtlas::apply_spatial_update` to refuse the entire move (`NARRATIVE atlas_update_refused error=unknown_place detail=atlas place 'lantern_crossroads_region' does not exist`). That silently kept `party_location = carters_guild_office`, set `location_changed = false`, refused the new room's zone deltas, and skipped rendering the Old Tollhouse display plate (`plate=false`).
 - **Fix:**
   1. Normalized `parent_id == region.id` → `None` (and `from_place_id == region.id` → `party_location`) in `atlas.rs` (`apply_discover_and_move` & `apply_discovery`), plus tightened `STORYTELLER_TURN_INSTRUCTION` (`parent_id: null` for top-level places; always emit `discoveries` for newly mentioned destinations).
   2. Prevented invalid optional side-`discoveries` / `place_mutations` from aborting a valid primary `spatial_update` move (`turn_loop.rs`).
   3. Added a **Hard Location-Plate Invariant Check** (`location_changed || plate_location_mismatch` comparing `PlateSlot::active_location()` against `state.current_location`) so whenever the party moves or the active TV plate belongs to a different location (and no clean cached backtrack plate was restored), `render_plate` is unconditionally forced to `true` (`NARRATIVE plate_hard_check_forced`) regardless of cooldown or `turn.render_scene_plate`.
+
+### `ALPHA-108` — Starting Hero Gear Missing from Bag & Clues Not Populated on First Load
+- **Severity:** High (players see empty Bag & empty Clues even after hero creation and clue discovery)
+- **Area:** Phone / Inventory (`crates/df-table-host/src/world/inventory.rs`, `crates/df-table-host/src/seat_pages.rs`)
+- **Status:** Open (Clues board fixed in `v0.5.9` via `ALPHA-097`; starting hero equipment hydration into `InventoryBook` still open)
+- **Observed (2026-12-11):** Newly created heroes have equipment listed on their SRD hero sheet, yet their live `Bag` tab starts completely empty.
+- **Expected:** Hydrate every seated hero's starting class/background equipment and coins from their SRD hero sheet into their `Bag` (`InventoryBook`) when a session starts, with item descriptions, values, and generated item icons (see `ALPHA-081`).
+
+### `ALPHA-109` — 1-Tap `"Take a note"` on `Act` + Single/Multi-Bubble Attributed Quote Capture on `Talk`
+- **Severity:** Medium (players need effortless note-taking with verified speaker attribution)
+- **Area:** Phone / Notebook (`planning/player-notes-and-recall.md`, `crates/df-playground`, `crates/df-table-host`)
+- **Status:** Design blueprint committed (`planning/player-notes-and-recall.md`); implementation queued
+- **Observed (2026-12-11):** Players have no quick way to save what just happened or bookmark one or more speech bubbles from `Talk` with verified speaker attribution.
+- **Expected:** Implement `planning/player-notes-and-recall.md`: 1-tap `"Take a note"` on `Act`, single & multi-bubble selection on `Talk` with host-verified `line_ids` -> `AttributedQuote`, `live-state.json` durability, and contextual recall in Map/NPC/Clue views.
+
+### `ALPHA-110` — Tempo Music Lacks Variety & Smooth Intensity Gradations
+- **Severity:** Medium (repeating the same melody/instrumentation across intensity ramps feels monotonous)
+- **Area:** Voice/Audio / Tempo (`crates/df-tempo`, `crates/df-table-host/src/tempo/**`)
+- **Status:** Open
+- **Observed (2026-12-11):** As tension ramps up, the tempo engine replays the same narrow melody/instrumentation over and over instead of stepping through varied musical textures.
+- **Expected:** Expand intensity gradations to 8–10 distinct tiers with varied keys, instrumentation palettes, and multi-variant track pools per mood/tier so sessions sound fresh and dynamic.
+
+### `ALPHA-111` — Per-Character / Per-Player Contextual `Act` Prompts & Suggested Actions
+- **Severity:** High (all seated players share the same global `Act` prompt & cards even when facing different NPCs or positions)
+- **Area:** Story/DM / Phone (`crates/df-table-host/src/narrative/turn_loop.rs`, `crates/df-table-host/src/seat/talk.rs`)
+- **Status:** Open
+- **Observed (2026-12-11):** `Act` shows one global prompt and identical 3 cards to every player regardless of their character's current interaction, class, or position in the scene.
+- **Expected:** Generate and deliver per-seat/per-character contextual `Act` prompts and suggested action cards tailored to each hero's situation in the scene.
+
+### `ALPHA-112` — `Say` / `Do` Collision Between Concurrent Players (`Talk` Leaves Party `Ask` Open)
+- **Severity:** High (two players acting/speaking at once collide or overwrite/block each other cleanly)
+- **Area:** Story/DM / Seat Talk (`crates/df-table-host/src/seat/talk.rs`, `crates/df-table-host/src/narrative/turn_loop.rs`)
+- **Status:** Open
+- **Observed (`session=41e7f720`, 2026-12-11):** Bob Marley and Rihanna submitted overlapping `Say`/`Do` inputs; `Talk` left the open party `ask` active mid-turn and caused a `say`/`do` collision in the turn queue.
+- **Expected:** Serialize and clearly attribute concurrent `Say` and `Do` submissions per seat without dropping, colliding, or leaving stale `ask` locks open across turns.
+
+### `ALPHA-113` — Semi-Permanent NPC Character Reference Sheet Generation for Visual Consistency
+- **Severity:** High (recurring/semi-permanent NPCs drift in face, outfit, hair, and gender presentation across scene plates)
+- **Area:** Story/DM / ImageGen (`crates/df-table-host/src/narrative/{turn_loop.rs, scene_plate.rs}`, `crates/df-table-host/src/world/atlas.rs`)
+- **Status:** Open
+- **Observed (2026-12-11):** Heroes have locked-in Look Studio reference portraits (`ref-sheet` / `profile`) passed into every scene-plate render so they stay visually consistent, whereas recurring/semi-permanent NPCs (like tavern keepers, guild clerks, quest-givers, recurring rivals) only have a short text `look` string — causing their appearance to drift between scene updates and camera angles.
+- **Expected:** Whenever a new semi-permanent / named recurring NPC is introduced into the Living Atlas / room state (`scene_npcs` / `OccupantDelta::Upsert`, tagged with permanence or named role rather than anonymous background extras), automatically generate and persist a canonical NPC character reference image (`sessions/<sid>/npc-refs/<npc_id>.png`, bounded & cached once per NPC, respecting session spend pool and voice_gender presentation) and attach that reference image alongside seated hero refs to every subsequent scene-plate render featuring that NPC so their face, clothing, build, and accessories remain visually consistent across the entire adventure.
+
+### `ALPHA-114` — NPC-to-NPC Dialogue & Bounded Conversational Exchanges (Interruptible by Players)
+- **Severity:** High (living world immersion — when one NPC asks another present NPC a question, silence breaks realism)
+- **Area:** Story/DM / Voice/Audio (`crates/df-table-host/src/narrative/turn_loop.rs`, `crates/df-table-host/src/speech/**`)
+- **Status:** Open
+- **Observed (2026-12-11):** When one NPC in a scene (e.g., Corin) asks another present NPC (e.g., Darren) a question, the turn stops after a single `npc_speech` slot — the addressed NPC never responds and two NPCs cannot have a natural back-and-forth exchange.
+- **Expected:** Support closed-schema multi-beat NPC-to-NPC exchanges (e.g. `addressed_npc` / bounded 2–4 beat conversational loop where each participating NPC replies through their own epistemic dialogue pass with their own distinct voice, gender presentation, and TV SAM3 highlight bubble), while keeping the table immediately interruptible whenever any player speaks or submits an action.
+
+### `ALPHA-115` — No Automatic Post-Roll Consequence / NPC Reaction Beat After Dice Resolve
+- **Severity:** High (table freezes waiting for player input right after a successful check, so NPCs like Elira never respond to Intimidation/Persuasion/Investigation rolls!)
+- **Area:** Story/DM (`crates/df-table-host/src/narrative/turn_loop.rs`)
+- **Status:** Open
+- **Observed (`session=41e7f720`, Turn 100, `2026-12-11T20:43Z`):** Rihanna rolled `Intimidation (Charisma) against Elira Venn — Pressure Elira into revealing what she has withheld`: `d20(7) + 5 = 12 vs DC 10 (Success)`. Because the Storyteller LLM runs **before** the server executes `roll_request`, Turn 100 emitted pre-roll setup narration (`287` chars) with `npc_speech: null` (`npc_voiced=false`). Once the dice rolled and succeeded (`NARRATIVE roll_resolved ... outcome=success`), `turn_loop.rs` immediately closed the turn and opened a new party `ask` without running a post-roll outcome pass — leaving Elira completely silent until Rihanna manually typed another prompt!
+- **Expected:** Whenever a turn executes a mechanical `roll_request`, automatically trigger a bounded **post-roll resolution beat** (once the dice settle) fed with the exact resolved roll outcome (`Success` / `Failure` / `Critical`), generating the immediate world consequence and direct 1st-person NPC response (e.g., Elira cracking under Rihanna's Intimidation success and spilling what she knows) before handing control back to the party.
+
+### `ALPHA-116` — Attributed Character Portraits on `Talk` Bubbles & Cast / Character Memory Dossier
+- **Severity:** High (players lose track of who recurring NPCs like Darren are, what they look like, and what the party has learned about them)
+- **Area:** Phone / Story/DM / ImageGen (`planning/character-portraits-and-cast-dossier.md`, `crates/df-playground`, `crates/df-table-host/src/{seat_pages.rs, narrative/, world/atlas.rs, seat/live_state.rs}`)
+- **Status:** Blueprint saved (`planning/character-portraits-and-cast-dossier.md`); queued for implementation
+- **Observed (2026-12-11):** `Talk` chat bubbles show text and speaker name without a character portrait, and there is no dedicated Cast / People dossier showing all met NPCs (not just who is in the current room) with their portrait, role, where they were met, and a spoiler-safe summary of everything the party remembers about them.
+- **Expected:** Display the attributed speaker's portrait avatar (hero Look Studio portrait or generated NPC reference portrait from `ALPHA-113`, with graceful monogram fallback while rendering) on every `Talk` chat bubble, allow tapping any speaker avatar/name to jump to their card, and provide a Cast / People dossier where players can browse every encountered NPC, see their portrait & visual look, last known location, relationship/disposition, and a party-memory summary of what was learned about them (zero DM spoilers).
+
+### `ALPHA-117` — Host Delegation / Handoff & Voluntary Surrender of Host Control
+- **Severity:** Medium (table loses Host controls if the original Host wants to leave or hand off control)
+- **Area:** Phone / Lobby / Session Lifecycle (`crates/df-table-host/src/seat/`, `crates/df-playground/src/app/seat.rs`)
+- **Status:** Open
+- **Observed (2026-12-11):** Once a seat claims Host, there is no way for the Host to delegate Host privileges to another seated player before exiting or voluntarily step down / surrender Host control mid-session.
+- **Expected:** Add Host-only **Delegate Host** (pick another seated player in Host controls -> atomically transfers `host_seat`, updates both phones' Host drawers/badges, and optionally lets the former Host exit cleanly) and **Step Down / Surrender Host** controls (allowing another seated player to claim Host or prompting the Host to pick a successor on exit).
+
+### `ALPHA-118` — AI Party Companions ("AI Friends") Filling Open Seats & Following Player Orders
+- **Severity:** Medium (huge playability boost for solo / 2-player tables who want a balanced 4-hero party)
+- **Area:** Lobby / Story/DM / 3D Battle (`crates/df-table-host/src/{seat/, narrative/, battle_session.rs}`, `crates/df-playground`)
+- **Status:** Research in progress
+- **Observed (2026-12-11):** Small groups (1–2 human players) currently play with only 1–2 heroes in the party unless extra human players join.
+- **Expected:** Let the Host optionally fill open seats (e.g., 2 humans + 2 AI companions for a 4-hero party, up to table cap) with AI companion heroes that have real SRD 5.2.1 sheets, Look Studio portraits, and distinct voices; defer to and obey human players' orders/plans (never overshadowing or hijacking human decisions), participate in tabletop checks/banter on cue, and fight automatically via `df-battle`'s AI tactics in 3D combat. Can be dismissed or swapped seamlessly if a real human drops in (`ALPHA-062` / drop-in lobbies).
 
 ---
 
