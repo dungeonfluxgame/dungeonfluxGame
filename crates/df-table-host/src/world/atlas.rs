@@ -1,0 +1,2961 @@
+//! Server-authoritative Living Atlas graph (`planning/living-atlas-map.md`, Phase 1A).
+//!
+//! Owns the canonical region/place/edge graph (`WorldAtlas`), deterministic compass layout
+//! assignment inside `12..=88`, typed structured spatial delta application (`SpatialUpdate`,
+//! `PlaceDiscovery`, `PlaceMutation`), compact Storyteller fact rendering, and strict
+//! server-side fog-of-war projection (`AtlasPlayerView`) that strips every `Hidden` node and edge
+//! and redacts unvisited interior details.
+//!
+//! This module does no I/O, makes no model calls, and never performs keyword or prose matching to
+//! infer travel or discovery. All spatial changes enter as validated canonical IDs and closed
+//! enums, and every `apply_spatial_update` call executes atomically on a staged region copy.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt::{self, Display, Formatter, Write as _};
+
+use serde::{Deserialize, Serialize};
+
+/// Maximum ASCII byte length of a canonical atlas node, region, or edge identifier.
+pub const MAXIMUM_ATLAS_ID_LEN: usize = 64;
+/// Minimum clamped map coordinate on the 0..100 SVG canvas so markers stay clear of borders.
+pub const MINIMUM_MAP_COORD: u8 = 12;
+/// Maximum clamped map coordinate on the 0..100 SVG canvas so markers stay clear of borders.
+pub const MAXIMUM_MAP_COORD: u8 = 88;
+/// Maximum places retained inside one region atlas to bound memory and serialization size.
+pub const MAXIMUM_PLACES_PER_REGION: usize = 256;
+/// Maximum edges retained inside one region atlas to bound memory and serialization size.
+pub const MAXIMUM_EDGES_PER_REGION: usize = 512;
+/// Maximum persistent NPCs recorded at a single place node.
+pub const MAXIMUM_NPCS_PER_PLACE: usize = 16;
+/// Maximum open hooks recorded at a single place node.
+pub const MAXIMUM_HOOKS_PER_PLACE: usize = 16;
+/// Canonical region id for the Free Roam starting seed.
+pub const FREE_ROAM_REGION_ID: &str = "lantern_crossroads_region";
+/// Canonical starting place id for the Free Roam starting seed.
+pub const FREE_ROAM_START_ID: &str = "lantern_crossroads";
+
+/// Minimum squared Euclidean distance between any two placed nodes on the 0..100 canvas (12^2).
+const MINIMUM_NODE_SEPARATION_SQ: i32 = 144;
+/// Maximum visible exits included in one Storyteller atlas context summary.
+const MAXIMUM_CONTEXT_EXITS: usize = 12;
+/// Maximum known places included in one Storyteller atlas context summary.
+const MAXIMUM_CONTEXT_PLACES: usize = 16;
+/// Grid stride for the deterministic fallback scan when local compass rings are saturated.
+const FALLBACK_GRID_STEP: u8 = 4;
+/// Default canvas center used when seeding a new region's starting location.
+const DEFAULT_START_POS: [u8; 2] = [50, 56];
+
+/// Sixteen evenly spaced vectors (magnitude ~20) on screen coordinates (+x east, +y south) used
+/// for deterministic collision-avoidance fan-out around a preferred compass direction.
+const COMPASS_WHEEL_16: [(i32, i32); 16] = [
+    (0, -20),
+    (8, -18),
+    (15, -15),
+    (18, -8),
+    (20, 0),
+    (18, 8),
+    (15, 15),
+    (8, 18),
+    (0, 20),
+    (-8, 18),
+    (-15, 15),
+    (-18, 8),
+    (-20, 0),
+    (-18, -8),
+    (-15, -15),
+    (-8, -18),
+];
+
+/// Radial multipliers (as numerator / 4) tested during collision avoidance.
+const COLLISION_RADII_QUARTERS: [i32; 5] = [4, 5, 3, 7, 9];
+
+macro_rules! impl_closed_keys {
+    ($ty:ty, $count:expr, [$(($variant:ident, $key:literal)),+ $(,)?]) => {
+        impl $ty {
+            pub const ALL: [Self; $count] = [$(Self::$variant),+];
+
+            #[must_use]
+            pub fn key(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $key),+
+                }
+            }
+
+            #[must_use]
+            pub fn from_key(key: &str) -> Option<Self> {
+                Self::ALL.into_iter().find(|variant| variant.key() == key)
+            }
+        }
+    };
+}
+
+/// Spatial hierarchy level of a place node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceScale {
+    Region,
+    Settlement,
+    Site,
+    Room,
+}
+
+impl_closed_keys!(
+    PlaceScale,
+    4,
+    [
+        (Region, "region"),
+        (Settlement, "settlement"),
+        (Site, "site"),
+        (Room, "room"),
+    ]
+);
+
+/// Archetype of a place node for iconography and scene framing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceKind {
+    Tavern,
+    Market,
+    Street,
+    Landmark,
+    Wilds,
+    Dungeon,
+    Room,
+    Portal,
+}
+
+impl_closed_keys!(
+    PlaceKind,
+    8,
+    [
+        (Tavern, "tavern"),
+        (Market, "market"),
+        (Street, "street"),
+        (Landmark, "landmark"),
+        (Wilds, "wilds"),
+        (Dungeon, "dungeon"),
+        (Room, "room"),
+        (Portal, "portal"),
+    ]
+);
+
+/// Server-enforced fog-of-war visibility of a place node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryState {
+    Hidden,
+    Rumored,
+    Seen,
+    Visited,
+    Cleared,
+}
+
+impl_closed_keys!(
+    DiscoveryState,
+    5,
+    [
+        (Hidden, "hidden"),
+        (Rumored, "rumored"),
+        (Seen, "seen"),
+        (Visited, "visited"),
+        (Cleared, "cleared"),
+    ]
+);
+
+impl DiscoveryState {
+    #[must_use]
+    pub fn is_hidden(self) -> bool {
+        matches!(self, Self::Hidden)
+    }
+
+    #[must_use]
+    pub fn is_visited(self) -> bool {
+        matches!(self, Self::Visited | Self::Cleared)
+    }
+
+    #[must_use]
+    pub fn is_visible_to_player(self) -> bool {
+        !self.is_hidden()
+    }
+
+    fn rank(self) -> u8 {
+        match self {
+            Self::Hidden => 0,
+            Self::Rumored => 1,
+            Self::Seen => 2,
+            Self::Visited => 3,
+            Self::Cleared => 4,
+        }
+    }
+}
+
+/// Kind of physical or magical connection between two places.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeKind {
+    Door,
+    Street,
+    Alley,
+    Road,
+    Trail,
+    Stairs,
+    Secret,
+    Portal,
+}
+
+impl_closed_keys!(
+    EdgeKind,
+    8,
+    [
+        (Door, "door"),
+        (Street, "street"),
+        (Alley, "alley"),
+        (Road, "road"),
+        (Trail, "trail"),
+        (Stairs, "stairs"),
+        (Secret, "secret"),
+        (Portal, "portal"),
+    ]
+);
+
+impl EdgeKind {
+    /// Default in-fiction travel time in minutes for newly discovered routes.
+    #[must_use]
+    pub fn default_travel_minutes(self) -> u32 {
+        match self {
+            Self::Door | Self::Stairs | Self::Secret | Self::Portal => 1,
+            Self::Street | Self::Alley => 2,
+            Self::Road | Self::Trail => 15,
+        }
+    }
+}
+
+/// Traversal and visibility state of an edge between places.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeState {
+    Open,
+    Locked,
+    Blocked,
+    Hidden,
+}
+
+impl_closed_keys!(
+    EdgeState,
+    4,
+    [
+        (Open, "open"),
+        (Locked, "locked"),
+        (Blocked, "blocked"),
+        (Hidden, "hidden"),
+    ]
+);
+
+impl EdgeState {
+    #[must_use]
+    pub fn is_traversable(self) -> bool {
+        matches!(self, Self::Open)
+    }
+}
+
+/// Relative compass or vertical direction used to place newly discovered nodes cleanly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompassDir {
+    N,
+    Ne,
+    E,
+    Se,
+    S,
+    Sw,
+    W,
+    Nw,
+    Inside,
+    Outside,
+    Up,
+    Down,
+}
+
+impl_closed_keys!(
+    CompassDir,
+    12,
+    [
+        (N, "n"),
+        (Ne, "ne"),
+        (E, "e"),
+        (Se, "se"),
+        (S, "s"),
+        (Sw, "sw"),
+        (W, "w"),
+        (Nw, "nw"),
+        (Inside, "inside"),
+        (Outside, "outside"),
+        (Up, "up"),
+        (Down, "down"),
+    ]
+);
+
+impl CompassDir {
+    const CARDINALS_8: [Self; 8] = [
+        Self::N,
+        Self::Ne,
+        Self::E,
+        Self::Se,
+        Self::S,
+        Self::Sw,
+        Self::W,
+        Self::Nw,
+    ];
+
+    /// Primary `(dx, dy)` step on the 0..100 SVG canvas (+x east, +y south).
+    #[must_use]
+    pub fn offset(self) -> (i32, i32) {
+        match self {
+            Self::N => (0, -20),
+            Self::Ne => (15, -15),
+            Self::E => (20, 0),
+            Self::Se => (15, 15),
+            Self::S => (0, 20),
+            Self::Sw => (-15, 15),
+            Self::W => (-20, 0),
+            Self::Nw => (-15, -15),
+            Self::Inside => (12, 10),
+            Self::Outside => (-12, -10),
+            Self::Up => (9, -17),
+            Self::Down => (-9, 17),
+        }
+    }
+
+    /// Closest index into [`COMPASS_WHEEL_16`] for collision-avoidance fan-out.
+    fn wheel_index(self) -> usize {
+        match self {
+            Self::N => 0,
+            Self::Up => 1,
+            Self::Ne => 2,
+            Self::E => 4,
+            Self::Inside => 5,
+            Self::Se => 6,
+            Self::S => 8,
+            Self::Down => 9,
+            Self::Sw => 10,
+            Self::W => 12,
+            Self::Outside => 13,
+            Self::Nw => 14,
+        }
+    }
+}
+
+/// Persistent summary of an NPC last observed at a place node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtlasNpc {
+    pub name: String,
+    pub look: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_gender: Option<String>,
+}
+
+/// Cached scene plate metadata attached to a visited place node for instant backtracking.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedPlate {
+    pub media: String,
+    pub has_layout: bool,
+    pub captured_turn: u64,
+    pub dirty: bool,
+}
+
+/// Canonical place node inside a [`RegionAtlas`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaceNode {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    pub scale: PlaceScale,
+    pub kind: PlaceKind,
+    pub visibility: DiscoveryState,
+    pub pos: [u8; 2],
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rumor_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_plate: Option<CachedPlate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub npcs: Vec<AtlasNpc>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clue_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_hooks: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub thing_notes: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battle_level: Option<String>,
+}
+
+impl PlaceNode {
+    fn empty(
+        id: String,
+        name: String,
+        scale: PlaceScale,
+        kind: PlaceKind,
+        visibility: DiscoveryState,
+        pos: [u8; 2],
+        summary: String,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            parent_id: None,
+            scale,
+            kind,
+            visibility,
+            pos,
+            summary,
+            rumor_note: None,
+            cached_plate: None,
+            npcs: Vec::new(),
+            clue_ids: Vec::new(),
+            open_hooks: Vec::new(),
+            thing_notes: BTreeMap::new(),
+            battle_level: None,
+        }
+    }
+}
+
+/// Directed or bidirectional route connecting two places in a [`RegionAtlas`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaceEdge {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub bidirectional: bool,
+    pub label: String,
+    pub kind: EdgeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compass: Option<CompassDir>,
+    #[serde(default)]
+    pub travel_minutes: u32,
+    pub state: EdgeState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_reason: Option<String>,
+}
+
+impl PlaceEdge {
+    fn open_bidirectional(
+        id: String,
+        from: String,
+        to: String,
+        label: String,
+        kind: EdgeKind,
+        compass: Option<CompassDir>,
+        travel_minutes: u32,
+    ) -> Self {
+        Self {
+            id,
+            from,
+            to,
+            bidirectional: true,
+            label,
+            kind,
+            compass,
+            travel_minutes,
+            state: EdgeState::Open,
+            lock_reason: None,
+        }
+    }
+
+    /// Destination place id when leaving `place_id` across this edge, respecting directionality.
+    #[must_use]
+    pub fn target_from(&self, place_id: &str) -> Option<&str> {
+        if self.from == place_id {
+            Some(&self.to)
+        } else if self.bidirectional && self.to == place_id {
+            Some(&self.from)
+        } else {
+            None
+        }
+    }
+
+    /// Whether this edge traverses directly from `from` to `to`.
+    #[must_use]
+    pub fn connects(&self, from: &str, to: &str) -> bool {
+        self.target_from(from) == Some(to)
+    }
+}
+
+/// One regional map graph holding places, edges, and optional illustrated terrain backdrop media.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegionAtlas {
+    pub id: String,
+    pub title: String,
+    pub look: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop_media: Option<String>,
+    #[serde(default)]
+    pub nodes: BTreeMap<String, PlaceNode>,
+    #[serde(default)]
+    pub edges: Vec<PlaceEdge>,
+}
+
+/// Root server-authoritative Living Atlas for a live campaign session.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct WorldAtlas {
+    pub active_region_id: String,
+    #[serde(default)]
+    pub regions: BTreeMap<String, RegionAtlas>,
+    pub party_location: String,
+}
+
+/// Closed-schema spatial transition emitted by a Storyteller turn or player travel action.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SpatialUpdate {
+    #[default]
+    Stay,
+    MoveToKnown {
+        place_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edge_id: Option<String>,
+    },
+    DiscoverAndMove {
+        id: String,
+        name: String,
+        kind: PlaceKind,
+        scale: PlaceScale,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_id: Option<String>,
+        edge_label: String,
+        edge_kind: EdgeKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compass: Option<CompassDir>,
+        #[serde(default)]
+        summary: String,
+    },
+    TravelBlocked {
+        target_place_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edge_id: Option<String>,
+        reason: String,
+    },
+}
+
+/// Rumor or visible exit discovered without immediately moving the party there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaceDiscovery {
+    pub id: String,
+    pub name: String,
+    pub kind: PlaceKind,
+    pub scale: PlaceScale,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    pub from_place_id: String,
+    pub edge_label: String,
+    pub edge_kind: EdgeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compass: Option<CompassDir>,
+    pub visibility: DiscoveryState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rumor_note: Option<String>,
+}
+
+/// Persistent state mutation applied to a place node or edge during a turn.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaceMutation {
+    pub place_id: String,
+    #[serde(default)]
+    pub mark_cleared: bool,
+    #[serde(default)]
+    pub plate_dirty: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add_hook: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove_hook: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlock_edge_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_edge_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_reason: Option<String>,
+}
+
+/// Outcome returned by [`WorldAtlas::apply_spatial_update`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpatialApplyOutcome {
+    pub moved: bool,
+    pub from_place_id: String,
+    pub to_place_id: String,
+    pub discovered_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
+}
+
+/// One authored place entry passed to [`WorldAtlas::seed_from_named_places`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeedPlace {
+    pub id: String,
+    pub name: String,
+    pub kind: PlaceKind,
+    pub scale: PlaceScale,
+    pub summary: String,
+    pub parent_id: Option<String>,
+    /// Explicit visibility override; when `None`, places directly connected to the starting place
+    /// via a non-`Hidden` edge start as [`DiscoveryState::Seen`] and all others start as
+    /// [`DiscoveryState::Hidden`].
+    pub visibility: Option<DiscoveryState>,
+    pub links: Vec<SeedLink>,
+    pub battle_level: Option<String>,
+}
+
+/// One authored connection between two places passed to [`WorldAtlas::seed_from_named_places`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeedLink {
+    pub to: String,
+    pub label: String,
+    pub kind: EdgeKind,
+    pub compass: Option<CompassDir>,
+    pub bidirectional: bool,
+    pub state: EdgeState,
+    pub lock_reason: Option<String>,
+    pub travel_minutes: u32,
+}
+
+/// Fog-of-war-safe view of the active region sent to player phones and shared displays.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AtlasPlayerView {
+    pub region_id: String,
+    pub region_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop_media: Option<String>,
+    pub party_location: String,
+    pub places: Vec<AtlasPlayerPlace>,
+    pub edges: Vec<AtlasPlayerEdge>,
+}
+
+/// Player-visible place node with unvisited interior details redacted on the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtlasPlayerPlace {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    pub scale: PlaceScale,
+    pub kind: PlaceKind,
+    pub visibility: DiscoveryState,
+    pub x: u8,
+    pub y: u8,
+    pub here: bool,
+    pub reachable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plate: Option<String>,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rumor_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub npcs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clue_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_hooks: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub thing_notes: BTreeMap<String, String>,
+}
+
+/// Player-visible route connecting two non-`Hidden` places.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtlasPlayerEdge {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub bidirectional: bool,
+    pub label: String,
+    pub kind: EdgeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compass: Option<CompassDir>,
+    pub travel_minutes: u32,
+    pub state: EdgeState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_reason: Option<String>,
+}
+
+/// Typed refusal returned by [`WorldAtlas`] operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AtlasError {
+    /// Active region id does not resolve to a region in the atlas.
+    NoActiveRegion { region_id: String },
+    /// Identifier violates `[a-z0-9_-]{1,64}`.
+    InvalidId { id: String },
+    /// Required display name or region title is blank.
+    EmptyName,
+    /// Required edge label is blank.
+    EmptyEdgeLabel,
+    /// Cached plate media filename is blank.
+    EmptyMedia,
+    /// Referenced place id does not exist in the active region.
+    UnknownPlace { place_id: String },
+    /// Caller attempted to traverse into or mutate a `Hidden` place.
+    HiddenPlace { place_id: String },
+    /// Referenced edge id does not exist in the active region.
+    UnknownEdge { edge_id: String },
+    /// Caller attempted to traverse a `Hidden` edge directly.
+    HiddenEdge { edge_id: String },
+    /// Specified edge does not connect the current party location to the requested target.
+    EdgeNotConnected {
+        edge_id: String,
+        from: String,
+        to: String,
+    },
+    /// Traversal is blocked by a `Locked` or `Blocked` edge.
+    EdgeBlocked {
+        edge_id: String,
+        state: EdgeState,
+        reason: Option<String>,
+    },
+    /// Target place has no open path from the party's current location.
+    UnreachablePlace { from: String, to: String },
+    /// `PlaceDiscovery` attempted to set a visibility other than `Rumored` or `Seen`.
+    InvalidDiscoveryVisibility {
+        place_id: String,
+        visibility: DiscoveryState,
+    },
+    /// Edge cannot connect a place to itself.
+    SelfLoopEdge { place_id: String },
+    /// Mutation attempted to lock and unlock the same edge in one step.
+    ConflictingEdgeMutation { edge_id: String },
+    /// Region reached [`MAXIMUM_PLACES_PER_REGION`].
+    RegionFull { maximum_places: usize },
+    /// Region reached [`MAXIMUM_EDGES_PER_REGION`].
+    EdgesFull { maximum_edges: usize },
+}
+
+impl AtlasError {
+    /// Closed snake_case key for audit lines and diagnostics.
+    #[must_use]
+    pub fn key(&self) -> &'static str {
+        match self {
+            Self::NoActiveRegion { .. } => "no_active_region",
+            Self::InvalidId { .. } => "invalid_id",
+            Self::EmptyName => "empty_name",
+            Self::EmptyEdgeLabel => "empty_edge_label",
+            Self::EmptyMedia => "empty_media",
+            Self::UnknownPlace { .. } => "unknown_place",
+            Self::HiddenPlace { .. } => "hidden_place",
+            Self::UnknownEdge { .. } => "unknown_edge",
+            Self::HiddenEdge { .. } => "hidden_edge",
+            Self::EdgeNotConnected { .. } => "edge_not_connected",
+            Self::EdgeBlocked { .. } => "edge_blocked",
+            Self::UnreachablePlace { .. } => "unreachable_place",
+            Self::InvalidDiscoveryVisibility { .. } => "invalid_discovery_visibility",
+            Self::SelfLoopEdge { .. } => "self_loop_edge",
+            Self::ConflictingEdgeMutation { .. } => "conflicting_edge_mutation",
+            Self::RegionFull { .. } => "region_full",
+            Self::EdgesFull { .. } => "edges_full",
+        }
+    }
+}
+
+impl Display for AtlasError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoActiveRegion { region_id } => {
+                write!(
+                    formatter,
+                    "active atlas region '{region_id}' does not exist"
+                )
+            }
+            Self::InvalidId { id } => write!(
+                formatter,
+                "atlas id '{id}' must match [a-z0-9_-]{{1,{MAXIMUM_ATLAS_ID_LEN}}}"
+            ),
+            Self::EmptyName => formatter.write_str("atlas place or region name must not be empty"),
+            Self::EmptyEdgeLabel => formatter.write_str("atlas edge label must not be empty"),
+            Self::EmptyMedia => formatter.write_str("cached plate media name must not be empty"),
+            Self::UnknownPlace { place_id } => {
+                write!(formatter, "atlas place '{place_id}' does not exist")
+            }
+            Self::HiddenPlace { place_id } => {
+                write!(formatter, "atlas place '{place_id}' is still hidden")
+            }
+            Self::UnknownEdge { edge_id } => {
+                write!(formatter, "atlas edge '{edge_id}' does not exist")
+            }
+            Self::HiddenEdge { edge_id } => {
+                write!(formatter, "atlas edge '{edge_id}' is still hidden")
+            }
+            Self::EdgeNotConnected { edge_id, from, to } => write!(
+                formatter,
+                "atlas edge '{edge_id}' does not connect '{from}' to '{to}'"
+            ),
+            Self::EdgeBlocked {
+                edge_id,
+                state,
+                reason,
+            } => match reason {
+                Some(detail) => write!(
+                    formatter,
+                    "atlas edge '{edge_id}' is {}: {detail}",
+                    state.key()
+                ),
+                None => write!(formatter, "atlas edge '{edge_id}' is {}", state.key()),
+            },
+            Self::UnreachablePlace { from, to } => {
+                write!(formatter, "no open path connects '{from}' to '{to}'")
+            }
+            Self::InvalidDiscoveryVisibility {
+                place_id,
+                visibility,
+            } => write!(
+                formatter,
+                "discovery for '{place_id}' has visibility '{}', expected rumored or seen",
+                visibility.key()
+            ),
+            Self::SelfLoopEdge { place_id } => {
+                write!(
+                    formatter,
+                    "atlas edge cannot connect '{place_id}' to itself"
+                )
+            }
+            Self::ConflictingEdgeMutation { edge_id } => write!(
+                formatter,
+                "mutation cannot both lock and unlock atlas edge '{edge_id}'"
+            ),
+            Self::RegionFull { maximum_places } => {
+                write!(formatter, "atlas region reached {maximum_places} places")
+            }
+            Self::EdgesFull { maximum_edges } => {
+                write!(formatter, "atlas region reached {maximum_edges} edges")
+            }
+        }
+    }
+}
+
+impl std::error::Error for AtlasError {}
+
+/// Validates that `id` matches `[a-z0-9_-]{1,64}` using pure ASCII checks.
+#[must_use]
+pub fn is_valid_atlas_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= MAXIMUM_ATLAS_ID_LEN
+        && bytes
+            .iter()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+}
+
+impl WorldAtlas {
+    /// Seeds the default Free Roam starting hub (`Lantern Crossroads`) with three visible adjacent
+    /// landmarks connected by open bidirectional streets.
+    #[must_use]
+    pub fn seed_free_roam() -> Self {
+        let mut nodes = BTreeMap::new();
+        for node in [
+            PlaceNode::empty(
+                FREE_ROAM_START_ID.to_owned(),
+                "Lantern Crossroads".to_owned(),
+                PlaceScale::Site,
+                PlaceKind::Landmark,
+                DiscoveryState::Visited,
+                DEFAULT_START_POS,
+                "A cobbled town square lit by iron pole lanterns where three lively lanes meet."
+                    .to_owned(),
+            ),
+            PlaceNode::empty(
+                "wayfarers_rest".to_owned(),
+                "The Wayfarer's Rest".to_owned(),
+                PlaceScale::Site,
+                PlaceKind::Tavern,
+                DiscoveryState::Seen,
+                [28, 38],
+                "A warm timber-and-stone tavern with glowing leaded windows northwest of the \
+                 square."
+                    .to_owned(),
+            ),
+            PlaceNode::empty(
+                "charter_board".to_owned(),
+                "The Charter Board".to_owned(),
+                PlaceScale::Site,
+                PlaceKind::Landmark,
+                DiscoveryState::Seen,
+                [72, 40],
+                "A sheltered oak notice board pinned with local bounties, road warnings, and \
+                 courier postings."
+                    .to_owned(),
+            ),
+            PlaceNode::empty(
+                "market_lane".to_owned(),
+                "Market Lane".to_owned(),
+                PlaceScale::Site,
+                PlaceKind::Market,
+                DiscoveryState::Seen,
+                [50, 24],
+                "A canvas-canopied merchant lane stretching north beneath strings of copper lamps."
+                    .to_owned(),
+            ),
+        ] {
+            nodes.insert(node.id.clone(), node);
+        }
+
+        let edges = vec![
+            PlaceEdge::open_bidirectional(
+                "edge_lantern_crossroads_wayfarers_rest".to_owned(),
+                FREE_ROAM_START_ID.to_owned(),
+                "wayfarers_rest".to_owned(),
+                "Cobblestone walk to The Wayfarer's Rest".to_owned(),
+                EdgeKind::Street,
+                Some(CompassDir::Nw),
+                2,
+            ),
+            PlaceEdge::open_bidirectional(
+                "edge_lantern_crossroads_charter_board".to_owned(),
+                FREE_ROAM_START_ID.to_owned(),
+                "charter_board".to_owned(),
+                "Lantern-lit path to The Charter Board".to_owned(),
+                EdgeKind::Street,
+                Some(CompassDir::Ne),
+                1,
+            ),
+            PlaceEdge::open_bidirectional(
+                "edge_lantern_crossroads_market_lane".to_owned(),
+                FREE_ROAM_START_ID.to_owned(),
+                "market_lane".to_owned(),
+                "North archway into Market Lane".to_owned(),
+                EdgeKind::Street,
+                Some(CompassDir::N),
+                3,
+            ),
+        ];
+
+        let mut regions = BTreeMap::new();
+        regions.insert(
+            FREE_ROAM_REGION_ID.to_owned(),
+            RegionAtlas {
+                id: FREE_ROAM_REGION_ID.to_owned(),
+                title: "Lantern Crossroads".to_owned(),
+                look: "Warm cobblestone lanes, weathered stone arches, timber eaves, and hanging \
+                       iron lanterns at dusk."
+                    .to_owned(),
+                backdrop_media: None,
+                nodes,
+                edges,
+            },
+        );
+
+        Self {
+            active_region_id: FREE_ROAM_REGION_ID.to_owned(),
+            regions,
+            party_location: FREE_ROAM_START_ID.to_owned(),
+        }
+    }
+
+    /// Seeds a region atlas from authored places and links without exposing unvisited areas.
+    ///
+    /// The starting place begins as [`DiscoveryState::Visited`] at `[50, 56]`. Places directly
+    /// adjacent to the starting place through a non-`Hidden` edge start as [`DiscoveryState::Seen`]
+    /// unless overridden on [`SeedPlace::visibility`]; all deeper places start as
+    /// [`DiscoveryState::Hidden`].
+    pub fn seed_from_named_places(
+        region_id: impl Into<String>,
+        region_title: impl Into<String>,
+        starting_id: impl Into<String>,
+        starting_name: impl Into<String>,
+        places: &[SeedPlace],
+    ) -> Result<Self, AtlasError> {
+        let region_id = region_id.into();
+        let region_title = region_title.into();
+        let starting_id = starting_id.into();
+        let starting_name = starting_name.into();
+
+        validate_id(&region_id)?;
+        validate_id(&starting_id)?;
+        if region_title.trim().is_empty() || starting_name.trim().is_empty() {
+            return Err(AtlasError::EmptyName);
+        }
+
+        let seed_by_id = index_seed_places(places)?;
+        let total = seed_by_id.len() + usize::from(!seed_by_id.contains_key(starting_id.as_str()));
+        if total > MAXIMUM_PLACES_PER_REGION {
+            return Err(AtlasError::RegionFull {
+                maximum_places: MAXIMUM_PLACES_PER_REGION,
+            });
+        }
+
+        let edges = collect_seed_edges(places, &starting_id, &seed_by_id)?;
+        let nodes = place_seeded_nodes(&starting_id, &starting_name, &seed_by_id, &edges);
+
+        let mut regions = BTreeMap::new();
+        regions.insert(
+            region_id.clone(),
+            RegionAtlas {
+                id: region_id.clone(),
+                title: region_title.trim().to_owned(),
+                look: String::new(),
+                backdrop_media: None,
+                nodes,
+                edges,
+            },
+        );
+
+        Ok(Self {
+            active_region_id: region_id,
+            regions,
+            party_location: starting_id,
+        })
+    }
+
+    #[must_use]
+    pub fn active_region(&self) -> Option<&RegionAtlas> {
+        self.regions.get(&self.active_region_id)
+    }
+
+    #[must_use]
+    pub fn active_region_mut(&mut self) -> Option<&mut RegionAtlas> {
+        self.regions.get_mut(&self.active_region_id)
+    }
+
+    #[must_use]
+    pub fn node(&self, place_id: &str) -> Option<&PlaceNode> {
+        self.active_region()?.nodes.get(place_id)
+    }
+
+    #[must_use]
+    pub fn node_mut(&mut self, place_id: &str) -> Option<&mut PlaceNode> {
+        self.active_region_mut()?.nodes.get_mut(place_id)
+    }
+
+    #[must_use]
+    pub fn current_node(&self) -> Option<&PlaceNode> {
+        self.node(&self.party_location)
+    }
+
+    #[must_use]
+    pub fn current_node_mut(&mut self) -> Option<&mut PlaceNode> {
+        let current = self.party_location.clone();
+        self.node_mut(&current)
+    }
+
+    /// Stores a fresh rendered scene plate on `place_id`, clearing its `dirty` flag.
+    pub fn record_plate(
+        &mut self,
+        place_id: &str,
+        media: impl Into<String>,
+        has_layout: bool,
+        turn: u64,
+    ) -> Result<(), AtlasError> {
+        let media = media.into();
+        if media.trim().is_empty() {
+            return Err(AtlasError::EmptyMedia);
+        }
+        let node = self.require_node_mut(place_id)?;
+        node.cached_plate = Some(CachedPlate {
+            media: media.trim().to_owned(),
+            has_layout,
+            captured_turn: turn,
+            dirty: false,
+        });
+        Ok(())
+    }
+
+    /// Replaces the persistent NPC roster recorded at `place_id`, bounded to
+    /// [`MAXIMUM_NPCS_PER_PLACE`].
+    pub fn set_place_npcs(
+        &mut self,
+        place_id: &str,
+        mut npcs: Vec<AtlasNpc>,
+    ) -> Result<(), AtlasError> {
+        npcs.truncate(MAXIMUM_NPCS_PER_PLACE);
+        let node = self.require_node_mut(place_id)?;
+        node.npcs = npcs;
+        Ok(())
+    }
+
+    /// Marks `place_id`'s cached scene plate dirty so the next visit re-renders from it.
+    pub fn mark_plate_dirty(&mut self, place_id: &str) -> Result<(), AtlasError> {
+        let node = self.require_node_mut(place_id)?;
+        if let Some(plate) = node.cached_plate.as_mut() {
+            plate.dirty = true;
+        }
+        Ok(())
+    }
+
+    /// Returns all non-`Hidden` place ids reachable from `party_location` by traversing only
+    /// [`EdgeState::Open`] edges.
+    #[must_use]
+    pub fn reachable_place_ids(&self) -> BTreeSet<String> {
+        let Some(region) = self.active_region() else {
+            return BTreeSet::new();
+        };
+        reachable_in_region(region, &self.party_location)
+    }
+
+    /// Atomically applies one spatial transition, zero or more discoveries, and zero or more place
+    /// or edge mutations to the active region. On any error, the atlas is left unchanged.
+    pub fn apply_spatial_update(
+        &mut self,
+        update: SpatialUpdate,
+        discoveries: &[PlaceDiscovery],
+        mutations: &[PlaceMutation],
+    ) -> Result<SpatialApplyOutcome, AtlasError> {
+        let Some(existing_region) = self.regions.get(&self.active_region_id) else {
+            return Err(AtlasError::NoActiveRegion {
+                region_id: self.active_region_id.clone(),
+            });
+        };
+        if !existing_region.nodes.contains_key(&self.party_location) {
+            return Err(AtlasError::UnknownPlace {
+                place_id: self.party_location.clone(),
+            });
+        }
+
+        let mut staged_region = existing_region.clone();
+        let mut staged_location = self.party_location.clone();
+        let from_place_id = staged_location.clone();
+        let mut discovered_ids = Vec::new();
+
+        // Apply edge unlocks first so a turn that unlocks a gate and walks through it succeeds.
+        validate_mutations_and_apply_unlocks(&mut staged_region, mutations)?;
+
+        let (moved, blocked_reason) = apply_primary_update(
+            &mut staged_region,
+            &mut staged_location,
+            update,
+            &mut discovered_ids,
+        )?;
+
+        for discovery in discoveries {
+            if let Some(discovered_id) = apply_discovery(&mut staged_region, discovery)? {
+                discovered_ids.push(discovered_id);
+            }
+        }
+
+        for mutation in mutations {
+            apply_mutation_post(&mut staged_region, mutation)?;
+        }
+
+        self.regions
+            .insert(self.active_region_id.clone(), staged_region);
+        self.party_location = staged_location.clone();
+
+        Ok(SpatialApplyOutcome {
+            moved,
+            from_place_id,
+            to_place_id: staged_location,
+            discovered_ids,
+            blocked_reason,
+        })
+    }
+
+    /// Renders a compact, bounded factual summary of the party's current place, visible exits, and
+    /// known visited/seen/rumored places for Storyteller turn-fact injection.
+    #[must_use]
+    pub fn render_storyteller_context(&self) -> String {
+        let Some(region) = self.active_region() else {
+            return String::new();
+        };
+        let mut out = String::new();
+        let _ = writeln!(out, "Region: {} ({})", region.title, region.id);
+
+        if let Some(current) = region.nodes.get(&self.party_location) {
+            let _ = writeln!(
+                out,
+                "Current place: {} [id={}; kind={}; scale={}; state={}]",
+                current.name,
+                current.id,
+                current.kind.key(),
+                current.scale.key(),
+                current.visibility.key()
+            );
+            if !current.summary.is_empty() {
+                let _ = writeln!(out, "Summary: {}", current.summary);
+            }
+            if !current.open_hooks.is_empty() {
+                let _ = writeln!(out, "Open hooks: {}", current.open_hooks.join("; "));
+            }
+        }
+
+        append_visible_exits(&mut out, region, &self.party_location);
+        append_known_places(&mut out, region, &self.party_location);
+        out
+    }
+
+    /// Builds a strict fog-of-war-safe projection for player clients.
+    ///
+    /// Every `Hidden` node and `Hidden` edge (plus any edge touching a `Hidden` node) is omitted.
+    /// On `Rumored` and `Seen` nodes, interior data (`cached_plate`, `npcs`, `clue_ids`,
+    /// `open_hooks`, `thing_notes`) is redacted; `Rumored` nodes also redact `summary`.
+    #[must_use]
+    pub fn project_for_player(&self) -> AtlasPlayerView {
+        let Some(region) = self.active_region() else {
+            return AtlasPlayerView::default();
+        };
+        let reachable = reachable_in_region(region, &self.party_location);
+        let visible_ids: BTreeSet<&str> = region
+            .nodes
+            .values()
+            .filter(|node| node.visibility.is_visible_to_player())
+            .map(|node| node.id.as_str())
+            .collect();
+
+        let places = region
+            .nodes
+            .values()
+            .filter(|node| node.visibility.is_visible_to_player())
+            .map(|node| project_place(node, &self.party_location, &reachable, &visible_ids))
+            .collect();
+
+        let edges = region
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.state != EdgeState::Hidden
+                    && visible_ids.contains(edge.from.as_str())
+                    && visible_ids.contains(edge.to.as_str())
+            })
+            .map(|edge| AtlasPlayerEdge {
+                id: edge.id.clone(),
+                from: edge.from.clone(),
+                to: edge.to.clone(),
+                bidirectional: edge.bidirectional,
+                label: edge.label.clone(),
+                kind: edge.kind,
+                compass: edge.compass,
+                travel_minutes: edge.travel_minutes,
+                state: edge.state,
+                lock_reason: edge.lock_reason.clone(),
+            })
+            .collect();
+
+        AtlasPlayerView {
+            region_id: region.id.clone(),
+            region_title: region.title.clone(),
+            backdrop_media: region.backdrop_media.clone(),
+            party_location: self.party_location.clone(),
+            places,
+            edges,
+        }
+    }
+
+    fn require_node_mut(&mut self, place_id: &str) -> Result<&mut PlaceNode, AtlasError> {
+        let region_id = self.active_region_id.clone();
+        let Some(region) = self.regions.get_mut(&region_id) else {
+            return Err(AtlasError::NoActiveRegion { region_id });
+        };
+        region
+            .nodes
+            .get_mut(place_id)
+            .ok_or_else(|| AtlasError::UnknownPlace {
+                place_id: place_id.to_owned(),
+            })
+    }
+}
+
+fn validate_id(id: &str) -> Result<(), AtlasError> {
+    if is_valid_atlas_id(id) {
+        Ok(())
+    } else {
+        Err(AtlasError::InvalidId { id: id.to_owned() })
+    }
+}
+
+fn normalize_optional_text(text: Option<&str>) -> Option<String> {
+    text.map(str::trim)
+        .filter(|trimmed| !trimmed.is_empty())
+        .map(str::to_owned)
+}
+
+fn index_seed_places(places: &[SeedPlace]) -> Result<BTreeMap<&str, &SeedPlace>, AtlasError> {
+    let mut seed_by_id = BTreeMap::new();
+    for place in places {
+        validate_id(&place.id)?;
+        if place.name.trim().is_empty() {
+            return Err(AtlasError::EmptyName);
+        }
+        if let Some(parent_id) = &place.parent_id {
+            validate_id(parent_id)?;
+        }
+        seed_by_id.insert(place.id.as_str(), place);
+    }
+    Ok(seed_by_id)
+}
+
+fn collect_seed_edges(
+    places: &[SeedPlace],
+    starting_id: &str,
+    seed_by_id: &BTreeMap<&str, &SeedPlace>,
+) -> Result<Vec<PlaceEdge>, AtlasError> {
+    let mut edges = Vec::new();
+    for place in places {
+        for link in &place.links {
+            validate_id(&link.to)?;
+            if link.to == place.id {
+                return Err(AtlasError::SelfLoopEdge {
+                    place_id: place.id.clone(),
+                });
+            }
+            if link.to != starting_id && !seed_by_id.contains_key(link.to.as_str()) {
+                return Err(AtlasError::UnknownPlace {
+                    place_id: link.to.clone(),
+                });
+            }
+            if link.label.trim().is_empty() {
+                return Err(AtlasError::EmptyEdgeLabel);
+            }
+            let duplicate = edges.iter().any(|existing: &PlaceEdge| {
+                existing.connects(&place.id, &link.to)
+                    || (link.bidirectional && existing.connects(&link.to, &place.id))
+            });
+            if duplicate {
+                continue;
+            }
+            if edges.len() >= MAXIMUM_EDGES_PER_REGION {
+                return Err(AtlasError::EdgesFull {
+                    maximum_edges: MAXIMUM_EDGES_PER_REGION,
+                });
+            }
+            let edge_id = make_unique_edge_id(&edges, &place.id, &link.to);
+            edges.push(PlaceEdge {
+                id: edge_id,
+                from: place.id.clone(),
+                to: link.to.clone(),
+                bidirectional: link.bidirectional,
+                label: link.label.trim().to_owned(),
+                kind: link.kind,
+                compass: link.compass,
+                travel_minutes: if link.travel_minutes == 0 {
+                    link.kind.default_travel_minutes()
+                } else {
+                    link.travel_minutes
+                },
+                state: link.state,
+                lock_reason: normalize_optional_text(link.lock_reason.as_deref()),
+            });
+        }
+    }
+    Ok(edges)
+}
+
+fn place_seeded_nodes(
+    starting_id: &str,
+    starting_name: &str,
+    seed_by_id: &BTreeMap<&str, &SeedPlace>,
+    edges: &[PlaceEdge],
+) -> BTreeMap<String, PlaceNode> {
+    let adjacent_to_start: BTreeSet<&str> = edges
+        .iter()
+        .filter(|edge| edge.state != EdgeState::Hidden)
+        .filter_map(|edge| edge.target_from(starting_id))
+        .collect();
+
+    let mut nodes = BTreeMap::new();
+    let start_node = match seed_by_id.get(starting_id).copied() {
+        Some(seed) => build_seeded_node(seed, DiscoveryState::Visited, DEFAULT_START_POS),
+        None => PlaceNode::empty(
+            starting_id.to_owned(),
+            starting_name.trim().to_owned(),
+            PlaceScale::Site,
+            PlaceKind::Landmark,
+            DiscoveryState::Visited,
+            DEFAULT_START_POS,
+            String::new(),
+        ),
+    };
+    nodes.insert(starting_id.to_owned(), start_node);
+
+    let mut queue = VecDeque::from([starting_id.to_owned()]);
+    while let Some(anchor_id) = queue.pop_front() {
+        let Some(anchor_pos) = nodes.get(&anchor_id).map(|node| node.pos) else {
+            continue;
+        };
+        for edge in edges {
+            let Some(next_id) = edge.target_from(&anchor_id) else {
+                continue;
+            };
+            if nodes.contains_key(next_id) {
+                continue;
+            }
+            let Some(seed) = seed_by_id.get(next_id).copied() else {
+                continue;
+            };
+            let visibility = seed.visibility.unwrap_or_else(|| {
+                if adjacent_to_start.contains(next_id) {
+                    DiscoveryState::Seen
+                } else {
+                    DiscoveryState::Hidden
+                }
+            });
+            let occupied: Vec<[u8; 2]> = nodes.values().map(|node| node.pos).collect();
+            let pos = solve_node_position(anchor_pos, edge.compass, next_id, &occupied);
+            nodes.insert(next_id.to_owned(), build_seeded_node(seed, visibility, pos));
+            queue.push_back(next_id.to_owned());
+        }
+    }
+
+    for (&place_id, &seed) in seed_by_id {
+        if nodes.contains_key(place_id) {
+            continue;
+        }
+        let visibility = seed.visibility.unwrap_or(DiscoveryState::Hidden);
+        let occupied: Vec<[u8; 2]> = nodes.values().map(|node| node.pos).collect();
+        let pos = solve_node_position(DEFAULT_START_POS, None, place_id, &occupied);
+        nodes.insert(
+            place_id.to_owned(),
+            build_seeded_node(seed, visibility, pos),
+        );
+    }
+
+    nodes
+}
+
+fn build_seeded_node(seed: &SeedPlace, visibility: DiscoveryState, pos: [u8; 2]) -> PlaceNode {
+    let mut node = PlaceNode::empty(
+        seed.id.clone(),
+        seed.name.trim().to_owned(),
+        seed.scale,
+        seed.kind,
+        visibility,
+        pos,
+        seed.summary.trim().to_owned(),
+    );
+    node.parent_id.clone_from(&seed.parent_id);
+    node.battle_level.clone_from(&seed.battle_level);
+    node
+}
+
+fn append_visible_exits(out: &mut String, region: &RegionAtlas, party_location: &str) {
+    let exits: Vec<(&PlaceEdge, &PlaceNode)> = region
+        .edges
+        .iter()
+        .filter(|edge| edge.state != EdgeState::Hidden)
+        .filter_map(|edge| {
+            let target_id = edge.target_from(party_location)?;
+            let target = region.nodes.get(target_id)?;
+            target
+                .visibility
+                .is_visible_to_player()
+                .then_some((edge, target))
+        })
+        .take(MAXIMUM_CONTEXT_EXITS)
+        .collect();
+
+    if exits.is_empty() {
+        out.push_str("Visible exits: none\n");
+        return;
+    }
+    out.push_str("Visible exits:\n");
+    for (edge, target) in exits {
+        let compass = edge.compass.map_or("none", CompassDir::key);
+        let _ = write!(
+            out,
+            "- {} (id={}, via={}, kind={}, dir={}, state={}",
+            target.name,
+            target.id,
+            edge.id,
+            edge.kind.key(),
+            compass,
+            edge.state.key()
+        );
+        if let Some(reason) = &edge.lock_reason {
+            let _ = write!(out, ", reason={reason}");
+        }
+        let _ = writeln!(out, "): {}", edge.label);
+    }
+}
+
+fn append_known_places(out: &mut String, region: &RegionAtlas, party_location: &str) {
+    let mut known: Vec<&PlaceNode> = region
+        .nodes
+        .values()
+        .filter(|node| node.visibility.is_visible_to_player() && node.id != party_location)
+        .collect();
+    known.sort_by(|left, right| {
+        right
+            .visibility
+            .rank()
+            .cmp(&left.visibility.rank())
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    known.truncate(MAXIMUM_CONTEXT_PLACES);
+
+    if known.is_empty() {
+        return;
+    }
+    out.push_str("Known places:\n");
+    for place in known {
+        let _ = write!(
+            out,
+            "- {} (id={}, {})",
+            place.name,
+            place.id,
+            place.visibility.key()
+        );
+        if place.visibility == DiscoveryState::Rumored
+            && let Some(rumor) = &place.rumor_note
+        {
+            let _ = write!(out, ": {rumor}");
+        }
+        out.push('\n');
+    }
+}
+
+fn project_place(
+    node: &PlaceNode,
+    party_location: &str,
+    reachable: &BTreeSet<String>,
+    visible_ids: &BTreeSet<&str>,
+) -> AtlasPlayerPlace {
+    let visited = node.visibility.is_visited();
+    let parent_id = node
+        .parent_id
+        .as_ref()
+        .filter(|pid| visible_ids.contains(pid.as_str()))
+        .cloned();
+    AtlasPlayerPlace {
+        id: node.id.clone(),
+        name: node.name.clone(),
+        parent_id,
+        scale: node.scale,
+        kind: node.kind,
+        visibility: node.visibility,
+        x: node.pos[0],
+        y: node.pos[1],
+        here: node.id == party_location,
+        reachable: reachable.contains(&node.id),
+        plate: visited
+            .then(|| node.cached_plate.as_ref().map(|plate| plate.media.clone()))
+            .flatten(),
+        summary: if node.visibility == DiscoveryState::Rumored {
+            String::new()
+        } else {
+            node.summary.clone()
+        },
+        rumor_note: node.rumor_note.clone(),
+        npcs: if visited {
+            node.npcs.iter().map(|npc| npc.name.clone()).collect()
+        } else {
+            Vec::new()
+        },
+        clue_ids: if visited {
+            node.clue_ids.clone()
+        } else {
+            Vec::new()
+        },
+        open_hooks: if visited {
+            node.open_hooks.clone()
+        } else {
+            Vec::new()
+        },
+        thing_notes: if visited {
+            node.thing_notes.clone()
+        } else {
+            BTreeMap::new()
+        },
+    }
+}
+
+fn reachable_in_region(region: &RegionAtlas, start_id: &str) -> BTreeSet<String> {
+    let mut visited = BTreeSet::new();
+    let Some(start) = region.nodes.get(start_id) else {
+        return visited;
+    };
+    if start.visibility.is_hidden() {
+        return visited;
+    }
+
+    let mut queue = VecDeque::new();
+    visited.insert(start_id.to_owned());
+    queue.push_back(start_id.to_owned());
+
+    while let Some(current) = queue.pop_front() {
+        for edge in &region.edges {
+            if !edge.state.is_traversable() {
+                continue;
+            }
+            let Some(next_id) = edge.target_from(&current) else {
+                continue;
+            };
+            let Some(next_node) = region.nodes.get(next_id) else {
+                continue;
+            };
+            if next_node.visibility.is_hidden() {
+                continue;
+            }
+            if visited.insert(next_id.to_owned()) {
+                queue.push_back(next_id.to_owned());
+            }
+        }
+    }
+
+    visited
+}
+
+fn validate_mutations_and_apply_unlocks(
+    region: &mut RegionAtlas,
+    mutations: &[PlaceMutation],
+) -> Result<(), AtlasError> {
+    for mutation in mutations {
+        validate_id(&mutation.place_id)?;
+        if let Some(unlock_id) = &mutation.unlock_edge_id {
+            validate_id(unlock_id)?;
+        }
+        if let Some(lock_id) = &mutation.lock_edge_id {
+            validate_id(lock_id)?;
+        }
+        if let (Some(unlock_id), Some(lock_id)) = (&mutation.unlock_edge_id, &mutation.lock_edge_id)
+            && unlock_id == lock_id
+        {
+            return Err(AtlasError::ConflictingEdgeMutation {
+                edge_id: unlock_id.clone(),
+            });
+        }
+        if let Some(unlock_id) = &mutation.unlock_edge_id {
+            let Some(edge) = region.edges.iter_mut().find(|edge| edge.id == *unlock_id) else {
+                return Err(AtlasError::UnknownEdge {
+                    edge_id: unlock_id.clone(),
+                });
+            };
+            edge.state = EdgeState::Open;
+            edge.lock_reason = None;
+        }
+    }
+    Ok(())
+}
+
+fn apply_primary_update(
+    region: &mut RegionAtlas,
+    party_location: &mut String,
+    update: SpatialUpdate,
+    discovered_ids: &mut Vec<String>,
+) -> Result<(bool, Option<String>), AtlasError> {
+    match update {
+        SpatialUpdate::Stay => Ok((false, None)),
+        SpatialUpdate::MoveToKnown { place_id, edge_id } => {
+            let moved = apply_move_to_known(region, party_location, &place_id, edge_id.as_deref())?;
+            Ok((moved, None))
+        }
+        SpatialUpdate::DiscoverAndMove {
+            id,
+            name,
+            kind,
+            scale,
+            parent_id,
+            edge_label,
+            edge_kind,
+            compass,
+            summary,
+        } => {
+            let moved = apply_discover_and_move(
+                region,
+                party_location,
+                discovered_ids,
+                DiscoverRequest {
+                    id,
+                    name,
+                    kind,
+                    scale,
+                    parent_id,
+                    edge_label,
+                    edge_kind,
+                    compass,
+                    summary,
+                },
+            )?;
+            Ok((moved, None))
+        }
+        SpatialUpdate::TravelBlocked {
+            target_place_id,
+            edge_id,
+            reason,
+        } => {
+            validate_id(&target_place_id)?;
+            let mut fallback_reason = None;
+            if let Some(eid) = &edge_id {
+                validate_id(eid)?;
+                fallback_reason = region
+                    .edges
+                    .iter()
+                    .find(|edge| edge.id == *eid)
+                    .and_then(|edge| edge.lock_reason.clone());
+            }
+            let effective_reason = normalize_optional_text(Some(reason.as_str()))
+                .or(fallback_reason)
+                .or_else(|| Some("the way forward is blocked".to_owned()));
+            Ok((false, effective_reason))
+        }
+    }
+}
+
+struct DiscoverRequest {
+    id: String,
+    name: String,
+    kind: PlaceKind,
+    scale: PlaceScale,
+    parent_id: Option<String>,
+    edge_label: String,
+    edge_kind: EdgeKind,
+    compass: Option<CompassDir>,
+    summary: String,
+}
+
+fn apply_discover_and_move(
+    region: &mut RegionAtlas,
+    party_location: &mut String,
+    discovered_ids: &mut Vec<String>,
+    request: DiscoverRequest,
+) -> Result<bool, AtlasError> {
+    validate_id(&request.id)?;
+    if region.nodes.contains_key(&request.id) {
+        return apply_move_to_known(region, party_location, &request.id, None);
+    }
+    if request.name.trim().is_empty() {
+        return Err(AtlasError::EmptyName);
+    }
+    if request.edge_label.trim().is_empty() {
+        return Err(AtlasError::EmptyEdgeLabel);
+    }
+    if let Some(pid) = &request.parent_id {
+        validate_id(pid)?;
+        if !region.nodes.contains_key(pid) {
+            return Err(AtlasError::UnknownPlace {
+                place_id: pid.clone(),
+            });
+        }
+    }
+    if region.nodes.len() >= MAXIMUM_PLACES_PER_REGION {
+        return Err(AtlasError::RegionFull {
+            maximum_places: MAXIMUM_PLACES_PER_REGION,
+        });
+    }
+    if region.edges.len() >= MAXIMUM_EDGES_PER_REGION {
+        return Err(AtlasError::EdgesFull {
+            maximum_edges: MAXIMUM_EDGES_PER_REGION,
+        });
+    }
+
+    let anchor_pos = region
+        .nodes
+        .get(party_location.as_str())
+        .map_or(DEFAULT_START_POS, |node| node.pos);
+    let occupied: Vec<[u8; 2]> = region.nodes.values().map(|node| node.pos).collect();
+    let pos = solve_node_position(anchor_pos, request.compass, &request.id, &occupied);
+
+    let mut node = PlaceNode::empty(
+        request.id.clone(),
+        request.name.trim().to_owned(),
+        request.scale,
+        request.kind,
+        DiscoveryState::Visited,
+        pos,
+        request.summary.trim().to_owned(),
+    );
+    node.parent_id = request.parent_id;
+    region.nodes.insert(request.id.clone(), node);
+
+    let edge_id = make_unique_edge_id(&region.edges, party_location, &request.id);
+    region.edges.push(PlaceEdge::open_bidirectional(
+        edge_id,
+        party_location.clone(),
+        request.id.clone(),
+        request.edge_label.trim().to_owned(),
+        request.edge_kind,
+        request.compass,
+        request.edge_kind.default_travel_minutes(),
+    ));
+    discovered_ids.push(request.id.clone());
+    *party_location = request.id;
+    Ok(true)
+}
+
+fn apply_move_to_known(
+    region: &mut RegionAtlas,
+    party_location: &mut String,
+    target_id: &str,
+    edge_id: Option<&str>,
+) -> Result<bool, AtlasError> {
+    validate_id(target_id)?;
+    let Some(target) = region.nodes.get(target_id) else {
+        return Err(AtlasError::UnknownPlace {
+            place_id: target_id.to_owned(),
+        });
+    };
+    if target.visibility.is_hidden() {
+        return Err(AtlasError::HiddenPlace {
+            place_id: target_id.to_owned(),
+        });
+    }
+    if target_id == party_location {
+        return Ok(false);
+    }
+
+    if let Some(eid) = edge_id {
+        validate_id(eid)?;
+        let Some(edge) = region.edges.iter().find(|edge| edge.id == eid) else {
+            return Err(AtlasError::UnknownEdge {
+                edge_id: eid.to_owned(),
+            });
+        };
+        if !edge.connects(party_location, target_id) {
+            return Err(AtlasError::EdgeNotConnected {
+                edge_id: eid.to_owned(),
+                from: party_location.clone(),
+                to: target_id.to_owned(),
+            });
+        }
+        match edge.state {
+            EdgeState::Open => {}
+            EdgeState::Hidden => {
+                return Err(AtlasError::HiddenEdge {
+                    edge_id: eid.to_owned(),
+                });
+            }
+            state @ (EdgeState::Locked | EdgeState::Blocked) => {
+                return Err(AtlasError::EdgeBlocked {
+                    edge_id: eid.to_owned(),
+                    state,
+                    reason: edge.lock_reason.clone(),
+                });
+            }
+        }
+    } else if !reachable_in_region(region, party_location).contains(target_id) {
+        if let Some(blocked) = region.edges.iter().find(|edge| {
+            edge.connects(party_location, target_id)
+                && matches!(edge.state, EdgeState::Locked | EdgeState::Blocked)
+        }) {
+            return Err(AtlasError::EdgeBlocked {
+                edge_id: blocked.id.clone(),
+                state: blocked.state,
+                reason: blocked.lock_reason.clone(),
+            });
+        }
+        return Err(AtlasError::UnreachablePlace {
+            from: party_location.clone(),
+            to: target_id.to_owned(),
+        });
+    }
+
+    if let Some(node) = region.nodes.get_mut(target_id)
+        && node.visibility.rank() < DiscoveryState::Visited.rank()
+    {
+        node.visibility = DiscoveryState::Visited;
+    }
+    *party_location = target_id.to_owned();
+    Ok(true)
+}
+
+fn apply_discovery(
+    region: &mut RegionAtlas,
+    discovery: &PlaceDiscovery,
+) -> Result<Option<String>, AtlasError> {
+    validate_id(&discovery.id)?;
+    validate_id(&discovery.from_place_id)?;
+    if !matches!(
+        discovery.visibility,
+        DiscoveryState::Rumored | DiscoveryState::Seen
+    ) {
+        return Err(AtlasError::InvalidDiscoveryVisibility {
+            place_id: discovery.id.clone(),
+            visibility: discovery.visibility,
+        });
+    }
+    if discovery.id == discovery.from_place_id {
+        return Err(AtlasError::SelfLoopEdge {
+            place_id: discovery.id.clone(),
+        });
+    }
+    if !region.nodes.contains_key(&discovery.from_place_id) {
+        return Err(AtlasError::UnknownPlace {
+            place_id: discovery.from_place_id.clone(),
+        });
+    }
+    if let Some(pid) = &discovery.parent_id {
+        validate_id(pid)?;
+        if !region.nodes.contains_key(pid) {
+            return Err(AtlasError::UnknownPlace {
+                place_id: pid.clone(),
+            });
+        }
+    }
+    if discovery.name.trim().is_empty() {
+        return Err(AtlasError::EmptyName);
+    }
+    if discovery.edge_label.trim().is_empty() {
+        return Err(AtlasError::EmptyEdgeLabel);
+    }
+
+    let rumor_note = normalize_optional_text(discovery.rumor_note.as_deref());
+    let mut newly_revealed = false;
+
+    if let Some(existing) = region.nodes.get_mut(&discovery.id) {
+        if existing.visibility.is_hidden() {
+            newly_revealed = true;
+        }
+        if existing.visibility.rank() < discovery.visibility.rank() {
+            existing.visibility = discovery.visibility;
+        }
+        if let Some(note) = rumor_note {
+            existing.rumor_note = Some(note);
+        }
+    } else {
+        if region.nodes.len() >= MAXIMUM_PLACES_PER_REGION {
+            return Err(AtlasError::RegionFull {
+                maximum_places: MAXIMUM_PLACES_PER_REGION,
+            });
+        }
+        let anchor_pos = region
+            .nodes
+            .get(&discovery.from_place_id)
+            .map_or(DEFAULT_START_POS, |node| node.pos);
+        let occupied: Vec<[u8; 2]> = region.nodes.values().map(|node| node.pos).collect();
+        let pos = solve_node_position(anchor_pos, discovery.compass, &discovery.id, &occupied);
+
+        let mut node = PlaceNode::empty(
+            discovery.id.clone(),
+            discovery.name.trim().to_owned(),
+            discovery.scale,
+            discovery.kind,
+            discovery.visibility,
+            pos,
+            String::new(),
+        );
+        node.parent_id.clone_from(&discovery.parent_id);
+        node.rumor_note = rumor_note;
+        region.nodes.insert(discovery.id.clone(), node);
+        newly_revealed = true;
+    }
+
+    if let Some(existing_edge) = region
+        .edges
+        .iter_mut()
+        .find(|edge| edge.connects(&discovery.from_place_id, &discovery.id))
+    {
+        if existing_edge.state == EdgeState::Hidden {
+            existing_edge.state = EdgeState::Open;
+        }
+    } else {
+        if region.edges.len() >= MAXIMUM_EDGES_PER_REGION {
+            return Err(AtlasError::EdgesFull {
+                maximum_edges: MAXIMUM_EDGES_PER_REGION,
+            });
+        }
+        let edge_id = make_unique_edge_id(&region.edges, &discovery.from_place_id, &discovery.id);
+        region.edges.push(PlaceEdge::open_bidirectional(
+            edge_id,
+            discovery.from_place_id.clone(),
+            discovery.id.clone(),
+            discovery.edge_label.trim().to_owned(),
+            discovery.edge_kind,
+            discovery.compass,
+            discovery.edge_kind.default_travel_minutes(),
+        ));
+    }
+
+    Ok(newly_revealed.then(|| discovery.id.clone()))
+}
+
+fn apply_mutation_post(
+    region: &mut RegionAtlas,
+    mutation: &PlaceMutation,
+) -> Result<(), AtlasError> {
+    let Some(node) = region.nodes.get_mut(&mutation.place_id) else {
+        return Err(AtlasError::UnknownPlace {
+            place_id: mutation.place_id.clone(),
+        });
+    };
+    if mutation.mark_cleared {
+        if node.visibility.is_hidden() {
+            return Err(AtlasError::HiddenPlace {
+                place_id: mutation.place_id.clone(),
+            });
+        }
+        node.visibility = DiscoveryState::Cleared;
+    }
+    if mutation.plate_dirty
+        && let Some(plate) = node.cached_plate.as_mut()
+    {
+        plate.dirty = true;
+    }
+    if let Some(hook) = normalize_optional_text(mutation.add_hook.as_deref())
+        && !node.open_hooks.contains(&hook)
+        && node.open_hooks.len() < MAXIMUM_HOOKS_PER_PLACE
+    {
+        node.open_hooks.push(hook);
+    }
+    if let Some(hook) = normalize_optional_text(mutation.remove_hook.as_deref()) {
+        node.open_hooks.retain(|existing| existing != &hook);
+    }
+    if let Some(lock_id) = &mutation.lock_edge_id {
+        let Some(edge) = region.edges.iter_mut().find(|edge| edge.id == *lock_id) else {
+            return Err(AtlasError::UnknownEdge {
+                edge_id: lock_id.clone(),
+            });
+        };
+        edge.state = EdgeState::Locked;
+        edge.lock_reason = normalize_optional_text(mutation.lock_reason.as_deref());
+    }
+    Ok(())
+}
+
+/// Computes a deterministic, collision-free coordinate inside `12..=88` relative to `anchor`.
+fn solve_node_position(
+    anchor: [u8; 2],
+    compass: Option<CompassDir>,
+    node_id: &str,
+    occupied: &[[u8; 2]],
+) -> [u8; 2] {
+    let direction = compass.unwrap_or_else(|| fallback_compass_for_id(node_id));
+    let (primary_dx, primary_dy) = direction.offset();
+    let desired = clamp_coord(
+        i32::from(anchor[0]) + primary_dx,
+        i32::from(anchor[1]) + primary_dy,
+    );
+    if clears_all(desired, occupied) {
+        return desired;
+    }
+
+    let base_index = direction.wheel_index();
+    let len = COMPASS_WHEEL_16.len();
+    for &radius_q in &COLLISION_RADII_QUARTERS {
+        for step in 0..=8usize {
+            let candidates: [usize; 2] = [
+                (base_index + step) % len,
+                (base_index + len - (step % len)) % len,
+            ];
+            let count = if step == 0 || step == 8 { 1 } else { 2 };
+            for &index in &candidates[..count] {
+                let (vx, vy) = COMPASS_WHEEL_16[index];
+                let candidate = clamp_coord(
+                    i32::from(anchor[0]) + (vx * radius_q) / 4,
+                    i32::from(anchor[1]) + (vy * radius_q) / 4,
+                );
+                if clears_all(candidate, occupied) {
+                    return candidate;
+                }
+            }
+        }
+    }
+
+    // Canvas is densely packed: pick the deterministic grid point inside 12..=88 that maximizes
+    // clearance from the nearest existing node, breaking ties by proximity to `desired`.
+    let mut best = desired;
+    let mut best_clearance = min_dist_sq(desired, occupied);
+    let mut best_target_dist = 0;
+
+    let mut y = MINIMUM_MAP_COORD;
+    while y <= MAXIMUM_MAP_COORD {
+        let mut x = MINIMUM_MAP_COORD;
+        while x <= MAXIMUM_MAP_COORD {
+            let candidate = [x, y];
+            let clearance = min_dist_sq(candidate, occupied);
+            let target_dist = dist_sq(candidate, desired);
+            if clearance > best_clearance
+                || (clearance == best_clearance && target_dist < best_target_dist)
+            {
+                best = candidate;
+                best_clearance = clearance;
+                best_target_dist = target_dist;
+            }
+            x = x.saturating_add(FALLBACK_GRID_STEP);
+        }
+        y = y.saturating_add(FALLBACK_GRID_STEP);
+    }
+
+    best
+}
+
+fn fallback_compass_for_id(id: &str) -> CompassDir {
+    // 64-bit FNV-1a gives a stable, platform-independent index with zero dependencies.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in id.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    let bucket = u64::try_from(CompassDir::CARDINALS_8.len()).unwrap_or(8);
+    let index = usize::try_from(hash % bucket).unwrap_or(0);
+    CompassDir::CARDINALS_8[index]
+}
+
+fn clamp_coord(x: i32, y: i32) -> [u8; 2] {
+    let clamped_x = x.clamp(i32::from(MINIMUM_MAP_COORD), i32::from(MAXIMUM_MAP_COORD));
+    let clamped_y = y.clamp(i32::from(MINIMUM_MAP_COORD), i32::from(MAXIMUM_MAP_COORD));
+    [
+        u8::try_from(clamped_x).unwrap_or(MINIMUM_MAP_COORD),
+        u8::try_from(clamped_y).unwrap_or(MINIMUM_MAP_COORD),
+    ]
+}
+
+fn dist_sq(a: [u8; 2], b: [u8; 2]) -> i32 {
+    let dx = i32::from(a[0]) - i32::from(b[0]);
+    let dy = i32::from(a[1]) - i32::from(b[1]);
+    dx * dx + dy * dy
+}
+
+fn min_dist_sq(candidate: [u8; 2], occupied: &[[u8; 2]]) -> i32 {
+    occupied
+        .iter()
+        .map(|point| dist_sq(candidate, *point))
+        .min()
+        .unwrap_or(i32::MAX)
+}
+
+fn clears_all(candidate: [u8; 2], occupied: &[[u8; 2]]) -> bool {
+    occupied
+        .iter()
+        .all(|point| dist_sq(candidate, *point) >= MINIMUM_NODE_SEPARATION_SQ)
+}
+
+fn make_unique_edge_id(existing: &[PlaceEdge], from: &str, to: &str) -> String {
+    let from_part = &from[..from.len().min(24)];
+    let to_part = &to[..to.len().min(24)];
+    let base = format!("edge_{from_part}_{to_part}");
+    if !existing.iter().any(|edge| edge.id == base) {
+        return base;
+    }
+    for suffix in 2u32.. {
+        let tail = format!("_{suffix}");
+        let max_prefix = MAXIMUM_ATLAS_ID_LEN.saturating_sub(tail.len());
+        let prefix = &base[..base.len().min(max_prefix)];
+        let candidate = format!("{prefix}{tail}");
+        if !existing.iter().any(|edge| edge.id == candidate) {
+            return candidate;
+        }
+    }
+    base
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_enum_keys_match_serde<T>(variants: &[T], key_of: fn(T) -> &'static str)
+    where
+        T: Copy + Eq + fmt::Debug + Serialize + for<'de> Deserialize<'de>,
+    {
+        for &variant in variants {
+            let key = key_of(variant);
+            let encoded = serde_json::to_string(&variant).unwrap();
+            assert_eq!(encoded, format!("\"{key}\""));
+            let decoded: T = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, variant);
+        }
+    }
+
+    #[test]
+    fn closed_enums_serialize_as_lowercase_snake_case_matching_keys() {
+        assert_enum_keys_match_serde(&PlaceScale::ALL, PlaceScale::key);
+        assert_enum_keys_match_serde(&PlaceKind::ALL, PlaceKind::key);
+        assert_enum_keys_match_serde(&DiscoveryState::ALL, DiscoveryState::key);
+        assert_enum_keys_match_serde(&EdgeKind::ALL, EdgeKind::key);
+        assert_enum_keys_match_serde(&EdgeState::ALL, EdgeState::key);
+        assert_enum_keys_match_serde(&CompassDir::ALL, CompassDir::key);
+
+        for variant in CompassDir::ALL {
+            assert_eq!(CompassDir::from_key(variant.key()), Some(variant));
+        }
+        assert_eq!(CompassDir::from_key("ne"), Some(CompassDir::Ne));
+        assert_eq!(CompassDir::from_key("unknown"), None);
+    }
+
+    #[test]
+    fn valid_atlas_id_accepts_canonical_slugs_and_rejects_invalid_strings() {
+        assert!(is_valid_atlas_id("lantern_crossroads"));
+        assert!(is_valid_atlas_id("room-01_a"));
+        assert!(is_valid_atlas_id(&"a".repeat(MAXIMUM_ATLAS_ID_LEN)));
+
+        assert!(!is_valid_atlas_id(""));
+        assert!(!is_valid_atlas_id(&"a".repeat(MAXIMUM_ATLAS_ID_LEN + 1)));
+        assert!(!is_valid_atlas_id("LanternCrossroads"));
+        assert!(!is_valid_atlas_id("lantern crossroads"));
+        assert!(!is_valid_atlas_id("lantern/crossroads"));
+    }
+
+    #[test]
+    fn seed_free_roam_creates_expected_hub_coordinates_and_open_bidirectional_edges() {
+        let atlas = WorldAtlas::seed_free_roam();
+        assert_eq!(atlas.active_region_id, "lantern_crossroads_region");
+        assert_eq!(atlas.party_location, "lantern_crossroads");
+
+        let region = atlas.active_region().unwrap();
+        assert_eq!(region.nodes.len(), 4);
+        assert_eq!(region.edges.len(), 3);
+
+        let start = atlas.current_node().unwrap();
+        assert_eq!(start.visibility, DiscoveryState::Visited);
+        assert_eq!(start.pos, [50, 56]);
+
+        assert_eq!(
+            region.nodes["wayfarers_rest"].visibility,
+            DiscoveryState::Seen
+        );
+        assert_eq!(region.nodes["wayfarers_rest"].pos, [28, 38]);
+        assert_eq!(
+            region.nodes["charter_board"].visibility,
+            DiscoveryState::Seen
+        );
+        assert_eq!(region.nodes["charter_board"].pos, [72, 40]);
+        assert_eq!(region.nodes["market_lane"].visibility, DiscoveryState::Seen);
+        assert_eq!(region.nodes["market_lane"].pos, [50, 24]);
+
+        for edge in &region.edges {
+            assert!(edge.bidirectional);
+            assert_eq!(edge.state, EdgeState::Open);
+            assert!(is_valid_atlas_id(&edge.id));
+        }
+
+        let reachable = atlas.reachable_place_ids();
+        assert_eq!(
+            reachable,
+            BTreeSet::from([
+                "lantern_crossroads".to_owned(),
+                "wayfarers_rest".to_owned(),
+                "charter_board".to_owned(),
+                "market_lane".to_owned(),
+            ])
+        );
+    }
+
+    #[test]
+    fn compass_layout_solver_places_all_twelve_directions_deterministically_without_overlap() {
+        let mut atlas_a = WorldAtlas::seed_from_named_places(
+            "test_region",
+            "Test Region",
+            "hub",
+            "Central Hub",
+            &[],
+        )
+        .unwrap();
+        let mut atlas_b = atlas_a.clone();
+
+        let discoveries: Vec<PlaceDiscovery> = CompassDir::ALL
+            .iter()
+            .enumerate()
+            .map(|(index, &dir)| PlaceDiscovery {
+                id: format!("spoke_{index}_{}", dir.key()),
+                name: format!("Spoke {}", dir.key()),
+                kind: PlaceKind::Landmark,
+                scale: PlaceScale::Site,
+                parent_id: None,
+                from_place_id: "hub".to_owned(),
+                edge_label: format!("Path {}", dir.key()),
+                edge_kind: EdgeKind::Road,
+                compass: Some(dir),
+                visibility: DiscoveryState::Seen,
+                rumor_note: None,
+            })
+            .collect();
+
+        atlas_a
+            .apply_spatial_update(SpatialUpdate::Stay, &discoveries, &[])
+            .unwrap();
+        atlas_b
+            .apply_spatial_update(SpatialUpdate::Stay, &discoveries, &[])
+            .unwrap();
+
+        assert_eq!(atlas_a, atlas_b);
+
+        let coords: Vec<(&String, [u8; 2])> = atlas_a
+            .active_region()
+            .unwrap()
+            .nodes
+            .iter()
+            .map(|(id, node)| (id, node.pos))
+            .collect();
+        assert_eq!(coords.len(), 13);
+
+        for (id, pos) in &coords {
+            assert!(
+                (MINIMUM_MAP_COORD..=MAXIMUM_MAP_COORD).contains(&pos[0])
+                    && (MINIMUM_MAP_COORD..=MAXIMUM_MAP_COORD).contains(&pos[1]),
+                "node {id} placed out of bounds at {pos:?}"
+            );
+        }
+        for i in 0..coords.len() {
+            for j in (i + 1)..coords.len() {
+                assert!(
+                    dist_sq(coords[i].1, coords[j].1) >= MINIMUM_NODE_SEPARATION_SQ,
+                    "nodes {} {:?} and {} {:?} overlap",
+                    coords[i].0,
+                    coords[i].1,
+                    coords[j].0,
+                    coords[j].1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_discoveries_in_same_direction_collide_cleanly_without_jumping_existing_nodes() {
+        let mut atlas =
+            WorldAtlas::seed_from_named_places("crowd_region", "Crowd Region", "hub", "Hub", &[])
+                .unwrap();
+
+        let mut recorded_positions: BTreeMap<String, [u8; 2]> = BTreeMap::new();
+        recorded_positions.insert("hub".to_owned(), [50, 56]);
+
+        for index in 0..8 {
+            let id = format!("north_spot_{index}");
+            let discovery = PlaceDiscovery {
+                id: id.clone(),
+                name: format!("North Spot {index}"),
+                kind: PlaceKind::Street,
+                scale: PlaceScale::Site,
+                parent_id: None,
+                from_place_id: "hub".to_owned(),
+                edge_label: "North lane".to_owned(),
+                edge_kind: EdgeKind::Street,
+                compass: Some(CompassDir::N),
+                visibility: DiscoveryState::Seen,
+                rumor_note: None,
+            };
+            atlas
+                .apply_spatial_update(SpatialUpdate::Stay, &[discovery], &[])
+                .unwrap();
+
+            for (prev_id, prev_pos) in &recorded_positions {
+                assert_eq!(atlas.node(prev_id).unwrap().pos, *prev_pos);
+            }
+            let new_pos = atlas.node(&id).unwrap().pos;
+            assert!((MINIMUM_MAP_COORD..=MAXIMUM_MAP_COORD).contains(&new_pos[0]));
+            assert!((MINIMUM_MAP_COORD..=MAXIMUM_MAP_COORD).contains(&new_pos[1]));
+            for prev_pos in recorded_positions.values() {
+                assert!(dist_sq(new_pos, *prev_pos) >= MINIMUM_NODE_SEPARATION_SQ);
+            }
+            recorded_positions.insert(id, new_pos);
+        }
+    }
+
+    #[test]
+    fn discover_and_move_deduplicates_existing_place_and_treats_it_as_move_to_known() {
+        let mut atlas = WorldAtlas::seed_free_roam();
+        let original_pos = atlas.node("wayfarers_rest").unwrap().pos;
+        let original_name = atlas.node("wayfarers_rest").unwrap().name.clone();
+
+        let outcome = atlas
+            .apply_spatial_update(
+                SpatialUpdate::DiscoverAndMove {
+                    id: "wayfarers_rest".to_owned(),
+                    name: "Duplicate Tavern Name".to_owned(),
+                    kind: PlaceKind::Tavern,
+                    scale: PlaceScale::Site,
+                    parent_id: None,
+                    edge_label: "Side door".to_owned(),
+                    edge_kind: EdgeKind::Door,
+                    compass: Some(CompassDir::S),
+                    summary: "Should not overwrite existing place".to_owned(),
+                },
+                &[],
+                &[],
+            )
+            .unwrap();
+
+        assert!(outcome.moved);
+        assert_eq!(outcome.from_place_id, "lantern_crossroads");
+        assert_eq!(outcome.to_place_id, "wayfarers_rest");
+        assert!(outcome.discovered_ids.is_empty());
+        assert_eq!(atlas.active_region().unwrap().nodes.len(), 4);
+        assert_eq!(atlas.active_region().unwrap().edges.len(), 3);
+
+        let tavern = atlas.node("wayfarers_rest").unwrap();
+        assert_eq!(tavern.pos, original_pos);
+        assert_eq!(tavern.name, original_name);
+        assert_eq!(tavern.visibility, DiscoveryState::Visited);
+    }
+
+    #[test]
+    fn move_rejects_locked_blocked_and_hidden_destinations_atomically() {
+        let mut atlas = WorldAtlas::seed_from_named_places(
+            "crypt_region",
+            "Sunken Crypt",
+            "entry_hall",
+            "Entry Hall",
+            &[
+                SeedPlace {
+                    id: "entry_hall".to_owned(),
+                    name: "Entry Hall".to_owned(),
+                    kind: PlaceKind::Dungeon,
+                    scale: PlaceScale::Room,
+                    summary: "Damp stone steps.".to_owned(),
+                    parent_id: None,
+                    visibility: None,
+                    links: vec![
+                        SeedLink {
+                            to: "iron_vault".to_owned(),
+                            label: "Iron Vault Door".to_owned(),
+                            kind: EdgeKind::Door,
+                            compass: Some(CompassDir::E),
+                            bidirectional: true,
+                            state: EdgeState::Locked,
+                            lock_reason: Some("Requires the brass seal".to_owned()),
+                            travel_minutes: 1,
+                        },
+                        SeedLink {
+                            to: "collapsed_gallery".to_owned(),
+                            label: "Rubble-choked arch".to_owned(),
+                            kind: EdgeKind::Door,
+                            compass: Some(CompassDir::W),
+                            bidirectional: true,
+                            state: EdgeState::Blocked,
+                            lock_reason: Some("Fallen masonry blocks the arch".to_owned()),
+                            travel_minutes: 1,
+                        },
+                        SeedLink {
+                            to: "secret_sanctum".to_owned(),
+                            label: "Sliding flagstones".to_owned(),
+                            kind: EdgeKind::Secret,
+                            compass: Some(CompassDir::N),
+                            bidirectional: true,
+                            state: EdgeState::Hidden,
+                            lock_reason: None,
+                            travel_minutes: 1,
+                        },
+                    ],
+                    battle_level: None,
+                },
+                SeedPlace {
+                    id: "iron_vault".to_owned(),
+                    name: "Iron Vault".to_owned(),
+                    kind: PlaceKind::Room,
+                    scale: PlaceScale::Room,
+                    summary: "Treasury behind iron bars.".to_owned(),
+                    parent_id: None,
+                    visibility: None,
+                    links: vec![],
+                    battle_level: None,
+                },
+                SeedPlace {
+                    id: "collapsed_gallery".to_owned(),
+                    name: "Collapsed Gallery".to_owned(),
+                    kind: PlaceKind::Room,
+                    scale: PlaceScale::Room,
+                    summary: "Dusty statue gallery.".to_owned(),
+                    parent_id: None,
+                    visibility: None,
+                    links: vec![],
+                    battle_level: None,
+                },
+                SeedPlace {
+                    id: "secret_sanctum".to_owned(),
+                    name: "Secret Sanctum".to_owned(),
+                    kind: PlaceKind::Room,
+                    scale: PlaceScale::Room,
+                    summary: "Hidden shrine beneath the crypt.".to_owned(),
+                    parent_id: None,
+                    visibility: None,
+                    links: vec![],
+                    battle_level: None,
+                },
+            ],
+        )
+        .unwrap();
+
+        let locked_err = atlas
+            .apply_spatial_update(
+                SpatialUpdate::MoveToKnown {
+                    place_id: "iron_vault".to_owned(),
+                    edge_id: None,
+                },
+                &[],
+                &[],
+            )
+            .unwrap_err();
+        assert!(matches!(
+            locked_err,
+            AtlasError::EdgeBlocked {
+                state: EdgeState::Locked,
+                ..
+            }
+        ));
+
+        let blocked_err = atlas
+            .apply_spatial_update(
+                SpatialUpdate::MoveToKnown {
+                    place_id: "collapsed_gallery".to_owned(),
+                    edge_id: None,
+                },
+                &[],
+                &[],
+            )
+            .unwrap_err();
+        assert!(matches!(
+            blocked_err,
+            AtlasError::EdgeBlocked {
+                state: EdgeState::Blocked,
+                ..
+            }
+        ));
+
+        let hidden_err = atlas
+            .apply_spatial_update(
+                SpatialUpdate::MoveToKnown {
+                    place_id: "secret_sanctum".to_owned(),
+                    edge_id: None,
+                },
+                &[],
+                &[],
+            )
+            .unwrap_err();
+        assert!(matches!(hidden_err, AtlasError::HiddenPlace { .. }));
+        assert_eq!(atlas.party_location, "entry_hall");
+
+        let vault_edge_id = atlas
+            .active_region()
+            .unwrap()
+            .edges
+            .iter()
+            .find(|edge| edge.connects("entry_hall", "iron_vault"))
+            .unwrap()
+            .id
+            .clone();
+        let outcome = atlas
+            .apply_spatial_update(
+                SpatialUpdate::MoveToKnown {
+                    place_id: "iron_vault".to_owned(),
+                    edge_id: Some(vault_edge_id.clone()),
+                },
+                &[],
+                &[PlaceMutation {
+                    place_id: "entry_hall".to_owned(),
+                    unlock_edge_id: Some(vault_edge_id),
+                    ..PlaceMutation::default()
+                }],
+            )
+            .unwrap();
+        assert!(outcome.moved);
+        assert_eq!(atlas.party_location, "iron_vault");
+    }
+
+    #[test]
+    fn player_projection_strips_hidden_nodes_and_edges_and_redacts_unvisited_secrets() {
+        let mut atlas = WorldAtlas::seed_from_named_places(
+            "harbor_region",
+            "Saltwind Harbor",
+            "pier_gate",
+            "Pier Gate",
+            &[
+                SeedPlace {
+                    id: "pier_gate".to_owned(),
+                    name: "Pier Gate".to_owned(),
+                    kind: PlaceKind::Landmark,
+                    scale: PlaceScale::Site,
+                    summary: "Weathered timber pier overlooking the bay.".to_owned(),
+                    parent_id: None,
+                    visibility: None,
+                    links: vec![
+                        SeedLink {
+                            to: "customs_house".to_owned(),
+                            label: "Boardwalk to Customs House".to_owned(),
+                            kind: EdgeKind::Street,
+                            compass: Some(CompassDir::E),
+                            bidirectional: true,
+                            state: EdgeState::Open,
+                            lock_reason: None,
+                            travel_minutes: 2,
+                        },
+                        SeedLink {
+                            to: "smuggler_cove".to_owned(),
+                            label: "Hidden sea tunnel".to_owned(),
+                            kind: EdgeKind::Secret,
+                            compass: Some(CompassDir::S),
+                            bidirectional: true,
+                            state: EdgeState::Hidden,
+                            lock_reason: None,
+                            travel_minutes: 5,
+                        },
+                    ],
+                    battle_level: None,
+                },
+                SeedPlace {
+                    id: "customs_house".to_owned(),
+                    name: "Customs House".to_owned(),
+                    kind: PlaceKind::Landmark,
+                    scale: PlaceScale::Site,
+                    summary: "Brick harbor office with brass scales.".to_owned(),
+                    parent_id: None,
+                    visibility: None,
+                    links: vec![SeedLink {
+                        to: "smuggler_cove".to_owned(),
+                        label: "Cellar trapdoor".to_owned(),
+                        kind: EdgeKind::Secret,
+                        compass: Some(CompassDir::Down),
+                        bidirectional: true,
+                        state: EdgeState::Open,
+                        lock_reason: None,
+                        travel_minutes: 3,
+                    }],
+                    battle_level: None,
+                },
+                SeedPlace {
+                    id: "smuggler_cove".to_owned(),
+                    name: "Smuggler's Cove".to_owned(),
+                    kind: PlaceKind::Dungeon,
+                    scale: PlaceScale::Site,
+                    summary: "Secret sea cave hiding contraband crates.".to_owned(),
+                    parent_id: None,
+                    visibility: None,
+                    links: vec![],
+                    battle_level: None,
+                },
+            ],
+        )
+        .unwrap();
+
+        atlas
+            .record_plate("pier_gate", "plate-pier.png", true, 1)
+            .unwrap();
+        atlas
+            .set_place_npcs(
+                "pier_gate",
+                vec![AtlasNpc {
+                    name: "Harbormaster Fenn".to_owned(),
+                    look: "Oilskin coat".to_owned(),
+                    voice_gender: Some("male".to_owned()),
+                }],
+            )
+            .unwrap();
+
+        atlas
+            .record_plate("customs_house", "secret-customs-plate.png", true, 2)
+            .unwrap();
+        atlas
+            .set_place_npcs(
+                "customs_house",
+                vec![AtlasNpc {
+                    name: "Hidden Informant".to_owned(),
+                    look: "Hooded cloak".to_owned(),
+                    voice_gender: Some("female".to_owned()),
+                }],
+            )
+            .unwrap();
+        atlas
+            .node_mut("customs_house")
+            .unwrap()
+            .thing_notes
+            .insert("ledger".to_owned(), "Lists the smuggler bribes".to_owned());
+
+        atlas
+            .apply_spatial_update(
+                SpatialUpdate::Stay,
+                &[PlaceDiscovery {
+                    id: "old_lighthouse".to_owned(),
+                    name: "Old Lighthouse".to_owned(),
+                    kind: PlaceKind::Landmark,
+                    scale: PlaceScale::Site,
+                    parent_id: None,
+                    from_place_id: "pier_gate".to_owned(),
+                    edge_label: "Cliffside trail".to_owned(),
+                    edge_kind: EdgeKind::Trail,
+                    compass: Some(CompassDir::N),
+                    visibility: DiscoveryState::Rumored,
+                    rumor_note: Some("Sailors say a green flame burns atop it.".to_owned()),
+                }],
+                &[],
+            )
+            .unwrap();
+        {
+            let lighthouse = atlas.node_mut("old_lighthouse").unwrap();
+            lighthouse.summary = "Interior secret summary that must not leak".to_owned();
+            lighthouse.cached_plate = Some(CachedPlate {
+                media: "secret-lighthouse.png".to_owned(),
+                has_layout: false,
+                captured_turn: 3,
+                dirty: false,
+            });
+            lighthouse.npcs.push(AtlasNpc {
+                name: "Keeper Vane".to_owned(),
+                look: "Salt-crusted coat".to_owned(),
+                voice_gender: None,
+            });
+            lighthouse
+                .thing_notes
+                .insert("lens".to_owned(), "Cracked emerald lens".to_owned());
+        }
+
+        let view = atlas.project_for_player();
+        let json = serde_json::to_string(&view).unwrap();
+
+        assert!(!json.contains("smuggler_cove"));
+        assert!(!json.contains("Smuggler's Cove"));
+        assert!(!json.contains("Hidden sea tunnel"));
+        assert!(!json.contains("Cellar trapdoor"));
+        assert!(!json.contains("secret-customs-plate.png"));
+        assert!(!json.contains("Hidden Informant"));
+        assert!(!json.contains("smuggler bribes"));
+        assert!(!json.contains("secret-lighthouse.png"));
+        assert!(!json.contains("Keeper Vane"));
+        assert!(!json.contains("Cracked emerald lens"));
+        assert!(!json.contains("Interior secret summary"));
+
+        let pier = view.places.iter().find(|p| p.id == "pier_gate").unwrap();
+        assert!(pier.here);
+        assert_eq!(pier.plate.as_deref(), Some("plate-pier.png"));
+        assert_eq!(pier.npcs, vec!["Harbormaster Fenn".to_owned()]);
+
+        let lighthouse = view
+            .places
+            .iter()
+            .find(|p| p.id == "old_lighthouse")
+            .unwrap();
+        assert_eq!(lighthouse.visibility, DiscoveryState::Rumored);
+        assert_eq!(
+            lighthouse.rumor_note.as_deref(),
+            Some("Sailors say a green flame burns atop it.")
+        );
+        assert!(lighthouse.plate.is_none());
+        assert!(lighthouse.npcs.is_empty());
+        assert!(lighthouse.thing_notes.is_empty());
+        assert!(lighthouse.summary.is_empty());
+    }
+
+    #[test]
+    fn cached_plate_lifecycle_records_dirties_and_refreshes_cleanly() {
+        let mut atlas = WorldAtlas::seed_free_roam();
+        assert!(atlas.current_node().unwrap().cached_plate.is_none());
+
+        atlas
+            .record_plate("lantern_crossroads", "scene-turn-1.png", true, 1)
+            .unwrap();
+        let plate = atlas.current_node().unwrap().cached_plate.as_ref().unwrap();
+        assert_eq!(plate.media, "scene-turn-1.png");
+        assert!(plate.has_layout);
+        assert_eq!(plate.captured_turn, 1);
+        assert!(!plate.dirty);
+
+        atlas.mark_plate_dirty("lantern_crossroads").unwrap();
+        assert!(
+            atlas
+                .current_node()
+                .unwrap()
+                .cached_plate
+                .as_ref()
+                .unwrap()
+                .dirty
+        );
+
+        atlas
+            .record_plate("lantern_crossroads", "scene-turn-5.png", false, 5)
+            .unwrap();
+        let refreshed = atlas.current_node().unwrap().cached_plate.as_ref().unwrap();
+        assert_eq!(refreshed.media, "scene-turn-5.png");
+        assert!(!refreshed.has_layout);
+        assert_eq!(refreshed.captured_turn, 5);
+        assert!(!refreshed.dirty);
+    }
+
+    #[test]
+    fn world_atlas_round_trips_through_json_without_loss() {
+        let mut atlas = WorldAtlas::seed_free_roam();
+        atlas
+            .record_plate("lantern_crossroads", "crossroads-01.png", true, 4)
+            .unwrap();
+        atlas
+            .set_place_npcs(
+                "lantern_crossroads",
+                vec![AtlasNpc {
+                    name: "Lamplighter Mira".to_owned(),
+                    look: "Brass pole and hooded wool cloak".to_owned(),
+                    voice_gender: Some("female".to_owned()),
+                }],
+            )
+            .unwrap();
+        atlas
+            .apply_spatial_update(
+                SpatialUpdate::DiscoverAndMove {
+                    id: "old_foundry".to_owned(),
+                    name: "The Old Foundry".to_owned(),
+                    kind: PlaceKind::Dungeon,
+                    scale: PlaceScale::Site,
+                    parent_id: None,
+                    edge_label: "Sooty brick alley".to_owned(),
+                    edge_kind: EdgeKind::Alley,
+                    compass: Some(CompassDir::Se),
+                    summary: "Silent brick furnace hall smelling of cold ash.".to_owned(),
+                },
+                &[],
+                &[PlaceMutation {
+                    place_id: "old_foundry".to_owned(),
+                    mark_cleared: true,
+                    plate_dirty: false,
+                    add_hook: Some("Inspect the cracked bellows".to_owned()),
+                    remove_hook: None,
+                    unlock_edge_id: None,
+                    lock_edge_id: None,
+                    lock_reason: None,
+                }],
+            )
+            .unwrap();
+
+        let encoded = serde_json::to_string_pretty(&atlas).unwrap();
+        let decoded: WorldAtlas = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, atlas);
+
+        let context = decoded.render_storyteller_context();
+        assert!(context.contains("The Old Foundry"));
+        assert!(context.contains("id=old_foundry"));
+        assert!(context.contains("Inspect the cracked bellows"));
+        assert!(context.contains("lantern_crossroads"));
+    }
+
+    #[test]
+    fn discovery_rejects_visited_or_hidden_visibility_without_mutating_atlas() {
+        let mut atlas = WorldAtlas::seed_free_roam();
+        let before = atlas.clone();
+
+        let err = atlas
+            .apply_spatial_update(
+                SpatialUpdate::Stay,
+                &[PlaceDiscovery {
+                    id: "south_gate".to_owned(),
+                    name: "South Gate".to_owned(),
+                    kind: PlaceKind::Landmark,
+                    scale: PlaceScale::Site,
+                    parent_id: None,
+                    from_place_id: "lantern_crossroads".to_owned(),
+                    edge_label: "South road".to_owned(),
+                    edge_kind: EdgeKind::Road,
+                    compass: Some(CompassDir::S),
+                    visibility: DiscoveryState::Visited,
+                    rumor_note: None,
+                }],
+                &[],
+            )
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            AtlasError::InvalidDiscoveryVisibility {
+                visibility: DiscoveryState::Visited,
+                ..
+            }
+        ));
+        assert_eq!(atlas, before);
+    }
+
+    #[test]
+    fn travel_blocked_and_multi_hop_backtracking_and_mutations_work_as_contracted() {
+        let mut atlas = WorldAtlas::seed_free_roam();
+        atlas
+            .record_plate("lantern_crossroads", "plate-start.png", true, 1)
+            .unwrap();
+
+        atlas
+            .apply_spatial_update(
+                SpatialUpdate::MoveToKnown {
+                    place_id: "market_lane".to_owned(),
+                    edge_id: None,
+                },
+                &[],
+                &[],
+            )
+            .unwrap();
+        atlas
+            .apply_spatial_update(
+                SpatialUpdate::DiscoverAndMove {
+                    id: "brass_apothecary".to_owned(),
+                    name: "Brass Apothecary".to_owned(),
+                    kind: PlaceKind::Room,
+                    scale: PlaceScale::Room,
+                    parent_id: Some("market_lane".to_owned()),
+                    edge_label: "Green glass shop door".to_owned(),
+                    edge_kind: EdgeKind::Door,
+                    compass: Some(CompassDir::Inside),
+                    summary: "Shelves of labelled tinctures and dried herbs.".to_owned(),
+                },
+                &[],
+                &[PlaceMutation {
+                    place_id: "lantern_crossroads".to_owned(),
+                    plate_dirty: true,
+                    add_hook: Some("Ask about the missing courier".to_owned()),
+                    ..PlaceMutation::default()
+                }],
+            )
+            .unwrap();
+        assert_eq!(atlas.party_location, "brass_apothecary");
+        assert!(
+            atlas
+                .node("lantern_crossroads")
+                .unwrap()
+                .cached_plate
+                .as_ref()
+                .unwrap()
+                .dirty
+        );
+
+        let outcome = atlas
+            .apply_spatial_update(
+                SpatialUpdate::MoveToKnown {
+                    place_id: "wayfarers_rest".to_owned(),
+                    edge_id: None,
+                },
+                &[],
+                &[PlaceMutation {
+                    place_id: "lantern_crossroads".to_owned(),
+                    remove_hook: Some("Ask about the missing courier".to_owned()),
+                    ..PlaceMutation::default()
+                }],
+            )
+            .unwrap();
+        assert!(outcome.moved);
+        assert_eq!(outcome.from_place_id, "brass_apothecary");
+        assert_eq!(outcome.to_place_id, "wayfarers_rest");
+        assert!(
+            atlas
+                .node("lantern_crossroads")
+                .unwrap()
+                .open_hooks
+                .is_empty()
+        );
+
+        let blocked = atlas
+            .apply_spatial_update(
+                SpatialUpdate::TravelBlocked {
+                    target_place_id: "market_lane".to_owned(),
+                    edge_id: None,
+                    reason: "A festival wagon blocks the archway".to_owned(),
+                },
+                &[],
+                &[],
+            )
+            .unwrap();
+        assert!(!blocked.moved);
+        assert_eq!(blocked.from_place_id, "wayfarers_rest");
+        assert_eq!(blocked.to_place_id, "wayfarers_rest");
+        assert_eq!(
+            blocked.blocked_reason.as_deref(),
+            Some("A festival wagon blocks the archway")
+        );
+    }
+
+    #[test]
+    fn spatial_update_variants_round_trip_with_action_tag_and_reject_unknown_fields() {
+        let updates = [
+            SpatialUpdate::Stay,
+            SpatialUpdate::MoveToKnown {
+                place_id: "market_lane".to_owned(),
+                edge_id: Some("edge_lantern_crossroads_market_lane".to_owned()),
+            },
+            SpatialUpdate::DiscoverAndMove {
+                id: "tea_house".to_owned(),
+                name: "Lantern Tea House".to_owned(),
+                kind: PlaceKind::Tavern,
+                scale: PlaceScale::Site,
+                parent_id: None,
+                edge_label: "Painted wooden door".to_owned(),
+                edge_kind: EdgeKind::Door,
+                compass: Some(CompassDir::E),
+                summary: "Steaming copper kettles along a quiet counter.".to_owned(),
+            },
+            SpatialUpdate::TravelBlocked {
+                target_place_id: "iron_vault".to_owned(),
+                edge_id: None,
+                reason: "Heavy iron bars seal the entrance".to_owned(),
+            },
+        ];
+
+        for update in updates {
+            let encoded = serde_json::to_string(&update).unwrap();
+            let decoded: SpatialUpdate = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, update);
+        }
+
+        let unknown = r#"{"action":"move_to_known","place_id":"market_lane","bogus":true}"#;
+        assert!(serde_json::from_str::<SpatialUpdate>(unknown).is_err());
+    }
+}

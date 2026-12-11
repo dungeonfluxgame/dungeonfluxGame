@@ -314,6 +314,41 @@ pub(super) fn claim_voice(
     })
 }
 
+/// Replaces `character`'s stored voice with `voice` only when their current entry still matches
+/// `expected` (or is absent), so a concurrent operator override is never clobbered. Blocking; the
+/// caller holds no lock.
+pub(super) fn replace_voice_if(
+    path: &Path,
+    character: &str,
+    expected: &str,
+    voice: &str,
+) -> Result<Claimed, SpeechError> {
+    let character = check_character(character)?;
+    check_voice(voice)?;
+    let _writing = VOICE_WRITES.lock();
+    let mut book = VoiceBook::read(path)?;
+    match book.voice_of(character.as_str()) {
+        Some(own) if own != expected => Ok(Claimed {
+            voice: own.to_owned(),
+            given: false,
+        }),
+        Some(own) if own == voice => Ok(Claimed {
+            voice: own.to_owned(),
+            given: false,
+        }),
+        _ => {
+            book.file
+                .voices
+                .insert(character.as_str().to_owned(), voice.to_owned());
+            write_book(path, &book.file)?;
+            Ok(Claimed {
+                voice: voice.to_owned(),
+                given: true,
+            })
+        }
+    }
+}
+
 /// Writes `file` at `path` whole or not at all. The caller holds the write lock.
 fn write_book(path: &Path, file: &VoicesFile) -> Result<(), SpeechError> {
     let mut text = serde_json::to_string_pretty(file)

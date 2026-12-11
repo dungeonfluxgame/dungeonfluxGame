@@ -477,6 +477,7 @@ pub(crate) struct FakeShared {
     pub sends: std::sync::Mutex<Vec<Vec<u8>>>,
     pub turn_dispatched: tokio::sync::Notify,
     pub spawns: std::sync::atomic::AtomicUsize,
+    pub finishes: std::sync::atomic::AtomicUsize,
     pub kills: std::sync::atomic::AtomicUsize,
     pub drops: std::sync::atomic::AtomicUsize,
     pub helper_alive: std::sync::atomic::AtomicBool,
@@ -509,6 +510,7 @@ impl FakeRunner {
                 sends: std::sync::Mutex::new(Vec::new()),
                 turn_dispatched: tokio::sync::Notify::new(),
                 spawns: std::sync::atomic::AtomicUsize::new(0),
+                finishes: std::sync::atomic::AtomicUsize::new(0),
                 kills: std::sync::atomic::AtomicUsize::new(0),
                 drops: std::sync::atomic::AtomicUsize::new(0),
                 helper_alive: std::sync::atomic::AtomicBool::new(false),
@@ -649,6 +651,9 @@ impl ProcessSession for FakeSession {
     }
 
     async fn finish(&mut self) -> Result<(), ProcessError> {
+        self.shared
+            .finishes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Some(handle) = self.drain.take() {
             handle.abort();
             let _ = handle.await;

@@ -25,7 +25,8 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use crate::backends::codex_cli::process::TokioProcessRunner;
+use crate::backends::codex_cli::process::{ProcessRunner, TokioProcessRunner};
+use crate::backends::codex_cli::protocol::is_moderation_policy_code;
 use crate::backends::codex_cli::{
     AlphaRequirement, AttemptDirs, CodexCliConfig, CodexError, CodexImageRequest, CodexOutcome,
     GenerationFailureKind, ImageKind, StagedReference, UnknownReason, execute,
@@ -66,6 +67,11 @@ pub struct OneShotConfig {
     /// The signed-in Codex home the child runs with (its `CODEX_HOME`), whose
     /// `generated_images` folder may hold the picture. `None` looks only in the attempt folder.
     pub codex_home: Option<PathBuf>,
+    /// Extra CLI arguments inserted after built-in `-c` overrides and before `app-server`
+    /// (e.g. from `DF_IMAGERY_CODEX_ARGS`).
+    pub extra_args: Vec<String>,
+    /// Reasoning effort override (`"low"` by default, e.g. from `DF_IMAGERY_CODEX_EFFORT`).
+    pub reasoning_effort: Option<String>,
     /// The absolute limit for the whole attempt.
     pub deadline: Duration,
 }
@@ -177,9 +183,11 @@ pub enum OneShotError {
     /// The deadline ended the attempt. The provider may still have done the work.
     Timeout,
     /// The attempt was interrupted or its output was lost after work may have started.
-    Interrupted,
+    Interrupted { detail: String },
     /// The account's usage limit stopped the attempt.
     UsageLimited,
+    /// The provider declined the prompt under its content/safety moderation policy.
+    ModerationBlocked,
     /// The CLI could not be started: `kind` is the operating system's error kind.
     Transport { kind: String },
     /// The service refused or failed the turn, or its output could not be verified.
@@ -197,8 +205,9 @@ impl OneShotError {
             Self::InvalidConfig(_) => "invalid_config",
             Self::InvalidRequest(_) => "invalid_request",
             Self::Timeout => "timeout",
-            Self::Interrupted => "interrupted",
+            Self::Interrupted { .. } => "interrupted",
             Self::UsageLimited => "usage_limited",
+            Self::ModerationBlocked => "moderation_blocked",
             Self::Transport { .. } => "transport",
             Self::Refused { .. } => "refused",
             Self::Unreadable { .. } => "unreadable",
@@ -213,8 +222,13 @@ impl std::fmt::Display for OneShotError {
             Self::InvalidConfig(reason) => write!(formatter, "invalid config: {reason}"),
             Self::InvalidRequest(reason) => write!(formatter, "invalid request: {reason}"),
             Self::Timeout => formatter.write_str("the attempt timed out"),
-            Self::Interrupted => formatter.write_str("the attempt was interrupted"),
+            Self::Interrupted { detail } => {
+                write!(formatter, "the attempt was interrupted ({detail})")
+            }
             Self::UsageLimited => formatter.write_str("the account usage limit was reached"),
+            Self::ModerationBlocked => {
+                formatter.write_str("the prompt was declined by content moderation")
+            }
             Self::Transport { kind } => write!(formatter, "the cli could not start: {kind}"),
             Self::Refused { detail } => write!(formatter, "the turn was refused: {detail}"),
             Self::Unreadable { kind } => write!(formatter, "the picture was unreadable: {kind}"),
@@ -237,6 +251,32 @@ fn map_failure(error: CodexError) -> OneShotError {
         CodexError::GenerationFailed {
             kind: GenerationFailureKind::UsageLimited { .. },
         } => OneShotError::UsageLimited,
+        CodexError::GenerationFailed {
+            kind: GenerationFailureKind::Reported { kind },
+        } if is_moderation_policy_code(&kind) => OneShotError::ModerationBlocked,
+        CodexError::GenerationFailed {
+            kind: GenerationFailureKind::Reported { kind },
+        } => OneShotError::Refused {
+            detail: format!("generation_failed:{kind}"),
+        },
+        CodexError::Refused { code } if is_moderation_policy_code(&code) => {
+            OneShotError::ModerationBlocked
+        }
+        CodexError::Refused { code } => OneShotError::Refused {
+            detail: format!("rpc_refused:{code}"),
+        },
+        CodexError::TurnFailed { status } if is_moderation_policy_code(&status) => {
+            OneShotError::ModerationBlocked
+        }
+        CodexError::TurnFailed { status } => OneShotError::Refused {
+            detail: format!("turn_failed:{status}"),
+        },
+        CodexError::NoArtifact => OneShotError::Refused {
+            detail: "no_artifact".to_owned(),
+        },
+        CodexError::LostOutput => OneShotError::Interrupted {
+            detail: "handshake_lost_output".to_owned(),
+        },
         CodexError::Internal => OneShotError::Internal,
         other => OneShotError::Refused {
             detail: format!("{other:?}"),
@@ -368,6 +408,17 @@ pub async fn generate(
     config: &OneShotConfig,
     request: &OneShotRequest,
 ) -> Result<OneShotImage, OneShotError> {
+    generate_with_runner(config, request, &TokioProcessRunner).await
+}
+
+async fn generate_with_runner<R>(
+    config: &OneShotConfig,
+    request: &OneShotRequest,
+    runner: &R,
+) -> Result<OneShotImage, OneShotError>
+where
+    R: ProcessRunner,
+{
     if config.deadline.is_zero() {
         return Err(OneShotError::InvalidConfig("the deadline must not be zero"));
     }
@@ -380,6 +431,14 @@ pub async fn generate(
     }
     if let Some(home) = &config.codex_home {
         backend = backend.with_codex_home(home.clone());
+    }
+    if !config.extra_args.is_empty() {
+        backend = backend.with_extra_args(config.extra_args.clone());
+    }
+    if let Some(effort) = &config.reasoning_effort {
+        backend = backend
+            .with_reasoning_effort(effort)
+            .map_err(|_| OneShotError::InvalidConfig("the reasoning effort is not usable"))?;
     }
     if request.prompt.chars().count() > MAXIMUM_PROMPT_CHARS {
         return Err(OneShotError::InvalidRequest("the prompt is too long"));
@@ -414,15 +473,42 @@ pub async fn generate(
         OutputFormat::Png,
     );
     let started = Instant::now();
-    let outcome = execute(
+    let mut outcome = execute(
         &backend,
         &backend_request,
         &attempt,
-        &TokioProcessRunner,
+        runner,
         config.deadline,
         None,
     )
     .await;
+    // Allow exactly 1 safe automatic retry ONLY when the model answered in text without calling
+    // `image_generation` (`CodexError::NoArtifact`, $0 image cost incurred). Never auto-retry
+    // moderation, usage limits, timeouts, or any uncertain (`Unknown`) outcome.
+    if matches!(
+        outcome,
+        CodexOutcome::Failed {
+            error: CodexError::NoArtifact,
+            ..
+        }
+    ) {
+        let remaining = config.deadline.saturating_sub(started.elapsed());
+        if !remaining.is_zero() {
+            df_observe::record_audit_line(
+                "IMAGERY",
+                "IMAGERY codex_retry reason=no_artifact attempt=2".to_owned(),
+            );
+            outcome = execute(
+                &backend,
+                &backend_request,
+                &attempt,
+                runner,
+                remaining,
+                None,
+            )
+            .await;
+        }
+    }
     let elapsed = started.elapsed();
     let delivered = match outcome {
         CodexOutcome::Ready { receipt, usage } => read_delivered(
@@ -557,9 +643,9 @@ async fn read_delivered(
 fn map_unknown(reason: UnknownReason) -> OneShotError {
     match reason {
         UnknownReason::Deadline => OneShotError::Timeout,
-        UnknownReason::Cancelled | UnknownReason::Interrupted | UnknownReason::LostOutput => {
-            OneShotError::Interrupted
-        }
+        other => OneShotError::Interrupted {
+            detail: other.detail().to_owned(),
+        },
     }
 }
 
@@ -575,6 +661,8 @@ mod tests {
             work_root: std::env::temp_dir(),
             agent_model: None,
             codex_home: None,
+            extra_args: Vec::new(),
+            reasoning_effort: None,
             deadline: Duration::from_secs(1),
         };
         let request = OneShotRequest {
@@ -679,6 +767,8 @@ mod tests {
             work_root: work,
             agent_model: None,
             codex_home: None,
+            extra_args: Vec::new(),
+            reasoning_effort: None,
             deadline: Duration::from_secs(5),
         };
         let request = OneShotRequest {
@@ -711,6 +801,8 @@ mod tests {
             work_root: std::env::temp_dir(),
             agent_model: None,
             codex_home: None,
+            extra_args: Vec::new(),
+            reasoning_effort: None,
             deadline: Duration::from_secs(1),
         };
         let request = OneShotRequest {
@@ -734,6 +826,8 @@ mod tests {
             work_root: work,
             agent_model: None,
             codex_home: None,
+            extra_args: Vec::new(),
+            reasoning_effort: None,
             deadline: Duration::from_secs(5),
         };
         let request = OneShotRequest {
@@ -762,6 +856,8 @@ mod tests {
             work_root: blocker.clone(),
             agent_model: None,
             codex_home: None,
+            extra_args: Vec::new(),
+            reasoning_effort: None,
             deadline: Duration::from_secs(5),
         };
         let request = OneShotRequest {
@@ -922,5 +1018,174 @@ mod tests {
         ));
 
         let _ = folder.remove().await;
+    }
+
+    struct ScriptedMultiRunner {
+        attempts: std::sync::Mutex<std::collections::VecDeque<Vec<Vec<u8>>>>,
+        spawns: std::sync::atomic::AtomicUsize,
+        write_png_on_spawn: Option<usize>,
+    }
+
+    struct ScriptedSession {
+        lines: std::collections::VecDeque<Vec<u8>>,
+    }
+
+    impl crate::backends::codex_cli::process::ProcessSession for ScriptedSession {
+        async fn send(
+            &mut self,
+            _bytes: &[u8],
+        ) -> Result<(), crate::backends::codex_cli::process::ProcessError> {
+            Ok(())
+        }
+
+        async fn next_line(
+            &mut self,
+            _max_line_bytes: usize,
+        ) -> Result<Option<Vec<u8>>, crate::backends::codex_cli::process::ProcessError> {
+            Ok(self.lines.pop_front())
+        }
+
+        async fn finish(
+            &mut self,
+        ) -> Result<(), crate::backends::codex_cli::process::ProcessError> {
+            Ok(())
+        }
+
+        async fn kill(&mut self) -> Result<(), crate::backends::codex_cli::process::ProcessError> {
+            Ok(())
+        }
+    }
+
+    impl ProcessRunner for ScriptedMultiRunner {
+        type Session = ScriptedSession;
+
+        async fn spawn(
+            &self,
+            spec: &crate::backends::codex_cli::process::ProcessSpec,
+            _limits: &crate::backends::codex_cli::process::StreamLimits,
+        ) -> Result<Self::Session, crate::backends::codex_cli::process::ProcessError> {
+            let spawn_index = self.spawns.fetch_add(1, Ordering::SeqCst);
+            let mut lines = self
+                .attempts
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_default();
+            if self.write_png_on_spawn == Some(spawn_index) {
+                let outputs = spec.cwd.parent().unwrap().join("outputs");
+                let file = outputs.join("retried.png");
+                std::fs::write(&file, tiny_png()).unwrap();
+                let completed = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "method": "turn/completed",
+                    "params": {
+                        "threadId": "thread-1",
+                        "turn": {
+                            "id": "turn-1",
+                            "status": "completed",
+                            "items": [{
+                                "id": "item-retry",
+                                "type": "imageGeneration",
+                                "status": "completed",
+                                "savedPath": file.to_string_lossy(),
+                            }]
+                        }
+                    }
+                })
+                .to_string()
+                .into_bytes();
+                lines.push(completed);
+            }
+            Ok(ScriptedSession {
+                lines: lines.into(),
+            })
+        }
+    }
+
+    fn base_handshake_lines() -> Vec<Vec<u8>> {
+        vec![
+            br#"{"jsonrpc":"2.0","id":0,"result":{"codexHome":"/tmp"}}"#.to_vec(),
+            br#"{"jsonrpc":"2.0","id":1,"result":{"thread":{"id":"thread-1"}}}"#.to_vec(),
+            br#"{"jsonrpc":"2.0","id":2,"result":{"turn":{"id":"turn-1"}}}"#.to_vec(),
+        ]
+    }
+
+    #[tokio::test]
+    async fn oneshot_retries_once_on_no_artifact_and_never_retries_moderation_or_unknown() {
+        let work_root = attempt_work_root("retry");
+        std::fs::create_dir_all(&work_root).unwrap();
+        let config = OneShotConfig {
+            executable: work_root.join("fake-codex.exe"),
+            work_root: work_root.clone(),
+            agent_model: None,
+            codex_home: None,
+            extra_args: Vec::new(),
+            reasoning_effort: Some("low".to_owned()),
+            deadline: Duration::from_secs(10),
+        };
+        let req = OneShotRequest {
+            prompt: "a stone lantern".to_owned(),
+            width_px: 16,
+            height_px: 16,
+            base: None,
+            references: Vec::new(),
+        };
+
+        // Attempt 1 returns NoArtifact; attempt 2 succeeds.
+        let mut first = base_handshake_lines();
+        let no_artifact_turn = concat!(
+            r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"thread-1","#,
+            r#""turn":{"id":"turn-1","status":"completed","items":[]}}}"#,
+        );
+        first.push(no_artifact_turn.as_bytes().to_vec());
+        let second = base_handshake_lines();
+        let runner = ScriptedMultiRunner {
+            attempts: std::sync::Mutex::new([first.clone(), second].into()),
+            spawns: std::sync::atomic::AtomicUsize::new(0),
+            write_png_on_spawn: Some(1),
+        };
+        let image = generate_with_runner(&config, &req, &runner)
+            .await
+            .expect("retry after NoArtifact succeeds");
+        assert_eq!(runner.spawns.load(Ordering::SeqCst), 2);
+        assert_eq!(image.mime, "image/png");
+
+        // Moderation refusal must NEVER retry and maps to ModerationBlocked.
+        let mut moderated = base_handshake_lines();
+        let policy_turn = concat!(
+            r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"thread-1","#,
+            r#""turn":{"id":"turn-1","status":"failed","items":[],"#,
+            r#""error":{"codexErrorInfo":"cyberPolicy","httpStatusCode":400}}}}"#,
+        );
+        moderated.push(policy_turn.as_bytes().to_vec());
+        let mod_runner = ScriptedMultiRunner {
+            attempts: std::sync::Mutex::new([moderated, first.clone()].into()),
+            spawns: std::sync::atomic::AtomicUsize::new(0),
+            write_png_on_spawn: None,
+        };
+        let err = generate_with_runner(&config, &req, &mod_runner)
+            .await
+            .expect_err("moderation refused");
+        assert_eq!(err, OneShotError::ModerationBlocked);
+        assert_eq!(mod_runner.spawns.load(Ordering::SeqCst), 1);
+
+        // Child EOF (LostOutput) must NEVER retry and surfaces child_eof detail.
+        let eof_runner = ScriptedMultiRunner {
+            attempts: std::sync::Mutex::new([base_handshake_lines()].into()),
+            spawns: std::sync::atomic::AtomicUsize::new(0),
+            write_png_on_spawn: None,
+        };
+        let err = generate_with_runner(&config, &req, &eof_runner)
+            .await
+            .expect_err("eof interrupted");
+        assert_eq!(
+            err,
+            OneShotError::Interrupted {
+                detail: "child_eof".to_owned()
+            }
+        );
+        assert_eq!(eof_runner.spawns.load(Ordering::SeqCst), 1);
+
+        let _ = std::fs::remove_dir_all(&work_root);
     }
 }

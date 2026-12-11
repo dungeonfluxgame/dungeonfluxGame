@@ -46,9 +46,38 @@ mod tests;
 
 use artifact::{ArtifactError, check_staged_bytes};
 use process::{ProcessError, ProcessRunner, ProcessSession, ProcessSpec, StreamLimits};
-use protocol::{ProtocolError, image_instruction};
+use protocol::{DEFAULT_REASONING_EFFORT, ProtocolError, image_instruction};
 
 pub(crate) use protocol::ObservedUsage;
+
+/// Unused coding/agent features switched off via `-c features.<name>=false` before `app-server`.
+/// Both `image_generation` and `code_mode_host` intentionally stay enabled (`codex-cli 0.177.1`
+/// spawns `codex-code-mode-host` for image generation).
+const DISABLED_FEATURES: [&str; 15] = [
+    "plugins",
+    "memories",
+    "apps",
+    "shell_tool",
+    "unified_exec",
+    "view_image",
+    "skill_search",
+    "goals",
+    "tool_suggest",
+    "sleep_tool",
+    "browser_use",
+    "computer_use",
+    "in_app_browser",
+    "hooks",
+    "multi_agent",
+];
+
+/// Configuration overrides passed via `-c` before `app-server` to keep image turns lean and fast.
+const CONFIG_OVERRIDES: [&str; 4] = [
+    "web_search=\"disabled\"",
+    "include_environment_context=false",
+    "include_permissions_instructions=false",
+    "include_apps_instructions=false",
+];
 
 /// Adapter revision frozen into cache identity by the service; a
 /// compatibility-affecting behavior change here needs a new revision.
@@ -94,6 +123,13 @@ pub struct CodexCliConfig {
     /// image tool saves pictures in its read-only sandbox. `None` looks only in the outputs
     /// directory. The host fills it; the library never reads the environment for it.
     codex_home: Option<PathBuf>,
+    /// Extra CLI arguments inserted after the built-in lean `-c` flags and before `app-server`,
+    /// allowing runtime tuning via `DF_IMAGERY_CODEX_ARGS` without rebuilding.
+    extra_args: Vec<String>,
+    /// Reasoning effort passed both via `-c model_reasoning_effort=...` and `turn/start.effort`.
+    reasoning_effort: String,
+    #[cfg(test)]
+    bare_app_server_for_test: bool,
 }
 
 impl CodexCliConfig {
@@ -111,6 +147,10 @@ impl CodexCliConfig {
             max_stderr_bytes: CODEX_MAX_STDERR_BYTES_DEFAULT,
             max_artifact_bytes: MAX_UPLOAD_BYTES as u64,
             codex_home: None,
+            extra_args: Vec::new(),
+            reasoning_effort: DEFAULT_REASONING_EFFORT.to_owned(),
+            #[cfg(test)]
+            bare_app_server_for_test: false,
         };
         config.validate()?;
         Ok(config)
@@ -132,6 +172,36 @@ impl CodexCliConfig {
     /// Names the Codex home whose `generated_images/<thread>` folder may hold the turn's picture.
     pub fn with_codex_home(mut self, home: PathBuf) -> Self {
         self.codex_home = Some(home);
+        self
+    }
+
+    /// Appends extra CLI arguments before `app-server` so operators can override defaults at
+    /// runtime (e.g. `DF_IMAGERY_CODEX_ARGS`).
+    pub fn with_extra_args(mut self, extra_args: Vec<String>) -> Self {
+        self.extra_args = extra_args;
+        self
+    }
+
+    /// Sets the reasoning effort (`"low"` by default, e.g. from `DF_IMAGERY_CODEX_EFFORT`).
+    pub fn with_reasoning_effort(mut self, effort: &str) -> Result<Self, CodexConfigError> {
+        let trimmed = effort.trim();
+        if trimmed.is_empty()
+            || !trimmed
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        {
+            return Err(CodexConfigError::InvalidField {
+                field: "reasoning_effort",
+                reason: "reasoning effort must be a non-empty ASCII token",
+            });
+        }
+        self.reasoning_effort = trimmed.to_owned();
+        Ok(self)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_bare_app_server_for_test(mut self) -> Self {
+        self.bare_app_server_for_test = true;
         self
     }
 
@@ -235,6 +305,43 @@ impl CodexCliConfig {
     pub fn codex_home(&self) -> Option<&Path> {
         self.codex_home.as_deref()
     }
+
+    pub fn reasoning_effort(&self) -> &str {
+        &self.reasoning_effort
+    }
+}
+
+/// Builds the argv array for `codex ... app-server`: global `-c` flags disabling unused coding
+/// tools and agent context, then `model_reasoning_effort`, then operator `extra_args` (so they
+/// override defaults), then the `"app-server"` subcommand.
+pub(crate) fn app_server_args(config: &CodexCliConfig) -> Vec<std::ffi::OsString> {
+    #[cfg(test)]
+    if config.bare_app_server_for_test {
+        return vec![std::ffi::OsString::from("app-server")];
+    }
+    let mut args = Vec::with_capacity(
+        (DISABLED_FEATURES.len() + CONFIG_OVERRIDES.len() + 1) * 2 + config.extra_args.len() + 1,
+    );
+    for feature in DISABLED_FEATURES {
+        args.push(std::ffi::OsString::from("-c"));
+        args.push(std::ffi::OsString::from(format!(
+            "features.{feature}=false"
+        )));
+    }
+    for setting in CONFIG_OVERRIDES {
+        args.push(std::ffi::OsString::from("-c"));
+        args.push(std::ffi::OsString::from(setting));
+    }
+    args.push(std::ffi::OsString::from("-c"));
+    args.push(std::ffi::OsString::from(format!(
+        "model_reasoning_effort=\"{}\"",
+        config.reasoning_effort
+    )));
+    for extra in &config.extra_args {
+        args.push(std::ffi::OsString::from(extra));
+    }
+    args.push(std::ffi::OsString::from("app-server"));
+    args
 }
 
 fn nonzero(field: &'static str, value: u64) -> Result<(), CodexConfigError> {
@@ -566,7 +673,19 @@ pub enum UnknownReason {
     Deadline,
     Cancelled,
     Interrupted,
-    LostOutput,
+    LostOutput { detail: &'static str },
+}
+
+impl UnknownReason {
+    /// Concise sanitized diagnostic key for logs and typed error reporting.
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::Deadline => "deadline",
+            Self::Cancelled => "cancelled",
+            Self::Interrupted => "turn_interrupted",
+            Self::LostOutput { detail } => detail,
+        }
+    }
 }
 
 /// The backend outcome: verified bytes, a typed failure, or uncertainty that
@@ -696,12 +815,11 @@ where
         request.dimensions.height_px(),
         request.format.key(),
         alpha_label(request),
-        &outputs_root.to_string_lossy(),
         request.prompt.text(),
     );
     let spec = ProcessSpec {
         executable: config.executable().to_owned(),
-        args: vec![std::ffi::OsString::from("app-server")],
+        args: app_server_args(config),
         cwd: attempt.scratch().to_owned(),
     };
     let limits = StreamLimits {

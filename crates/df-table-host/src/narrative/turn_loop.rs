@@ -32,14 +32,17 @@ use df_scene_layout::{CharacterCue, CueKind};
 
 use super::scene_plate::{
     PlateRenderSpec, PlateSlot, UPDATING_SCENE_TITLE, build_turn_plate_prompt,
-    collect_seated_hero_visuals, should_render_turn_plate, spawn_scene_plate_render,
+    collect_seated_hero_visuals, should_render_turn_plate_for_slot, spawn_scene_plate_render,
 };
 use super::{MusicMood, NarrativeSignal, SessionZeroConstraints, clean_phrase, emit_tempo_signal};
 use crate::persona::check::CheckRoutes;
 use crate::persona::story::content_safety_rule;
 use crate::seat::adventure::AdventureMode;
 use crate::seat::book::Book;
+use crate::seat::live_state::{PersistedSceneNpc, save_checkpoint, snapshot_from_state};
 use crate::seat::talk::{Asking, InboxEntry, SavedLine};
+use crate::speech::Speech;
+pub(super) use crate::speech::VoiceGender;
 use crate::state::AppState;
 use crate::text::{ServiceReason, TEXT_DEADLINE, TextAskError, TextRuntime};
 
@@ -47,6 +50,8 @@ use crate::text::{ServiceReason, TEXT_DEADLINE, TextAskError, TextRuntime};
 const MAXIMUM_TRANSCRIPT_TURNS: usize = 16;
 /// Maximum recent mechanical roll summaries kept in turn context so checks never loop.
 const MAXIMUM_RECENT_ROLLS: usize = 8;
+/// Maximum visible NPCs retained in room state for SAM3 identification (`ALPHA-057`).
+const MAXIMUM_SCENE_NPCS: usize = 12;
 /// Poll interval passed to `SeatDesk::next_line` so active seats refresh dynamically.
 const INBOX_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// Backoff when no seats are currently seated at the table.
@@ -71,15 +76,30 @@ pub(super) const TRANSIENT_PAUSE_NOTICE: &str =
     "The Storyteller paused briefly — try your action again.";
 
 /// Standing Storyteller instructions for each production gameplay turn.
-const STORYTELLER_TURN_INSTRUCTION: &str = concat!(
+pub(super) const STORYTELLER_TURN_INSTRUCTION: &str = concat!(
     "You are the autonomous Storyteller of a live tabletop role-playing game using SRD 5.2.1 ",
     "rules. Never refer to yourself as Dungeon Master; use Storyteller. ",
     "Respond to the incoming player action or dialogue in 2 to 4 vivid, concrete sentences suited ",
     "for spoken narration on a shared living-room television. ",
+    "NEVER puppeteer any player's character: never invent dialogue, decisions, thoughts, or ",
+    "unrequested conversations on a player character's behalf. Describe only the world's ",
+    "response to what the player explicitly declared. ",
+    "Distinct location-arrival beat: whenever the player moves to a new location (location ",
+    "differs from adventure.location), write an arrival beat describing the new place and ",
+    "what or who is visible in the room, list every notable visible NPC in scene_npcs, set ",
+    "render_scene_plate to true with a rich grounded scene_visual_prompt showing the new ",
+    "location and visible NPCs, and set npc_speech to null and speaker_kind to \"storyteller\" ",
+    "unless the player explicitly addressed a specific NPC in their action — hand control ",
+    "straight back to the player via prompt_for_party so they choose who to approach and talk to ",
+    "directly. ",
     "Always write narration in 3rd-person from the Storyteller's perspective. Whenever an NPC ",
     "speaks aloud, put ONLY their direct 1st-person dialogue in npc_speech (with speaker set to ",
-    "that NPC's name and line in 1st-person without quotation marks) and set speaker_kind to ",
-    "\"npc\"; otherwise set speaker_kind to \"storyteller\" and npc_speech to null. ",
+    "that NPC's name, line in 1st-person without quotation marks, and voice_gender set to ",
+    "\"female\", \"male\", or \"neutral\") and set speaker_kind to \"npc\"; otherwise set ",
+    "speaker_kind to \"storyteller\" and npc_speech to null. ",
+    "Always populate scene_npcs with every notable NPC currently visible in the scene (each ",
+    "with concise name, vivid visual look, and voice_gender of \"female\", \"male\", or ",
+    "\"neutral\"), or an empty array [] if no notable NPCs are visible. ",
     "Enforce SRD 5.2.1 rules and grounded reality-gating: impossible, physics-breaking, or ",
     "instant-victory declarations (such as flying without magic, teleporting at will, conjuring ",
     "unlimited wealth, or defeating a foe without effort) must be refused in-fiction or converted ",
@@ -143,7 +163,7 @@ impl Drop for DmSessionHandle {
     }
 }
 
-/// Initial state handed to the autonomous Storyteller loop when a session opens play.
+/// Initial state handed to the autonomous Storyteller loop when a session opens or resumes play.
 #[derive(Debug, Clone)]
 pub(super) struct DmSessionSeed {
     pub(super) adventure_title: String,
@@ -151,6 +171,10 @@ pub(super) struct DmSessionSeed {
     pub(super) current_location: String,
     pub(super) total_scenes: u16,
     pub(super) scene_index: u16,
+    pub(super) turn_number: u64,
+    pub(super) turns_since_last_plate: u64,
+    pub(super) recent_rolls: Vec<String>,
+    pub(super) scene_npcs: Vec<SceneNpc>,
 }
 
 /// Whether the Storyteller alone spoke or an NPC also delivered 1st-person dialogue.
@@ -161,12 +185,24 @@ pub(super) enum SpeakerKind {
     Npc,
 }
 
-/// Direct 1st-person dialogue delivered by an NPC in their own distinct voice (`ALPHA-040`).
+/// Notable NPC currently visible in the scene so SAM3 can identify and anchor them on the live
+/// scene plate (`ALPHA-057`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SceneNpc {
+    pub(super) name: String,
+    pub(super) look: String,
+    pub(super) voice_gender: VoiceGender,
+}
+
+/// Direct 1st-person dialogue delivered by an NPC in their own distinct voice (`ALPHA-040`,
+/// `ALPHA-057`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct NpcSpeech {
     pub(super) speaker: String,
     pub(super) line: String,
+    pub(super) voice_gender: VoiceGender,
 }
 
 /// Closed roll category requested by the Storyteller (`ALPHA-042`, `ALPHA-046`).
@@ -211,6 +247,7 @@ pub(super) struct StorytellerTurn {
     pub(super) speaker: String,
     pub(super) speaker_kind: SpeakerKind,
     pub(super) npc_speech: Option<NpcSpeech>,
+    pub(super) scene_npcs: Vec<SceneNpc>,
     pub(super) location: String,
     pub(super) prompt_for_party: String,
     pub(super) music_mood: MusicMood,
@@ -255,6 +292,7 @@ pub(super) fn storyteller_turn_schema() -> Value {
     let abilities: Vec<&str> = Ability::ALL.iter().map(|ability| ability.key()).collect();
     let skills: Vec<&str> = Skill::ALL.iter().map(|skill| skill.key()).collect();
     let moods: Vec<&str> = MusicMood::ALL.iter().map(|mood| mood.key()).collect();
+    let genders = ["female", "male", "neutral"];
     json!({
         "type": "object",
         "additionalProperties": false,
@@ -263,6 +301,7 @@ pub(super) fn storyteller_turn_schema() -> Value {
             "speaker",
             "speaker_kind",
             "npc_speech",
+            "scene_npcs",
             "location",
             "prompt_for_party",
             "music_mood",
@@ -280,13 +319,27 @@ pub(super) fn storyteller_turn_schema() -> Value {
                     {
                         "type": "object",
                         "additionalProperties": false,
-                        "required": ["speaker", "line"],
+                        "required": ["speaker", "line", "voice_gender"],
                         "properties": {
                             "speaker": { "type": "string" },
-                            "line": { "type": "string" }
+                            "line": { "type": "string" },
+                            "voice_gender": { "type": "string", "enum": genders }
                         }
                     }
                 ]
+            },
+            "scene_npcs": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name", "look", "voice_gender"],
+                    "properties": {
+                        "name": { "type": "string" },
+                        "look": { "type": "string" },
+                        "voice_gender": { "type": "string", "enum": genders }
+                    }
+                }
             },
             "location": { "type": "string" },
             "prompt_for_party": { "type": "string" },
@@ -381,6 +434,13 @@ pub(super) fn parse_turn_response(
             return Err(TurnParseError::EmptyField("npc_speech.line"));
         }
     }
+    for npc in &mut parsed.scene_npcs {
+        npc.name = npc.name.trim().to_owned();
+        npc.look = npc.look.trim().to_owned();
+        if npc.name.is_empty() {
+            return Err(TurnParseError::EmptyField("scene_npcs.name"));
+        }
+    }
     if !parsed.render_scene_plate {
         parsed.scene_visual_prompt.clear();
     }
@@ -450,6 +510,8 @@ struct DmLoopState {
     turn_number: u64,
     turns_since_last_plate: u64,
     recent_rolls: Vec<String>,
+    scene_npcs: Vec<SceneNpc>,
+    last_npc_speaker: Option<String>,
 }
 
 struct PartyHeroSnapshot {
@@ -484,9 +546,11 @@ async fn run_dm_loop(
         current_location: seed.current_location,
         total_scenes: seed.total_scenes.max(1),
         scene_index: seed.scene_index.max(1),
-        turn_number: 0,
-        turns_since_last_plate: 0,
-        recent_rolls: Vec::new(),
+        turn_number: seed.turn_number,
+        turns_since_last_plate: seed.turns_since_last_plate,
+        recent_rolls: seed.recent_rolls,
+        scene_npcs: seed.scene_npcs,
+        last_npc_speaker: None,
     };
     app.record_line_and_echo(format!(
         "NARRATIVE dm_loop_started mode={} location={:?}",
@@ -686,6 +750,17 @@ fn build_turn_facts(
             })
         })
         .collect();
+    let scene_npcs_json: Vec<Value> = state
+        .scene_npcs
+        .iter()
+        .map(|npc| {
+            json!({
+                "name": npc.name,
+                "look": npc.look,
+                "voice_gender": npc.voice_gender.key(),
+            })
+        })
+        .collect();
     json!({
         "adventure": {
             "title": state.adventure_title,
@@ -701,6 +776,7 @@ fn build_turn_facts(
             "veils": constraints.veils,
         },
         "party": party_json,
+        "scene_npcs": scene_npcs_json,
         "recent_rolls": state.recent_rolls,
         "recent_transcript": recent,
         "incoming_action": {
@@ -711,6 +787,113 @@ fn build_turn_facts(
             "target": action.target,
         }
     })
+}
+
+/// Builds a single character cue scene change (`CueKind::Thinking`, `Speaking`, or `Quiet`).
+fn cue_change(character: &str, kind: CueKind) -> SceneChange {
+    SceneChange::Screen {
+        edit: ScreenEdit::Cue {
+            cue: CharacterCue {
+                character: character.to_owned(),
+                kind,
+            },
+        },
+    }
+}
+
+/// Resolves an anchored SAM3 region label that should display `CueKind::Thinking` while the
+/// Storyteller generates the turn's reply (`ALPHA-057`). Uses only structured `action_target` or
+/// `last_npc_speaker` anchored on the current location's plate — never keyword matching.
+pub(super) fn resolve_thinking_region(
+    plate_slot: &PlateSlot,
+    action_target: Option<&str>,
+    last_npc_speaker: Option<&str>,
+    current_location: &str,
+) -> Option<String> {
+    if let Some(target) = action_target.map(str::trim).filter(|text| !text.is_empty())
+        && let Some((label, _, _)) = plate_slot.find_speaker_region(target)
+    {
+        return Some(label);
+    }
+    if let Some(speaker) = last_npc_speaker
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        && plate_slot.continuity_base_for(current_location).is_some()
+        && let Some((label, _, _)) = plate_slot.find_speaker_region(speaker)
+    {
+        return Some(label);
+    }
+    None
+}
+
+/// Returns `true` when an unrequested NPC speech arrived on a pure location transition whose new
+/// room plate is about to render and whose speaker is not anchored on the current plate yet
+/// (`ALPHA-055`).
+pub(super) fn should_defer_arrival_npc(
+    location_changed: bool,
+    plate_will_render: bool,
+    action_target: Option<&str>,
+    npc_speech: Option<&NpcSpeech>,
+    plate_slot: &PlateSlot,
+) -> bool {
+    if !location_changed || !plate_will_render {
+        return false;
+    }
+    if action_target.is_some_and(|target| !target.trim().is_empty()) {
+        return false;
+    }
+    let Some(npc) = npc_speech else {
+        return false;
+    };
+    plate_slot.find_speaker_region(&npc.speaker).is_none()
+}
+
+/// Updates `state.scene_npcs` and `state.last_npc_speaker` from the Storyteller's turn report.
+/// Clears prior-room NPCs when `location_changed` is true; otherwise merges by normalized id/name.
+fn update_scene_npcs(
+    state: &mut DmLoopState,
+    location_changed: bool,
+    reported: &[SceneNpc],
+    spoken: Option<&NpcSpeech>,
+) {
+    if location_changed {
+        state.scene_npcs = reported.iter().take(MAXIMUM_SCENE_NPCS).cloned().collect();
+        state.last_npc_speaker = None;
+    } else {
+        for npc in reported {
+            upsert_scene_npc(&mut state.scene_npcs, npc);
+        }
+    }
+    if let Some(npc) = spoken {
+        state.last_npc_speaker = Some(npc.speaker.clone());
+        let spoken_entry = SceneNpc {
+            name: npc.speaker.clone(),
+            look: String::new(),
+            voice_gender: npc.voice_gender,
+        };
+        upsert_scene_npc(&mut state.scene_npcs, &spoken_entry);
+    }
+}
+
+fn upsert_scene_npc(scene_npcs: &mut Vec<SceneNpc>, incoming: &SceneNpc) {
+    let incoming_slug = Speech::npc_voice_slug(&incoming.name);
+    if let Some(existing) = scene_npcs.iter_mut().find(|existing| {
+        existing.name.eq_ignore_ascii_case(&incoming.name)
+            || incoming_slug.as_deref().is_some_and(|slug| {
+                Speech::npc_voice_slug(&existing.name)
+                    .as_deref()
+                    .is_some_and(|existing_slug| existing_slug.eq_ignore_ascii_case(slug))
+            })
+    }) {
+        if !incoming.look.is_empty() {
+            existing.look = incoming.look.clone();
+        }
+        existing.voice_gender = incoming.voice_gender;
+        return;
+    }
+    if scene_npcs.len() < MAXIMUM_SCENE_NPCS {
+        scene_npcs.push(incoming.clone());
+    }
 }
 
 async fn process_player_turn(
@@ -745,11 +928,38 @@ async fn process_player_turn(
         actor_name,
     );
 
+    let thinking_region = resolve_thinking_region(
+        plate_slot,
+        action.target.as_deref(),
+        state.last_npc_speaker.as_deref(),
+        &state.current_location,
+    );
+    if let Some(region_label) = &thinking_region {
+        let _ =
+            crate::playground::apply_scene_change(app, cue_change(region_label, CueKind::Thinking))
+                .await;
+        app.record_line(format!("NARRATIVE npc_thinking region={region_label}"));
+    }
+
     match ask_storyteller_turn(app, facts, &seat_ids).await {
         Ok(turn) => {
-            apply_storyteller_turn(app, state, turn, &seat_ids, plate_slot, npc_followup).await;
+            let delivery = TurnDelivery {
+                seat_ids: &seat_ids,
+                action_target: action.target.as_deref(),
+                thinking_region,
+                plate_slot,
+                npc_followup,
+            };
+            apply_storyteller_turn(app, state, turn, delivery).await;
         }
         Err(failure) => {
+            if let Some(region_label) = &thinking_region {
+                let _ = crate::playground::apply_scene_change(
+                    app,
+                    cue_change(region_label, CueKind::Quiet),
+                )
+                .await;
+            }
             recover_from_turn_failure(app, state, action.seat, &seat_ids, failure).await;
         }
     }
@@ -804,14 +1014,28 @@ async fn ask_storyteller_turn(
     }
 }
 
+struct TurnDelivery<'a> {
+    seat_ids: &'a [u64],
+    action_target: Option<&'a str>,
+    thinking_region: Option<String>,
+    plate_slot: &'a Arc<PlateSlot>,
+    npc_followup: &'a Arc<Mutex<Option<JoinHandle<()>>>>,
+}
+
 async fn apply_storyteller_turn(
     app: &Arc<AppState>,
     state: &mut DmLoopState,
     turn: StorytellerTurn,
-    seat_ids: &[u64],
-    plate_slot: &Arc<PlateSlot>,
-    npc_followup: &Arc<Mutex<Option<JoinHandle<()>>>>,
+    delivery: TurnDelivery<'_>,
 ) {
+    let TurnDelivery {
+        seat_ids,
+        action_target,
+        thinking_region,
+        plate_slot,
+        npc_followup,
+    } = delivery;
+
     // Cancel any earlier turn's delayed NPC follow-up clip/callout.
     if let Some(earlier) = npc_followup
         .lock()
@@ -824,6 +1048,45 @@ async fn apply_storyteller_turn(
     let location_changed =
         !clean_phrase(&turn.location).eq_ignore_ascii_case(&clean_phrase(&state.current_location));
     state.current_location = clean_phrase(&turn.location);
+
+    // Decide plate refresh early so arrival enforcement knows whether a new plate is rendering.
+    state.turns_since_last_plate = state.turns_since_last_plate.saturating_add(1);
+    let render_plate = should_render_turn_plate_for_slot(
+        plate_slot,
+        location_changed,
+        turn.render_scene_plate,
+        state.turns_since_last_plate,
+    );
+    let plate_will_render = render_plate && app.image_generator().generates();
+
+    // Enforce distinct location-arrival beat (ALPHA-055): never dump an unrequested NPC monologue
+    // over the previous location's backdrop while the new room plate is still rendering.
+    let effective_npc_speech = if should_defer_arrival_npc(
+        location_changed,
+        plate_will_render,
+        action_target,
+        turn.npc_speech.as_ref(),
+        plate_slot,
+    ) {
+        if let Some(npc) = &turn.npc_speech {
+            app.record_line_and_echo(format!(
+                "NARRATIVE arrival_npc_deferred speaker={:?} location={:?} gender={}",
+                npc.speaker,
+                state.current_location,
+                npc.voice_gender.key()
+            ));
+        }
+        None
+    } else {
+        turn.npc_speech.clone()
+    };
+
+    update_scene_npcs(
+        state,
+        location_changed,
+        &turn.scene_npcs,
+        effective_npc_speech.as_ref(),
+    );
 
     // 1. Mechanically resolve any requested SRD 5.2.1 check, saving throw, or attack roll
     //    (ALPHA-042, ALPHA-046).
@@ -885,7 +1148,7 @@ async fn apply_storyteller_turn(
     };
 
     // 2. Voice Storyteller 3rd-person narration in narrator voice and optional 1st-person NPC
-    //    dialogue in a distinct per-NPC voice (ALPHA-040, ALPHA-045).
+    //    dialogue in a distinct per-NPC voice (ALPHA-040, ALPHA-045, ALPHA-057).
     let narration_voiced = match app.speech() {
         Some(speech) => speech.narrate(&turn.narration).await,
         None => None,
@@ -897,8 +1160,12 @@ async fn apply_storyteller_turn(
         _ => (None, None),
     };
 
-    let npc_voiced = match (&turn.npc_speech, app.speech()) {
-        (Some(npc), Some(speech)) => speech.speak_as(&npc.speaker, &npc.line).await,
+    let npc_voiced = match (&effective_npc_speech, app.speech()) {
+        (Some(npc), Some(speech)) => {
+            speech
+                .speak_as_with_gender(&npc.speaker, npc.voice_gender, &npc.line)
+                .await
+        }
         _ => None,
     };
     let (npc_clip, npc_bytes) = match &npc_voiced {
@@ -907,6 +1174,10 @@ async fn apply_storyteller_turn(
         }
         _ => (None, None),
     };
+
+    let region_match = effective_npc_speech
+        .as_ref()
+        .and_then(|npc| plate_slot.find_speaker_region(&npc.speaker));
 
     let mut changes = vec![
         SceneChange::Story {
@@ -929,6 +1200,14 @@ async fn apply_storyteller_turn(
             progress: Edit::Keep,
         },
     ];
+    if let Some(thought_label) = &thinking_region {
+        let same_speaker = region_match
+            .as_ref()
+            .is_some_and(|(label, _, _)| label == thought_label);
+        if !same_speaker {
+            changes.push(cue_change(thought_label, CueKind::Quiet));
+        }
+    }
     if let Some(clip) = &narration_clip {
         changes.push(crate::speech::sound_change(clip));
     }
@@ -942,8 +1221,7 @@ async fn apply_storyteller_turn(
     );
 
     // 3. Deliver 1st-person NPC voice + TV highlight callout (SAM3 region match when available).
-    if let Some(npc) = turn.npc_speech.clone() {
-        let region_match = plate_slot.find_speaker_region(&npc.speaker);
+    if let Some(npc) = effective_npc_speech.clone() {
         if narration_clip.is_some() && npc_clip.is_some() {
             let delay = AppState::estimated_audio_duration(narration_bytes.unwrap_or(0))
                 .min(MAXIMUM_NPC_SEQUENCING_DELAY);
@@ -965,7 +1243,7 @@ async fn apply_storyteller_turn(
     let ask_id = {
         let mut talk = app.seats().talk();
         talk.hear(None, &turn.narration);
-        if let Some(npc) = &turn.npc_speech {
+        if let Some(npc) = &effective_npc_speech {
             talk.hear(Some(npc.speaker.as_str()), &npc.line);
         }
         if let Some(summary) = &resolved_roll_summary {
@@ -980,14 +1258,9 @@ async fn apply_storyteller_turn(
     }
     emit_tempo_signal(app, NarrativeSignal::Mood(turn.music_mood)).await;
 
-    // 6. Scene-plate update schedule with 1-turn same-location cooldown, hero refs, continuity,
-    //    and superseded-job cancellation (ALPHA-036, ALPHA-043, ALPHA-045).
-    state.turns_since_last_plate = state.turns_since_last_plate.saturating_add(1);
-    let render_plate = should_render_turn_plate(
-        location_changed,
-        turn.render_scene_plate,
-        state.turns_since_last_plate,
-    );
+    // 6. Scene-plate update schedule with 1-turn same-location cooldown, 60s refresh interval,
+    //    hero refs, Free Roam NPCs for SAM3, continuity, and superseded-job cancellation
+    //    (ALPHA-036, ALPHA-043, ALPHA-045, ALPHA-057, ALPHA-059).
     if render_plate {
         let continuity_base = if location_changed {
             None
@@ -1015,25 +1288,50 @@ async fn apply_storyteller_turn(
                 location: state.current_location.clone(),
                 prompt,
                 heroes,
+                scene_npcs: state.scene_npcs.clone(),
                 continuity_base,
             },
         );
         state.turns_since_last_plate = 0;
     }
 
+    let mut checkpoint = snapshot_from_state(app, state.adventure_mode.key());
+    checkpoint.adventure_title = state.adventure_title.clone();
+    checkpoint.current_location = state.current_location.clone();
+    checkpoint.turn_number = state.turn_number;
+    checkpoint.turns_since_last_plate = state.turns_since_last_plate;
+    if let Some(media) = plate_slot.active_media() {
+        checkpoint.active_plate_media = Some(media);
+    }
+    checkpoint.scene_npcs = state
+        .scene_npcs
+        .iter()
+        .map(|npc| PersistedSceneNpc {
+            name: npc.name.clone(),
+            look: npc.look.clone(),
+            voice_gender: npc.voice_gender.key().to_owned(),
+        })
+        .collect();
+    checkpoint.recent_rolls = state.recent_rolls.clone();
+    save_checkpoint(app, &checkpoint);
+
+    let npc_gender = effective_npc_speech
+        .as_ref()
+        .map_or("none", |npc| npc.voice_gender.key());
     app.record_line_and_echo(format!(
-        "NARRATIVE turn_done turn={} location={:?} mood={} voiced={} npc_voiced={} plate={} \
-         ask={ask_id}",
+        "NARRATIVE turn_done turn={} location={:?} mood={} voiced={} npc_voiced={} \
+         gender={npc_gender} npcs={} plate={} ask={ask_id}",
         state.turn_number,
         state.current_location,
         turn.music_mood.key(),
         matches!(narration_voiced, Some(crate::speech::Voiced::Played { .. })),
         matches!(npc_voiced, Some(crate::speech::Voiced::Played { .. })),
+        state.scene_npcs.len(),
         render_plate,
     ));
 }
 
-async fn present_npc_speech(
+pub(super) async fn present_npc_speech(
     app: &Arc<AppState>,
     npc: &NpcSpeech,
     clip_name: Option<String>,
@@ -1044,31 +1342,25 @@ async fn present_npc_speech(
     let mut shot = None;
     if let Some((region_label, others, media)) = region_match {
         let speaker_shot = crate::cast::routes::speaker_shot(app, &region_label, &npc.line).await;
+        // Clear the Storyteller narration box before showing the anchored SAM3 NPC bubble so the
+        // DM box never lingers underneath the NPC's speech bubble (ALPHA-057).
+        app.narration_rest().cancel();
+        changes.push(SceneChange::ClearNarration {});
         for other in others {
-            changes.push(SceneChange::Screen {
-                edit: ScreenEdit::Cue {
-                    cue: CharacterCue {
-                        character: other,
-                        kind: CueKind::Quiet,
-                    },
-                },
-            });
+            changes.push(cue_change(&other, CueKind::Quiet));
         }
         changes.extend(speaker_shot.change());
-        changes.push(SceneChange::Screen {
-            edit: ScreenEdit::Cue {
-                cue: CharacterCue {
-                    character: region_label.clone(),
-                    kind: CueKind::Speaking {
-                        line: npc.line.clone(),
-                    },
-                },
+        changes.push(cue_change(
+            &region_label,
+            CueKind::Speaking {
+                line: npc.line.clone(),
             },
-        });
+        ));
         shot = Some(speaker_shot);
         app.record_line(format!(
-            "NARRATIVE npc_highlight speaker={:?} region={region_label} media={media}",
-            npc.speaker
+            "NARRATIVE npc_highlight speaker={:?} region={region_label} media={media} gender={}",
+            npc.speaker,
+            npc.voice_gender.key()
         ));
     } else {
         changes.push(SceneChange::Narration {
@@ -1080,15 +1372,21 @@ async fn present_npc_speech(
             placement: None,
             progress: Edit::Keep,
         });
+        app.record_line(format!(
+            "NARRATIVE npc_dialogue_fallback speaker={:?} gender={}",
+            npc.speaker,
+            npc.voice_gender.key()
+        ));
     }
     if let Some(clip) = &clip_name {
         changes.push(crate::speech::sound_change(clip));
     }
-    if let Ok(applied) = crate::playground::apply_scene_changes(app, changes).await
-        && let Some(speaker_shot) = shot
-    {
-        speaker_shot.applied(app, applied.revision);
-        app.on_character_speaking();
+    let applied = crate::playground::apply_scene_changes(app, changes).await;
+    if let Some(speaker_shot) = shot {
+        if let Ok(reply) = applied {
+            speaker_shot.applied(app, reply.revision);
+            app.on_character_speaking();
+        }
     } else {
         app.schedule_dm_narration_clear_with_bytes(
             clip_name,

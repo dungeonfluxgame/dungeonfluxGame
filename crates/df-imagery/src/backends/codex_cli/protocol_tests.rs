@@ -116,6 +116,14 @@ fn thread_start_params_carry_ephemeral_never_and_read_only_sandbox() {
     assert_eq!(params["approvalPolicy"], Value::from("never"));
     assert_eq!(params["sandbox"], Value::from("read-only"));
     assert_eq!(params["model"], Value::from("agent-x"));
+    assert_eq!(
+        params["baseInstructions"],
+        Value::from(IMAGE_RELAY_INSTRUCTIONS)
+    );
+    assert_eq!(
+        params["developerInstructions"],
+        Value::from(IMAGE_RELAY_INSTRUCTIONS)
+    );
 }
 
 #[test]
@@ -124,12 +132,15 @@ fn turn_start_keeps_text_first_then_ordered_images() {
         "thread-1",
         "a calm lake",
         &["/tmp/in/a.png".to_owned(), "/tmp/in/b.png".to_owned()],
+        "low",
     );
     let input = params["input"].as_array().unwrap();
     assert_eq!(input.len(), 3);
     assert_eq!(input[0]["type"], Value::from("text"));
     assert_eq!(input[1]["path"], Value::from("/tmp/in/a.png"));
     assert_eq!(input[2]["path"], Value::from("/tmp/in/b.png"));
+    assert_eq!(params["effort"], Value::from("low"));
+    assert_eq!(params["summary"], Value::from("none"));
 }
 
 #[test]
@@ -267,12 +278,61 @@ fn repeated_reordered_and_missing_breakdowns_keep_whole_counter_snapshots() {
 
 #[test]
 fn image_instruction_keeps_operation_contract_and_user_content() {
-    let text = image_instruction("generate", 8, 4, "png", "either", "/out", "a lake");
+    let text = image_instruction("generate", 8, 4, "png", "either", "a lake");
     assert!(text.contains("generate"));
     assert!(text.contains("8 by 4"));
     assert!(text.contains("png"));
-    assert!(text.contains("/out"));
     assert!(text.contains("a lake"));
+    assert!(!text.contains("Write the finished image"));
+}
+
+#[test]
+fn null_input_images_parses_as_none_without_wrong_type() {
+    let view = extract_turn_completed(&completed_params(concat!(
+        r#"{"id":"item-null","type":"imageGeneration","#,
+        r#""status":"completed","savedPath":"/tmp/out/img.png","inputImages":null}"#,
+    )))
+    .unwrap();
+    assert_eq!(view.items.len(), 1);
+    assert_eq!(view.items[0].input_images, None);
+}
+
+#[test]
+fn turn_error_and_error_notification_classify_moderation_and_http_status() {
+    let misalignment = serde_json::json!({
+        "threadId": "thread-1",
+        "turn": {
+            "id": "turn-1",
+            "status": "failed",
+            "items": [],
+            "error": {
+                "codexErrorInfo": "misalignmentPolicyViolation",
+                "httpStatusCode": 400,
+                "message": "SECRET-PROMPT-ECHO blocked"
+            }
+        }
+    });
+    let view = extract_turn_completed(&misalignment).unwrap();
+    let error = view.error.expect("turn error parsed");
+    assert!(error.moderation_blocked);
+    assert_eq!(error.http_status, Some(400));
+    assert_eq!(error.summary(), "misalignmentPolicyViolation");
+    assert!(!error.summary().contains("SECRET-PROMPT-ECHO"));
+
+    let notif = parse_error_notification(&serde_json::json!({
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "willRetry": false,
+        "error": {
+            "codexErrorInfo": { "responseStreamFailed": { "httpStatusCode": 502 } }
+        }
+    }))
+    .expect("error notification parsed");
+    assert_eq!(notif.thread_id.as_deref(), Some("thread-1"));
+    assert_eq!(notif.turn_id.as_deref(), Some("turn-1"));
+    assert!(!notif.will_retry);
+    assert_eq!(notif.error.http_status, Some(502));
+    assert_eq!(notif.error.summary(), "responseStreamFailed_http_502");
 }
 
 #[test]

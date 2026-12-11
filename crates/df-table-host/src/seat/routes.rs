@@ -676,8 +676,9 @@ async fn seat_account(
     let host_authorized =
         is_host_grant_authorized(role, token_table_id, expected_table_id(state).as_deref());
     if host_authorized && state.seats().host_seat().is_none() {
-        let _ = state.seats().take_host(card.seat);
+        let _ = state.seats().claim_host(card.seat).await;
     }
+    let _ = state.seats().import_account_heroes(key).await;
     state.record_line(format!(
         "SEAT account_seated seat={} role={}",
         card.seat,
@@ -725,6 +726,7 @@ async fn check_seat_custody(state: &AppState, seat: u64) -> Result<(), SeatError
 async fn heroes(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let result = async {
         let key = KeyHash::from_headers(&headers)?;
+        let _ = state.seats().import_account_heroes(&key).await;
         let mut open = state.seats().open().await?;
         let seat = open
             .books()
@@ -2011,9 +2013,9 @@ async fn leave(
         }
     }
     open.books().free(seat);
+    state.seats().release_host(seat);
     open.save(Book::Seats).await?;
     drop(open);
-    state.seats().release_host(seat);
     state.seats().talk().forget_seat(seat);
     // The seat is out of creation; its hero's finished build is kept for the hero (`creation`).
     crate::creation::release_seat(state, seat).await?;
@@ -2344,7 +2346,10 @@ async fn start_scenario(
                 ));
             }
         }
+        let mode_key = mode.key().to_owned();
         state.narrative().open_opening_scene(state, mode).await;
+        let checkpoint = super::live_state::snapshot_from_state(state, &mode_key);
+        super::live_state::save_checkpoint(state, &checkpoint);
         return Ok(());
     };
     let launches = {
@@ -2501,6 +2506,7 @@ async fn host_choice(
                 scenario::pause_save(state, scenario)
                     .await
                     .map_err(refuse)?;
+                super::live_state::clear_checkpoint(state);
             } else {
                 pause_save_standalone(state, seat, gathering)
                     .await
@@ -2639,6 +2645,7 @@ async fn pause_save_standalone(
         };
     if !gathering {
         state.narrative().stop_dm_session();
+        super::live_state::clear_checkpoint(state);
         state.seats().set_active_save_id(None);
         state.seats().set_runner_state(None);
         {
@@ -2742,7 +2749,7 @@ async fn host_claim(
             state.seats().check_host_key(&address, &key),
             ("wrong_key", SeatError::HostKeyMismatch),
         )?;
-        match state.seats().take_host(record.seat) {
+        match state.seats().claim_host(record.seat).await? {
             HostTake::Taken => {
                 state.record_line(format!(
                     "SEAT host refused reason=taken seat={}",
@@ -2955,11 +2962,40 @@ async fn hero_rename(
         let HeroRenameRequest { hero, name } = read_body(bytes)?;
         let name = checked_name(&name)?;
         let mut open = state.seats().open().await?;
+        let previous_mirror = open.books().hero(hero).and_then(|existing| {
+            existing.account_id.clone().map(|account_id| {
+                (
+                    account_id,
+                    existing.name.clone(),
+                    existing.species.clone(),
+                    existing.class.clone(),
+                )
+            })
+        });
         let card = open
             .books()
             .rename_hero(&record.key, hero, name.to_owned())?;
         open.save(Book::Heroes).await?;
         drop(open);
+        if let Some((account_id, old_name, species, class)) = previous_mirror
+            && !old_name.eq_ignore_ascii_case(&card.name)
+        {
+            let dir = state.seats().directory().to_path_buf();
+            let _ = run_blocking(
+                move || {
+                    super::book::remove_account_hero_mirror(
+                        &dir,
+                        &account_id,
+                        &old_name,
+                        &species,
+                        &class,
+                    );
+                    Ok::<_, ()>(())
+                },
+                (),
+            )
+            .await;
+        }
         state.record_line(format!(
             "SEAT hero_renamed seat={} hero={hero}",
             record.seat
@@ -2991,11 +3027,38 @@ async fn hero_delete(
             return Err(SeatError::NotApplied);
         }
         let mut open = state.seats().open().await?;
+        let deleted_mirror = open.books().hero(hero).and_then(|existing| {
+            existing.account_id.clone().map(|account_id| {
+                (
+                    account_id,
+                    existing.name.clone(),
+                    existing.species.clone(),
+                    existing.class.clone(),
+                )
+            })
+        });
         open.books().delete_hero(&record.key, hero)?;
         open.save(Book::Seats).await?;
         open.save(Book::Heroes).await?;
         let heroes = open.books().heroes_of(&record.key)?;
         drop(open);
+        if let Some((account_id, name, species, class)) = deleted_mirror {
+            let dir = state.seats().directory().to_path_buf();
+            let _ = run_blocking(
+                move || {
+                    super::book::remove_account_hero_mirror(
+                        &dir,
+                        &account_id,
+                        &name,
+                        &species,
+                        &class,
+                    );
+                    Ok::<_, ()>(())
+                },
+                (),
+            )
+            .await;
+        }
         state.record_line(format!(
             "SEAT hero_deleted seat={} hero={hero}",
             record.seat

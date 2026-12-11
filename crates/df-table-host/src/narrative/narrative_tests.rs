@@ -13,7 +13,11 @@ use df_playground::seat::wire::{SayKind, hex_digits};
 use df_table::canvas::Canvas;
 use df_table::kind::KindRegistry;
 
-use super::turn_loop::{INSUFFICIENT_POOL_NOTICE, parse_turn_response, storyteller_turn_schema};
+use super::turn_loop::{
+    INSUFFICIENT_POOL_NOTICE, NpcSpeech, STORYTELLER_TURN_INSTRUCTION, SceneNpc, VoiceGender,
+    parse_turn_response, present_npc_speech, resolve_thinking_region, should_defer_arrival_npc,
+    storyteller_turn_schema,
+};
 use super::*;
 use crate::event_log::EventLog;
 use crate::imagegen::{BackendError, BackendRequest, GeneratedImage, ImageBackend, ImageGenerator};
@@ -393,6 +397,7 @@ async fn autonomous_dm_loop_handles_multiple_turns_and_renders_scene_plates() {
                 "speaker": "Storyteller",
                 "speaker_kind": "storyteller",
                 "npc_speech": null,
+                "scene_npcs": [],
                 "location": "Old Lantern Alley",
                 "prompt_for_party": "Do you break the seal or chase the courier down the alley?",
                 "music_mood": "mystery",
@@ -418,6 +423,7 @@ async fn autonomous_dm_loop_handles_multiple_turns_and_renders_scene_plates() {
                 "speaker": "Storyteller",
                 "speaker_kind": "storyteller",
                 "npc_speech": null,
+                "scene_npcs": [],
                 "location": "Old Lantern Alley",
                 "prompt_for_party": "Will you head for the river lockhouse right away?",
                 "music_mood": "exploration",
@@ -635,6 +641,7 @@ fn turn_schema_and_validator_enforce_closed_bounds() {
         "speaker": "Storyteller",
         "speaker_kind": "storyteller",
         "npc_speech": null,
+        "scene_npcs": [],
         "location": "Wayfarer's Rest",
         "prompt_for_party": "What do you do next?",
         "music_mood": "calm",
@@ -650,6 +657,7 @@ fn turn_schema_and_validator_enforce_closed_bounds() {
         "speaker": "Storyteller",
         "speaker_kind": "storyteller",
         "npc_speech": null,
+        "scene_npcs": [],
         "location": "Quarry Rim",
         "prompt_for_party": "Hold tight!",
         "music_mood": "tension",
@@ -674,6 +682,7 @@ fn turn_schema_and_validator_enforce_closed_bounds() {
         "speaker": "Storyteller",
         "speaker_kind": "storyteller",
         "npc_speech": null,
+        "scene_npcs": [],
         "location": "Quarry Rim",
         "prompt_for_party": "Hold tight!",
         "music_mood": "tension",
@@ -698,6 +707,7 @@ fn turn_schema_and_validator_enforce_closed_bounds() {
         "speaker": "Storyteller",
         "speaker_kind": "storyteller",
         "npc_speech": null,
+        "scene_npcs": [],
         "location": "Cellar Stair",
         "prompt_for_party": "What do you hear?",
         "music_mood": "mystery",
@@ -722,6 +732,7 @@ fn turn_schema_and_validator_enforce_closed_bounds() {
         "speaker": "Storyteller",
         "speaker_kind": "storyteller",
         "npc_speech": null,
+        "scene_npcs": [],
         "location": "Bridge Tollhouse",
         "prompt_for_party": "Press the advantage?",
         "music_mood": "combat_start",
@@ -804,6 +815,7 @@ async fn scene_plate_attaches_hero_refs_house_style_native_aspect_and_cancels_st
     let custom_policy = scene_plate::ScenePlatePolicy {
         cooldown_turns: 0,
         cadence_turns: 5,
+        interval_secs: 60,
         sam3_enabled: false,
     };
     assert!(scene_plate::should_render_turn_plate_with(
@@ -886,6 +898,7 @@ async fn scene_plate_attaches_hero_refs_house_style_native_aspect_and_cancels_st
             location: "Lantern Crossroads".to_owned(),
             prompt: prompt_1,
             heroes: heroes.clone(),
+            scene_npcs: Vec::new(),
             continuity_base: None,
         },
     );
@@ -905,6 +918,7 @@ async fn scene_plate_attaches_hero_refs_house_style_native_aspect_and_cancels_st
             location: "Old Lantern Alley".to_owned(),
             prompt: prompt_2,
             heroes: heroes.clone(),
+            scene_npcs: Vec::new(),
             continuity_base: None,
         },
     );
@@ -962,8 +976,16 @@ async fn npc_speech_uses_distinct_non_narrator_voice_and_logs_voice_id() {
                 "line": concat!(
                     "Keep your voice down, friend — the watch has been asking ",
                     "about that seal all morning."
-                )
+                ),
+                "voice_gender": "male"
             },
+            "scene_npcs": [
+                {
+                    "name": "Old Garrick",
+                    "look": "grizzled tavern keeper with rolled sleeves behind an oak bar",
+                    "voice_gender": "male"
+                }
+            ],
             "location": "Wayfarer's Rest",
             "prompt_for_party": "How do you answer Old Garrick?",
             "music_mood": "mystery",
@@ -1102,4 +1124,458 @@ async fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+fn sample_layout(media: &str, entries: &[(&str, &str, &str)]) -> df_scene_layout::SceneLayout {
+    use df_scene_layout::{PictureBinding, RegionGeometry, RegionId, SceneLayout, SceneRegion};
+    let regions = entries
+        .iter()
+        .enumerate()
+        .map(|(idx, (id, label, display))| {
+            let left = u16::try_from(idx * 250 + 20).unwrap_or(20);
+            let right = left + 200;
+            SceneRegion::new(
+                RegionId::new(id).expect("valid region id"),
+                RegionGeometry {
+                    left_permille: left,
+                    top_permille: 100,
+                    right_permille: right,
+                    bottom_permille: 900,
+                    head_x_permille: left + 100,
+                    head_y_permille: 180,
+                },
+                950,
+            )
+            .expect("valid region")
+            .with_label(Some((*label).to_owned()))
+            .with_display_name(Some((*display).to_owned()))
+        })
+        .collect();
+    SceneLayout::new(
+        PictureBinding {
+            name: media.to_owned(),
+            sha256: "00".repeat(32),
+            width_px: 1536,
+            height_px: 1024,
+        },
+        "sam-3.1",
+        "person",
+        regions,
+    )
+}
+
+#[tokio::test]
+async fn free_roam_scene_npcs_populate_identify_candidates_and_match_speaker_region() {
+    let (_dir, app) = build_test_app();
+    let heroes = vec![scene_plate::SeatedHeroVisual {
+        persona_id: "hero-1".to_owned(),
+        display_name: "Aria".to_owned(),
+        species: "elf".to_owned(),
+        class: "ranger".to_owned(),
+        description: "slender elf ranger in mossy leather cloak".to_owned(),
+        reference_picture: None,
+    }];
+    let scene_npcs = vec![
+        SceneNpc {
+            name: "Nella Vance".to_owned(),
+            look: "warm tavern keeper in a linen apron with braided dark hair".to_owned(),
+            voice_gender: VoiceGender::Female,
+        },
+        SceneNpc {
+            name: "Old Garrick".to_owned(),
+            look: "grizzled smith nursing a mug".to_owned(),
+            voice_gender: VoiceGender::Male,
+        },
+    ];
+
+    let candidates = scene_plate::build_identify_candidates(&app, &heroes, &scene_npcs);
+    assert_eq!(candidates.len(), 3);
+    assert_eq!(candidates[0].name, "hero-1");
+    assert_eq!(candidates[1].name, "nella_vance");
+    assert_eq!(candidates[1].display_name.as_deref(), Some("Nella Vance"));
+    assert_eq!(
+        candidates[1].description.as_deref(),
+        Some("warm tavern keeper in a linen apron with braided dark hair")
+    );
+    assert_eq!(candidates[2].name, "old_garrick");
+
+    let slot = scene_plate::PlateSlot::new();
+    let generation = slot.current_generation();
+    assert!(slot.record_ready(
+        generation,
+        "Wayfarer's Rest".to_owned(),
+        "plate-turn-tavern.png".to_owned(),
+    ));
+    let layout = sample_layout(
+        "plate-turn-tavern.png",
+        &[
+            ("r00000001", "hero-1", "Aria"),
+            ("r00000002", "nella_vance", "Nella Vance"),
+            ("r00000003", "old_garrick", "Old Garrick"),
+        ],
+    );
+    assert!(slot.set_layout(generation, layout));
+
+    // Exact slug, exact display_name (case-insensitive), and unambiguous first-name match.
+    let (label, others, media) = slot
+        .find_speaker_region("nella_vance")
+        .expect("exact slug match");
+    assert_eq!(label, "nella_vance");
+    assert_eq!(media, "plate-turn-tavern.png");
+    assert!(others.contains(&"old_garrick".to_owned()));
+
+    let (label_disp, _, _) = slot
+        .find_speaker_region("NELLA VANCE")
+        .expect("case-insensitive display_name match");
+    assert_eq!(label_disp, "nella_vance");
+
+    let (label_first, _, _) = slot
+        .find_speaker_region("Nella")
+        .expect("unambiguous first-name match");
+    assert_eq!(label_first, "nella_vance");
+
+    // Ambiguous first name must NOT guess randomly.
+    let ambiguous = sample_layout(
+        "plate-turn-tavern.png",
+        &[
+            ("r00000001", "nella_vance", "Nella Vance"),
+            ("r00000002", "nella_reed", "Nella Reed"),
+        ],
+    );
+    assert!(slot.set_layout(generation, ambiguous));
+    assert!(slot.find_speaker_region("Nella").is_none());
+    assert!(slot.find_speaker_region("Nella Reed").is_some());
+}
+
+#[test]
+fn turn_schema_parses_scene_npcs_and_voice_gender() {
+    let schema = storyteller_turn_schema();
+    let required = schema["required"].as_array().expect("required array");
+    assert!(required.iter().any(|field| field == "scene_npcs"));
+    let npc_obj = &schema["properties"]["npc_speech"]["anyOf"][1];
+    let npc_required = npc_obj["required"].as_array().expect("npc required");
+    assert!(npc_required.iter().any(|field| field == "voice_gender"));
+
+    let valid = json!({
+        "narration": "Nella wipes an oak table and glances toward the hearth.",
+        "speaker": "Nella",
+        "speaker_kind": "npc",
+        "npc_speech": {
+            "speaker": "Nella",
+            "line": "Pull up a stool before the stew cools.",
+            "voice_gender": "female"
+        },
+        "scene_npcs": [
+            {
+                "name": "Nella",
+                "look": "warm tavern keeper in a linen apron with braided dark hair",
+                "voice_gender": "female"
+            }
+        ],
+        "location": "Wayfarer's Rest",
+        "prompt_for_party": "Do you join Nella at the counter?",
+        "music_mood": "calm",
+        "render_scene_plate": false,
+        "scene_visual_prompt": "",
+        "roll_request": null
+    });
+    let parsed = parse_turn_response(&valid, &[1]).expect("valid turn with scene_npcs");
+    assert_eq!(parsed.scene_npcs.len(), 1);
+    assert_eq!(parsed.scene_npcs[0].name, "Nella");
+    assert_eq!(parsed.scene_npcs[0].voice_gender, VoiceGender::Female);
+    let speech = parsed.npc_speech.expect("npc speech");
+    assert_eq!(speech.voice_gender, VoiceGender::Female);
+
+    let invalid_gender = json!({
+        "narration": "Nella nods.",
+        "speaker": "Nella",
+        "speaker_kind": "npc",
+        "npc_speech": {
+            "speaker": "Nella",
+            "line": "Evening.",
+            "voice_gender": "soprano"
+        },
+        "scene_npcs": [],
+        "location": "Wayfarer's Rest",
+        "prompt_for_party": "What next?",
+        "music_mood": "calm",
+        "render_scene_plate": false,
+        "scene_visual_prompt": "",
+        "roll_request": null
+    });
+    assert!(parse_turn_response(&invalid_gender, &[1]).is_err());
+
+    let empty_npc_name = json!({
+        "narration": "A figure stands in the corner.",
+        "speaker": "Storyteller",
+        "speaker_kind": "storyteller",
+        "npc_speech": null,
+        "scene_npcs": [
+            {
+                "name": "   ",
+                "look": "hooded stranger",
+                "voice_gender": "neutral"
+            }
+        ],
+        "location": "Wayfarer's Rest",
+        "prompt_for_party": "What next?",
+        "music_mood": "mystery",
+        "render_scene_plate": false,
+        "scene_visual_prompt": "",
+        "roll_request": null
+    });
+    assert!(parse_turn_response(&empty_npc_name, &[1]).is_err());
+}
+
+#[tokio::test]
+async fn anchored_npc_speech_uses_sam3_bubble_and_clears_narration_box() {
+    let (_dir, app) = build_test_app();
+    let _ = crate::playground::go_fixture(&app, "painters_day.json").await;
+
+    let slot = scene_plate::PlateSlot::new();
+    let generation = slot.current_generation();
+    assert!(slot.record_ready(
+        generation,
+        "Wayfarer's Rest".to_owned(),
+        "tv-lobby-hall.png".to_owned(),
+    ));
+    let layout = sample_layout(
+        "tv-lobby-hall.png",
+        &[
+            ("r00000001", "hero-1", "Aria"),
+            ("r00000002", "nella", "Nella"),
+        ],
+    );
+    assert!(slot.set_layout(generation, layout.clone()));
+
+    // Attach backdrop + layout and put a Storyteller narration box up on TV.
+    crate::playground::apply_scene_changes(
+        &app,
+        vec![
+            SceneChange::Image {
+                slot: ImageSlot::TvBackdrop,
+                media: "tv-lobby-hall.png".to_owned(),
+                caption: None,
+                rotation_degrees: 0,
+                slide: None,
+                layout: Some(layout),
+                plate: PlateKind::Room,
+            },
+            SceneChange::Narration {
+                text: Some("Nella leans across the counter.".to_owned()),
+                speaker: Edit::Set("Storyteller".to_owned()),
+                badge: Edit::Set(Glyph::Star),
+                continue_label: Edit::Keep,
+                voice: None,
+                placement: None,
+                progress: Edit::Keep,
+            },
+        ],
+    )
+    .await
+    .expect("seed backdrop and narration");
+
+    // Thinking target resolves from structured action.target OR active last_npc_speaker.
+    assert_eq!(
+        resolve_thinking_region(&slot, Some("Nella"), None, "Wayfarer's Rest").as_deref(),
+        Some("nella")
+    );
+    assert_eq!(
+        resolve_thinking_region(&slot, None, Some("Nella"), "Wayfarer's Rest").as_deref(),
+        Some("nella")
+    );
+    assert_eq!(
+        resolve_thinking_region(&slot, None, Some("Nella"), "Different Room"),
+        None
+    );
+
+    let npc = NpcSpeech {
+        speaker: "Nella".to_owned(),
+        line: "Warm cider is on the hearth, traveler.".to_owned(),
+        voice_gender: VoiceGender::Female,
+    };
+    let region_match = slot.find_speaker_region(&npc.speaker);
+    assert!(region_match.is_some());
+
+    present_npc_speech(&app, &npc, None, None, region_match).await;
+
+    let snapshot = app.playground().snapshot();
+    assert!(
+        !matches!(snapshot.scene.narration, Edit::Set(_)),
+        "anchored SAM3 NPC bubble must clear DM narration box instead of dumping NPC speech into it"
+    );
+    let Edit::Set(roleplay) = snapshot.scene.roleplay else {
+        panic!("expected roleplay overlay set with anchored SAM3 bubble");
+    };
+    assert!(
+        roleplay.bubbles.iter().any(|bubble| {
+            bubble.line == "Warm cider is on the hearth, traveler." && bubble.anchor.is_some()
+        }),
+        "anchored NPC must receive a SAM3-anchored bubble: {:?}",
+        roleplay.bubbles
+    );
+}
+
+#[test]
+fn arrival_beat_instructions_and_unrequested_arrival_npc_deferral() {
+    assert!(
+        STORYTELLER_TURN_INSTRUCTION.contains("NEVER puppeteer any player's character"),
+        "instructions must forbid player puppeteering"
+    );
+    assert!(
+        STORYTELLER_TURN_INSTRUCTION.contains("Distinct location-arrival beat")
+            && STORYTELLER_TURN_INSTRUCTION.contains("scene_npcs")
+            && STORYTELLER_TURN_INSTRUCTION.contains("npc_speech to null"),
+        "instructions must require distinct arrival beats with scene_npcs and null npc_speech"
+    );
+
+    let slot = scene_plate::PlateSlot::new();
+    let npc = NpcSpeech {
+        speaker: "Nella".to_owned(),
+        line: "Welcome to the Wayfarer's Rest!".to_owned(),
+        voice_gender: VoiceGender::Female,
+    };
+
+    // Unrequested NPC speech on location transition while new plate renders -> deferred.
+    assert!(should_defer_arrival_npc(
+        true,
+        true,
+        None,
+        Some(&npc),
+        &slot
+    ));
+    // Explicit target -> NOT deferred.
+    assert!(!should_defer_arrival_npc(
+        true,
+        true,
+        Some("Nella"),
+        Some(&npc),
+        &slot
+    ));
+    // Same location -> NOT deferred.
+    assert!(!should_defer_arrival_npc(
+        false,
+        true,
+        None,
+        Some(&npc),
+        &slot
+    ));
+    // No plate rendering (e.g. imagegen disabled) -> NOT deferred.
+    assert!(!should_defer_arrival_npc(
+        true,
+        false,
+        None,
+        Some(&npc),
+        &slot
+    ));
+}
+
+#[test]
+fn scene_plate_interval_triggers_at_60s_and_never_overlaps_in_flight() {
+    let default_policy = scene_plate::ScenePlatePolicy::default();
+    assert_eq!(default_policy.interval_secs, 60);
+
+    // 59s elapsed during cooldown -> does NOT trigger yet.
+    assert!(!scene_plate::should_render_plate_with_elapsed(
+        default_policy,
+        false,
+        false,
+        1,
+        Some(Duration::from_secs(59)),
+        false,
+    ));
+    // 60s elapsed -> triggers even during cooldown when no render is in flight.
+    assert!(scene_plate::should_render_plate_with_elapsed(
+        default_policy,
+        false,
+        false,
+        1,
+        Some(Duration::from_secs(60)),
+        false,
+    ));
+    // Render already in flight -> NEVER overlaps for a same-location periodic/interval refresh.
+    assert!(!scene_plate::should_render_plate_with_elapsed(
+        default_policy,
+        false,
+        true,
+        10,
+        Some(Duration::from_secs(120)),
+        true,
+    ));
+    // Location change -> ALWAYS supersedes even when a prior render is in flight.
+    assert!(scene_plate::should_render_plate_with_elapsed(
+        default_policy,
+        true,
+        false,
+        0,
+        Some(Duration::from_secs(5)),
+        true,
+    ));
+    // interval_secs = 0 disables time-based periodic refresh.
+    let disabled_interval = scene_plate::ScenePlatePolicy {
+        interval_secs: 0,
+        ..default_policy
+    };
+    assert!(!scene_plate::should_render_plate_with_elapsed(
+        disabled_interval,
+        false,
+        false,
+        1,
+        Some(Duration::from_secs(300)),
+        false,
+    ));
+}
+
+#[tokio::test]
+async fn adventure_music_prepare_flag_defaults_true_and_hydrates_cached_tracks() {
+    assert!(parse_adventure_music_prepare(None));
+    assert!(parse_adventure_music_prepare(Some("true")));
+    assert!(parse_adventure_music_prepare(Some("1")));
+    assert!(!parse_adventure_music_prepare(Some("false")));
+    assert!(!parse_adventure_music_prepare(Some("0")));
+
+    // Seed one cached profile track so load_adventure_music_table triggers background prepare
+    // without requiring live ElevenLabs credentials.
+    let (_dir, app) = build_test_app();
+    let table = crate::tempo::table::MusicTable::from_json(
+        include_str!("../../../../assets/playground/adventure.music.json").as_bytes(),
+    )
+    .expect("adventure music table");
+    let base_profile = table
+        .profile(&table.base)
+        .expect("base profile exists in table");
+    let cache_dir = crate::music::cache::cache_directory(&app);
+    crate::music::cache::store_in_dir(
+        &cache_dir,
+        &base_profile.prompt,
+        base_profile.length_seconds,
+        b"ID3-cached-tavern-calm-mp3",
+    )
+    .expect("seed cached music track");
+
+    let music = crate::music::MusicService::from_environment();
+    let tempo = crate::tempo::TempoDirector::new(Arc::clone(&app), music);
+    app.set_tempo(Arc::clone(&tempo));
+
+    load_adventure_music_table(&app, &tempo).await;
+
+    wait_until(Duration::from_secs(5), || {
+        app.log()
+            .after_sequence(0, usize::MAX)
+            .iter()
+            .any(|entry| entry.text.contains("NARRATIVE tempo_prepared"))
+    })
+    .await;
+
+    let prepared_line = app
+        .log()
+        .after_sequence(0, usize::MAX)
+        .into_iter()
+        .map(|entry| entry.text)
+        .find(|line| line.contains("NARRATIVE tempo_prepared"))
+        .expect("tempo_prepared log line");
+    assert!(
+        prepared_line.contains("reused=1"),
+        "expected cached base track to be reused: {prepared_line}"
+    );
 }

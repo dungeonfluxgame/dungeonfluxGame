@@ -1268,3 +1268,206 @@ async fn speech_tts_and_stt_enforce_session_pool_and_bill_mid_flight_cancel_and_
     ));
     let _ = ClipFormat::Mp3;
 }
+
+#[test]
+fn voice_gender_closed_keys_and_presentation_mapping() {
+    use super::service::{VoiceGender, voice_gender_from_presentation};
+
+    assert_closed_keys(&VoiceGender::ALL, VoiceGender::key, VoiceGender::from_key);
+    assert_eq!(VoiceGender::from_key(" FEMALE "), Some(VoiceGender::Female));
+    assert_eq!(VoiceGender::from_key("Male"), Some(VoiceGender::Male));
+    assert_eq!(VoiceGender::from_key("neutral"), Some(VoiceGender::Neutral));
+
+    assert_eq!(
+        voice_gender_from_presentation(Some("woman"), None),
+        VoiceGender::Female
+    );
+    assert_eq!(
+        voice_gender_from_presentation(Some(" Woman "), Some("he fought at sea")),
+        VoiceGender::Female
+    );
+    assert_eq!(
+        voice_gender_from_presentation(Some("man"), Some("she guarded the gate")),
+        VoiceGender::Male
+    );
+    assert_eq!(
+        voice_gender_from_presentation(Some("androgynous"), Some("she is a noblewoman")),
+        VoiceGender::Neutral
+    );
+    // Backstory free text is never keyword-matched when presentation is absent or unknown.
+    assert_eq!(
+        voice_gender_from_presentation(None, Some("She is a proud woman warrior.")),
+        VoiceGender::Neutral
+    );
+    assert_eq!(
+        voice_gender_from_presentation(Some("other"), Some("He is a bearded king.")),
+        VoiceGender::Neutral
+    );
+}
+
+#[tokio::test]
+async fn female_npc_nella_selects_female_voice_and_never_male_brian_from_catalog_or_fallback() {
+    use std::collections::BTreeMap;
+
+    use df_providers::SupplierVoice;
+
+    use super::provider::VoiceListing;
+    use super::service::VoiceGender;
+
+    let make_voice = |id: &str, name: &str, gender: &str| {
+        let mut labels = BTreeMap::new();
+        labels.insert("gender".to_owned(), gender.to_owned());
+        SupplierVoice::new(id, name, labels, None).unwrap()
+    };
+
+    let brian_id = "nPczCjzI2devNBz1zQrb";
+    let george_id = "JBFqnCBsd6RMkjVDRZzb";
+    let sarah_id = "EXAVITQu4vr4xnSDxMaL";
+    let alice_id = "Xb7hH8MSUJpSbSDYk0k2";
+
+    // 1. Mixed catalog: Nella (Female) deterministically picks a female voice, never Brian/George;
+    //    Bram (Male) picks a male voice, never Sarah/Alice.
+    let catalog = vec![
+        make_voice(brian_id, "Brian", "male"),
+        make_voice(george_id, "George", "male"),
+        make_voice(sarah_id, "Sarah", "female"),
+        make_voice(alice_id, "Alice", "female"),
+    ];
+    let host = speech_host(FakePort::answering().listing(Ok(VoiceListing::Listed(catalog)))).await;
+    let speech = speech_over(&host.running.state, &host.fake);
+
+    let first = speech
+        .speak_as_with_gender("Nella", VoiceGender::Female, "The cistern gate is open.")
+        .await
+        .expect("voiced");
+    assert!(matches!(first, Voiced::Played { .. }));
+
+    let second = speech
+        .speak_as_with_gender("Nella", VoiceGender::Female, "Follow my lantern.")
+        .await
+        .expect("voiced");
+    assert!(matches!(second, Voiced::Played { .. }));
+
+    let bram = speech
+        .speak_as_with_gender("Bram", VoiceGender::Male, "Hold the bridge!")
+        .await
+        .expect("voiced");
+    assert!(matches!(bram, Voiced::Played { .. }));
+
+    let spoken_voices = host.fake.voices();
+    assert_eq!(spoken_voices.len(), 3);
+    assert!(
+        matches!(spoken_voices[0].as_str(), id if id == sarah_id || id == alice_id),
+        "Nella must receive a female catalog voice, got {}",
+        spoken_voices[0]
+    );
+    assert_eq!(
+        spoken_voices[0], spoken_voices[1],
+        "Nella keeps the same female voice across turns"
+    );
+    assert!(
+        matches!(spoken_voices[2].as_str(), id if id == brian_id || id == george_id),
+        "Bram must receive a male catalog voice, got {}",
+        spoken_voices[2]
+    );
+
+    let lines = host.lines();
+    assert!(
+        lines.iter().any(|line| {
+            line.starts_with("SPEECH npc_voice_assigned character=nella gender=female voice_id=")
+                && line.ends_with(" given=true")
+        }),
+        "expected female audit line, got {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| {
+            line.starts_with("SPEECH npc_voice_assigned character=bram gender=male voice_id=")
+                && line.ends_with(" given=true")
+        }),
+        "expected male audit line, got {lines:?}"
+    );
+
+    // 2. Catalog containing ONLY male Brian: Nella (Female) falls back to stock female voice,
+    //    NEVER assigning Brian.
+    let male_only = vec![make_voice(brian_id, "Brian", "male")];
+    let fallback_host =
+        speech_host(FakePort::answering().listing(Ok(VoiceListing::Listed(male_only)))).await;
+    let fallback_speech = speech_over(&fallback_host.running.state, &fallback_host.fake);
+    let fallback_voiced = fallback_speech
+        .speak_as_with_gender("Nella", VoiceGender::Female, "Step quietly.")
+        .await
+        .expect("voiced");
+    assert!(matches!(fallback_voiced, Voiced::Played { .. }));
+    let fallback_voice = &fallback_host.fake.voices()[0];
+    assert_ne!(
+        fallback_voice, brian_id,
+        "Female NPC must NEVER be assigned male voice Brian"
+    );
+
+    // 3. Unlisted port: Nella (Female) still receives a deterministic stock female voice.
+    let unlisted_a = speech_host(FakePort::answering()).await;
+    let unlisted_b = speech_host(FakePort::answering()).await;
+    let _ = speech_over(&unlisted_a.running.state, &unlisted_a.fake)
+        .speak_as_with_gender("Nella", VoiceGender::Female, "One.")
+        .await;
+    let _ = speech_over(&unlisted_b.running.state, &unlisted_b.fake)
+        .speak_as_with_gender("Nella", VoiceGender::Female, "Two.")
+        .await;
+    assert_eq!(unlisted_a.fake.voices(), unlisted_b.fake.voices());
+    assert_ne!(unlisted_a.fake.voices()[0], brian_id);
+}
+
+#[tokio::test]
+async fn mismatched_persisted_npc_voice_is_recast_once_to_matching_gender() {
+    use std::collections::BTreeMap;
+
+    use df_providers::SupplierVoice;
+
+    use super::provider::VoiceListing;
+    use super::service::VoiceGender;
+
+    let make_voice = |id: &str, name: &str, gender: &str| {
+        let mut labels = BTreeMap::new();
+        labels.insert("gender".to_owned(), gender.to_owned());
+        SupplierVoice::new(id, name, labels, None).unwrap()
+    };
+
+    let brian_id = "nPczCjzI2devNBz1zQrb";
+    let lily_id = "pFZP5JQG7iQjIQuC4Bku";
+    let catalog = vec![
+        make_voice(brian_id, "Brian", "male"),
+        make_voice(lily_id, "Lily", "female"),
+    ];
+
+    let host = speech_host(FakePort::answering().listing(Ok(VoiceListing::Listed(catalog)))).await;
+    // Simulate a legacy voices.json where female NPC Nella was previously given male Brian.
+    host.running.write_asset(
+        "voices.json",
+        &format!(r#"{{"default": "voice-default-id", "voices": {{"nella": "{brian_id}"}}}}"#),
+    );
+    let speech = speech_over(&host.running.state, &host.fake);
+
+    let first = speech
+        .speak_as_with_gender("Nella", VoiceGender::Female, "This way, quickly.")
+        .await
+        .expect("voiced");
+    assert!(matches!(first, Voiced::Played { .. }));
+    assert_eq!(host.fake.voices(), vec![lily_id.to_owned()]);
+    assert_eq!(host.fake.listings(), 1, "re-cast queries catalog once");
+
+    // Second line reuses Lily immediately without another catalog query or re-cast.
+    let second = speech
+        .speak_as_with_gender("Nella", VoiceGender::Female, "Watch the loose stones.")
+        .await
+        .expect("voiced");
+    assert!(matches!(second, Voiced::Played { .. }));
+    assert_eq!(
+        host.fake.voices(),
+        vec![lily_id.to_owned(), lily_id.to_owned()]
+    );
+    assert_eq!(
+        host.fake.listings(),
+        1,
+        "persisted matching female stock voice is reused with zero extra catalog queries"
+    );
+}

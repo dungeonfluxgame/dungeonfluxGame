@@ -454,7 +454,10 @@ async fn flash_preserves_caller_text_voice_encoded_profile_and_terminal_events()
         json!({
             "text": b.semantic_basis.semantic.text,
             "model_id": "eleven_flash_v2_5",
-            "language_code": "en"
+            "language_code": "en",
+            "voice_settings": {
+                "speed": 1.2
+            }
         })
     );
 }

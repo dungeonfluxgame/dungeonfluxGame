@@ -1,12 +1,14 @@
-//! Where a plate (a picture of any shape) lies in the shared screen's 16 by 9 frame, and where a
-//! point of the picture is on the screen.
+//! Where a plate (a picture of any shape) lies in the shared screen's frame, and where a point of
+//! the picture is on the screen.
 //!
-//! A scan's regions are in thousandths of the picture. The screen is a 16 by 9 frame, and a picture
-//! of another shape is not drawn edge to edge in it, so a point of the picture is a different point
-//! of the screen. This is the one place that knows that: every item tied to the picture (the
-//! speaker's outline and mask, the thinking cue, the bubbles' tails, the name tags, the faces the
-//! bubbles and the clue board keep clear of, the camera's region targets) takes its screen place
-//! from [`PlateFit::stage_permille`] and its kin, and none keeps a copy of the arithmetic.
+//! A scan's regions are in thousandths of the picture. The shared screen fills `.tv-stage` (which
+//! defaults to 16 by 9 and may match any browser viewport aspect ratio in full-screen TV mode), and
+//! a picture of another shape is not drawn edge to edge in it, so a point of the picture is a
+//! different point of the screen. This is the one place that knows that: every item tied to the
+//! picture (the speaker's outline and mask, the thinking cue, the bubbles' tails, the name tags,
+//! the faces the bubbles and the clue board keep clear of, the camera's region targets) takes its
+//! screen place from [`PlateFit::stage_permille`] and its kin, and none keeps a copy of the
+//! arithmetic.
 //!
 //! The fit policy is one rule. A picture whose shape is within [`COVER_TOLERANCE_PERCENT`] of the
 //! frame's is cropped to fill it (cover), as plates always were. Any other is shown whole inside
@@ -14,15 +16,35 @@
 //! away: a square or a tall plate is never cropped to a band of its middle. The policy is fixed
 //! here and not a control: the page decides nothing the table could set.
 
+use std::cell::Cell;
+
 use crate::image_layout::PictureBinding;
 use crate::layout::{CANVAS_HEIGHT, CANVAS_WIDTH};
 
 /// How far, in percent, a picture's shape may differ from the frame's and still be cropped to fill
 /// it. A picture further off is shown whole.
-pub const COVER_TOLERANCE_PERCENT: f64 = 5.0;
+pub const COVER_TOLERANCE_PERCENT: f64 = 28.0;
 
 /// The marker of a plate's fit on its element, which the theme reads (`data-fit`).
 pub const FIT_ATTRIBUTE: &str = "data-fit";
+
+thread_local! {
+    static STAGE_FRAME: Cell<(f64, f64)> =
+        const { Cell::new((CANVAS_WIDTH as f64, CANVAS_HEIGHT as f64)) };
+}
+
+/// Records the live TV stage dimensions used by [`PlateFit::of_size`]. Non-positive or non-finite
+/// values are ignored so the last valid frame (defaulting to 16 by 9) stays in effect.
+pub fn set_stage_frame_size(width: f64, height: f64) {
+    if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 {
+        STAGE_FRAME.with(|frame| frame.set((width, height)));
+    }
+}
+
+/// Returns the live TV stage dimensions used by [`PlateFit::of_size`], defaulting to 16 by 9.
+pub fn stage_frame_size() -> (f64, f64) {
+    STAGE_FRAME.with(Cell::get)
+}
 
 /// How a plate fills the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,15 +86,29 @@ impl PlateFit {
         height: 1.0,
     };
 
-    /// How a picture `width_px` by `height_px` lies in the frame. A picture with no size is taken
-    /// to be the frame's shape.
-    pub fn of_size(width_px: u32, height_px: u32) -> Self {
+    /// How a picture `width_px` by `height_px` lies in a frame of `frame_width` by `frame_height`.
+    /// A picture with no size is taken to be the frame's shape; non-positive or non-finite frame
+    /// dimensions fall back to the canonical 16 by 9 canvas.
+    pub fn of_size_in_frame(
+        width_px: u32,
+        height_px: u32,
+        frame_width: f64,
+        frame_height: f64,
+    ) -> Self {
         if width_px == 0 || height_px == 0 {
             return Self::FRAME;
         }
+        let (frame_width, frame_height) = if frame_width.is_finite()
+            && frame_height.is_finite()
+            && frame_width > 0.0
+            && frame_height > 0.0
+        {
+            (frame_width, frame_height)
+        } else {
+            (f64::from(CANVAS_WIDTH), f64::from(CANVAS_HEIGHT))
+        };
         // The picture's shape over the frame's: above 1 the picture is the wider.
-        let relative = f64::from(CANVAS_HEIGHT) * f64::from(width_px)
-            / (f64::from(CANVAS_WIDTH) * f64::from(height_px));
+        let relative = frame_height * f64::from(width_px) / (frame_width * f64::from(height_px));
         let fit = if (relative - 1.0).abs() * 100.0 <= COVER_TOLERANCE_PERCENT {
             Fit::Cover
         } else {
@@ -94,6 +130,13 @@ impl PlateFit {
             width,
             height,
         }
+    }
+
+    /// How a picture `width_px` by `height_px` lies in the live stage frame. A picture with no
+    /// size is taken to be the frame's shape.
+    pub fn of_size(width_px: u32, height_px: u32) -> Self {
+        let (frame_width, frame_height) = stage_frame_size();
+        Self::of_size_in_frame(width_px, height_px, frame_width, frame_height)
     }
 
     /// How the picture a layout was scanned from lies in the frame.

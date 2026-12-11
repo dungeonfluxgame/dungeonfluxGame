@@ -15,7 +15,7 @@ use crate::controls::Transition;
 use crate::dom::{append, clear, element, set_style};
 use crate::page_log::{now_ms, with_log};
 use crate::plate_fade::{FadeStage, PlateFade, crossfade_ms};
-use crate::plate_fit::{FIT_ATTRIBUTE, Fit, PlateFit};
+use crate::plate_fit::{FIT_ATTRIBUTE, Fit, PlateFit, set_stage_frame_size};
 use crate::timeline::{EndReason, TimelineKind};
 
 /// A layer whose picture is fading in or waiting to load.
@@ -177,7 +177,13 @@ pub fn fit_backdrop(layer: &Element, fit: PlateFit) -> Result<(), JsValue> {
     if layer.get_attribute(FIT_ATTRIBUTE).as_deref() != Some(key) {
         layer.set_attribute(FIT_ATTRIBUTE, key)?;
     }
-    if fit.fit() != Fit::Contain || layer.query_selector(".tv-backdrop-fill")?.is_some() {
+    if fit.fit() != Fit::Contain {
+        if let Some(fill) = layer.query_selector(".tv-backdrop-fill")? {
+            fill.remove();
+        }
+        return Ok(());
+    }
+    if layer.query_selector(".tv-backdrop-fill")?.is_some() {
         return Ok(());
     }
     let (Some(picture), Some(document)) = (
@@ -198,13 +204,20 @@ pub fn fit_backdrop(layer: &Element, fit: PlateFit) -> Result<(), JsValue> {
 
 /// Fits the backdrop layer of a picture that has loaded to the picture's own pixel size.
 fn fit_loaded(image: &HtmlImageElement) -> Result<(), JsValue> {
-    match image.closest(".tv-backdrop")? {
-        Some(layer) => fit_backdrop(
-            &layer,
-            PlateFit::of_size(image.natural_width(), image.natural_height()),
-        ),
-        None => Ok(()),
+    let Some(layer) = image.closest(".tv-backdrop")? else {
+        return Ok(());
+    };
+    if let Some(stage) = layer.closest(".tv-stage")? {
+        let width = stage.client_width();
+        let height = stage.client_height();
+        if width > 0 && height > 0 {
+            set_stage_frame_size(f64::from(width), f64::from(height));
+        }
     }
+    fit_backdrop(
+        &layer,
+        PlateFit::of_size(image.natural_width(), image.natural_height()),
+    )
 }
 
 /// Holds a layer that was fading in at the opacity it has now, so a newer picture can fade in

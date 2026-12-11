@@ -32,6 +32,7 @@ pub(crate) mod cli;
     allow(dead_code, unused_imports, reason = "dev-only")
 )]
 pub(crate) mod key;
+pub(crate) mod live_state;
 pub(crate) mod lobby;
 pub(crate) mod passport;
 pub(crate) mod presence;
@@ -282,6 +283,54 @@ impl SeatDesk {
         }
     }
 
+    /// Claims `seat` as the host when none is, persisting the claim atomically to `seat-book.json`
+    /// (`ALPHA-049`) so a host restart keeps the Host claim intact.
+    pub(crate) async fn claim_host(&self, seat: u64) -> Result<HostTake, SeatError> {
+        let mut open = self.open().await?;
+        let outcome = self.take_host(seat);
+        if outcome == HostTake::Claimed {
+            open.books().set_host_seat(Some(seat));
+            if let Err(error) = open.save(Book::Seats).await {
+                self.release_host(seat);
+                open.books().set_host_seat(None);
+                return Err(error);
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// Imports any cross-session heroes mirrored under the caller's signed-in account directory
+    /// into this session's hero library (`ALPHA-051`), saving `heroes.json` when anything changed.
+    pub(crate) async fn import_account_heroes(
+        &self,
+        key: &key::KeyHash,
+    ) -> Result<bool, SeatError> {
+        let account_id = {
+            let mut open = self.open().await?;
+            open.books()
+                .seat_of(key)
+                .and_then(|record| record.account_id.clone())
+        };
+        let Some(account_id) = account_id.filter(|id| !id.trim().is_empty()) else {
+            return Ok(false);
+        };
+        let directory = self.directory.clone();
+        let mirrors = run_blocking(
+            move || Ok::<_, SeatError>(book::load_account_hero_mirrors(&directory, &account_id)),
+            stopped(),
+        )
+        .await?;
+        if mirrors.is_empty() {
+            return Ok(false);
+        }
+        let mut open = self.open().await?;
+        let changed = open.books().merge_account_mirrors(key, mirrors)?;
+        if changed {
+            open.save(Book::Heroes).await?;
+        }
+        Ok(changed)
+    }
+
     /// A new room code: the table's lobby opens again.
     pub(crate) fn renew_code(&self) {
         self.door().renew();
@@ -399,7 +448,13 @@ impl SeatDesk {
         let mut guard = self.books.lock().await;
         if guard.is_none() {
             let directory = self.directory.clone();
-            let loaded = run_blocking(move || Books::load(&directory), stopped()).await?;
+            let mut loaded = run_blocking(move || Books::load(&directory), stopped()).await?;
+            let mut host = self.host_slot();
+            if let Some(in_memory) = *host {
+                loaded.set_host_seat(Some(in_memory));
+            } else if let Some(persisted) = loaded.host_seat() {
+                *host = Some(persisted);
+            }
             *guard = Some(loaded);
         }
         Ok(OpenBooks {
@@ -415,10 +470,26 @@ impl OpenBooks<'_> {
         self.guard.get_or_insert_with(Books::default)
     }
 
-    /// Writes `book` to its file, off the async workers.
+    /// Writes `book` to its file, off the async workers, mirroring signed-in account heroes to the
+    /// shared cross-session account folder whenever `Book::Heroes` is saved (`ALPHA-051`).
     pub(crate) async fn save(&mut self, book: Book) -> Result<(), SeatError> {
         let write = self.books().write_of(book)?;
+        let account_heroes = if book == Book::Heroes {
+            self.books().account_heroes_snapshot()
+        } else {
+            Vec::new()
+        };
         let directory = self.directory.to_path_buf();
-        run_blocking(move || write_book(&directory, &write), stopped()).await
+        run_blocking(
+            move || {
+                write_book(&directory, &write)?;
+                if !account_heroes.is_empty() {
+                    book::mirror_account_heroes(&directory, &account_heroes);
+                }
+                Ok(())
+            },
+            stopped(),
+        )
+        .await
     }
 }

@@ -322,6 +322,28 @@ impl MicLook {
     }
 }
 
+/// Monotonic token tracking the active microphone capture or speech-to-text transcription.
+///
+/// Bumping the token when a recording or transcription is cancelled strictly invalidates any
+/// in-flight `POST /play/seat/transcribe` response so stale transcripts are always discarded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SttGeneration {
+    current: u64,
+}
+
+impl SttGeneration {
+    /// Advances the generation and returns the newly active token.
+    pub fn bump(&mut self) -> u64 {
+        self.current = self.current.wrapping_add(1);
+        self.current
+    }
+
+    /// Whether `token` still matches the active generation.
+    pub fn is_current(self, token: u64) -> bool {
+        self.current == token
+    }
+}
+
 /// Everything the composer's elements show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposerView {
@@ -334,9 +356,14 @@ pub struct ComposerView {
     /// asking, the running time of the recording as `m:ss`, or that the words are being written
     /// down.
     pub live: Option<String>,
+    /// Whether the STT Cancel control is visible (while requesting mic, recording, or
+    /// transcribing).
+    pub cancel_visible: bool,
     /// How loud the newest sound was, from 0 to 1000, while a recording is going.
     pub level_permille: u16,
     pub field_enabled: bool,
+    /// Whether the inline Clear (`×`) button is visible in the text field.
+    pub clear_visible: bool,
     pub field_placeholder: &'static str,
     pub send_enabled: bool,
     pub send_label: &'static str,
@@ -405,6 +432,11 @@ impl ComposerView {
             ComposerState::Idle | ComposerState::Draft => "Say or do something",
         };
         let in_flight = matches!(state, ComposerState::Transcribing | ComposerState::Sending);
+        let field_enabled = !inputs.blocked && !in_flight;
+        let cancel_visible = matches!(
+            state,
+            ComposerState::RequestingMic | ComposerState::Recording | ComposerState::Transcribing
+        );
         Self {
             state,
             targets: inputs.targets.to_vec(),
@@ -416,8 +448,10 @@ impl ComposerView {
                 ComposerState::Transcribing => Some("Writing that down...".to_owned()),
                 _ => None,
             },
+            cancel_visible,
             level_permille: if recording { inputs.level_permille } else { 0 },
-            field_enabled: !inputs.blocked && !in_flight,
+            field_enabled,
+            clear_visible: inputs.has_text && field_enabled,
             field_placeholder,
             send_enabled: state == ComposerState::Draft
                 && inputs.has_text

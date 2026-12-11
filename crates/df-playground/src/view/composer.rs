@@ -94,6 +94,8 @@ pub fn build(document: &Document, view: &ComposerView, draft: &str) -> Result<El
         &row,
         &marked_button(document, "mic", "composer-mic", "Talk", "mic")?,
     )?;
+    let field_wrap = element(document, "div", "composer-field-wrap")?;
+    mark(&field_wrap, "field-wrap")?;
     let field = element(document, "input", "composer-field")?;
     mark(&field, "field")?;
     field.set_attribute("type", "text")?;
@@ -103,7 +105,18 @@ pub fn build(document: &Document, view: &ComposerView, draft: &str) -> Result<El
         .clone()
         .dyn_into::<HtmlInputElement>()?
         .set_value(draft);
-    append(&row, &field)?;
+    append(&field_wrap, &field)?;
+    let clear = marked_button(
+        document,
+        "clear",
+        "composer-clear",
+        "\u{00d7}",
+        "composer-clear",
+    )?;
+    clear.set_attribute("aria-label", "Clear text")?;
+    clear.set_attribute("title", "Clear text")?;
+    append(&field_wrap, &clear)?;
+    append(&row, &field_wrap)?;
     append(
         &row,
         &marked_button(document, "send", "composer-send", "Send", "send")?,
@@ -225,6 +238,7 @@ fn apply(bar: &Element, view: &ComposerView) -> Result<(), JsValue> {
     set_flag(&live, "hidden", view.live.is_none())?;
     find(bar, "live-text")?.set_text_content(view.live.as_deref());
     let level = find(bar, "level")?;
+    set_flag(&level, "hidden", view.state != ComposerState::Recording)?;
     level.set_attribute(
         "style",
         &format!(
@@ -232,6 +246,15 @@ fn apply(bar: &Element, view: &ComposerView) -> Result<(), JsValue> {
             view.level_permille.min(MAXIMUM_LEVEL_PERMILLE) / 10
         ),
     )?;
+    let cancel = find(bar, "cancel")?;
+    set_flag(&cancel, "hidden", !view.cancel_visible)?;
+    let cancel_label = if view.state == ComposerState::Transcribing {
+        "Cancel transcription"
+    } else {
+        "Cancel recording"
+    };
+    cancel.set_attribute("aria-label", cancel_label)?;
+    cancel.set_attribute("title", cancel_label)?;
 
     let (note, is_hint) = match (&view.note, &view.mic) {
         (Some(note), _) => (Some(note.as_str()), false),
@@ -286,6 +309,11 @@ fn apply(bar: &Element, view: &ComposerView) -> Result<(), JsValue> {
         }
     }
     field.set_max_length(i32::try_from(view.field_limit).unwrap_or(i32::MAX));
+
+    let field_wrap = find(bar, "field-wrap")?;
+    set_flag(&field_wrap, "data-has-clear", view.clear_visible)?;
+    let clear = find(bar, "clear")?;
+    set_flag(&clear, "hidden", !view.clear_visible)?;
 
     let send = find(bar, "send")?;
     send.set_text_content(Some(view.send_label));

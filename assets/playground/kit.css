@@ -266,14 +266,17 @@
   --kit-sat: 1.3;
 }
 /* The neon bloom outside the rim: a ring from the outline grown by --kit-halo-w to just under
-   the pane's edge, blurred. */
+   the pane's edge, blurred, with a slow ambient gradient drift so the haze feels alive without
+   pulling attention from the scene. */
 .kit-halo {
   position: absolute;
   inset: calc(var(--kit-halo-w) * -1);
   pointer-events: none;
   filter: blur(var(--kit-halo-blur));
   opacity: var(--kit-halo-a);
-  animation: kit-halo-in var(--kit-in-ms) var(--kit-ease) var(--kit-delay) both;
+  animation:
+    kit-halo-in var(--kit-in-ms) var(--kit-ease) var(--kit-delay) both,
+    kit-halo-breathe 11s ease-in-out calc(var(--kit-in-ms) + var(--kit-delay)) infinite alternate;
 }
 .kit-halo-ring {
   position: absolute;
@@ -281,7 +284,10 @@
   --kit-e: var(--kit-halo-w);
   --kit-under: .3cqw;
   background: var(--kit-halo);
+  background-size: 240% 240%;
+  background-position: 0% 50%;
   clip-path: polygon(evenodd, var(--kit-o), var(--kit-i));
+  animation: kit-halo-flow 16s ease-in-out infinite alternate;
 }
 /* The rim bloom: the rim drawn wider and softly blurred under the pane, so the rim glows on both
    sides; a flare hotspot burns on the bottom rim of a featured panel. */
@@ -298,7 +304,10 @@
   inset: 0;
   --kit-bw: calc(var(--kit-rim-w) * 3);
   background: var(--kit-rim);
+  background-size: 220% 220%;
+  background-position: 100% 50%;
   clip-path: polygon(evenodd, var(--kit-o), var(--kit-i));
+  animation: kit-halo-flow 20s ease-in-out infinite alternate-reverse;
 }
 .kit-bloom::after {
   content: "";
@@ -864,6 +873,7 @@
 .kit-brand-rose {
   width: 3.6cqw;
   height: 3.6cqw;
+  animation: kit-rose-glow 12s ease-in-out infinite alternate;
 }
 .kit-brand-text {
   display: flex;
@@ -878,7 +888,9 @@
   background-repeat: no-repeat;
   background-position: 160% 0, 0 0;
   filter: drop-shadow(0 0 .6cqw #000) drop-shadow(0 .1cqw .4cqw #000c) drop-shadow(0 0 .6cqw #f1c96a66);
-  animation: kit-letter-sweep var(--kit-sweep-ms) ease-in-out 600ms 1 both;
+  animation:
+    kit-letter-sweep var(--kit-sweep-ms) ease-in-out 600ms 1 both,
+    kit-brand-glow 14s ease-in-out 2.4s infinite alternate;
 }
 /* The inline wordmark is a regular-weight cream-white over its fine gold underline (render 13). */
 .kit-brand-inline .kit-brand-word {
@@ -888,8 +900,11 @@
 .kit-brand-rule {
   height: 1px;
   width: 100%;
-  background: linear-gradient(90deg, #f1c96acc, #c6a36b00);
+  background: linear-gradient(90deg, #f1c96acc, #ffe7a8dd 35%, #c6a36b66 65%, #c6a36b00);
+  background-size: 200% 100%;
+  background-position: 0% 50%;
   box-shadow: 0 0 .4cqw #f1c96a66;
+  animation: kit-halo-flow 14s ease-in-out infinite alternate;
 }
 /* The crest (render 02), about 6cqw tall: a gold ring centred behind the wordmark, the rose's
    long top and bottom points piercing it, hairlines running out from the ring above and below the
@@ -3758,6 +3773,52 @@
   }
   45% {
     opacity: 1;
+  }
+}
+/* Subtle ambient drift and breathing on glass panel halos and brand accents: adds slow visual
+   life without pulling focus from the scene. */
+@keyframes kit-halo-flow {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 20% 50%;
+  }
+}
+@keyframes kit-halo-breathe {
+  0% {
+    opacity: var(--kit-halo-a);
+  }
+  50% {
+    opacity: calc(var(--kit-halo-a) * .72);
+  }
+  100% {
+    opacity: var(--kit-halo-a);
+  }
+}
+@keyframes kit-brand-glow {
+  0% {
+    filter: drop-shadow(0 0 .6cqw #000) drop-shadow(0 .1cqw .4cqw #000c) drop-shadow(0 0 .48cqw #f1c96a48);
+  }
+  50% {
+    filter: drop-shadow(0 0 .6cqw #000) drop-shadow(0 .1cqw .4cqw #000c) drop-shadow(0 0 .82cqw #f1c96a7a);
+  }
+  100% {
+    filter: drop-shadow(0 0 .6cqw #000) drop-shadow(0 .1cqw .4cqw #000c) drop-shadow(0 0 .52cqw #f1c96a52);
+  }
+}
+@keyframes kit-rose-glow {
+  0% {
+    filter: drop-shadow(0 0 .22cqw #f1c96a55);
+  }
+  50% {
+    filter: drop-shadow(0 0 .52cqw #f1c96a88);
+  }
+  100% {
+    filter: drop-shadow(0 0 .28cqw #f1c96a60);
   }
 }
 /* A pulse swells the bloom once and lets it settle back. */

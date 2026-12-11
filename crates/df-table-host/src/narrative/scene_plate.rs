@@ -11,7 +11,7 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::task::JoinHandle;
 
@@ -23,6 +23,7 @@ use df_playground::scene::{ImageSlot, SceneChange};
 use df_scene_layout::SceneLayout;
 
 use super::clean_phrase;
+use super::turn_loop::SceneNpc;
 use crate::imagegen::model::PictureSize;
 use crate::imagegen::{Aspect, ImageRequest, JobState, JobView, Purpose};
 use crate::locate::{
@@ -53,10 +54,16 @@ pub(super) const DEFAULT_SCENE_PLATE_COOLDOWN_TURNS: u64 = 1;
 /// Default periodic refresh cadence in turns (`DF_SCENE_PLATE_CADENCE_TURNS`; `0` disables forced
 /// periodic refreshes while still rendering on location changes and explicit model requests).
 pub(super) const DEFAULT_SCENE_PLATE_CADENCE_TURNS: u64 = 3;
+/// Default minimum elapsed seconds before an automatic same-location plate refresh triggers
+/// (`DF_SCENE_PLATE_INTERVAL_SECS`; `0` disables time-based periodic refreshes; `ALPHA-059`).
+pub(super) const DEFAULT_SCENE_PLATE_INTERVAL_SECS: u64 = 60;
 /// Environment variable overriding same-location scene-plate cooldown turns (default `1`).
 pub(super) const SCENE_PLATE_COOLDOWN_TURNS_ENV: &str = "DF_SCENE_PLATE_COOLDOWN_TURNS";
 /// Environment variable overriding periodic scene-plate refresh cadence turns (default `3`).
 pub(super) const SCENE_PLATE_CADENCE_TURNS_ENV: &str = "DF_SCENE_PLATE_CADENCE_TURNS";
+/// Environment variable overriding time-based scene-plate refresh interval in seconds
+/// (default `60`, `0` disables).
+pub(super) const SCENE_PLATE_INTERVAL_SECS_ENV: &str = "DF_SCENE_PLATE_INTERVAL_SECS";
 /// Environment variable toggling background SAM3 plate scanning (default `true`).
 pub(super) const SCENE_SAM3_ENABLED_ENV: &str = "DF_SCENE_SAM3_ENABLED";
 
@@ -71,12 +78,13 @@ pub(super) struct ActivePlate {
 }
 
 /// Shared lifecycle cell for one session's in-flight scene-plate render, background SAM3 scan,
-/// monotonic generation counter, and latest completed plate metadata.
+/// monotonic generation counter, completion timestamp, and latest completed plate metadata.
 #[derive(Debug, Default)]
 pub(super) struct PlateSlot {
     render_task: Mutex<Option<JoinHandle<()>>>,
     scan_task: Mutex<Option<JoinHandle<()>>>,
     generation: AtomicU64,
+    last_plate_completed_at: Mutex<Option<Instant>>,
     active: Mutex<Option<ActivePlate>>,
 }
 
@@ -104,11 +112,32 @@ impl PlateSlot {
         {
             handle.abort();
         }
+        *self
+            .last_plate_completed_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Current generation number.
     pub(super) fn current_generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Whether a scene-plate render task is currently running in this slot (`ALPHA-059`).
+    pub(super) fn is_render_in_flight(&self) -> bool {
+        self.render_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
+    }
+
+    /// Elapsed duration since the most recent completed scene plate, if any (`ALPHA-059`).
+    pub(super) fn elapsed_since_last_plate(&self) -> Option<Duration> {
+        self.last_plate_completed_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .map(|completed| completed.elapsed())
     }
 
     /// Returns the active plate media file if it belongs to `location` (for edit continuity).
@@ -122,8 +151,35 @@ impl PlateSlot {
         })
     }
 
+    /// Returns the currently active plate media file, if any.
+    pub(super) fn active_media(&self) -> Option<String> {
+        let guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.as_ref().map(|plate| plate.media.clone())
+    }
+
+    /// Seeds the slot with a restored plate and optional SAM3 layout after a session restart
+    /// (`ALPHA-058`).
+    pub(super) fn seed_restored(
+        &self,
+        location: String,
+        media: String,
+        layout: Option<SceneLayout>,
+    ) {
+        let mut guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(ActivePlate {
+            location,
+            media,
+            layout,
+        });
+        drop(guard);
+        *self
+            .last_plate_completed_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    }
+
     /// Records the latest completed plate if `generation` is still current.
-    fn record_ready(&self, generation: u64, location: String, media: String) -> bool {
+    pub(super) fn record_ready(&self, generation: u64, location: String, media: String) -> bool {
         if self.generation.load(Ordering::SeqCst) != generation {
             return false;
         }
@@ -133,6 +189,11 @@ impl PlateSlot {
             media,
             layout: None,
         });
+        drop(guard);
+        *self
+            .last_plate_completed_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
         true
     }
 
@@ -177,26 +238,56 @@ impl PlateSlot {
         }
     }
 
-    /// Looks up a matching character region in the active plate's cached SAM3 layout by exact id
-    /// slug or display name. Returns `(matched_label, other_labels, media_file)`.
+    /// Looks up a matching character region in the active plate's cached SAM3 layout by normalized
+    /// id slug, exact display name, or unambiguous first-name match (`ALPHA-057`). Returns
+    /// `(matched_label, other_labels, media_file)`.
     pub(super) fn find_speaker_region(
         &self,
         speaker_name: &str,
     ) -> Option<(String, Vec<String>, String)> {
-        let slug = Speech::npc_voice_slug(speaker_name);
+        let trimmed = speaker_name.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let slug = Speech::npc_voice_slug(trimmed);
         let guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
         let plate = guard.as_ref()?;
         let layout = plate.layout.as_ref()?;
-        let matched = layout.regions().iter().find_map(|region| {
-            let label = region.label()?;
-            let slug_match = slug
-                .as_deref()
-                .is_some_and(|candidate| label.eq_ignore_ascii_case(candidate));
-            let display_match = region
-                .display_name()
-                .is_some_and(|display| display.eq_ignore_ascii_case(speaker_name.trim()));
-            (slug_match || display_match).then(|| label.to_owned())
-        })?;
+        let matched = layout
+            .regions()
+            .iter()
+            .find_map(|region| {
+                let label = region.label()?;
+                let exact_label = label.eq_ignore_ascii_case(trimmed)
+                    || slug
+                        .as_deref()
+                        .is_some_and(|candidate| label.eq_ignore_ascii_case(candidate));
+                let exact_display = region.display_name().is_some_and(|display| {
+                    let clean_display = display.trim();
+                    clean_display.eq_ignore_ascii_case(trimmed)
+                        || slug.as_deref().is_some_and(|candidate| {
+                            Speech::npc_voice_slug(clean_display)
+                                .as_deref()
+                                .is_some_and(|disp_slug| disp_slug.eq_ignore_ascii_case(candidate))
+                        })
+                });
+                (exact_label || exact_display).then(|| label.to_owned())
+            })
+            .or_else(|| {
+                let wanted_first = first_name_token(trimmed)?;
+                let mut first_matches = layout.regions().iter().filter_map(|region| {
+                    let label = region.label()?;
+                    let label_first = first_name_token(label);
+                    let display_first = region.display_name().and_then(first_name_token);
+                    let matches = label_first
+                        .is_some_and(|token| token.eq_ignore_ascii_case(wanted_first))
+                        || display_first
+                            .is_some_and(|token| token.eq_ignore_ascii_case(wanted_first));
+                    matches.then(|| label.to_owned())
+                });
+                let first = first_matches.next()?;
+                first_matches.next().is_none().then_some(first)
+            })?;
         let others: Vec<String> = layout
             .names()
             .into_iter()
@@ -205,6 +296,15 @@ impl PlateSlot {
             .collect();
         Some((matched, others, plate.media.clone()))
     }
+}
+
+fn first_name_token(raw: &str) -> Option<&str> {
+    let token = raw
+        .trim()
+        .split(|ch: char| ch.is_whitespace() || ch == '_' || ch == '-')
+        .find(|part| !part.is_empty())?
+        .trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
+    (token.len() >= 2).then_some(token)
 }
 
 /// Visual-only summary of one seated hero included in a scene-plate prompt and reference list.
@@ -227,11 +327,13 @@ pub(super) fn native_plate_aspect() -> Aspect {
 }
 
 /// Runtime scene-plate policy loaded from environment variables on each turn so restarting a
-/// container with updated env vars immediately changes cadence, cooldown, or SAM3 behavior.
+/// container with updated env vars immediately changes cadence, cooldown, interval, or SAM3
+/// behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ScenePlatePolicy {
     pub(super) cooldown_turns: u64,
     pub(super) cadence_turns: u64,
+    pub(super) interval_secs: u64,
     pub(super) sam3_enabled: bool,
 }
 
@@ -240,6 +342,7 @@ impl Default for ScenePlatePolicy {
         Self {
             cooldown_turns: DEFAULT_SCENE_PLATE_COOLDOWN_TURNS,
             cadence_turns: DEFAULT_SCENE_PLATE_CADENCE_TURNS,
+            interval_secs: DEFAULT_SCENE_PLATE_INTERVAL_SECS,
             sam3_enabled: true,
         }
     }
@@ -253,6 +356,9 @@ impl ScenePlatePolicy {
         let cadence_turns = crate::environment::text(SCENE_PLATE_CADENCE_TURNS_ENV)
             .and_then(|raw| raw.parse::<u64>().ok())
             .unwrap_or(DEFAULT_SCENE_PLATE_CADENCE_TURNS);
+        let interval_secs = crate::environment::text(SCENE_PLATE_INTERVAL_SECS_ENV)
+            .and_then(|raw| raw.parse::<u64>().ok())
+            .unwrap_or(DEFAULT_SCENE_PLATE_INTERVAL_SECS);
         let sam3_enabled = parse_bool_env(
             crate::environment::text(SCENE_SAM3_ENABLED_ENV).as_deref(),
             true,
@@ -260,6 +366,7 @@ impl ScenePlatePolicy {
         Self {
             cooldown_turns,
             cadence_turns,
+            interval_secs,
             sam3_enabled,
         }
     }
@@ -273,20 +380,32 @@ pub(super) fn parse_bool_env(raw: Option<&str>, default: bool) -> bool {
     }
 }
 
-/// Decides whether a gameplay turn should trigger a new scene plate (`ALPHA-043`, `ALPHA-045`)
-/// using the active runtime [`ScenePlatePolicy`] from environment variables:
-/// - Always renders when `location_changed` is true.
-/// - Enforces `cooldown_turns` when staying in the exact same location
-///   (`turns_since_last_plate <= cooldown_turns`) so consecutive same-location turns never burn.
-/// - Renders after cooldown when the Storyteller requests a visual shift (`model_requested`) or
-///   when `cadence_turns > 0 && turns_since_last_plate >= cadence_turns`.
-pub(super) fn should_render_turn_plate_with(
+/// Pure decision helper determining whether a gameplay turn should trigger a new scene plate
+/// (`ALPHA-043`, `ALPHA-045`, `ALPHA-059`):
+/// - Always renders when `location_changed` is true (superseding any in-flight render).
+/// - Never overlaps an in-flight render for a same-location periodic or interval refresh.
+/// - Triggers a time-based refresh when `interval_secs > 0`, `!render_in_flight`, and
+///   `elapsed_since_last_plate >= Duration::from_secs(interval_secs)`.
+/// - Otherwise enforces `cooldown_turns` when staying in the same location, then renders on
+///   `model_requested` or `cadence_turns > 0 && turns_since_last_plate >= cadence_turns`.
+pub(super) fn should_render_plate_with_elapsed(
     policy: ScenePlatePolicy,
     location_changed: bool,
     model_requested: bool,
     turns_since_last_plate: u64,
+    elapsed_since_last_plate: Option<Duration>,
+    render_in_flight: bool,
 ) -> bool {
     if location_changed {
+        return true;
+    }
+    if render_in_flight {
+        return false;
+    }
+    let interval_due = policy.interval_secs > 0
+        && elapsed_since_last_plate
+            .is_some_and(|elapsed| elapsed >= Duration::from_secs(policy.interval_secs));
+    if interval_due {
         return true;
     }
     if turns_since_last_plate <= policy.cooldown_turns {
@@ -295,7 +414,27 @@ pub(super) fn should_render_turn_plate_with(
     model_requested || (policy.cadence_turns > 0 && turns_since_last_plate >= policy.cadence_turns)
 }
 
+/// Evaluates [`should_render_plate_with_elapsed`] with no elapsed-interval trigger and no
+/// in-flight render.
+#[cfg(test)]
+pub(super) fn should_render_turn_plate_with(
+    policy: ScenePlatePolicy,
+    location_changed: bool,
+    model_requested: bool,
+    turns_since_last_plate: u64,
+) -> bool {
+    should_render_plate_with_elapsed(
+        policy,
+        location_changed,
+        model_requested,
+        turns_since_last_plate,
+        None,
+        false,
+    )
+}
+
 /// Evaluates [`should_render_turn_plate_with`] against the current environment's policy.
+#[cfg(test)]
 pub(super) fn should_render_turn_plate(
     location_changed: bool,
     model_requested: bool,
@@ -306,6 +445,24 @@ pub(super) fn should_render_turn_plate(
         location_changed,
         model_requested,
         turns_since_last_plate,
+    )
+}
+
+/// Evaluates [`should_render_plate_with_elapsed`] against the current environment's policy and
+/// live [`PlateSlot`] timing/in-flight state (`ALPHA-059`).
+pub(super) fn should_render_turn_plate_for_slot(
+    plate_slot: &PlateSlot,
+    location_changed: bool,
+    model_requested: bool,
+    turns_since_last_plate: u64,
+) -> bool {
+    should_render_plate_with_elapsed(
+        ScenePlatePolicy::from_environment(),
+        location_changed,
+        model_requested,
+        turns_since_last_plate,
+        plate_slot.elapsed_since_last_plate(),
+        plate_slot.is_render_in_flight(),
     )
 }
 
@@ -504,6 +661,7 @@ pub(super) struct PlateRenderSpec {
     pub(super) location: String,
     pub(super) prompt: String,
     pub(super) heroes: Vec<SeatedHeroVisual>,
+    pub(super) scene_npcs: Vec<SceneNpc>,
     pub(super) continuity_base: Option<String>,
 }
 
@@ -557,6 +715,7 @@ pub(super) fn spawn_scene_plate_render(
     let location = spec.location;
     let prompt = spec.prompt;
     let heroes = spec.heroes;
+    let scene_npcs = spec.scene_npcs;
 
     app.record_line(format!(
         "NARRATIVE scene_plate_request kind={kind} media={media_name} base={} count={} \
@@ -643,6 +802,13 @@ pub(super) fn spawn_scene_plate_render(
                                 provenance.media_file
                             ));
                         } else {
+                            if let Some(mut checkpoint) =
+                                crate::seat::live_state::load_checkpoint(&task_app)
+                                && checkpoint.in_play
+                            {
+                                checkpoint.active_plate_media = Some(provenance.media_file.clone());
+                                crate::seat::live_state::save_checkpoint(&task_app, &checkpoint);
+                            }
                             task_app.record_line_and_echo(format!(
                                 "NARRATIVE scene_plate_ready kind={kind} media={} count={}",
                                 provenance.media_file,
@@ -654,6 +820,7 @@ pub(super) fn spawn_scene_plate_render(
                                 my_generation,
                                 provenance.media_file,
                                 heroes,
+                                scene_npcs,
                             );
                         }
                     }
@@ -727,13 +894,14 @@ pub(super) fn is_sam_scan_configured() -> bool {
 
 /// Spawns a non-blocking SAM3 scan of `media_file` (plus optional character identification when
 /// `app.text()` and candidate cast exist) and attaches the resulting `SceneLayout` to the TV
-/// backdrop so speaking NPCs receive TV highlight callouts (`ALPHA-040`).
+/// backdrop so speaking NPCs receive TV highlight callouts (`ALPHA-040`, `ALPHA-057`).
 fn spawn_sam3_background_scan(
     app: Arc<AppState>,
     plate_slot: Arc<PlateSlot>,
     generation: u64,
     media_file: String,
     heroes: Vec<SeatedHeroVisual>,
+    scene_npcs: Vec<SceneNpc>,
 ) {
     if !is_sam_scan_configured() {
         app.record_line(format!(
@@ -774,7 +942,7 @@ fn spawn_sam3_background_scan(
         if !layout.regions().is_empty()
             && let Some(text) = task_app.text()
         {
-            let characters = build_identify_candidates(&task_app, &heroes);
+            let characters = build_identify_candidates(&task_app, &heroes, &scene_npcs);
             if !characters.is_empty()
                 && let Some(identified) = identify_plate_characters(
                     &media_dir,
@@ -796,6 +964,7 @@ fn spawn_sam3_background_scan(
             return;
         }
 
+        let named_ids = layout.names().join(",");
         let named_count = layout.names().len();
         let region_count = layout.regions().len();
         let attach = SceneChange::Image {
@@ -810,13 +979,17 @@ fn spawn_sam3_background_scan(
         let _ = crate::playground::apply_scene_changes(&task_app, vec![attach]).await;
         task_app.record_line(format!(
             "NARRATIVE sam_scan_ready media={media_file} regions={region_count} \
-             named={named_count}"
+             named={named_count} named_ids=[{named_ids}]"
         ));
     });
     plate_slot.replace_scan_task(handle);
 }
 
-fn build_identify_candidates(app: &AppState, heroes: &[SeatedHeroVisual]) -> Vec<CharacterRequest> {
+pub(super) fn build_identify_candidates(
+    app: &AppState,
+    heroes: &[SeatedHeroVisual],
+    scene_npcs: &[SceneNpc],
+) -> Vec<CharacterRequest> {
     let mut candidates = Vec::new();
     for hero in heroes {
         candidates.push(CharacterRequest {
@@ -826,6 +999,25 @@ fn build_identify_candidates(app: &AppState, heroes: &[SeatedHeroVisual]) -> Vec
             portrait: hero.reference_picture.clone(),
         });
     }
+    for npc in scene_npcs {
+        let trimmed_name = npc.name.trim();
+        let Some(slug) = Speech::npc_voice_slug(trimmed_name) else {
+            continue;
+        };
+        if candidates
+            .iter()
+            .any(|existing| existing.name.eq_ignore_ascii_case(&slug))
+        {
+            continue;
+        }
+        let description = (!npc.look.trim().is_empty()).then(|| npc.look.trim().to_owned());
+        candidates.push(CharacterRequest {
+            name: slug,
+            display_name: Some(trimmed_name.to_owned()),
+            description,
+            portrait: None,
+        });
+    }
     if let Some(story) = app.narrative().load_story(app) {
         for character in story.characters {
             if character.is_player() {
@@ -833,7 +1025,7 @@ fn build_identify_candidates(app: &AppState, heroes: &[SeatedHeroVisual]) -> Vec
             }
             if candidates
                 .iter()
-                .any(|existing| existing.name == character.id)
+                .any(|existing| existing.name.eq_ignore_ascii_case(&character.id))
             {
                 continue;
             }

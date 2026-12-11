@@ -734,13 +734,20 @@ body:has(.tv-role) {
   background: var(--brass);
 }
 .composer-cancel {
-  padding: 2px 10px;
-  border: 1px solid var(--brass);
-  border-radius: 14px;
+  flex: 0 0 auto;
+  padding: 4px 12px;
+  min-height: 30px;
+  border: 1px solid var(--alarm);
+  border-radius: 15px;
   color: var(--ivory);
-  background: transparent;
+  background: rgba(217, 99, 74, .2);
   font: inherit;
+  font-weight: 600;
   cursor: pointer;
+}
+.composer-cancel:hover,
+.composer-cancel:focus-visible {
+  background: rgba(217, 99, 74, .35);
 }
 .composer-note {
   color: var(--ember);
@@ -757,8 +764,16 @@ body:has(.tv-role) {
   display: flex;
   gap: 8px;
 }
+.composer-field-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
 .composer-field {
   flex: 1 1 auto;
+  width: 100%;
   min-width: 0;
   padding: 10px 12px;
   border: 1px solid #51696e;
@@ -766,6 +781,33 @@ body:has(.tv-role) {
   color: var(--ivory);
   background: var(--panel);
   font: inherit;
+}
+.composer-field-wrap[data-has-clear] .composer-field {
+  padding-right: 36px;
+}
+.composer-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, .14);
+  color: var(--ivory);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.composer-clear:hover,
+.composer-clear:focus-visible {
+  background: rgba(255, 255, 255, .28);
 }
 .composer-field::placeholder {
   color: var(--muted);

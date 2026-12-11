@@ -1,6 +1,6 @@
 use crate::composer::{
     ComposerEvent, ComposerInputs, ComposerState, ComposerView, MicLook, Note, SpeechAvailability,
-    Target, TranscribeFailure, format_elapsed, resolve_target, step, targets_for,
+    SttGeneration, Target, TranscribeFailure, format_elapsed, resolve_target, step, targets_for,
 };
 use crate::voice_capture::MicrophoneError;
 use crate::voice_wire::{MissingSetting, PersonaSummary, SpeechErrorKind};
@@ -390,4 +390,62 @@ fn a_seated_act_line_with_no_pick_goes_to_the_room_not_to_a_person_picked_elsewh
         resolve_target(&targets, Some("produce_vendor")).map(|target| target.id.as_str()),
         Some("produce_vendor")
     );
+}
+
+#[test]
+fn clear_button_shows_only_with_editable_text_and_cancel_shows_while_recording_or_transcribing() {
+    let idle = view(State::Idle, false, &SpeechAvailability::Ready);
+    assert!(!idle.clear_visible);
+    assert!(!idle.cancel_visible);
+    assert!(!idle.send_enabled);
+
+    let draft = view(State::Draft, true, &SpeechAvailability::Ready);
+    assert!(draft.clear_visible);
+    assert!(!draft.cancel_visible);
+    assert!(draft.send_enabled);
+
+    // Clearing a draft returns to Idle and disables Send.
+    assert_eq!(step(State::Draft, Event::Edited, false), State::Idle);
+
+    let requesting = view(State::RequestingMic, false, &SpeechAvailability::Ready);
+    assert!(requesting.cancel_visible);
+    assert!(!requesting.clear_visible);
+
+    let recording = view(State::Recording, false, &SpeechAvailability::Ready);
+    assert!(recording.cancel_visible);
+    assert!(!recording.clear_visible);
+
+    let transcribing = view(State::Transcribing, false, &SpeechAvailability::Ready);
+    assert!(transcribing.cancel_visible);
+    assert!(!transcribing.clear_visible);
+    assert!(!transcribing.field_enabled);
+    assert_eq!(
+        step(State::Transcribing, Event::CancelPressed, false),
+        State::Idle
+    );
+
+    let sending = view(State::Sending, true, &SpeechAvailability::Ready);
+    assert!(!sending.cancel_visible);
+    assert!(!sending.clear_visible);
+}
+
+#[test]
+fn stt_generation_discards_in_flight_transcription_after_cancel() {
+    let mut generation = SttGeneration::default();
+    let capture_token = generation.bump();
+    assert!(generation.is_current(capture_token));
+
+    let transcribe_token = generation.bump();
+    assert!(!generation.is_current(capture_token));
+    assert!(generation.is_current(transcribe_token));
+
+    // Cancelling while transcribing bumps the generation so the late HTTP reply is discarded.
+    let after_cancel = generation.bump();
+    assert!(!generation.is_current(transcribe_token));
+    assert!(generation.is_current(after_cancel));
+
+    // Even starting a brand-new recording never matches the cancelled transcription token.
+    let next_recording = generation.bump();
+    assert!(!generation.is_current(transcribe_token));
+    assert!(generation.is_current(next_recording));
 }

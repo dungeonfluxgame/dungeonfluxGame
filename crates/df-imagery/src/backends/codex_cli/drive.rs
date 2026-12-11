@@ -16,16 +16,17 @@ use tokio::sync::oneshot;
 use super::message_bound;
 use super::process::{ProcessError, ProcessSession, StreamLimits};
 use super::protocol::{
-    IMAGE_GENERATION_ITEM_TYPE, INITIALIZE_METHOD, INITIALIZED_METHOD, ITEM_COMPLETED_METHOD,
-    ImageItem, Inbound, MAXIMUM_RESPONSE_LINES, ObservedUsage, ProtocolError, ResponseView, RpcId,
-    THREAD_START_METHOD, TOKEN_USAGE_UPDATED_METHOD, TURN_COMPLETED_METHOD, TURN_INTERRUPT_METHOD,
-    TURN_START_METHOD, TURN_STARTED_METHOD, TurnCompletedView, encode_notification, encode_request,
+    ERROR_NOTIFICATION_METHOD, IMAGE_GENERATION_ITEM_TYPE, INITIALIZE_METHOD, INITIALIZED_METHOD,
+    ITEM_COMPLETED_METHOD, ImageItem, Inbound, MAXIMUM_RESPONSE_LINES, ObservedUsage,
+    ProtocolError, ResponseView, RpcId, THREAD_START_METHOD, TOKEN_USAGE_UPDATED_METHOD,
+    TURN_COMPLETED_METHOD, TURN_INTERRUPT_METHOD, TURN_START_METHOD, TURN_STARTED_METHOD,
+    TurnCompletedView, TurnErrorView, encode_notification, encode_request,
     extract_initialize_result, extract_thread_id, extract_token_usage_update,
     extract_turn_completed, extract_turn_id_from_start, extract_turn_started, initialize_params,
-    observe_usage, parse_image_item, parse_line, thread_start_params, turn_interrupt_params,
-    turn_start_params,
+    match_inputs, observe_usage, parse_error_notification, parse_image_item, parse_line,
+    thread_start_params, turn_interrupt_params, turn_start_params,
 };
-use super::settle::settle_turn;
+use super::settle::{codex_error_from_turn_error, settle_turn};
 use super::{
     CodexCliConfig, CodexConfigError, CodexError, CodexImageRequest, CodexOutcome, UnknownReason,
 };
@@ -44,6 +45,12 @@ const INTERRUPT_MESSAGE_BYTES: usize = 4096;
 /// the owned tree kill even when the helper stdin pipe is blocked, so the
 /// interrupt send never waits past this grace.
 const INTERRUPT_SEND_GRACE: std::time::Duration = std::time::Duration::from_millis(20);
+/// Brief window after an early-settled `item/completed` (`imageGeneration`) to capture
+/// a trailing `thread/tokenUsage/updated` notification before tearing down the turn.
+const EARLY_SETTLE_USAGE_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
+/// Brief grace on normal turn completion so closing stdin lets Codex flush `logs_2.sqlite`
+/// before the owned process tree is terminated.
+const GRACEFUL_EXIT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(150);
 
 enum WireEvent {
     Line(Vec<u8>),
@@ -91,6 +98,14 @@ where
         lines_seen: 0,
     };
     let ending = run_turn(session, &context, &mut wire, &mut observed).await;
+    // On a completed turn, close stdin and give Codex up to 150ms to flush its
+    // logs and exit cleanly before forcibly terminating the process tree.
+    if ending.is_ok() {
+        let grace_deadline = Instant::now()
+            .checked_add(GRACEFUL_EXIT_TIMEOUT)
+            .map_or(context.deadline_at, |grace| grace.min(context.deadline_at));
+        let _ = tokio::time::timeout_at(grace_deadline.into(), session.finish()).await;
+    }
     // Every ending kills the owned tree. Before settlement this also stops
     // helper access, so the verified bytes cannot be swapped under the receipt.
     kill_session(session).await;
@@ -160,7 +175,12 @@ where
     let turn_bytes = encode_request(
         TURN_REQUEST_ID,
         TURN_START_METHOD,
-        turn_start_params(&thread_id, context.instruction, context.image_paths),
+        turn_start_params(
+            &thread_id,
+            context.instruction,
+            context.image_paths,
+            context.config.reasoning_effort(),
+        ),
         bound,
     )
     .map_err(|error| Decided::Failed(CodexError::Protocol(error)))?;
@@ -169,9 +189,9 @@ where
         .await
         .is_err()
     {
-        return Err(lost_output());
+        return Err(lost_output("turn_send_failed"));
     }
-    await_turn_completion(session, wire, &thread_id, observed).await
+    await_turn_completion(session, wire, context, &thread_id, observed).await
 }
 
 /// Sends one handshake message; nothing is dispatched yet, so every failure is
@@ -241,20 +261,38 @@ where
 async fn await_turn_completion<S>(
     session: &mut S,
     wire: &mut Wire,
+    context: &TurnContext<'_>,
     thread_id: &str,
     observed: &mut ObservedUsage,
 ) -> Result<TurnCompletedView, Decided>
 where
     S: ProcessSession,
 {
+    let staged: Vec<(&str, &str)> = context
+        .request
+        .references
+        .iter()
+        .zip(context.image_paths.iter())
+        .map(|(reference, sent)| (sent.as_str(), reference.sha256_hex()))
+        .collect();
     let mut correlated_turn: Option<String> = None;
     // Completed image items arrive as `item/completed` notifications for the bound turn; the
     // turn payload may not repeat them, so they are collected here and merged at completion.
     let mut completed_images: Vec<ImageItem> = Vec::new();
+    let mut last_error: Option<TurnErrorView> = None;
     loop {
         let line = match read_event(session, wire).await {
             WireEvent::Line(line) => line,
-            WireEvent::Eof | WireEvent::StreamFailed(_) => return Err(lost_output()),
+            WireEvent::Eof => {
+                if let Some(error) = last_error {
+                    return Err(Decided::Failed(codex_error_from_turn_error(error)));
+                }
+                return Err(lost_output("child_eof"));
+            }
+            WireEvent::StreamFailed(ProcessError::OutputTooLarge) => {
+                return Err(lost_output("stdout_limit"));
+            }
+            WireEvent::StreamFailed(_) => return Err(lost_output("stdout_stream_error")),
             WireEvent::Cancelled => {
                 interrupt_best_effort(session, thread_id, correlated_turn.as_deref()).await;
                 return Err(Decided::Unknown(UnknownReason::Cancelled));
@@ -262,10 +300,10 @@ where
             WireEvent::Expired => return Err(Decided::Unknown(UnknownReason::Deadline)),
         };
         if !count_line(wire) {
-            return Err(lost_output());
+            return Err(lost_output("message_limit"));
         }
         let Ok(inbound) = parse_line(&line) else {
-            return Err(lost_output());
+            return Err(lost_output("protocol_parse"));
         };
         let (method, params) = match inbound {
             Inbound::Response(response) => {
@@ -276,25 +314,49 @@ where
         };
         if method == TURN_STARTED_METHOD {
             bind_turn_started(&params, thread_id, &mut correlated_turn)?;
+        } else if method == ERROR_NOTIFICATION_METHOD {
+            record_error_notification(
+                &params,
+                thread_id,
+                correlated_turn.as_deref(),
+                &mut last_error,
+            );
         } else if method == ITEM_COMPLETED_METHOD {
-            collect_completed_image(
+            if collect_completed_image(
                 &params,
                 thread_id,
                 correlated_turn.as_deref(),
                 &mut completed_images,
-            )?;
+            )? && let Some(item) = completed_images.last()
+                && is_early_settle_ready(item, &staged)
+                && let Some(turn_id) = correlated_turn.as_deref()
+            {
+                interrupt_best_effort(session, thread_id, Some(turn_id)).await;
+                await_early_settle_usage(session, wire, thread_id, turn_id, observed).await;
+                return Ok(TurnCompletedView {
+                    thread_id: thread_id.to_owned(),
+                    turn_id: turn_id.to_owned(),
+                    status: "completed".to_owned(),
+                    items: completed_images,
+                    usage: *observed,
+                    error: None,
+                });
+            }
         } else if method == TURN_COMPLETED_METHOD {
             observed.merge(correlated_turn_usage(
                 &params,
                 thread_id,
                 correlated_turn.as_deref(),
             ));
-            let view = correlated_completion(
+            let mut view = correlated_completion(
                 &params,
                 thread_id,
                 correlated_turn.as_deref(),
                 completed_images,
             )?;
+            if view.error.is_none() {
+                view.error = last_error;
+            }
             observed.merge(view.usage);
             return Ok(view);
         } else if is_usage_notification(&method, &params)
@@ -309,6 +371,83 @@ where
     }
 }
 
+fn is_early_settle_ready(item: &ImageItem, staged: &[(&str, &str)]) -> bool {
+    item.status == "completed"
+        && item.failure.is_none()
+        && item.saved_path.is_some()
+        && match_inputs(item.input_images.as_deref(), staged).is_ok()
+}
+
+/// Briefly listens for a trailing `thread/tokenUsage/updated` notification after early-settling
+/// on a completed `imageGeneration` item so token telemetry is captured without waiting for a
+/// slow post-tool prose turn.
+async fn await_early_settle_usage<S>(
+    session: &mut S,
+    wire: &mut Wire,
+    thread_id: &str,
+    turn_id: &str,
+    observed: &mut ObservedUsage,
+) where
+    S: ProcessSession,
+{
+    if !observed.is_unknown() {
+        return;
+    }
+    let grace_end = Instant::now()
+        .checked_add(EARLY_SETTLE_USAGE_GRACE)
+        .map_or(wire.deadline_at, |grace| grace.min(wire.deadline_at));
+    loop {
+        let line =
+            match tokio::time::timeout_at(grace_end.into(), session.next_line(wire.max_line_bytes))
+                .await
+            {
+                Ok(Ok(Some(bytes))) => bytes,
+                _ => break,
+            };
+        if !count_line(wire) {
+            break;
+        }
+        let Ok(Inbound::Notification { method, params }) = parse_line(&line) else {
+            continue;
+        };
+        if is_usage_notification(&method, &params)
+            && let Ok(update) = extract_token_usage_update(&params)
+            && update.thread_id == thread_id
+            && update.turn_id == turn_id
+        {
+            observed.merge(update.usage);
+            if !observed.is_unknown() {
+                break;
+            }
+        } else if method == TURN_COMPLETED_METHOD {
+            observed.merge(correlated_turn_usage(&params, thread_id, Some(turn_id)));
+            break;
+        }
+    }
+}
+
+fn record_error_notification(
+    params: &Value,
+    thread_id: &str,
+    bound_turn: Option<&str>,
+    last_error: &mut Option<TurnErrorView>,
+) {
+    let Some(notification) = parse_error_notification(params) else {
+        return;
+    };
+    let thread_matches = notification
+        .thread_id
+        .as_deref()
+        .is_none_or(|id| id == thread_id);
+    let turn_matches = match (notification.turn_id.as_deref(), bound_turn) {
+        (Some(id), Some(bound)) => id == bound,
+        _ => true,
+    };
+    if thread_matches && turn_matches {
+        *last_error = Some(notification.error);
+    }
+}
+
 /// Applies the `turn/start` response: a correlated error is a genuine refusal
 /// (nothing was dispatched); any other mismatch is uncertainty.
 fn bind_turn_response(
@@ -316,7 +455,7 @@ fn bind_turn_response(
     correlated_turn: &mut Option<String>,
 ) -> Result<(), Decided> {
     if !is_response_to(&response, TURN_REQUEST_ID) {
-        return Err(lost_output());
+        return Err(lost_output("unexpected_response_id"));
     }
     if let Some(error) = response.error {
         return Err(Decided::Failed(CodexError::Refused { code: error.code }));
@@ -324,10 +463,10 @@ fn bind_turn_response(
     // turn/start was sent, so a missing or malformed ack may already have
     // started remote work: uncertainty, not failure.
     let Some(Ok(turn_id)) = response.result.as_ref().map(extract_turn_id_from_start) else {
-        return Err(lost_output());
+        return Err(lost_output("turn_ack_malformed"));
     };
     if !bind_turn_id(correlated_turn, turn_id) {
-        return Err(lost_output());
+        return Err(lost_output("turn_ack_conflict"));
     }
     Ok(())
 }
@@ -338,24 +477,25 @@ fn bind_turn_started(
     correlated_turn: &mut Option<String>,
 ) -> Result<(), Decided> {
     let Ok((started_thread, turn_id)) = extract_turn_started(params) else {
-        return Err(lost_output());
+        return Err(lost_output("turn_started_malformed"));
     };
     if started_thread != thread_id || !bind_turn_id(correlated_turn, turn_id) {
-        return Err(lost_output());
+        return Err(lost_output("turn_started_conflict"));
     }
     Ok(())
 }
 
 /// Keeps a completed image item for the bound turn; items for anything else
 /// are ignored, and a malformed image item for the bound turn is uncertainty.
+/// Returns `Ok(true)` when a new correlated image item was appended.
 fn collect_completed_image(
     params: &Value,
     thread_id: &str,
     bound_turn: Option<&str>,
     completed_images: &mut Vec<ImageItem>,
-) -> Result<(), Decided> {
+) -> Result<bool, Decided> {
     let Some(bound_turn) = bound_turn else {
-        return Ok(());
+        return Ok(false);
     };
     let text = |key: &str| params.get(key).and_then(Value::as_str);
     let item = params.get("item");
@@ -364,14 +504,14 @@ fn collect_completed_image(
         .and_then(Value::as_str)
         == Some(IMAGE_GENERATION_ITEM_TYPE);
     if text("turnId") != Some(bound_turn) || text("threadId") != Some(thread_id) || !is_image {
-        return Ok(());
+        return Ok(false);
     }
     match item.map(parse_image_item) {
         Some(Ok(image)) => {
             completed_images.push(image);
-            Ok(())
+            Ok(true)
         }
-        _ => Err(lost_output()),
+        _ => Err(lost_output("image_item_parse")),
     }
 }
 
@@ -385,7 +525,7 @@ fn correlated_completion(
     completed_images: Vec<ImageItem>,
 ) -> Result<TurnCompletedView, Decided> {
     let Ok(mut view) = extract_turn_completed(params) else {
-        return Err(lost_output());
+        return Err(lost_output("turn_completed_parse"));
     };
     for image in completed_images {
         if !view.items.iter().any(|known| known.id == image.id) {
@@ -393,13 +533,13 @@ fn correlated_completion(
         }
     }
     if view.thread_id != thread_id || bound_turn != Some(view.turn_id.as_str()) {
-        return Err(lost_output());
+        return Err(lost_output("turn_completed_mismatch"));
     }
     Ok(view)
 }
 
-fn lost_output() -> Decided {
-    Decided::Unknown(UnknownReason::LostOutput)
+fn lost_output(detail: &'static str) -> Decided {
+    Decided::Unknown(UnknownReason::LostOutput { detail })
 }
 
 /// An outcome decided before settlement. It is never `Ready`, so it stays

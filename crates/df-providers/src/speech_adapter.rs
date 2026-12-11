@@ -32,6 +32,14 @@ const ELEVEN_BASE: &str = "https://api.elevenlabs.io";
 /// Environment variable opting into ElevenLabs Zero Retention Mode (`enable_logging=false`).
 /// Defaults to `false` because ElevenLabs restricts ZRM to Enterprise/trial tiers (HTTP 403).
 const ELEVENLABS_ZRM_ENV: &str = "DF_ELEVENLABS_ZRM";
+/// Environment variable controlling ElevenLabs TTS speaking speed (`0.7..=1.2`, default `1.2`).
+const ELEVENLABS_TTS_SPEED_ENV: &str = "DF_TTS_SPEED";
+/// Default ElevenLabs TTS speaking speed (+20% for brisk, engaging tabletop pacing).
+const DEFAULT_ELEVENLABS_TTS_SPEED: f32 = 1.2;
+/// Lowest speaking speed accepted by ElevenLabs `/v1/text-to-speech/:voice/stream`.
+const MINIMUM_ELEVENLABS_TTS_SPEED: f32 = 0.7;
+/// Highest speaking speed accepted by ElevenLabs `/v1/text-to-speech/:voice/stream`.
+const MAXIMUM_ELEVENLABS_TTS_SPEED: f32 = 1.2;
 /// Maximum sanitized length for logged ElevenLabs 4xx error codes and messages.
 const MAXIMUM_CLIENT_ERROR_CODE_CHARS: usize = 64;
 const MAXIMUM_CLIENT_ERROR_MESSAGE_CHARS: usize = 160;
@@ -602,6 +610,7 @@ pub struct NativeSpeechProvider {
     base: String,
     http: NativeHttp,
     zrm: Option<bool>,
+    tts_speed: Option<f32>,
 }
 
 impl fmt::Debug for NativeSpeechProvider {
@@ -621,7 +630,48 @@ fn elevenlabs_zrm_enabled() -> bool {
     parse_zrm_flag(std::env::var(ELEVENLABS_ZRM_ENV).ok().as_deref())
 }
 
+fn sanitize_tts_speed(speed: f32) -> f32 {
+    if !speed.is_finite() {
+        return DEFAULT_ELEVENLABS_TTS_SPEED;
+    }
+    speed.clamp(MINIMUM_ELEVENLABS_TTS_SPEED, MAXIMUM_ELEVENLABS_TTS_SPEED)
+}
+
+/// Converts a clamped `f32` speed into a clean 3-decimal `f64` JSON number so IEEE-754 widening
+/// (e.g. `1.2_f32 as f64 == 1.2000000476837158`) never exceeds ElevenLabs' strict `1.2` ceiling.
+fn tts_speed_json_number(speed: f32) -> f64 {
+    let clamped = sanitize_tts_speed(speed);
+    ((f64::from(clamped) * 1_000.0).round() / 1_000.0).clamp(
+        f64::from(MINIMUM_ELEVENLABS_TTS_SPEED),
+        f64::from(MAXIMUM_ELEVENLABS_TTS_SPEED),
+    )
+}
+
 impl NativeSpeechProvider {
+    /// Environment variable controlling ElevenLabs TTS speaking speed (`0.7..=1.2`, default `1.2`).
+    pub const TTS_SPEED_ENV: &'static str = ELEVENLABS_TTS_SPEED_ENV;
+    /// Default ElevenLabs TTS speaking speed (`1.2`, +20%).
+    pub const DEFAULT_TTS_SPEED: f32 = DEFAULT_ELEVENLABS_TTS_SPEED;
+    /// Minimum supported ElevenLabs TTS speaking speed (`0.7`).
+    pub const MINIMUM_TTS_SPEED: f32 = MINIMUM_ELEVENLABS_TTS_SPEED;
+    /// Maximum supported ElevenLabs TTS speaking speed (`1.2`).
+    pub const MAXIMUM_TTS_SPEED: f32 = MAXIMUM_ELEVENLABS_TTS_SPEED;
+
+    /// Parses an optional `DF_TTS_SPEED` string, clamping finite values to `0.7..=1.2` and falling
+    /// back to [`Self::DEFAULT_TTS_SPEED`] (`1.2`) when unset, unparseable, or non-finite.
+    pub fn parse_tts_speed(value: Option<&str>) -> f32 {
+        value
+            .map(str::trim)
+            .filter(|trimmed| !trimmed.is_empty())
+            .and_then(|trimmed| trimmed.parse::<f32>().ok())
+            .map_or(Self::DEFAULT_TTS_SPEED, sanitize_tts_speed)
+    }
+
+    /// Reads [`Self::TTS_SPEED_ENV`] at runtime and returns a clamped speed in `0.7..=1.2`.
+    pub fn configured_tts_speed() -> f32 {
+        Self::parse_tts_speed(std::env::var(Self::TTS_SPEED_ENV).ok().as_deref())
+    }
+
     pub(crate) fn new(
         route: CandidateRouteId,
         credential: &str,
@@ -644,6 +694,7 @@ impl NativeSpeechProvider {
             base: ELEVEN_BASE.to_owned(),
             http,
             zrm: None,
+            tts_speed: None,
         })
     }
 
@@ -655,8 +706,20 @@ impl NativeSpeechProvider {
         self
     }
 
+    /// Explicitly overrides ElevenLabs TTS speaking speed (clamped to `0.7..=1.2`; non-finite
+    /// values fall back to `1.2`) instead of reading [`Self::TTS_SPEED_ENV`].
+    #[must_use]
+    pub fn with_tts_speed(mut self, speed: f32) -> Self {
+        self.tts_speed = Some(sanitize_tts_speed(speed));
+        self
+    }
+
     fn zrm_enabled(&self) -> bool {
         self.zrm.unwrap_or_else(elevenlabs_zrm_enabled)
+    }
+
+    fn tts_speed(&self) -> f32 {
+        self.tts_speed.unwrap_or_else(Self::configured_tts_speed)
     }
 
     /// Separate fixture construction accepts only literal loopback, fixed paths,
@@ -841,12 +904,16 @@ impl NativeSpeechProvider {
             return Err(error(SpeechAdapterCause::InvalidInput));
         }
         let mut body = BoundedRequestBody::new(self.http.limits().maximum_request_bytes);
+        let speed = tts_speed_json_number(self.tts_speed());
         serde_json::to_writer(
             &mut body,
             &serde_json::json!({
                 "text": text,
                 "model_id": ELEVEN_TTS_MODEL,
                 "language_code": ELEVEN_TTS_LANGUAGE,
+                "voice_settings": {
+                    "speed": speed,
+                },
             }),
         )
         .map_err(|_| {
@@ -1933,6 +2000,157 @@ mod tests {
                 .unwrap();
             let request_line = handle.await.unwrap();
             assert_eq!(request_line, expected);
+        }
+    }
+
+    #[test]
+    fn tts_speed_defaults_to_1_2_clamps_to_elevenlabs_bounds_and_falls_back_on_invalid() {
+        assert!((NativeSpeechProvider::parse_tts_speed(None) - 1.2).abs() < f32::EPSILON);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some("")) - 1.2).abs() < f32::EPSILON);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some("  ")) - 1.2).abs() < f32::EPSILON);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some("fast")) - 1.2).abs() < f32::EPSILON);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some("NaN")) - 1.2).abs() < f32::EPSILON);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some("inf")) - 1.2).abs() < f32::EPSILON);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some("-inf")) - 1.2).abs() < f32::EPSILON);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some("0.2")) - 0.7).abs() < f32::EPSILON);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some("-1.0")) - 0.7).abs() < f32::EPSILON);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some("0.7")) - 0.7).abs() < f32::EPSILON);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some(" 1.0 ")) - 1.0).abs() < f32::EPSILON);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some("1.15")) - 1.15).abs() < 1e-6);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some("1.2")) - 1.2).abs() < f32::EPSILON);
+        assert!((NativeSpeechProvider::parse_tts_speed(Some("1.8")) - 1.2).abs() < f32::EPSILON);
+        assert_eq!(tts_speed_json_number(1.2), 1.2);
+        assert_eq!(tts_speed_json_number(0.7), 0.7);
+        assert_eq!(tts_speed_json_number(f32::NAN), 1.2);
+    }
+
+    async fn capture_request_body(
+        content_type: &'static str,
+        body: Vec<u8>,
+    ) -> (SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let header_end = loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert!(n > 0, "unexpected EOF before HTTP headers");
+                raw.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let header_text = String::from_utf8_lossy(&raw[..header_end]);
+            let content_len = header_text
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            while raw.len() < header_end + content_len {
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..n]);
+            }
+            let reply_head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(reply_head.as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+            raw[header_end..header_end + content_len].to_vec()
+        });
+        (addr, handle)
+    }
+
+    #[tokio::test]
+    async fn speak_sends_voice_settings_speed_with_clamping_and_nan_fallback() {
+        let text = "Keep your lantern raised.";
+        let make_binding = || RequestBinding {
+            identity: test_identity(),
+            semantic_basis: ElevenSpeechBasis {
+                modality: RequestModality::Tts,
+                source: ContentDigest([5; 32]),
+                rights_revision: RevisionLabel::new(Some("r")).unwrap(),
+                output_format_revision: RevisionLabel::new(Some("f")).unwrap(),
+                semantic: TtsSemantics {
+                    locale: LocaleTag::parse("en-US").unwrap(),
+                    text: text.to_owned(),
+                    voice: "voice-1".to_owned(),
+                    output_format: SpeechOutputFormat::Mp3At22050Hz32Kbps,
+                    pcm_format: None,
+                    timebase: None,
+                },
+            },
+            mode: ExecutionMode::Live,
+            deadline: Duration::from_secs(5),
+        };
+        let current = make_binding();
+        let make_owner = || RequestOwnerState {
+            current: Some(&current),
+            elapsed: Duration::ZERO,
+            cancelled: false,
+        };
+        let request = ElevenSpeechRequest::new(
+            make_binding(),
+            text.as_bytes(),
+            RequestUsage::new(
+                0,
+                Duration::ZERO,
+                Usage::new(text.chars().count() as u128, UsageUnit::Character),
+            ),
+            RequestLimits::new(
+                32_768,
+                0,
+                Duration::ZERO,
+                Usage::new(10_000, UsageUnit::Character),
+            )
+            .unwrap(),
+            make_owner(),
+        )
+        .unwrap();
+
+        for (configured, expected_speed) in [
+            (None, 1.2),
+            (Some(0.85), 0.85),
+            (Some(1.0), 1.0),
+            (Some(0.3), 0.7),
+            (Some(1.9), 1.2),
+            (Some(f32::NAN), 1.2),
+        ] {
+            let (addr, handle) = capture_request_body("audio/mpeg", b"ID3-audio".to_vec()).await;
+            let mut provider = NativeSpeechProvider::new(
+                CandidateRouteId::ElevenFlashV25Tts,
+                "test-credential",
+                test_http_limits(),
+            )
+            .unwrap()
+            .for_loopback_fixture(addr)
+            .unwrap();
+            if let Some(speed) = configured {
+                provider = provider.with_tts_speed(speed);
+            }
+            let _ = provider
+                .speak(&request, make_owner(), std::future::pending())
+                .await
+                .unwrap();
+            let sent: Value = serde_json::from_slice(&handle.await.unwrap()).unwrap();
+            assert_eq!(
+                sent["voice_settings"]["speed"],
+                serde_json::json!(expected_speed)
+            );
         }
     }
 }

@@ -643,6 +643,9 @@ async fn on_tap(tap: PageTap) {
         PageTap::Give(item) => send_bag(|to| to.map(|to| BagAct::Give { item, to })).await,
         PageTap::Sell(item) => send_bag(|to| to.map(|to| BagAct::Sell { item, to })).await,
         PageTap::Mic => super::voice::talk_mic_pressed(),
+        PageTap::MicCancel => {
+            let _ = super::voice::on_action("mic-cancel");
+        }
         PageTap::Speaking(on) => turn_voice(on).await,
         PageTap::Clue(id) => {
             with_pages(|state| {

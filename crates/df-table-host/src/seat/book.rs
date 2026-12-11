@@ -7,16 +7,18 @@
 //! Every decision here is plain and synchronous over `Books`; reading and writing the files is
 //! blocking work the caller runs off the async workers.
 
+use std::ffi::OsStr;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use df_playground::look::wire::{HeroPack, LookDraft, PackItem, PackStatus};
 use df_playground::seat::wire::{
     FriendCard, HeroCard, HeroCarryOver, HeroChronicleEntry, JoinStatus,
-    MAX_HERO_CHRONICLE_ENTRIES, PlayerKind, SeatCard,
+    MAX_HERO_CHRONICLE_ENTRIES, PlayerKind, SeatCard, hex_digits,
 };
 
 use super::key::KeyHash;
@@ -77,6 +79,11 @@ pub(crate) const MAX_HEROES_PER_OWNER: usize = 32;
 const SEAT_BOOK_FILE: &str = "seat-book.json";
 const FRIENDS_FILE: &str = "friends.json";
 const HEROES_FILE: &str = "heroes.json";
+const ACCOUNTS_DIRECTORY: &str = "accounts";
+const ACCOUNT_HEROES_DIRECTORY: &str = "heroes";
+const ACCOUNT_MEDIA_DIRECTORY: &str = "media";
+const PLAYGROUND_MEDIA_DIRECTORY: &str = "media";
+const SESSIONS_DIRECTORY: &str = "sessions";
 
 /// Who holds a seat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +237,8 @@ pub(crate) struct PendingApproval {
 #[serde(default, deny_unknown_fields)]
 struct SeatBookFile {
     seats: Vec<SeatRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_seat: Option<u64>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -270,6 +279,7 @@ pub(crate) struct BookWrite {
 #[derive(Debug, Default)]
 pub(crate) struct Books {
     seats: Vec<SeatRecord>,
+    host_seat: Option<u64>,
     friends: Vec<FriendProfile>,
     heroes: Vec<HeroRecord>,
     pending: Vec<PendingApproval>,
@@ -299,19 +309,35 @@ fn read_book<T: DeserializeOwned + Default>(directory: &Path, name: &str) -> Res
 impl Books {
     /// Reads the three books from `directory`; a missing file is an empty book. Blocking.
     pub(crate) fn load(directory: &Path) -> Result<Self, SeatError> {
-        let SeatBookFile { mut seats } = read_book(directory, SEAT_BOOK_FILE)?;
+        let SeatBookFile {
+            mut seats,
+            host_seat,
+        } = read_book(directory, SEAT_BOOK_FILE)?;
         let FriendsFile { friends } = read_book(directory, FRIENDS_FILE)?;
         let HeroesFile { heroes } = read_book(directory, HEROES_FILE)?;
         let heroes = heroes.into_iter().map(HeroRecord::settled).collect();
         seats.sort_by_key(|record| record.seat);
+        let host_seat = host_seat.filter(|seat| seats.iter().any(|record| record.seat == *seat));
         Ok(Self {
             seats,
+            host_seat,
             friends,
             heroes,
             pending: Vec::new(),
             next_request: 1,
             passport_key: passport::PassportKey::from_env_or_random(),
         })
+    }
+
+    /// The seat persisted as the table's host in `seat-book.json`, if still seated.
+    pub(crate) fn host_seat(&self) -> Option<u64> {
+        self.host_seat
+            .filter(|seat| self.seats.iter().any(|record| record.seat == *seat))
+    }
+
+    /// Updates the persisted host seat stored in `seat-book.json`.
+    pub(crate) fn set_host_seat(&mut self, seat: Option<u64>) {
+        self.host_seat = seat;
     }
 
     /// The bytes of `book` as it stands.
@@ -324,6 +350,7 @@ impl Books {
                 SEAT_BOOK_FILE,
                 serde_json::to_vec_pretty(&SeatBookFile {
                     seats: self.seats.clone(),
+                    host_seat: self.host_seat,
                 }),
             ),
             Book::Friends => (
@@ -453,6 +480,9 @@ impl Books {
     /// Frees `seat`; the record it held, if any.
     pub(crate) fn free(&mut self, seat: u64) -> Option<SeatRecord> {
         let index = self.seats.iter().position(|record| record.seat == seat)?;
+        if self.host_seat == Some(seat) {
+            self.host_seat = None;
+        }
         Some(self.seats.remove(index))
     }
 
@@ -1218,6 +1248,398 @@ impl Books {
             heroes: self.heroes.len(),
         }
     }
+
+    /// Snapshot of all non-shared heroes tied to a signed-in account, for cross-session mirroring.
+    pub(crate) fn account_heroes_snapshot(&self) -> Vec<HeroRecord> {
+        self.heroes
+            .iter()
+            .filter(|hero| {
+                hero.owner != HeroOwner::Shared
+                    && hero
+                        .account_id
+                        .as_deref()
+                        .is_some_and(|id| !id.trim().is_empty())
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Merges cross-session mirrored heroes owned by the caller's signed-in account into this
+    /// session's hero library, preserving local hero ids and refreshing older revisions in place.
+    /// Returns `true` when at least one hero was imported or updated.
+    pub(crate) fn merge_account_mirrors(
+        &mut self,
+        key: &KeyHash,
+        mirrors: Vec<AccountHeroMirror>,
+    ) -> Result<bool, SeatError> {
+        let caller = self.seat_of(key).ok_or(SeatError::UnknownKey)?.clone();
+        let Some(account_id) = caller
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            return Ok(false);
+        };
+        let mut changed = false;
+        for mirror in mirrors {
+            if mirror.account_id.trim() != account_id {
+                continue;
+            }
+            if let Some(existing) = self.heroes.iter_mut().find(|hero| {
+                hero.owner != HeroOwner::Shared
+                    && hero.account_id.as_deref() == Some(account_id)
+                    && hero.name.eq_ignore_ascii_case(&mirror.name)
+                    && hero.species.eq_ignore_ascii_case(&mirror.species)
+                    && hero.class.eq_ignore_ascii_case(&mirror.class)
+            }) {
+                let newer = mirror.revision > existing.revision
+                    || (!existing.locked && mirror.locked)
+                    || (existing.portrait.is_none() && mirror.portrait.is_some());
+                if newer {
+                    let id = existing.id;
+                    let owner = existing.owner.clone();
+                    *existing = mirror.into_hero_record(id, owner);
+                    changed = true;
+                }
+                continue;
+            }
+            if self.heroes.len() >= MAXIMUM_HEROES
+                || self.owned_hero_count(&caller) >= MAX_HEROES_PER_OWNER
+            {
+                break;
+            }
+            let id = self
+                .heroes
+                .iter()
+                .map(|hero| hero.id)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1);
+            let record = mirror.into_hero_record(id, Self::hero_owner(&caller));
+            self.heroes.push(record);
+            changed = true;
+        }
+        Ok(changed)
+    }
+}
+
+/// Cross-session account hero mirror stored under
+/// `<playground_root>/accounts/<sanitized_account_id>/heroes/<mirror_key>.json` (`ALPHA-051`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct AccountHeroMirror {
+    pub(crate) account_id: String,
+    pub(crate) name: String,
+    pub(crate) species: String,
+    pub(crate) class: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) portrait: Option<String>,
+    #[serde(default)]
+    pub(crate) pack: HeroPack,
+    #[serde(default)]
+    pub(crate) locked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) look: Option<LookDraft>,
+    #[serde(default)]
+    pub(crate) backstory: df_playground::pages::creation::HeroBackstory,
+    #[serde(default)]
+    pub(crate) base_backstory: df_playground::pages::creation::HeroBackstory,
+    #[serde(default)]
+    pub(crate) base_picks: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub(crate) revision: u64,
+    #[serde(default)]
+    pub(crate) chronicle: Vec<HeroChronicleEntry>,
+    #[serde(default)]
+    pub(crate) carry_over: HeroCarryOver,
+    #[serde(default)]
+    pub(crate) fears_and_scars: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_played_ms: Option<u64>,
+}
+
+impl AccountHeroMirror {
+    fn from_record(hero: &HeroRecord) -> Option<Self> {
+        if hero.owner == HeroOwner::Shared {
+            return None;
+        }
+        let account_id = hero
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())?
+            .to_owned();
+        Some(Self {
+            account_id,
+            name: hero.name.clone(),
+            species: hero.species.clone(),
+            class: hero.class.clone(),
+            portrait: hero.portrait.clone(),
+            pack: hero.pack.clone(),
+            locked: hero.locked,
+            look: hero.look.clone(),
+            backstory: hero.backstory.clone(),
+            base_backstory: hero.base_backstory.clone(),
+            base_picks: hero.base_picks.clone(),
+            revision: hero.revision,
+            chronicle: hero.chronicle.clone(),
+            carry_over: hero.carry_over.clone(),
+            fears_and_scars: hero.fears_and_scars.clone(),
+            last_played_ms: hero.last_played_ms,
+        })
+    }
+
+    fn into_hero_record(self, id: u64, owner: HeroOwner) -> HeroRecord {
+        HeroRecord {
+            id,
+            owner,
+            name: self.name,
+            species: self.species,
+            class: self.class,
+            portrait: self.portrait,
+            pack: self.pack,
+            locked: self.locked,
+            look: self.look,
+            backstory: self.backstory,
+            base_backstory: self.base_backstory,
+            base_picks: self.base_picks,
+            revision: self.revision,
+            account_id: Some(self.account_id),
+            chronicle: self.chronicle,
+            carry_over: self.carry_over,
+            fears_and_scars: self.fears_and_scars,
+            legacy_sheet: None,
+            legacy_ready: None,
+            last_played_ms: self.last_played_ms,
+        }
+        .settled()
+    }
+}
+
+/// Resolves `<playground_root>` from either `<root>/sessions/<sid>/players` or `<root>/players`,
+/// falling back to `players_dir` for standalone unit-test directories.
+pub(crate) fn playground_root_from_players_dir(players_dir: &Path) -> PathBuf {
+    if players_dir.file_name() == Some(OsStr::new(PLAYERS_DIRECTORY))
+        && let Some(parent) = players_dir.parent()
+    {
+        if let Some(grandparent) = parent.parent()
+            && grandparent.file_name() == Some(OsStr::new(SESSIONS_DIRECTORY))
+            && let Some(root) = grandparent.parent()
+        {
+            return root.to_path_buf();
+        }
+        return parent.to_path_buf();
+    }
+    players_dir.to_path_buf()
+}
+
+/// Sanitizes an account identifier into a single path-safe directory name.
+pub(crate) fn sanitize_account_id(account_id: &str) -> Option<String> {
+    let trimmed = account_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let clean = trimmed.len() <= 64
+        && trimmed != "."
+        && trimmed != ".."
+        && trimmed
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    if clean {
+        return Some(trimmed.to_owned());
+    }
+    let prefix: String = trimmed
+        .chars()
+        .take(32)
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let digest = hex_digits(&Sha256::digest(trimmed.as_bytes()));
+    let short = &digest[..16];
+    let prefix = prefix.trim_matches('_');
+    if prefix.is_empty() {
+        Some(format!("acct-{short}"))
+    } else {
+        Some(format!("{prefix}-{short}"))
+    }
+}
+
+pub(crate) fn account_heroes_dir(playground_root: &Path, account_id: &str) -> Option<PathBuf> {
+    let safe = sanitize_account_id(account_id)?;
+    Some(
+        playground_root
+            .join(ACCOUNTS_DIRECTORY)
+            .join(safe)
+            .join(ACCOUNT_HEROES_DIRECTORY),
+    )
+}
+
+pub(crate) fn account_media_dir(playground_root: &Path, account_id: &str) -> Option<PathBuf> {
+    let safe = sanitize_account_id(account_id)?;
+    Some(
+        playground_root
+            .join(ACCOUNTS_DIRECTORY)
+            .join(safe)
+            .join(ACCOUNT_MEDIA_DIRECTORY),
+    )
+}
+
+fn hero_mirror_filename(name: &str, species: &str, class: &str) -> String {
+    let key = format!(
+        "{}|{}|{}",
+        name.trim().to_ascii_lowercase(),
+        species.trim().to_ascii_lowercase(),
+        class.trim().to_ascii_lowercase()
+    );
+    let digest = hex_digits(&Sha256::digest(key.as_bytes()));
+    format!("hero-{}.json", &digest[..24])
+}
+
+fn is_safe_media_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains("..")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains('\0')
+}
+
+fn hero_media_files(portrait: Option<&str>, pack: &HeroPack) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut push = |candidate: Option<&str>| {
+        if let Some(name) = candidate
+            && is_safe_media_filename(name)
+            && !files.iter().any(|seen| seen == name)
+        {
+            files.push(name.to_owned());
+        }
+    };
+    push(portrait);
+    for item in PackItem::ALL {
+        push(pack.get(item).picture());
+    }
+    files
+}
+
+fn copy_media_if_needed(src_dir: &Path, dst_dir: &Path, file_name: &str) {
+    if !is_safe_media_filename(file_name) {
+        return;
+    }
+    let src = src_dir.join(file_name);
+    let Ok(src_meta) = std::fs::metadata(&src) else {
+        return;
+    };
+    if !src_meta.is_file() {
+        return;
+    }
+    let dst = dst_dir.join(file_name);
+    if let Ok(dst_meta) = std::fs::metadata(&dst)
+        && dst_meta.is_file()
+        && dst_meta.len() == src_meta.len()
+    {
+        return;
+    }
+    if let Ok(bytes) = std::fs::read(&src) {
+        let _ = crate::atomic_file::write_atomically(dst_dir, file_name, &bytes);
+    }
+}
+
+/// Best-effort atomic mirror of signed-in account heroes and their portrait/pack media into
+/// `<playground_root>/accounts/<sanitized_account_id>/{heroes,media}/`. Blocking.
+pub(crate) fn mirror_account_heroes(players_dir: &Path, heroes: &[HeroRecord]) {
+    if heroes.is_empty() {
+        return;
+    }
+    let root = playground_root_from_players_dir(players_dir);
+    let session_media = root.join(PLAYGROUND_MEDIA_DIRECTORY);
+    for hero in heroes {
+        let Some(mirror) = AccountHeroMirror::from_record(hero) else {
+            continue;
+        };
+        let Some(heroes_dir) = account_heroes_dir(&root, &mirror.account_id) else {
+            continue;
+        };
+        let file_name = hero_mirror_filename(&mirror.name, &mirror.species, &mirror.class);
+        if let Ok(bytes) = serde_json::to_vec_pretty(&mirror) {
+            let _ = crate::atomic_file::write_atomically(&heroes_dir, &file_name, &bytes);
+        }
+        if let Some(media_dir) = account_media_dir(&root, &mirror.account_id) {
+            for media in hero_media_files(mirror.portrait.as_deref(), &mirror.pack) {
+                copy_media_if_needed(&session_media, &media_dir, &media);
+            }
+        }
+    }
+}
+
+/// Best-effort removal of a renamed or deleted hero's mirror file from the shared account folder.
+/// Blocking.
+pub(crate) fn remove_account_hero_mirror(
+    players_dir: &Path,
+    account_id: &str,
+    name: &str,
+    species: &str,
+    class: &str,
+) {
+    let root = playground_root_from_players_dir(players_dir);
+    let Some(heroes_dir) = account_heroes_dir(&root, account_id) else {
+        return;
+    };
+    let path = heroes_dir.join(hero_mirror_filename(name, species, class));
+    let _ = std::fs::remove_file(path);
+}
+
+/// Loads all mirrored heroes for `account_id` from `<playground_root>/accounts/<id>/heroes/` and
+/// copies any missing portrait/head/ref PNGs into `<playground_root>/media/` so signed media URLs
+/// work immediately in the current session. Blocking.
+pub(crate) fn load_account_hero_mirrors(
+    players_dir: &Path,
+    account_id: &str,
+) -> Vec<AccountHeroMirror> {
+    let root = playground_root_from_players_dir(players_dir);
+    let Some(heroes_dir) = account_heroes_dir(&root, account_id) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(&heroes_dir) else {
+        return Vec::new();
+    };
+    let account_media = account_media_dir(&root, account_id);
+    let session_media = root.join(PLAYGROUND_MEDIA_DIRECTORY);
+    let mut loaded = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension() != Some(OsStr::new("json")) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(mirror) = serde_json::from_slice::<AccountHeroMirror>(&bytes) else {
+            continue;
+        };
+        if mirror.account_id.trim() != account_id.trim() {
+            continue;
+        }
+        if let Some(media_dir) = &account_media {
+            for media in hero_media_files(mirror.portrait.as_deref(), &mirror.pack) {
+                copy_media_if_needed(media_dir, &session_media, &media);
+            }
+        }
+        loaded.push(mirror);
+    }
+    loaded.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left.species.cmp(&right.species))
+            .then_with(|| left.class.cmp(&right.class))
+    });
+    loaded
 }
 
 fn hero_card(hero: &HeroRecord) -> HeroCard {
@@ -1243,4 +1665,126 @@ pub(crate) fn write_book(directory: &Path, write: &BookWrite) -> Result<(), Seat
             cause: IoCause::from_kind(error.kind()),
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use df_playground::seat::wire::hex_digits;
+
+    #[test]
+    fn host_seat_persists_and_stays_backward_compatible_with_legacy_seat_book() {
+        let dir = tempfile::tempdir().unwrap();
+        let key_hash = KeyHash::of(&hex_digits(&[0x42; 32]));
+
+        // Legacy seat-book.json without `host_seat` loads cleanly with `host_seat == None`.
+        let legacy_json = serde_json::json!({
+            "seats": [{
+                "key": key_hash,
+                "seat": 1,
+                "holder": { "kind": "guest" },
+                "name": "Alice",
+                "joined_ms": 100,
+                "last_seen_ms": 100
+            }]
+        });
+        std::fs::write(
+            dir.path().join(SEAT_BOOK_FILE),
+            serde_json::to_vec_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
+        let mut books = Books::load(dir.path()).expect("loads legacy seat-book.json");
+        assert_eq!(books.host_seat(), None);
+
+        // Persisting host_seat = Some(1) survives reload.
+        books.set_host_seat(Some(1));
+        let write = books.write_of(Book::Seats).unwrap();
+        write_book(dir.path(), &write).unwrap();
+
+        let reloaded = Books::load(dir.path()).expect("reloads seat-book.json with host_seat");
+        assert_eq!(reloaded.host_seat(), Some(1));
+
+        // If the host seat is removed from seats, reload ignores the stale host_seat.
+        let mut cleared = reloaded;
+        assert!(cleared.free(1).is_some());
+        assert_eq!(cleared.host_seat(), None);
+        let write = cleared.write_of(Book::Seats).unwrap();
+        write_book(dir.path(), &write).unwrap();
+        let after_free = Books::load(dir.path()).unwrap();
+        assert_eq!(after_free.host_seat(), None);
+    }
+
+    #[test]
+    fn cross_session_account_heroes_mirror_and_import_with_media() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("assets");
+        let media_dir = root.join("media");
+        let session_a = root.join("sessions").join("sess_a").join("players");
+        let session_b = root.join("sessions").join("sess_b").join("players");
+        std::fs::create_dir_all(&media_dir).unwrap();
+        std::fs::create_dir_all(&session_a).unwrap();
+        std::fs::create_dir_all(&session_b).unwrap();
+
+        let png_bytes = b"\x89PNG\r\n\x1a\nfake-portrait";
+        std::fs::write(media_dir.join("portrait-hero-1.png"), png_bytes).unwrap();
+        std::fs::write(media_dir.join("head-hero-1.png"), b"head-bytes").unwrap();
+
+        let alice_key = KeyHash::of(&hex_digits(&[0x11; 32]));
+        let mut books_a = Books::load(&session_a).unwrap();
+        books_a.seat_with_account(&alice_key, 1, "Alice", "acct_alice".to_owned(), 1_000);
+        let hero = books_a
+            .add_hero(1, "Lyra", "Elf", "Wizard")
+            .expect("adds hero");
+        books_a
+            .lock_hero(hero.id, Some("portrait-hero-1.png".to_owned()), None)
+            .unwrap();
+        books_a
+            .set_pack(
+                hero.id,
+                PackItem::Headshot,
+                PackStatus::Ready {
+                    picture: "head-hero-1.png".to_owned(),
+                },
+            )
+            .unwrap();
+        mirror_account_heroes(&session_a, &books_a.account_heroes_snapshot());
+
+        // Remove original files from shared media dir to prove media mirror restores them too.
+        std::fs::remove_file(media_dir.join("portrait-hero-1.png")).unwrap();
+        std::fs::remove_file(media_dir.join("head-hero-1.png")).unwrap();
+
+        // Session B imports Alice's hero cleanly and restores portrait/head media.
+        let mut books_b = Books::load(&session_b).unwrap();
+        let alice_key_b = KeyHash::of(&hex_digits(&[0x22; 32]));
+        books_b.seat_with_account(&alice_key_b, 1, "Alice", "acct_alice".to_owned(), 2_000);
+        let mirrors = load_account_hero_mirrors(&session_b, "acct_alice");
+        assert_eq!(mirrors.len(), 1);
+        assert!(
+            books_b
+                .merge_account_mirrors(&alice_key_b, mirrors)
+                .unwrap()
+        );
+
+        let imported = books_b.heroes_of(&alice_key_b).unwrap();
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].name, "Lyra");
+        assert_eq!(imported[0].portrait.as_deref(), Some("portrait-hero-1.png"));
+        assert_eq!(
+            std::fs::read(media_dir.join("portrait-hero-1.png")).unwrap(),
+            png_bytes
+        );
+        assert_eq!(
+            std::fs::read(media_dir.join("head-hero-1.png")).unwrap(),
+            b"head-bytes"
+        );
+
+        // Second import is idempotent (no duplicate hero created).
+        let mirrors_again = load_account_hero_mirrors(&session_b, "acct_alice");
+        assert!(
+            !books_b
+                .merge_account_mirrors(&alice_key_b, mirrors_again)
+                .unwrap()
+        );
+        assert_eq!(books_b.heroes_of(&alice_key_b).unwrap().len(), 1);
+    }
 }

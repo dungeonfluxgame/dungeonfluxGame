@@ -7,7 +7,9 @@ use crate::camera::{Framing, framing_within};
 use crate::fixture::Camera;
 use crate::image_layout::*;
 use crate::lobby::model::{Bubble, BubbleTone};
-use crate::plate_fit::{COVER_TOLERANCE_PERCENT, Fit, PlateFit};
+use crate::plate_fit::{
+    COVER_TOLERANCE_PERCENT, Fit, PlateFit, set_stage_frame_size, stage_frame_size,
+};
 
 /// The shapes the page is asked to show, as pixel sizes: square, 4:3, 3:2, 16:9, a plate a little
 /// off 16:9, 21:9 and 9:16.
@@ -79,13 +81,13 @@ fn a_plate_near_the_frames_shape_is_cropped_to_fill_it_and_any_other_is_shown_wh
     assert_eq!(fit((1664, 928)), Fit::Cover);
     assert_eq!(fit((1672, 941)), Fit::Cover);
     assert_eq!(fit((1920, 1030)), Fit::Cover);
+    assert_eq!(fit((1536, 1024)), Fit::Cover);
+    assert_eq!(fit((1024, 768)), Fit::Cover);
     assert_eq!(fit((512, 512)), Fit::Contain);
-    assert_eq!(fit((1024, 768)), Fit::Contain);
-    assert_eq!(fit((1536, 1024)), Fit::Contain);
     assert_eq!(fit((2560, 1080)), Fit::Contain);
     assert_eq!(fit((720, 1280)), Fit::Contain);
     assert_eq!(PlateFit::of_size(0, 0), PlateFit::FRAME);
-    assert_eq!(COVER_TOLERANCE_PERCENT, 5.0);
+    assert_eq!(COVER_TOLERANCE_PERCENT, 28.0);
 }
 
 #[test]
@@ -167,7 +169,9 @@ fn drawn_box(size: (u32, u32), frame: (f32, f32)) -> (f32, f32, f32, f32) {
     let (picture_width, picture_height) = (size.0 as f32, size.1 as f32);
     let across = frame.0 / picture_width;
     let down = frame.1 / picture_height;
-    let near = (picture_width / picture_height / (frame.0 / frame.1) - 1.0).abs() <= 0.05;
+    let relative =
+        f64::from(frame.1) * f64::from(size.0) / (f64::from(frame.0) * f64::from(size.1));
+    let near = (relative - 1.0).abs() <= COVER_TOLERANCE_PERCENT / 100.0;
     let scale = if near {
         across.max(down)
     } else {
@@ -264,6 +268,15 @@ fn no_named_region_is_cropped_away_whatever_the_shape() {
     for size in SHAPES {
         let layout = layout_of(size, regions.clone());
         let fit = PlateFit::of_picture(layout.picture());
+        let relative = (9.0 * f64::from(size.0)) / (16.0 * f64::from(size.1));
+        let (lost_x, lost_y) = match fit.fit() {
+            // Shown whole: nothing at all is lost.
+            Fit::Contain => (0.0_f32, 0.0_f32),
+            // Exact cover crop overflow: wider plates crop left/right by (r - 1)/2, narrower
+            // plates crop top/bottom by (1/r - 1)/2.
+            Fit::Cover if relative >= 1.0 => (((relative - 1.0) / 2.0) as f32 + 0.001, 0.001),
+            Fit::Cover => (0.001, (((1.0 / relative) - 1.0) / 2.0) as f32 + 0.001),
+        };
         for named in layout.regions() {
             let corners = [
                 (named.left_permille(), named.top_permille()),
@@ -272,14 +285,8 @@ fn no_named_region_is_cropped_away_whatever_the_shape() {
             ];
             for corner in corners {
                 let (x, y) = fit.stage_fraction(corner);
-                let lost = match fit.fit() {
-                    // Shown whole: nothing at all is lost.
-                    Fit::Contain => 0.0,
-                    // Cropped within the tolerance: at most half of it from each side.
-                    Fit::Cover => COVER_TOLERANCE_PERCENT as f32 / 200.0 + 0.001,
-                };
                 assert!(
-                    x >= -lost && x <= 1.0 + lost && y >= -lost && y <= 1.0 + lost,
+                    x >= -lost_x && x <= 1.0 + lost_x && y >= -lost_y && y <= 1.0 + lost_y,
                     "{size:?}: {corner:?} of {:?} is cropped away at ({x}, {y})",
                     named.label()
                 );
@@ -348,4 +355,72 @@ fn a_character_at_the_square_plates_left_edge_is_a_fifth_into_the_frame() {
         .unwrap();
     // 0.21875 + 0.010 * 0.5625 of the frame, in canvas units: not the 1 percent of the picture.
     assert!((target.x - 22.4375).abs() < 0.01);
+}
+
+#[test]
+fn a_three_by_two_plate_fills_sixteen_by_nine_with_cover_and_aligns_sam_heads() {
+    let fit = PlateFit::of_size_in_frame(1536, 1024, 16.0, 9.0);
+    assert_eq!(fit.fit(), Fit::Cover);
+    assert_eq!(
+        fit.box_style(),
+        "left:0.000%;top:-9.259%;width:100.000%;height:118.519%;"
+    );
+    assert_eq!(fit.stage_permille((500, 300)), (500, 263));
+    assert_eq!(PlateFit::of_size(1536, 1024), fit);
+}
+
+#[test]
+fn a_three_by_two_plate_in_a_windowed_browser_frame_matches_object_fit_cover() {
+    let frame = (1920.0_f32, 950.0_f32);
+    let fit = PlateFit::of_size_in_frame(1536, 1024, f64::from(frame.0), f64::from(frame.1));
+    assert_eq!(fit.fit(), Fit::Cover);
+    assert_eq!(
+        fit.box_style(),
+        "left:0.000%;top:-17.368%;width:100.000%;height:134.737%;"
+    );
+    let (box_left, box_top, box_width, box_height) = drawn_box((1536, 1024), frame);
+    for point in [(0, 0), (500, 300), (437, 211), (1000, 1000)] {
+        let (x, y) = fit.stage_fraction(point);
+        let want_x = (box_left + box_width * f32::from(point.0) / 1000.0) / frame.0;
+        let want_y = (box_top + box_height * f32::from(point.1) / 1000.0) / frame.1;
+        assert!(
+            (x - want_x).abs() < 0.001 && (y - want_y).abs() < 0.001,
+            "point {point:?}: got ({x}, {y}), want ({want_x}, {want_y})"
+        );
+    }
+}
+
+#[test]
+fn non_positive_or_non_finite_frame_dimensions_fall_back_to_sixteen_by_nine() {
+    struct RestoreFrame((f64, f64));
+    impl Drop for RestoreFrame {
+        fn drop(&mut self) {
+            set_stage_frame_size(self.0.0, self.0.1);
+        }
+    }
+
+    let baseline = PlateFit::of_size_in_frame(1536, 1024, 16.0, 9.0);
+    for bad in [
+        (0.0, 950.0),
+        (1920.0, 0.0),
+        (-1920.0, 950.0),
+        (f64::NAN, 950.0),
+        (1920.0, f64::INFINITY),
+    ] {
+        assert_eq!(
+            PlateFit::of_size_in_frame(1536, 1024, bad.0, bad.1),
+            baseline
+        );
+    }
+
+    let _restore = RestoreFrame(stage_frame_size());
+    set_stage_frame_size(1920.0, 950.0);
+    assert_eq!(stage_frame_size(), (1920.0, 950.0));
+    assert_eq!(
+        PlateFit::of_size(1536, 1024),
+        PlateFit::of_size_in_frame(1536, 1024, 1920.0, 950.0)
+    );
+    set_stage_frame_size(0.0, 950.0);
+    set_stage_frame_size(f64::NAN, 950.0);
+    assert_eq!(stage_frame_size(), (1920.0, 950.0));
 }

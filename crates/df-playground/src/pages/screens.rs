@@ -208,6 +208,8 @@ pub enum PageTap {
     Sell(String),
     /// Start or stop a recording of the player's words for the Talk field.
     Mic,
+    /// Cancel an active microphone recording or in-flight transcription.
+    MicCancel,
     /// Turn the seat's talking by voice on or off.
     Speaking(bool),
     /// Open the clue `id` full screen on this phone.
@@ -254,6 +256,7 @@ impl PageTap {
             Self::Give(id) => format!("give-{id}"),
             Self::Sell(id) => format!("sell-{id}"),
             Self::Mic => "mic".to_owned(),
+            Self::MicCancel => "mic-cancel".to_owned(),
             Self::Speaking(true) => "speaking-on".to_owned(),
             Self::Speaking(false) => "speaking-off".to_owned(),
             Self::Clue(id) => format!("clue-{id}"),
@@ -290,6 +293,7 @@ impl PageTap {
             "write" => Some(Self::Write),
             "snap" => Some(Self::Snap),
             "mic" => Some(Self::Mic),
+            "mic-cancel" => Some(Self::MicCancel),
             "speaking-on" => Some(Self::Speaking(true)),
             "speaking-off" => Some(Self::Speaking(false)),
             "close-clue" => Some(Self::CloseClue),
@@ -1016,6 +1020,7 @@ fn talk(input: &PagesInput<'_>) -> PhonePanels {
 /// cannot write speech down.
 fn mic_buttons(mic: TalkMic) -> Vec<ButtonSpec> {
     let speak = |label: &str| button(label, ButtonKind::Secondary, PageTap::Mic.action());
+    let cancel = button("Cancel", ButtonKind::Secondary, PageTap::MicCancel.action());
     let turn_off = button(
         "Turn voice off",
         ButtonKind::Secondary,
@@ -1029,13 +1034,14 @@ fn mic_buttons(mic: TalkMic) -> Vec<ButtonSpec> {
             PageTap::Speaking(true).action(),
         )],
         TalkMic::Ready => vec![speak("Speak"), turn_off],
-        TalkMic::Recording => vec![speak("Stop"), turn_off],
+        TalkMic::Recording => vec![speak("Stop"), cancel, turn_off],
         TalkMic::Busy => vec![
             ButtonSpec {
                 enabled: false,
                 reason: Some("Working on the last one...".to_owned()),
                 ..speak("Speak")
             },
+            cancel,
             turn_off,
         ],
     }

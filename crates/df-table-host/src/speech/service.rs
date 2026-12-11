@@ -25,10 +25,13 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use serde::{Deserialize, Serialize};
+
 use df_content::persona::{BriefScope, PublicPersona};
 use df_playground::controls::ControlsChange;
 use df_playground::limits::{MAXIMUM_CAPTURE_MS, MAXIMUM_QUESTION_CHARACTERS, MINIMUM_CAPTURE_MS};
 use df_playground::scene::{SceneChange, Target};
+use df_providers::SupplierVoice;
 use df_types::saturating_millis;
 
 use super::cast::{ask_cast, cast_facts};
@@ -43,7 +46,8 @@ use super::request::{
     VoiceCastError, Voiced, current_limits,
 };
 use super::voices::{
-    ResolvedVoice, VoiceBook, VoiceSource, change_voice, check_character, claim_voice, voices_path,
+    ResolvedVoice, VoiceBook, VoiceSource, change_voice, check_character, claim_voice,
+    replace_voice_if, voices_path,
 };
 use crate::blocking::run_blocking;
 use crate::command::DEFAULT_VOLUME;
@@ -70,6 +74,96 @@ pub struct Speech {
     /// Monotonic stop generation; bumped by [`Speech::stop_tts`] to cancel in-flight synthesis.
     tts_stop: tokio::sync::watch::Sender<u64>,
 }
+
+/// Closed voice gender preference for casting an NPC or player hero voice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceGender {
+    Female,
+    Male,
+    #[default]
+    Neutral,
+}
+
+impl VoiceGender {
+    /// Every closed voice gender key.
+    pub const ALL: [Self; 3] = [Self::Female, Self::Male, Self::Neutral];
+
+    /// Closed snake_case key matching serde serialization and audit log output.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Female => "female",
+            Self::Male => "male",
+            Self::Neutral => "neutral",
+        }
+    }
+
+    /// Parses a closed voice gender key (`"female"`, `"male"`, `"neutral"`).
+    pub fn from_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "female" => Some(Self::Female),
+            "male" => Some(Self::Male),
+            "neutral" => Some(Self::Neutral),
+            _ => None,
+        }
+    }
+}
+
+/// Maps Look Studio's closed `presentation` control option (`"woman"`, `"man"`, `"androgynous"`)
+/// to a [`VoiceGender`]. Free-text backstory is never keyword-matched (owner decision 2026-11-07).
+pub fn voice_gender_from_presentation(
+    presentation: Option<&str>,
+    _backstory: Option<&str>,
+) -> VoiceGender {
+    let Some(raw) = presentation else {
+        return VoiceGender::Neutral;
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "woman" | "female" => VoiceGender::Female,
+        "man" | "male" => VoiceGender::Male,
+        "androgynous" | "neutral" => VoiceGender::Neutral,
+        _ => VoiceGender::Neutral,
+    }
+}
+
+/// Built-in ElevenLabs stock female voice ids used when `GET /v1/voices` is unavailable or
+/// returns unlabeled voices, so a female character is never assigned a male voice such as Brian.
+const STOCK_FEMALE_VOICE_IDS: &[&str] = &[
+    "EXAVITQu4vr4xnSDxMaL", // Sarah
+    "Xb7hH8MSUJpSbSDYk0k2", // Alice
+    "pFZP5JQG7iQjIQuC4Bku", // Lily
+    "XrExE9yKIg1WjnnlVkGX", // Matilda
+    "cgSgspJ2msm6clMCkdW9", // Jessica
+    "FGY2WhTYpPnrIDTdsKH5", // Laura
+    "hpp4J3VqNfWAUOO0d1Us", // Bella
+    "21m00Tcm4TlvDq8ikWAM", // Rachel
+    "AZnzlk1XvdvUeBnXmlld", // Domi
+    "MF3mGyEYCl7XYWbV9V6O", // Elli
+    "ThT5KcBeYPX3keUQqHPh", // Dorothy
+    "jsCqWAovK2LkecY7zXl4", // Freya
+];
+
+/// Built-in ElevenLabs stock male voice ids used when `GET /v1/voices` is unavailable or returns
+/// unlabeled voices, and to detect gender mismatches on persisted voices (e.g. Brian).
+const STOCK_MALE_VOICE_IDS: &[&str] = &[
+    "JBFqnCBsd6RMkjVDRZzb", // George
+    "CwhRBWXzGAHq8TQ4Fs17", // Roger
+    "N2lVS1w4EtoT3dr4eOWO", // Callum
+    "TX3LPaxmHKxFdv7VOQHJ", // Liam
+    "bIHbv24MWmeRgasZH58o", // Will
+    "IKne3meq5aSn9XLyUdCD", // Charlie
+    "SOYHLrjzK2X1ezoPC6cr", // Harry
+    "iP95p4xoKVk53GoZ742B", // Chris
+    "pqHfZKP75CvOlQylNhV4", // Bill
+    "onwK4e9ZLuTAKqWW03F9", // Daniel
+    "nPczCjzI2devNBz1zQrb", // Brian
+    "cjVigY5qzO86Huf0OWal", // Eric
+];
+
+/// Built-in ElevenLabs stock neutral/non-binary voice ids.
+const STOCK_NEUTRAL_VOICE_IDS: &[&str] = &[
+    "SAz9YHcvj6GT2YYXdXww", // River
+];
 
 /// Who speaks a [`TtsUtterance`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -826,29 +920,47 @@ impl Speech {
         npc_voice_slug(name)
     }
 
-    /// Voices an NPC's 1st-person spoken dialogue in a distinct, session-consistent non-narrator
-    /// voice (`voices.json`), assigning one deterministically when the NPC has no voice yet.
-    /// Returns `None` immediately when TTS is stopped.
-    pub(crate) async fn speak_as(&self, speaker_name: &str, text: &str) -> Option<Voiced> {
+    /// Voices a character's 1st-person spoken dialogue in a distinct, session-consistent
+    /// non-narrator voice matching `gender` when specified. Returns `None` when TTS is stopped.
+    pub async fn speak_as_with_gender(
+        &self,
+        character_name: &str,
+        gender: VoiceGender,
+        text: &str,
+    ) -> Option<Voiced> {
         if !self.tts_running() {
             return None;
         }
-        let Some(npc_id) = npc_voice_slug(speaker_name) else {
+        let Some(npc_id) = npc_voice_slug(character_name) else {
             return Some(self.voice_line("narrator", text).await);
         };
         if npc_id == "narrator" || npc_id == "storyteller" {
             return Some(self.voice_line("narrator", text).await);
         }
-        self.ensure_npc_voice(&npc_id).await;
+        self.ensure_npc_voice(&npc_id, gender).await;
         Some(self.voice_line(&npc_id, text).await)
     }
 
-    /// Ensures `npc_id` has a dedicated non-narrator voice persisted in `voices.json`.
-    async fn ensure_npc_voice(&self, npc_id: &str) {
+    async fn listed_voices(&self) -> Vec<SupplierVoice> {
+        match self.port.voices().await {
+            Ok(VoiceListing::Listed(voices)) => voices,
+            _ => Vec::new(),
+        }
+    }
+
+    /// Ensures `npc_id` has a dedicated non-narrator voice persisted in `voices.json` matching
+    /// `gender` when specified. Reuses a persisted voice unless `gender != Neutral` and known
+    /// catalog labels or stock voice metadata show a gender mismatch, re-casting at most once.
+    async fn ensure_npc_voice(&self, npc_id: &str, gender: VoiceGender) {
         let Ok(book) = self.voice_book().await else {
             return;
         };
-        if book.voice_of(npc_id).is_some() {
+        if let Some(existing) = book.voice_of(npc_id) {
+            if gender == VoiceGender::Neutral || stock_voice_gender(existing) == Some(gender) {
+                return;
+            }
+            self.recast_mismatched_npc_voice(npc_id, existing, gender)
+                .await;
             return;
         }
         if self.cast_first_voice(npc_id).await.is_some() {
@@ -867,21 +979,15 @@ impl Speech {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let listed_ids: Vec<String> = match self.port.voices().await {
-            Ok(VoiceListing::Listed(voices)) => voices
-                .into_iter()
-                .map(|voice| voice.voice_id().to_owned())
-                .collect(),
-            _ => Vec::new(),
-        };
-        let chosen = pick_distinct_npc_voice(
+        let listed = self.listed_voices().await;
+        let Some(chosen) = pick_distinct_npc_voice(
             npc_id,
+            gender,
             narrator_voice.as_deref(),
             &in_use,
-            &listed_ids,
+            &listed,
             &book,
-        );
-        let Some(chosen) = chosen else {
+        ) else {
             return;
         };
         let path = voices_path(&self.app);
@@ -894,7 +1000,57 @@ impl Speech {
         .await
         {
             self.app.record_line(format!(
-                "SPEECH npc_voice_assigned character={npc_id} voice_id={} given={}",
+                "SPEECH npc_voice_assigned character={npc_id} gender={} voice_id={} given={}",
+                gender.key(),
+                redact_voice_id(&claimed.voice),
+                claimed.given
+            ));
+        }
+    }
+
+    async fn recast_mismatched_npc_voice(&self, npc_id: &str, existing: &str, gender: VoiceGender) {
+        let listed = self.listed_voices().await;
+        if !known_voice_gender(existing, &listed).is_some_and(|actual| actual != gender) {
+            return;
+        }
+        let _casting = self.casting.lock().await;
+        let Ok(book) = self.voice_book().await else {
+            return;
+        };
+        let Some(current) = book.voice_of(npc_id).map(str::to_owned) else {
+            return;
+        };
+        if !known_voice_gender(&current, &listed).is_some_and(|actual| actual != gender) {
+            return;
+        }
+        let narrator_voice = book.voice_of("narrator").map(str::to_owned);
+        let in_use: Vec<String> = book
+            .voices_in_use(npc_id)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let Some(chosen) = pick_distinct_npc_voice(
+            npc_id,
+            gender,
+            narrator_voice.as_deref(),
+            &in_use,
+            &listed,
+            &book,
+        ) else {
+            return;
+        };
+        let path = voices_path(&self.app);
+        let owned_id = npc_id.to_owned();
+        let owned_voice = chosen.clone();
+        if let Ok(claimed) = run_blocking(
+            move || replace_voice_if(&path, &owned_id, &current, &owned_voice),
+            SpeechError::Stopped,
+        )
+        .await
+        {
+            self.app.record_line(format!(
+                "SPEECH npc_voice_assigned character={npc_id} gender={} voice_id={} given={}",
+                gender.key(),
                 redact_voice_id(&claimed.voice),
                 claimed.given
             ));
@@ -1030,28 +1186,122 @@ pub(crate) fn npc_voice_slug(name: &str) -> Option<String> {
     Some(slug)
 }
 
-/// Picks a deterministic non-narrator voice id for `npc_id`, preferring voices not yet assigned.
+fn stock_voice_gender(voice_id: &str) -> Option<VoiceGender> {
+    if STOCK_FEMALE_VOICE_IDS.contains(&voice_id) {
+        Some(VoiceGender::Female)
+    } else if STOCK_MALE_VOICE_IDS.contains(&voice_id) {
+        Some(VoiceGender::Male)
+    } else if STOCK_NEUTRAL_VOICE_IDS.contains(&voice_id) {
+        Some(VoiceGender::Neutral)
+    } else {
+        None
+    }
+}
+
+fn supplier_label_gender(voice: &SupplierVoice) -> Option<VoiceGender> {
+    let raw = voice
+        .labels()
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("gender"))
+        .map(|(_, value)| value.as_str())?;
+    if let Some(gender) = VoiceGender::from_key(raw) {
+        return Some(gender);
+    }
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "non-binary" | "nonbinary" => Some(VoiceGender::Neutral),
+        _ => None,
+    }
+}
+
+fn known_voice_gender(voice_id: &str, listed: &[SupplierVoice]) -> Option<VoiceGender> {
+    listed
+        .iter()
+        .find(|voice| voice.voice_id() == voice_id)
+        .and_then(supplier_label_gender)
+        .or_else(|| stock_voice_gender(voice_id))
+}
+
+fn stock_voices_for_gender(gender: VoiceGender) -> &'static [&'static str] {
+    match gender {
+        VoiceGender::Female => STOCK_FEMALE_VOICE_IDS,
+        VoiceGender::Male => STOCK_MALE_VOICE_IDS,
+        VoiceGender::Neutral => STOCK_NEUTRAL_VOICE_IDS,
+    }
+}
+
+fn pick_hash(npc_id: &str, candidates: &[&str]) -> Option<String> {
+    if candidates.is_empty() {
+        return None;
+    }
+    let index = (fnv1a_32(npc_id.as_bytes()) as usize) % candidates.len();
+    Some(candidates[index].to_owned())
+}
+
+/// Picks a deterministic non-narrator voice id for `npc_id`, filtering by `gender` first (and
+/// falling back to known gender-matched stock ElevenLabs voices before ever crossing genders).
 fn pick_distinct_npc_voice(
     npc_id: &str,
+    gender: VoiceGender,
     narrator_voice: Option<&str>,
     in_use: &[String],
-    listed_ids: &[String],
+    listed: &[SupplierVoice],
     book: &VoiceBook,
 ) -> Option<String> {
     let is_narrator = |voice: &str| narrator_voice == Some(voice);
-    let unused_listed: Vec<&str> = listed_ids
-        .iter()
-        .map(String::as_str)
-        .filter(|voice| !is_narrator(voice) && !in_use.iter().any(|used| used == voice))
-        .collect();
-    if !unused_listed.is_empty() {
-        let index = (fnv1a_32(npc_id.as_bytes()) as usize) % unused_listed.len();
-        return Some(unused_listed[index].to_owned());
+    let is_unused = |voice: &str| !in_use.iter().any(|used| used == voice);
+
+    if gender != VoiceGender::Neutral {
+        let unused_matching: Vec<&str> = listed
+            .iter()
+            .map(SupplierVoice::voice_id)
+            .filter(|voice| {
+                !is_narrator(voice)
+                    && is_unused(voice)
+                    && known_voice_gender(voice, listed) == Some(gender)
+            })
+            .collect();
+        if let Some(picked) = pick_hash(npc_id, &unused_matching) {
+            return Some(picked);
+        }
+        let any_matching: Vec<&str> = listed
+            .iter()
+            .map(SupplierVoice::voice_id)
+            .filter(|voice| {
+                !is_narrator(voice) && known_voice_gender(voice, listed) == Some(gender)
+            })
+            .collect();
+        if let Some(picked) = pick_hash(npc_id, &any_matching) {
+            return Some(picked);
+        }
+        let stock = stock_voices_for_gender(gender);
+        let unused_stock: Vec<&str> = stock
+            .iter()
+            .copied()
+            .filter(|voice| !is_narrator(voice) && is_unused(voice))
+            .collect();
+        if let Some(picked) = pick_hash(npc_id, &unused_stock) {
+            return Some(picked);
+        }
+        let any_stock: Vec<&str> = stock
+            .iter()
+            .copied()
+            .filter(|voice| !is_narrator(voice))
+            .collect();
+        return pick_hash(npc_id, &any_stock);
     }
-    let mut pool: Vec<String> = listed_ids
+
+    let unused_listed: Vec<&str> = listed
         .iter()
+        .map(SupplierVoice::voice_id)
+        .filter(|voice| !is_narrator(voice) && is_unused(voice))
+        .collect();
+    if let Some(picked) = pick_hash(npc_id, &unused_listed) {
+        return Some(picked);
+    }
+    let mut pool: Vec<String> = listed
+        .iter()
+        .map(|voice| voice.voice_id().to_owned())
         .filter(|voice| !is_narrator(voice))
-        .cloned()
         .collect();
     if pool.is_empty() {
         for row in book.rows() {

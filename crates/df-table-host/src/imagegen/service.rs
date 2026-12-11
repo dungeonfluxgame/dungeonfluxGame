@@ -369,6 +369,13 @@ impl ImageGenerator {
             .count()
     }
 
+    /// Whether a job with the exact media name `name` is currently running.
+    pub fn is_job_running(&self, name: &str) -> bool {
+        self.jobs()
+            .iter()
+            .any(|record| record.name == name && record.is_running())
+    }
+
     /// How the job that ended last ended: `stored`, or its error's key. `None` before any ended.
     pub fn last_outcome(&self) -> Option<&'static str> {
         let jobs = self.jobs();

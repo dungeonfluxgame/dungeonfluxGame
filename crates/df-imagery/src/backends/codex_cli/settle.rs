@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::artifact::{ArtifactError, VerifiedArtifact, read_bounded, sha256_hex, verify_artifact};
-use super::protocol::{ImageItem, TurnCompletedView, match_inputs};
+use super::protocol::{ImageItem, TurnCompletedView, TurnErrorView, match_inputs};
 use super::{
     AlphaRequirement, ArtifactReceipt, CodexError, CodexImageRequest, CodexOutcome,
     GenerationFailureKind, UnknownReason, UnsupportedKind,
@@ -22,6 +22,24 @@ use super::{
 /// outputs directory is service-owned, so exhaustion means hostile squatting,
 /// not a missing feature.
 const MAXIMUM_IMPORT_ATTEMPTS: u32 = 64;
+
+/// Maps a sanitized turn-level or error-notification failure into a typed [`CodexError`].
+pub(crate) fn codex_error_from_turn_error(error: TurnErrorView) -> CodexError {
+    if error.usage_limited {
+        return CodexError::GenerationFailed {
+            kind: GenerationFailureKind::UsageLimited { limit_id: None },
+        };
+    }
+    CodexError::GenerationFailed {
+        kind: GenerationFailureKind::Reported {
+            kind: error.summary(),
+        },
+    }
+}
+
+fn is_terminal_item_failure_status(status: &str) -> bool {
+    matches!(status, "failed" | "cancelled" | "rejected" | "incomplete")
+}
 
 pub(crate) async fn settle_turn(
     view: TurnCompletedView,
@@ -33,6 +51,12 @@ pub(crate) async fn settle_turn(
     deadline_at: Instant,
 ) -> CodexOutcome {
     if view.status != "completed" {
+        if let Some(error) = view.error {
+            return CodexOutcome::Failed {
+                error: codex_error_from_turn_error(error),
+                usage: view.usage,
+            };
+        }
         if view.status == "failed" {
             return CodexOutcome::Failed {
                 error: CodexError::TurnFailed {
@@ -48,7 +72,9 @@ pub(crate) async fn settle_turn(
             };
         }
         return CodexOutcome::Unknown {
-            reason: UnknownReason::LostOutput,
+            reason: UnknownReason::LostOutput {
+                detail: "unexpected_turn_status",
+            },
             usage: view.usage,
         };
     }
@@ -85,9 +111,22 @@ pub(crate) async fn settle_turn(
                 },
             });
         if item.status != "completed" {
-            saw_nonterminal = true;
-            if first_failure.is_none() {
-                first_failure = item_failure;
+            if is_terminal_item_failure_status(&item.status) {
+                if first_failure.is_none() {
+                    first_failure =
+                        Some(
+                            item_failure.unwrap_or_else(|| CodexError::GenerationFailed {
+                                kind: GenerationFailureKind::Reported {
+                                    kind: format!("item_status:{}", item.status),
+                                },
+                            }),
+                        );
+                }
+            } else {
+                saw_nonterminal = true;
+                if first_failure.is_none() {
+                    first_failure = item_failure;
+                }
             }
             continue;
         }
@@ -156,6 +195,12 @@ pub(crate) async fn settle_turn(
             usage: view.usage,
         };
     }
+    if let Some(error) = view.error {
+        return CodexOutcome::Failed {
+            error: codex_error_from_turn_error(error),
+            usage: view.usage,
+        };
+    }
     if saw_file_id {
         return CodexOutcome::Failed {
             error: CodexError::Unsupported {
@@ -174,7 +219,9 @@ pub(crate) async fn settle_turn(
     }
     if saw_nonterminal {
         return CodexOutcome::Unknown {
-            reason: UnknownReason::LostOutput,
+            reason: UnknownReason::LostOutput {
+                detail: "nonterminal_image_status",
+            },
             usage: view.usage,
         };
     }

@@ -1005,6 +1005,19 @@ impl AppState {
         Duration::from_millis(millis)
     }
 
+    /// Scales a 1.0x narration reading/dwell duration when TTS runs faster than 1.0x
+    /// (`DF_TTS_SPEED > 1.0`), leaving durations unchanged for `<= 1.0` or non-finite speeds.
+    pub(crate) fn scale_duration_for_tts_speed(duration: Duration, speed: f32) -> Duration {
+        if !speed.is_finite() || speed <= 1.0 {
+            return duration;
+        }
+        let scale = (f64::from(speed) * 1_000.0).round() / 1_000.0;
+        if !scale.is_finite() || scale <= 1.0 {
+            return duration;
+        }
+        duration.div_f64(scale)
+    }
+
     /// Computes the DM narration fallback dwell floor: at least `fallback` (reading time), and
     /// when a voice clip of `clip_bytes` is attached, at least `estimated_audio_duration +
     /// DM_DONE_DWELL` so TV subtitles remain visible for the full spoken clip.
@@ -1017,6 +1030,18 @@ impl AppState {
                 .max(Self::estimated_audio_duration(bytes).saturating_add(Self::DM_DONE_DWELL)),
             _ => fallback,
         }
+    }
+
+    /// Computes the DM narration dwell floor for a voiced clip generated at `tts_speed`, scaling
+    /// the 1.0x reading-time `fallback` down when `tts_speed > 1.0` while preserving the encoded
+    /// MP3 audio duration floor (`estimated_audio_duration + DM_DONE_DWELL`).
+    pub(crate) fn scaled_narration_dwell_for_clip(
+        fallback: Duration,
+        clip_bytes: Option<u64>,
+        tts_speed: f32,
+    ) -> Duration {
+        let scaled_fallback = Self::scale_duration_for_tts_speed(fallback, tts_speed);
+        Self::narration_dwell_for_clip(scaled_fallback, clip_bytes)
     }
 
     /// Schedules clearing the DM narration box after `fallback` (reading-time ceiling) and tracks
@@ -1045,7 +1070,12 @@ impl AppState {
         fallback: Duration,
     ) {
         self.narration_rest.cancel();
-        let dwell = Self::narration_dwell_for_clip(fallback, clip_bytes);
+        let dwell = if clip.is_some() {
+            let speed = df_providers::NativeSpeechProvider::configured_tts_speed();
+            Self::scaled_narration_dwell_for_clip(fallback, clip_bytes, speed)
+        } else {
+            Self::narration_dwell_for_clip(fallback, clip_bytes)
+        };
         *self
             .dm_voice_clip
             .lock()
@@ -1703,6 +1733,40 @@ mod shared_display_auth_tests {
         assert!(
             state.is_shared_display_authorized(&host_headers).await,
             "unheld host seat regains shared display authorization"
+        );
+    }
+
+    #[test]
+    fn tts_speed_scales_voiced_narration_fallback_dwell_cleanly() {
+        use std::time::Duration;
+
+        use crate::state::AppState;
+
+        assert_eq!(
+            AppState::scale_duration_for_tts_speed(Duration::from_secs(12), 1.2),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            AppState::scale_duration_for_tts_speed(Duration::from_secs(12), 1.0),
+            Duration::from_secs(12)
+        );
+        assert_eq!(
+            AppState::scale_duration_for_tts_speed(Duration::from_secs(12), 0.7),
+            Duration::from_secs(12)
+        );
+        assert_eq!(
+            AppState::scale_duration_for_tts_speed(Duration::from_secs(12), f32::NAN),
+            Duration::from_secs(12)
+        );
+        // Short clip (1 s audio + 5 s grace = 6 s): fallback 18 s shrinks to 15 s at 1.2x.
+        assert_eq!(
+            AppState::scaled_narration_dwell_for_clip(Duration::from_secs(18), Some(4_000), 1.2),
+            Duration::from_secs(15)
+        );
+        // Long clip (20 s audio + 5 s grace = 25 s): audio floor still dominates fallback.
+        assert_eq!(
+            AppState::scaled_narration_dwell_for_clip(Duration::from_secs(12), Some(80_000), 1.2),
+            Duration::from_secs(25)
         );
     }
 }

@@ -262,6 +262,7 @@ impl SessionRegistry {
             return false;
         };
         entry.state.narrative().stop_dm_session();
+        crate::seat::live_state::clear_checkpoint(&entry.state);
         self.base
             .record_line(format!("SESSION closed id={session_id} active={remaining}"));
         true
@@ -299,6 +300,19 @@ async fn ensure_lobby_open(entry: &SessionEntry) {
     entry
         .lobby_opened
         .get_or_init(|| async move {
+            // Load seat-book.json on boot so persisted `host_seat` is restored immediately
+            // (`ALPHA-049`) before any lobby render or phone request.
+            let _ = state.seats().open().await;
+            if let Some(checkpoint) = crate::seat::live_state::load_checkpoint(&state)
+                && checkpoint.in_play
+                && crate::seat::live_state::restore_live_session(&state, &checkpoint).await
+            {
+                state
+                    .narrative()
+                    .resume_from_checkpoint(&state, &checkpoint)
+                    .await;
+                return;
+            }
             crate::creation::reconcile_lobby(&state).await;
             crate::seat::room::open_lobby(&state).await;
         })
@@ -1056,6 +1070,200 @@ mod tests {
         assert!(
             !state_off.seats().talk().stt_on(1),
             "guest seated while host controls.stt_on is false must keep per-seat STT OFF"
+        );
+    }
+
+    #[tokio::test]
+    async fn host_seat_and_live_state_restore_across_session_restart() {
+        use crate::seat::live_state::{LiveSessionCheckpoint, PersistedHeardLine, save_checkpoint};
+        use df_playground::seat::wire::{HeroesReply, SeatView, TableStage};
+
+        let (dir, base_state, _app) = test_host(true);
+        let media = dir.path().join("assets").join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        std::fs::write(media.join("scene-restart.png"), b"\x89PNG\r\n\x1a\nplate").unwrap();
+
+        let now = WallClock.now_ms();
+        let session_id = mint_session_id().unwrap();
+        let alice_key = hex_digits(&[0x51; 32]);
+        let alice_grant = mint(
+            SECRET,
+            &AccountGrantClaims {
+                account_id: "acct_alice".to_owned(),
+                display_name: "Alice".to_owned(),
+                role: AccountRole::Host,
+                table_id: Some(session_id.clone()),
+                account_balance_micro_usd: None,
+                issued_at_ms: now.saturating_sub(1_000),
+                expires_at_ms: now + 60_000,
+            },
+        )
+        .unwrap();
+
+        // First run: Alice joins as Host, creates & locks a hero, and a live checkpoint is saved.
+        let registry_1 = super::SessionRegistry::new(
+            Arc::clone(&base_state),
+            Arc::new(crate::player::PlayerTraffic::default()),
+            8,
+        );
+        let state_1 = registry_1.ensure_session(&session_id).await.unwrap();
+        let router_1 = crate::player::session_routes(
+            Arc::clone(&state_1),
+            Arc::new(crate::player::PlayerTraffic::default()),
+        );
+        let join_body = serde_json::to_string(&JoinRequest::Account {
+            code: String::new(),
+            token: Some(alice_grant.clone()),
+        })
+        .unwrap();
+        let join_req = Request::builder()
+            .method(Method::POST)
+            .uri("/play/join")
+            .header(header::HOST, "127.0.0.1:63309")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(SEAT_KEY_HEADER, &alice_key)
+            .header(LINK_HEADER, &alice_grant)
+            .body(Body::from(join_body))
+            .unwrap();
+        assert_eq!(
+            call_router(router_1, join_req).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(state_1.seats().host_seat(), Some(1));
+
+        {
+            let mut open = state_1.seats().open().await.unwrap();
+            let hero = open.books().add_hero(1, "Bram", "Dwarf", "Cleric").unwrap();
+            open.books().lock_hero(hero.id, None, None).unwrap();
+            open.books()
+                .choose_hero(&crate::seat::key::KeyHash::of(&alice_key), hero.id)
+                .unwrap();
+            open.save(crate::seat::book::Book::Seats).await.unwrap();
+            open.save(crate::seat::book::Book::Heroes).await.unwrap();
+        }
+        save_checkpoint(
+            &state_1,
+            &LiveSessionCheckpoint {
+                in_play: true,
+                adventure_title: "Lantern Crossroads".to_owned(),
+                adventure_mode: "free_roam".to_owned(),
+                current_location: "Market Square".to_owned(),
+                turn_number: 2,
+                turns_since_last_plate: 0,
+                active_plate_media: Some("scene-restart.png".to_owned()),
+                scene_npcs: Vec::new(),
+                recent_rolls: Vec::new(),
+                heard: vec![PersistedHeardLine {
+                    speaker: None,
+                    text: "Rain taps against the market awnings.".to_owned(),
+                }],
+                active_ask_prompt: Some("Where do you go next?".to_owned()),
+                active_ask_note: None,
+            },
+        );
+        drop(registry_1);
+
+        // Simulated restart: brand-new SessionRegistry over the same storage directory.
+        let registry_2 = super::SessionRegistry::new(
+            Arc::clone(&base_state),
+            Arc::new(crate::player::PlayerTraffic::default()),
+            8,
+        );
+        let state_2 = registry_2.ensure_session(&session_id).await.unwrap();
+        assert_eq!(
+            state_2.seats().host_seat(),
+            Some(1),
+            "persisted host_seat must be restored immediately on session boot"
+        );
+        assert!(
+            !crate::seat::lobby::gathering(&state_2).await,
+            "live checkpoint must restore session directly into active play"
+        );
+
+        let router_2 = crate::player::session_routes(
+            Arc::clone(&state_2),
+            Arc::new(crate::player::PlayerTraffic::default()),
+        );
+        let view_req = Request::builder()
+            .method(Method::GET)
+            .uri("/play/seat/view")
+            .header(header::HOST, "127.0.0.1:63309")
+            .header(SEAT_KEY_HEADER, &alice_key)
+            .body(Body::empty())
+            .unwrap();
+        let view_resp = call_router(router_2, view_req).await;
+        assert_eq!(view_resp.status(), StatusCode::OK);
+        let view_json: Value = serde_json::from_str(&read_body(view_resp).await).unwrap();
+        let view: SeatView = serde_json::from_value(view_json["value"].clone()).unwrap();
+        assert!(view.is_host);
+        assert_eq!(view.stage, TableStage::Playing);
+        assert_eq!(
+            view.ask.as_ref().map(|a| a.prompt.as_str()),
+            Some("Where do you go next?")
+        );
+        assert_eq!(
+            view.story
+                .as_ref()
+                .and_then(|s| s.lines.first())
+                .map(|line| line.text.as_str()),
+            Some("Rain taps against the market awnings.")
+        );
+
+        // Cross-session saved heroes: Alice joins a brand-new Session B and sees Bram right away!
+        let session_b = mint_session_id().unwrap();
+        let alice_grant_b = mint(
+            SECRET,
+            &AccountGrantClaims {
+                account_id: "acct_alice".to_owned(),
+                display_name: "Alice".to_owned(),
+                role: AccountRole::Host,
+                table_id: Some(session_b.clone()),
+                account_balance_micro_usd: None,
+                issued_at_ms: now.saturating_sub(1_000),
+                expires_at_ms: now + 60_000,
+            },
+        )
+        .unwrap();
+        let state_b = registry_2.ensure_session(&session_b).await.unwrap();
+        let router_b = crate::player::session_routes(
+            Arc::clone(&state_b),
+            Arc::new(crate::player::PlayerTraffic::default()),
+        );
+        let alice_key_b = hex_digits(&[0x52; 32]);
+        let join_b_body = serde_json::to_string(&JoinRequest::Account {
+            code: String::new(),
+            token: Some(alice_grant_b.clone()),
+        })
+        .unwrap();
+        let join_b_req = Request::builder()
+            .method(Method::POST)
+            .uri("/play/join")
+            .header(header::HOST, "127.0.0.1:63309")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(SEAT_KEY_HEADER, &alice_key_b)
+            .header(LINK_HEADER, &alice_grant_b)
+            .body(Body::from(join_b_body))
+            .unwrap();
+        assert_eq!(
+            call_router(router_b.clone(), join_b_req).await.status(),
+            StatusCode::OK
+        );
+
+        let heroes_req = Request::builder()
+            .method(Method::GET)
+            .uri("/play/heroes")
+            .header(header::HOST, "127.0.0.1:63309")
+            .header(SEAT_KEY_HEADER, &alice_key_b)
+            .body(Body::empty())
+            .unwrap();
+        let heroes_resp = call_router(router_b, heroes_req).await;
+        assert_eq!(heroes_resp.status(), StatusCode::OK);
+        let heroes_json: Value = serde_json::from_str(&read_body(heroes_resp).await).unwrap();
+        let heroes: HeroesReply = serde_json::from_value(heroes_json["value"].clone()).unwrap();
+        assert!(
+            heroes.heroes.iter().any(|hero| hero.name == "Bram"),
+            "saved account hero from Session A must appear in Session B: {:?}",
+            heroes.heroes
         );
     }
 }

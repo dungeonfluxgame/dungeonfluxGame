@@ -34,7 +34,8 @@ use crate::media::{MediaKind, media_kind};
 use crate::motion_style::{CameraAction, CameraDrawn, camera_action, camera_style};
 use crate::overlay::NarrationBox;
 use crate::path::media_file;
-use crate::plate_fit::PlateFit;
+use crate::plate_fit::{PlateFit, set_stage_frame_size, stage_frame_size};
+use crate::role::PageRole;
 use crate::view::bubble_layout::BubbleLayout;
 
 /// The parts of the shared screen, in the order they are drawn.
@@ -246,6 +247,41 @@ pub struct TvHandles {
     bubbles: BubbleLayout,
     /// The `data-faces` value last written to `top`, so unchanged frames skip the DOM write.
     faces_drawn: Option<String>,
+    /// The latest scanned plate size, used to refit overlays when `.tv-stage` resizes before load.
+    picture_px: Option<(u32, u32)>,
+}
+
+/// Records `.tv-stage`'s measured layout box as the live frame for `plate_fit`. Returns true
+/// when the recorded dimensions changed.
+fn sync_stage_frame(stage: &Element) -> bool {
+    let width = f64::from(stage.client_width());
+    let height = f64::from(stage.client_height());
+    if width <= 0.0 || height <= 0.0 {
+        return false;
+    }
+    let previous = stage_frame_size();
+    set_stage_frame_size(width, height);
+    previous != (width, height)
+}
+
+/// Measures the live `.tv-stage` frame (falling back to the viewport on `/tv` before the stage is
+/// attached to the document) and stores it in `plate_fit`.
+fn sync_stage_frame_in_document(document: &Document) {
+    if let Ok(Some(stage)) = document.query_selector(".tv-stage")
+        && stage.client_width() > 0
+        && stage.client_height() > 0
+    {
+        sync_stage_frame(&stage);
+        return;
+    }
+    if let Some(window) = web_sys::window()
+        && let Ok(pathname) = window.location().pathname()
+        && PageRole::of_path(&pathname) == PageRole::Tv
+        && let (Ok(width), Ok(height)) = (window.inner_width(), window.inner_height())
+        && let (Some(width), Some(height)) = (width.as_f64(), height.as_f64())
+    {
+        set_stage_frame_size(width, height);
+    }
 }
 
 /// A zoom ceiling and what it was worked out from.
@@ -269,6 +305,12 @@ impl TvHandles {
         layout: Option<&ImageLayout>,
         zoom_limit: ZoomLimit,
     ) -> Result<(), JsValue> {
+        self.picture_px = layout
+            .map(|layout| (layout.picture().width_px, layout.picture().height_px))
+            .filter(|(width, height)| *width > 0 && *height > 0);
+        if sync_stage_frame(&self.stage) {
+            self.ceiling = None;
+        }
         if let Some(elements) = elements {
             self.figures.sync(document, &self.layer, elements)?;
         }
@@ -413,11 +455,58 @@ impl TvHandles {
     /// stage's layout or the camera's framing changed; a placement that did not change writes
     /// nothing.
     pub fn place_bubbles(&mut self) -> Result<(), JsValue> {
+        if sync_stage_frame(&self.stage) {
+            self.ceiling = None;
+            self.refit_stage_layers()?;
+        }
         let framing = self
             .camera_drawn
             .as_ref()
             .map_or(Framing::WHOLE_STAGE, |drawn| drawn.to);
         self.bubbles.place(&self.stage, &framing)
+    }
+
+    /// Refits backdrop layers, SAM overlays, and speaker outlines after `.tv-stage` changes size.
+    fn refit_stage_layers(&self) -> Result<(), JsValue> {
+        let layers = self.backdrop.children();
+        for index in 0..layers.length() {
+            let Some(layer) = layers.item(index) else {
+                continue;
+            };
+            let size = layer
+                .query_selector(".tv-backdrop-image")?
+                .and_then(|image| image.dyn_into::<HtmlImageElement>().ok())
+                .map(|image| (image.natural_width(), image.natural_height()))
+                .filter(|(width, height)| *width > 0 && *height > 0)
+                .or(self.picture_px);
+            if let Some((width, height)) = size {
+                crate::view::plate_fade::fit_backdrop(&layer, PlateFit::of_size(width, height))?;
+            }
+        }
+        let Some((width, height)) = self.plate_px().or(self.picture_px) else {
+            return Ok(());
+        };
+        let fit = PlateFit::of_size(width, height);
+        if let Some(sam) = self.world.query_selector(".sam-layer")? {
+            set_style(&sam, &fit.box_style())?;
+        }
+        let (left, top) = fit.stage_fraction((0, 0));
+        let (right, bottom) = fit.stage_fraction((1000, 1000));
+        let outlines = self.top.query_selector_all(".rp-outline")?;
+        for index in 0..outlines.length() {
+            let Some(outline) = outlines
+                .item(index)
+                .and_then(|node| node.dyn_into::<HtmlElement>().ok())
+            else {
+                continue;
+            };
+            let style = outline.style();
+            style.set_property("left", &format!("{:.3}%", left * 100.0))?;
+            style.set_property("top", &format!("{:.3}%", top * 100.0))?;
+            style.set_property("width", &format!("{:.3}%", (right - left) * 100.0))?;
+            style.set_property("height", &format!("{:.3}%", (bottom - top) * 100.0))?;
+        }
+        Ok(())
     }
 }
 
@@ -558,6 +647,7 @@ fn audio_unlock_banner(document: &Document) -> Result<Element, JsValue> {
 /// Builds the shared screen's shell: the stage, the world layer with its slots and figure layer,
 /// and a slot for each of the other pieces.
 pub fn shell(document: &Document) -> Result<TvShell, JsValue> {
+    sync_stage_frame_in_document(document);
     let section = element(document, "section", "device device-tv")?;
     section.set_attribute("aria-label", "The shared screen")?;
     let stage = element(document, "div", "tv-stage")?;
@@ -610,6 +700,7 @@ pub fn shell(document: &Document) -> Result<TvShell, JsValue> {
             stage,
             bubbles: BubbleLayout::default(),
             faces_drawn: None,
+            picture_px: None,
         },
         slots,
     })
@@ -694,6 +785,7 @@ pub fn build_part(
     scene: &TvScene,
     controls: &Controls,
 ) -> Result<Option<Element>, JsValue> {
+    sync_stage_frame_in_document(document);
     match part {
         Part::TvBackdrop => scene
             .backdrop

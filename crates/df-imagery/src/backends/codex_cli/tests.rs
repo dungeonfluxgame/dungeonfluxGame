@@ -796,7 +796,9 @@ async fn wrong_turn_binding_cannot_produce_ready() {
     assert!(matches!(
         outcome,
         CodexOutcome::Unknown {
-            reason: UnknownReason::LostOutput,
+            reason: UnknownReason::LostOutput {
+                detail: "turn_completed_mismatch"
+            },
             ..
         }
     ));
@@ -932,7 +934,9 @@ async fn partial_turn_send_is_unknown_with_one_launch() {
     assert!(matches!(
         outcome,
         CodexOutcome::Unknown {
-            reason: UnknownReason::LostOutput,
+            reason: UnknownReason::LostOutput {
+                detail: "turn_send_failed"
+            },
             ..
         }
     ));
@@ -1175,7 +1179,9 @@ async fn windows_deadline_after_dispatch_kills_the_helper_without_a_turn() {
     let task_root = root.clone();
     let task = tokio::spawn(async move {
         let runner = TokioProcessRunner;
-        let config = CodexCliConfig::new(findstr_path()).expect("findstr is absolute");
+        let config = CodexCliConfig::new(findstr_path())
+            .expect("findstr is absolute")
+            .with_bare_app_server_for_test();
         let request = request(Vec::new());
         let dirs = attempt(&task_root);
         execute(
@@ -1214,7 +1220,9 @@ async fn windows_cancel_after_dispatch_kills_the_helper_without_a_turn() {
     let task_root = root.clone();
     let task = tokio::spawn(async move {
         let runner = TokioProcessRunner;
-        let config = CodexCliConfig::new(findstr_path()).expect("findstr is absolute");
+        let config = CodexCliConfig::new(findstr_path())
+            .expect("findstr is absolute")
+            .with_bare_app_server_for_test();
         let request = request(Vec::new());
         let dirs = attempt(&task_root);
         execute(
@@ -1376,7 +1384,9 @@ async fn malformed_turn_ack_is_unknown() {
     assert!(matches!(
         outcome,
         CodexOutcome::Unknown {
-            reason: UnknownReason::LostOutput,
+            reason: UnknownReason::LostOutput {
+                detail: "turn_ack_malformed"
+            },
             ..
         }
     ));
@@ -1401,7 +1411,9 @@ async fn missing_turn_result_is_unknown() {
     assert!(matches!(
         outcome,
         CodexOutcome::Unknown {
-            reason: UnknownReason::LostOutput,
+            reason: UnknownReason::LostOutput {
+                detail: "turn_ack_malformed"
+            },
             ..
         }
     ));
@@ -1426,7 +1438,9 @@ async fn mismatched_started_turn_is_unknown() {
     assert!(matches!(
         outcome,
         CodexOutcome::Unknown {
-            reason: UnknownReason::LostOutput,
+            reason: UnknownReason::LostOutput {
+                detail: "turn_started_conflict"
+            },
             ..
         }
     ));
@@ -1452,7 +1466,9 @@ async fn conflicting_started_notifications_stay_unknown() {
     assert!(matches!(
         outcome,
         CodexOutcome::Unknown {
-            reason: UnknownReason::LostOutput,
+            reason: UnknownReason::LostOutput {
+                detail: "turn_started_conflict"
+            },
             ..
         }
     ));
@@ -1485,7 +1501,9 @@ async fn completion_without_turn_binding_is_unknown() {
     assert!(matches!(
         outcome,
         CodexOutcome::Unknown {
-            reason: UnknownReason::LostOutput,
+            reason: UnknownReason::LostOutput {
+                detail: "turn_completed_mismatch"
+            },
             ..
         }
     ));
@@ -1980,4 +1998,204 @@ fn codex_error_source_is_the_wrapped_error() {
         Some(protocol::ProtocolError::InvalidJson.to_string())
     );
     assert!(CodexError::NoArtifact.source().is_none());
+}
+
+#[test]
+fn app_server_args_disables_unused_features_keeps_imagegen_and_code_mode_host() {
+    let cfg = config("/bin/codex")
+        .with_reasoning_effort("medium")
+        .unwrap()
+        .with_extra_args(vec!["-c".to_owned(), "custom_flag=true".to_owned()]);
+    let args: Vec<String> = app_server_args(&cfg)
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(args.last().map(String::as_str), Some("app-server"));
+    for feature in [
+        "plugins",
+        "memories",
+        "apps",
+        "shell_tool",
+        "unified_exec",
+        "view_image",
+        "skill_search",
+        "goals",
+        "tool_suggest",
+        "sleep_tool",
+        "browser_use",
+        "computer_use",
+        "in_app_browser",
+        "hooks",
+        "multi_agent",
+    ] {
+        assert!(
+            args.contains(&format!("features.{feature}=false")),
+            "expected disabled feature {feature} in {args:?}"
+        );
+    }
+    assert!(
+        !args
+            .iter()
+            .any(|arg| arg.contains("features.image_generation=false")),
+        "image_generation must stay enabled"
+    );
+    assert!(
+        !args
+            .iter()
+            .any(|arg| arg.contains("features.code_mode_host=false")),
+        "code_mode_host must stay enabled for codex-cli 0.177.1"
+    );
+    assert!(args.contains(&"web_search=\"disabled\"".to_owned()));
+    assert!(args.contains(&"include_environment_context=false".to_owned()));
+    assert!(args.contains(&"include_permissions_instructions=false".to_owned()));
+    assert!(args.contains(&"include_apps_instructions=false".to_owned()));
+    assert!(args.contains(&"model_reasoning_effort=\"medium\"".to_owned()));
+    assert!(args.contains(&"custom_flag=true".to_owned()));
+    assert!(
+        config("/bin/codex")
+            .with_reasoning_effort("low\"bad")
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn item_completed_image_early_settles_without_waiting_for_turn_completed() {
+    let root = test_root("early-settle");
+    let saved = root.join("outputs").join("plate.png");
+    let bytes = write_png(&saved, 8, 4);
+    let item_completed = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "item/completed",
+        "params": {
+            "threadId": "thread-1",
+            "turnId": "turn-1",
+            "item": {
+                "id": "item-early",
+                "type": "imageGeneration",
+                "status": "completed",
+                "savedPath": saved.to_string_lossy(),
+                "inputImages": null
+            }
+        }
+    })
+    .to_string()
+    .into_bytes();
+    // Hang after item/completed + usage to prove we never wait for a slow post-tool prose turn.
+    let runner = FakeRunner::new(handshake_lines(vec![
+        item_completed,
+        usage_notification("thread-1", "turn-1", 4200, 120),
+    ]))
+    .with_hang_after_lines();
+    let started = Instant::now();
+    let outcome = execute(
+        &config("/bin/codex"),
+        &request(Vec::new()),
+        &attempt(&root),
+        &runner,
+        Duration::from_secs(10),
+        None,
+    )
+    .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "early settle must not wait for the 10s deadline"
+    );
+    match outcome {
+        CodexOutcome::Ready { receipt, usage } => {
+            assert_eq!(receipt.byte_len(), bytes.len());
+            assert_eq!(usage.input_tokens(), Some(4200));
+            assert_eq!(usage.output_tokens(), Some(120));
+        }
+        other => panic!("expected early-settled ready, got {other:?}"),
+    }
+    let sends = sent_methods(&runner);
+    assert!(
+        sends.iter().any(|msg| msg["method"] == "turn/interrupt"),
+        "early settle sends best-effort turn/interrupt: {sends:?}"
+    );
+    assert!(
+        runner
+            .shared
+            .finishes
+            .load(std::sync::atomic::Ordering::SeqCst)
+            >= 1,
+        "graceful finish runs on normal completion"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn terminal_item_failure_statuses_map_to_generation_failed_not_lost_output() {
+    for status in ["failed", "cancelled", "rejected", "incomplete"] {
+        let root = test_root(&format!("item-status-{status}"));
+        let item = image_item("item-1", status, "");
+        let runner = FakeRunner::new(handshake_lines(vec![completed_notification(
+            "thread-1", &item,
+        )]));
+        let outcome = execute(
+            &config("/bin/codex"),
+            &request(Vec::new()),
+            &attempt(&root),
+            &runner,
+            Duration::from_secs(10),
+            None,
+        )
+        .await;
+        assert!(
+            matches!(
+                outcome,
+                CodexOutcome::Failed {
+                    error: CodexError::GenerationFailed {
+                        kind: GenerationFailureKind::Reported { ref kind },
+                    },
+                    ..
+                } if kind == &format!("item_status:{status}")
+            ),
+            "status {status} should be GenerationFailed, got {outcome:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[tokio::test]
+async fn error_notification_surfaces_moderation_even_when_child_exits_eof() {
+    let root = test_root("error-notif-eof");
+    let err_notif = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "error",
+        "params": {
+            "threadId": "thread-1",
+            "turnId": "turn-1",
+            "willRetry": false,
+            "error": {
+                "codexErrorInfo": "misalignmentPolicyViolation",
+                "httpStatusCode": 400
+            }
+        }
+    })
+    .to_string()
+    .into_bytes();
+    let runner = FakeRunner::new(handshake_lines(vec![err_notif]));
+    let outcome = execute(
+        &config("/bin/codex"),
+        &request(Vec::new()),
+        &attempt(&root),
+        &runner,
+        Duration::from_secs(10),
+        None,
+    )
+    .await;
+    assert!(
+        matches!(
+            outcome,
+            CodexOutcome::Failed {
+                error: CodexError::GenerationFailed {
+                    kind: GenerationFailureKind::Reported { ref kind },
+                },
+                ..
+            } if kind == "misalignmentPolicyViolation"
+        ),
+        "expected moderation failure, got {outcome:?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }

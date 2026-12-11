@@ -1391,3 +1391,229 @@ async fn empty_pool_refuses_read_details_and_refine_with_clear_message_and_recov
         IMAGEGEN_INSUFFICIENT_POOL_MESSAGE
     );
 }
+
+#[test]
+fn pack_parallelism_defaults_to_two_and_clamps_to_one_through_three() {
+    use super::studio::pack_parallelism;
+
+    assert_eq!(pack_parallelism(None), 2);
+    assert_eq!(pack_parallelism(Some("")), 2);
+    assert_eq!(pack_parallelism(Some("bogus")), 2);
+    assert_eq!(pack_parallelism(Some("0")), 1);
+    assert_eq!(pack_parallelism(Some("1")), 1);
+    assert_eq!(pack_parallelism(Some("2")), 2);
+    assert_eq!(pack_parallelism(Some("3")), 3);
+    assert_eq!(pack_parallelism(Some("12")), 3);
+}
+
+#[tokio::test]
+async fn post_sheet_pack_runs_in_parallel_and_ensure_reference_pack_waits_without_name_busy() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use df_playground::look::wire::PackItem;
+    use tokio::sync::Notify;
+
+    fn tiny_png_bytes() -> Vec<u8> {
+        // Minimal valid 1x1 RGB PNG (IHDR + IDAT + IEND) so `sheet_view` and `check_picture`
+        // both decode it cleanly without extra test dependencies.
+        vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ]
+    }
+
+    /// Fake backend that records concurrency and blocks post-sheet calls briefly so two run at
+    /// once while `ensure_reference_pack` waits on the in-flight `Headshot` job.
+    struct ConcurrentPackBackend {
+        png: Vec<u8>,
+        in_flight: Arc<AtomicUsize>,
+        max_in_flight: Arc<AtomicUsize>,
+        total_calls: Arc<AtomicUsize>,
+        post_sheet_entered: Arc<Notify>,
+        release_post_sheet: Arc<Notify>,
+        prompts_order: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl crate::imagegen::backend::ImageBackend for ConcurrentPackBackend {
+        fn name(&self) -> &'static str {
+            "concurrent-pack"
+        }
+
+        fn check(&self) -> Result<(), crate::imagegen::backend::BackendError> {
+            Ok(())
+        }
+
+        fn generate<'a>(
+            &'a self,
+            request: &'a crate::imagegen::BackendRequest,
+            _deadline: Duration,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<crate::imagegen::GeneratedImage, crate::imagegen::backend::BackendError>,
+        > {
+            let png = self.png.clone();
+            let in_flight = Arc::clone(&self.in_flight);
+            let max_in_flight = Arc::clone(&self.max_in_flight);
+            let total_calls = Arc::clone(&self.total_calls);
+            let post_sheet_entered = Arc::clone(&self.post_sheet_entered);
+            let release_post_sheet = Arc::clone(&self.release_post_sheet);
+            let prompts_order = Arc::clone(&self.prompts_order);
+            let prompt_snippet = request.text.chars().take(48).collect::<String>();
+            Box::pin(async move {
+                let call_num = total_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                prompts_order.lock().unwrap().push(prompt_snippet);
+                let active = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                max_in_flight.fetch_max(active, Ordering::SeqCst);
+                if call_num >= 2 {
+                    post_sheet_entered.notify_waiters();
+                    release_post_sheet.notified().await;
+                }
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+                Ok(crate::imagegen::GeneratedImage {
+                    sha256_hex: df_imagery::oneshot_segment::picture_sha256(&png),
+                    bytes: png,
+                    mime: "image/png".to_owned(),
+                    width_px: 1,
+                    height_px: 1,
+                    duration: Duration::from_millis(5),
+                    input_tokens: None,
+                    output_tokens: None,
+                    cleanup: None,
+                })
+            })
+        }
+    }
+
+    let running = start(&STARTER_FILES).await;
+    let state = &running.state;
+    let key = KeyHash::of("seat-key-for-parallel-pack-test");
+    let hero = {
+        let mut open = state.seats().open().await.unwrap();
+        open.books().seat(&key, 1, Holder::Guest, "Ann", 0);
+        let card = open
+            .books()
+            .add_hero(1, "Thorin", "dwarf", "fighter")
+            .unwrap();
+        open.books()
+            .lock_hero(card.id, Some("look-1-v1.png".to_owned()), None)
+            .unwrap();
+        for item in PackItem::ALL {
+            open.books()
+                .set_pack(card.id, item, PackStatus::Missing)
+                .unwrap();
+        }
+        open.books().choose_hero(&key, card.id).unwrap();
+        open.save(crate::seat::book::Book::Heroes).await.unwrap();
+        open.save(crate::seat::book::Book::Seats).await.unwrap();
+        card.id
+    };
+
+    let png = tiny_png_bytes();
+    let media = crate::media_library::media_directory(state.playground().files());
+    std::fs::create_dir_all(&media).unwrap();
+    std::fs::write(media.join("look-1-v1.png"), &png).unwrap();
+
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_in_flight = Arc::new(AtomicUsize::new(0));
+    let total_calls = Arc::new(AtomicUsize::new(0));
+    let post_sheet_entered = Arc::new(Notify::new());
+    let release_post_sheet = Arc::new(Notify::new());
+    let prompts_order = Arc::new(Mutex::new(Vec::new()));
+    let backend = Arc::new(ConcurrentPackBackend {
+        png,
+        in_flight: Arc::clone(&in_flight),
+        max_in_flight: Arc::clone(&max_in_flight),
+        total_calls: Arc::clone(&total_calls),
+        post_sheet_entered: Arc::clone(&post_sheet_entered),
+        release_post_sheet: Arc::clone(&release_post_sheet),
+        prompts_order: Arc::clone(&prompts_order),
+    });
+    let text = Arc::new(crate::text::TextRuntime::new(
+        crate::text::BackendChoice::Codex(None),
+        Arc::new(|_| {}),
+    ));
+    let generator = Arc::new(crate::imagegen::ImageGenerator::new(backend));
+    let studio = Arc::new(super::studio::LookStudio::new(generator, text));
+
+    let claimed = studio
+        .make_pack(state, hero, None, |status| *status == PackStatus::Missing)
+        .await
+        .expect("pack claimed");
+    assert_eq!(claimed.len(), 4);
+
+    // Wait until two post-sheet jobs are concurrently in flight (default DF_LOOK_PACK_PARALLEL=2).
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while max_in_flight.load(Ordering::SeqCst) < 2 {
+            post_sheet_entered.notified().await;
+        }
+    })
+    .await
+    .expect("two post-sheet pack items must run concurrently after Sheet finishes");
+
+    // Start `ensure_reference_pack` while `Headshot` is still Pending/running: it must wait
+    // cleanly rather than failing with NameBusy or launching a duplicate Headshot job.
+    let ensure_studio = Arc::clone(&studio);
+    let ensure_state = Arc::clone(state);
+    let ensure_task = tokio::spawn(async move {
+        ensure_studio
+            .ensure_reference_pack(&ensure_state, hero)
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(
+        !ensure_task.is_finished(),
+        "ensure_reference_pack must wait while Headshot is still Pending"
+    );
+
+    // Release the waiting post-sheet jobs (notifies both waves: Headshot+Portrait, then Ready).
+    let release_loop = tokio::spawn({
+        let release = Arc::clone(&release_post_sheet);
+        async move {
+            for _ in 0..40 {
+                release.notify_waiters();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    });
+
+    tokio::time::timeout(Duration::from_secs(3), ensure_task)
+        .await
+        .expect("ensure_reference_pack completes once pending items finish")
+        .expect("task did not panic")
+        .expect("ensure_reference_pack succeeds without NameBusy");
+
+    // Wait for the remaining pack item (`Ready`) to finish too.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let done = {
+                let mut open = state.seats().open().await.unwrap();
+                let record = open.books().hero(hero).unwrap();
+                PackItem::ALL
+                    .iter()
+                    .all(|item| matches!(record.pack.get(*item), PackStatus::Ready { .. }))
+            };
+            if done {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("all 4 pack items reach Ready");
+    release_loop.abort();
+
+    assert_eq!(
+        total_calls.load(Ordering::SeqCst),
+        4,
+        "ensure_reference_pack must not duplicate Headshot or any other pack item"
+    );
+    assert!(
+        max_in_flight.load(Ordering::SeqCst) >= 2,
+        "post-sheet pack items must overlap concurrently"
+    );
+}

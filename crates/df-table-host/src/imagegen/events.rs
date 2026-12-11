@@ -181,9 +181,9 @@ fn plain_word(name: &str) -> String {
     }
 }
 
-/// `error=<key>`, then ` cause=<key>` when the error has a typed cause, then the Forge studio's
-/// `detail` (its cause's key and its own reason for a refusal) quoted, so the line keeps its shape,
-/// or the length and bound of a text the backend cannot take.
+/// `error=<key>`, then ` cause=<key>` when the error has a typed cause, then a quoted `detail=`
+/// carrying sanitized diagnostic text when the backend error carries one, or the length and bound
+/// of a text the backend cannot take.
 fn error_fields(error: &GenerateError) -> String {
     let mut fields = match error.cause_key() {
         Some(cause) => format!("error={} cause={cause}", error.key()),
@@ -191,9 +191,22 @@ fn error_fields(error: &GenerateError) -> String {
     };
     match error {
         GenerateError::Backend {
-            backend: BackendError::ForgeFailed { detail },
+            backend:
+                BackendError::ForgeFailed { detail }
+                | BackendError::Refused { detail }
+                | BackendError::LostOutput { detail }
+                | BackendError::Unaccepted { detail },
             ..
         } => fields.push_str(&format!(" detail={detail:?}")),
+        GenerateError::Backend {
+            backend:
+                BackendError::Unreadable { kind } | BackendError::ExecutableNotStartable { kind },
+            ..
+        } => fields.push_str(&format!(" detail={kind:?}")),
+        GenerateError::Backend {
+            backend: BackendError::Interrupted,
+            ..
+        } => fields.push_str(" detail=\"interrupted\""),
         GenerateError::Backend {
             backend:
                 BackendError::TextTooLong {
@@ -400,6 +413,75 @@ impl ImageGenEvent {
                 to.unwrap_or("_"),
                 error_fields(error)
             ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod detail_tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn error_fields_emits_detail_for_all_diagnostic_backend_errors() {
+        for (backend, expected_cause, expected_detail) in [
+            (
+                BackendError::Refused {
+                    detail: "generation_failed:item_status:failed".to_owned(),
+                },
+                "refused",
+                "detail=\"generation_failed:item_status:failed\"",
+            ),
+            (
+                BackendError::LostOutput {
+                    detail: "child_eof".to_owned(),
+                },
+                "lost_output",
+                "detail=\"child_eof\"",
+            ),
+            (
+                BackendError::Interrupted,
+                "interrupted",
+                "detail=\"interrupted\"",
+            ),
+            (
+                BackendError::Unaccepted {
+                    detail: "bad effort".to_owned(),
+                },
+                "unaccepted",
+                "detail=\"bad effort\"",
+            ),
+            (
+                BackendError::Unreadable {
+                    kind: "png_header".to_owned(),
+                },
+                "unreadable",
+                "detail=\"png_header\"",
+            ),
+            (
+                BackendError::ExecutableNotStartable {
+                    kind: "NotFound".to_owned(),
+                },
+                "executable_not_startable",
+                "detail=\"NotFound\"",
+            ),
+        ] {
+            let line = ImageGenEvent::Failed {
+                job: 9,
+                name: "head-1".to_owned(),
+                error: GenerateError::Backend {
+                    job: Some(9),
+                    backend,
+                },
+                duration: Duration::from_millis(50),
+                backend: "codex-cli",
+            }
+            .line();
+            assert!(
+                line.contains(&format!("cause={expected_cause} {expected_detail}")),
+                "unexpected line: {line}"
+            );
         }
     }
 }

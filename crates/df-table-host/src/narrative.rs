@@ -12,7 +12,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
+use tokio::task::JoinHandle;
 
+use df_campaign::table_link::descriptor::ProviderCapability;
 use df_playground::controls::ControlsChange;
 use df_playground::fixture::PlateKind;
 use df_playground::overlay::{Edit, Glyph, Progress, StoryMark};
@@ -95,6 +97,9 @@ pub struct StoryBrief<'a> {
 pub const ADVENTURE_MUSIC_TABLE_FILE: &str = "adventure.music.json";
 /// Optional environment variable overriding the adventure music table file path at runtime.
 pub const ADVENTURE_MUSIC_TABLE_ENV: &str = "DF_ADVENTURE_MUSIC_TABLE";
+/// Optional environment variable toggling background `adventure.music.json` track preparation
+/// (default `true`; `"false"` or `"0"` skips auto-prepare in offline/headless runs; `ALPHA-052`).
+pub const ADVENTURE_MUSIC_PREPARE_ENV: &str = "DF_ADVENTURE_MUSIC_PREPARE";
 /// Container fallback path for the adventure music table when `/var/lib/.../playground` lacks one.
 const DOCKER_ADVENTURE_MUSIC_TABLE_PATH: &str =
     "/opt/dungeonflux/assets/playground/adventure.music.json";
@@ -177,11 +182,21 @@ impl TempoSignal for NarrativeSignal {
     }
 }
 
+/// Parses `DF_ADVENTURE_MUSIC_PREPARE` (default `true`; `"false"` or `"0"` disables auto-prepare).
+pub(crate) fn parse_adventure_music_prepare(raw: Option<&str>) -> bool {
+    scene_plate::parse_bool_env(raw, true)
+}
+
+fn adventure_music_prepare_enabled() -> bool {
+    parse_adventure_music_prepare(crate::environment::text(ADVENTURE_MUSIC_PREPARE_ENV).as_deref())
+}
+
 /// Loads `adventure.music.json` into `tempo` (trying `DF_ADVENTURE_MUSIC_TABLE` first when set,
 /// then the playground assets dir, then the Docker `/opt/dungeonflux/assets/playground` path, then
-/// the embedded repo default), resets the tempo run to play its base profile, and enables TV music
-/// playback when creation is not paused.
-pub(crate) async fn load_adventure_music_table(app: &AppState, tempo: &TempoDirector) {
+/// the embedded repo default), resets the tempo run to play its base profile, enables TV music
+/// playback when creation is not paused, and spawns bounded background track preparation when
+/// `DF_ADVENTURE_MUSIC_PREPARE` is enabled and music is configured or cached (`ALPHA-052`).
+pub(crate) async fn load_adventure_music_table(app: &Arc<AppState>, tempo: &Arc<TempoDirector>) {
     let assets_path = app
         .playground()
         .files()
@@ -226,6 +241,129 @@ pub(crate) async fn load_adventure_music_table(app: &AppState, tempo: &TempoDire
     app.record_line(format!(
         "NARRATIVE tempo_loaded table={ADVENTURE_MUSIC_TABLE_FILE} source={source}"
     ));
+    maybe_spawn_adventure_music_prepare(app, tempo, bytes);
+}
+
+fn maybe_spawn_adventure_music_prepare(
+    app: &Arc<AppState>,
+    tempo: &Arc<TempoDirector>,
+    table_bytes: Vec<u8>,
+) {
+    if !adventure_music_prepare_enabled() {
+        app.record_line("NARRATIVE tempo_prepare_skipped reason=disabled".to_owned());
+        return;
+    }
+    let music_configured = crate::credentials::key(ProviderCapability::Music).is_some();
+    let has_cached_tracks = crate::tempo::table::MusicTable::from_json(&table_bytes)
+        .ok()
+        .is_some_and(|table| {
+            table.profiles.iter().any(|profile| {
+                crate::music::cache::has_cached(app, &profile.prompt, profile.length_seconds)
+            })
+        });
+    if !music_configured && !has_cached_tracks {
+        app.record_line("NARRATIVE tempo_prepare_skipped reason=not_configured".to_owned());
+        return;
+    }
+    let mut guard = app.narrative().lock();
+    if guard
+        .music_prepare_task
+        .as_ref()
+        .is_some_and(|handle| !handle.is_finished())
+    {
+        app.record_line("NARRATIVE tempo_prepare_skipped reason=in_flight".to_owned());
+        return;
+    }
+    let task_app = Arc::clone(app);
+    let task_tempo = Arc::clone(tempo);
+    let handle = tokio::spawn(async move {
+        prepare_adventure_tracks(&task_app, &task_tempo, &table_bytes).await;
+    });
+    guard.music_prepare_task = Some(handle);
+}
+
+#[cfg(feature = "dev-surfaces")]
+async fn prepare_adventure_tracks(
+    app: &Arc<AppState>,
+    tempo: &Arc<TempoDirector>,
+    _table_bytes: &[u8],
+) {
+    match tempo.prepare().await {
+        Ok(report) => {
+            app.record_line_and_echo(format!(
+                "NARRATIVE tempo_prepared composed={} reused={} failed={}",
+                report.composed, report.reused, report.failed
+            ));
+            if report.composed + report.reused > 0
+                && let Err(error) = tempo.tick().await
+            {
+                app.record_line(format!(
+                    "NARRATIVE tempo_warning action=tick error={}",
+                    error.key()
+                ));
+            }
+        }
+        Err(error) => {
+            app.record_line_and_echo(format!(
+                "NARRATIVE tempo_warning action=prepare error={}",
+                error.key()
+            ));
+        }
+    }
+}
+
+#[cfg(not(feature = "dev-surfaces"))]
+async fn prepare_adventure_tracks(
+    app: &Arc<AppState>,
+    tempo: &Arc<TempoDirector>,
+    table_bytes: &[u8],
+) {
+    let Ok(table) = crate::tempo::table::MusicTable::from_json(table_bytes) else {
+        app.record_line_and_echo(
+            "NARRATIVE tempo_warning action=prepare error=no_table".to_owned(),
+        );
+        return;
+    };
+    let music = crate::music::MusicService::from_environment();
+    let paused = tempo.creation_paused();
+    let ready = if paused {
+        let names: Vec<String> = table
+            .profiles
+            .iter()
+            .map(|profile| profile.track_name(&table.director))
+            .collect();
+        crate::music::routes::held_files(app, &names)
+            .await
+            .unwrap_or_else(|_| vec![None; names.len()])
+    } else {
+        Vec::new()
+    };
+    let mut composed = 0_usize;
+    let mut reused = 0_usize;
+    let mut failed = 0_usize;
+    for (index, profile) in table.profiles.iter().enumerate() {
+        let request = profile.music_request(&table.director);
+        if paused
+            && ready.get(index).and_then(Option::as_ref).is_none()
+            && !crate::music::cache::has_cached(app, &profile.prompt, profile.length_seconds)
+        {
+            failed += 1;
+            continue;
+        }
+        match music.ensure(app, &request).await {
+            Ok(ensured) => match (ensured.source, ensured.compose_ms) {
+                (crate::music::MusicSource::Composed, Some(_)) => composed += 1,
+                _ => reused += 1,
+            },
+            Err(_) => failed += 1,
+        }
+    }
+    app.record_line_and_echo(format!(
+        "NARRATIVE tempo_prepared composed={composed} reused={reused} failed={failed}"
+    ));
+    if composed + reused > 0 {
+        emit_tempo_signal(app, NarrativeSignal::OpeningScene).await;
+    }
 }
 
 async fn read_default_adventure_table(
@@ -266,6 +404,7 @@ struct DirectorState {
     constraints: SessionZeroConstraints,
     active_scene_index: usize,
     dm_session: Option<DmSessionHandle>,
+    music_prepare_task: Option<JoinHandle<()>>,
 }
 
 /// Single shared Narrative Engine facade owned by [`AppState`].
@@ -684,10 +823,19 @@ impl NarrativeDirector {
             current_location: clean_phrase(&opening.place),
             total_scenes: opening.total_scenes,
             scene_index: 1,
+            turn_number: 0,
+            turns_since_last_plate: 0,
+            recent_rolls: Vec::new(),
+            scene_npcs: Vec::new(),
         };
         let handle = spawn_dm_loop(Arc::clone(app), seed);
         let plate_slot = handle.plate_slot();
         self.lock().dm_session = Some(handle);
+
+        let mut initial_checkpoint = crate::seat::live_state::snapshot_from_state(app, mode.key());
+        initial_checkpoint.adventure_title = opening.title.clone();
+        initial_checkpoint.current_location = clean_phrase(&opening.place);
+        crate::seat::live_state::save_checkpoint(app, &initial_checkpoint);
 
         let heroes = collect_seated_hero_visuals(app).await;
         let plate_prompt =
@@ -701,6 +849,7 @@ impl NarrativeDirector {
                 location: clean_phrase(&opening.place),
                 prompt: plate_prompt,
                 heroes,
+                scene_npcs: Vec::new(),
                 continuity_base: None,
             },
         );
@@ -713,6 +862,86 @@ impl NarrativeDirector {
             opening.place,
             seat_ids.len(),
             matches!(voiced, Some(crate::speech::Voiced::Played { .. }))
+        ));
+    }
+
+    /// Resumes the autonomous Storyteller loop, adventure music, and cached scene plate / SAM3
+    /// layout from a restored [`crate::seat::live_state::LiveSessionCheckpoint`] (`ALPHA-058`).
+    pub(crate) async fn resume_from_checkpoint(
+        &self,
+        app: &Arc<AppState>,
+        checkpoint: &crate::seat::live_state::LiveSessionCheckpoint,
+    ) {
+        self.stop_dm_session();
+        let mode = match checkpoint.adventure_mode.as_str() {
+            "story" => AdventureMode::Story,
+            _ => AdventureMode::FreeRoam,
+        };
+        let title = if checkpoint.adventure_title.trim().is_empty() {
+            "Free Roam".to_owned()
+        } else {
+            checkpoint.adventure_title.clone()
+        };
+        let location = if checkpoint.current_location.trim().is_empty() {
+            "Lantern Crossroads".to_owned()
+        } else {
+            clean_phrase(&checkpoint.current_location)
+        };
+        let scene_npcs = checkpoint
+            .scene_npcs
+            .iter()
+            .filter(|npc| !npc.name.trim().is_empty())
+            .map(|npc| turn_loop::SceneNpc {
+                name: npc.name.clone(),
+                look: npc.look.clone(),
+                voice_gender: crate::speech::VoiceGender::from_key(&npc.voice_gender)
+                    .unwrap_or_default(),
+            })
+            .collect();
+
+        if let Some(tempo) = app.tempo() {
+            load_adventure_music_table(app, tempo).await;
+        }
+        emit_tempo_signal(app, NarrativeSignal::OpeningScene).await;
+
+        let seed = DmSessionSeed {
+            adventure_title: title.clone(),
+            adventure_mode: mode.clone(),
+            current_location: location.clone(),
+            total_scenes: 1,
+            scene_index: 1,
+            turn_number: checkpoint.turn_number,
+            turns_since_last_plate: checkpoint.turns_since_last_plate,
+            recent_rolls: checkpoint.recent_rolls.clone(),
+            scene_npcs,
+        };
+        let handle = spawn_dm_loop(Arc::clone(app), seed);
+        let plate_slot = handle.plate_slot();
+        if let Some(media) = checkpoint
+            .active_plate_media
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+        {
+            let files = app.playground().files();
+            let media_dir = crate::media_library::media_directory(files);
+            let layouts_dir = files.assets().join(crate::locate::LAYOUT_DIRECTORY);
+            let media_owned = media.to_owned();
+            let layout = tokio::task::spawn_blocking(move || {
+                crate::seat::live_state::load_plate_layout(&media_dir, &layouts_dir, &media_owned)
+            })
+            .await
+            .ok()
+            .flatten();
+            plate_slot.seed_restored(location.clone(), media.to_owned(), layout);
+        }
+        self.lock().dm_session = Some(handle);
+        app.record_line_and_echo(format!(
+            "NARRATIVE resumed_from_checkpoint mode={} title={:?} place={:?} turn={} plate={}",
+            mode.key(),
+            title,
+            location,
+            checkpoint.turn_number,
+            checkpoint.active_plate_media.as_deref().unwrap_or("-")
         ));
     }
 }

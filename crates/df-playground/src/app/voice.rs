@@ -30,7 +30,7 @@ use self::capture::Capture;
 use super::state::{App, log_error, try_with_app, with_app, with_app_mut};
 use crate::composer::{
     ComposerEvent, ComposerInputs, ComposerState, ComposerView, MicLook, Note, SpeechAvailability,
-    TranscribeFailure, step, targets_for,
+    SttGeneration, TranscribeFailure, step, targets_for,
 };
 use crate::copy::status_blocks_input;
 use crate::dom::js_message;
@@ -87,7 +87,7 @@ pub struct Voice {
     capture: Option<Capture>,
     /// Counts the recordings and transcriptions begun or abandoned, so an answer that arrives after
     /// its recording was cancelled is recognised and dropped.
-    generation: u64,
+    generation: SttGeneration,
     elapsed_ms: u64,
     level_permille: u16,
     capture_record: Option<u64>,
@@ -305,6 +305,10 @@ pub fn on_action(action: &str) -> bool {
             abandon(ComposerEvent::CancelPressed);
             true
         }
+        "composer-clear" => {
+            clear_draft();
+            true
+        }
         "send" => {
             send();
             true
@@ -357,17 +361,17 @@ fn begin_recording(target: MicTarget) {
     let generation = with_voice(|voice| {
         voice.state = step(voice.state, ComposerEvent::MicPressed, voice.has_text());
         voice.target = target;
-        voice.generation += 1;
+        let token = voice.generation.bump();
         voice.note = None;
         voice.elapsed_ms = 0;
         voice.level_permille = 0;
-        voice.generation
+        token
     });
     sync();
     spawn_local(async move {
         let opened = pending.finish().await;
         let asking = with_voice(|voice| {
-            voice.generation == generation && voice.state == ComposerState::RequestingMic
+            voice.generation.is_current(generation) && voice.state == ComposerState::RequestingMic
         });
         match opened {
             Ok(capture) if asking => start_recording(capture, generation),
@@ -403,7 +407,7 @@ async fn watch(generation: u64) {
     loop {
         TimeoutFuture::new(u32::try_from(CAPTURE_REFRESH_MS).unwrap_or(u32::MAX)).await;
         let watched = with_voice(|voice| {
-            if voice.generation != generation || voice.state != ComposerState::Recording {
+            if !voice.generation.is_current(generation) || voice.state != ComposerState::Recording {
                 return Watched::Over;
             }
             let Some(capture) = &voice.capture else {
@@ -466,10 +470,10 @@ fn stop_recording(reached_longest: bool) {
             let generation = with_voice(|voice| {
                 close_record(voice.capture_record.take(), EndReason::Ended);
                 voice.state = step(voice.state, ComposerEvent::StopPressed, voice.has_text());
-                voice.generation += 1;
+                let token = voice.generation.bump();
                 voice.transcribe_record =
                     open_record(TimelineKind::Transcribe, TRANSCRIBE_RECORD_ID);
-                voice.generation
+                token
             });
             sync();
             if reached_longest {
@@ -519,7 +523,7 @@ async fn transcribe(recording: Vec<u8>, generation: u64) {
     // The recording is request-lived: scrub and release it as soon as the host has answered.
     drop(recording);
     let current = with_voice(|voice| {
-        voice.generation == generation && voice.state == ComposerState::Transcribing
+        voice.generation.is_current(generation) && voice.state == ComposerState::Transcribing
     });
     if !current {
         // Cancelled, or the page was hidden: the answer is not applied.
@@ -597,12 +601,43 @@ fn abandon(event: ComposerEvent) {
             return None;
         }
         voice.capture = None;
-        voice.generation += 1;
+        voice.generation.bump();
+        voice.elapsed_ms = 0;
+        voice.level_permille = 0;
+        voice.note = None;
         Some((voice.capture_record.take(), voice.transcribe_record.take()))
     });
     if let Some((capture_record, transcribe_record)) = records {
         close_record(capture_record, EndReason::Removed);
         close_record(transcribe_record, EndReason::Removed);
+        sync();
+    }
+}
+
+/// Erases all text in the composer input box (`ALPHA-054`), disables Send until new text is
+/// entered, stops any active mic capture, and keeps focus in the input field.
+fn clear_draft() {
+    let records = with_voice(|voice| {
+        let before = voice.state;
+        if matches!(before, ComposerState::Transcribing | ComposerState::Sending) {
+            return None;
+        }
+        voice.draft.clear();
+        voice.state = step(before, ComposerEvent::Edited, false);
+        voice.note = None;
+        if before.holds_microphone() && !voice.state.holds_microphone() {
+            voice.capture = None;
+            voice.generation.bump();
+            voice.elapsed_ms = 0;
+            voice.level_permille = 0;
+            Some(voice.capture_record.take())
+        } else {
+            Some(None)
+        }
+    });
+    if let Some(capture_record) = records {
+        close_record(capture_record, EndReason::Removed);
+        put_text("", true);
         sync();
     }
 }
@@ -744,7 +779,7 @@ pub fn on_input(event: &Event) {
         voice.state = step(before, ComposerEvent::Edited, voice.has_text());
         if before.holds_microphone() && !voice.state.holds_microphone() {
             voice.capture = None;
-            voice.generation += 1;
+            voice.generation.bump();
             voice.capture_record.take()
         } else {
             None

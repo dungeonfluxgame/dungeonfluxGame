@@ -35,6 +35,7 @@
 //!
 //! The dev CLI's `world` verbs are these routes.
 
+pub mod atlas;
 pub mod book;
 #[cfg(feature = "dev-surfaces")]
 pub mod cli;

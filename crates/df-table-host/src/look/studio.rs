@@ -11,9 +11,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
+use tokio::sync::{Notify, oneshot};
+use tokio::task::{JoinHandle, JoinSet};
 
 use df_imagery::CreatorCategory;
 use df_playground::look::wire::{
@@ -35,6 +36,23 @@ use super::request::{
 /// draws a plain figure, so what sets the hero apart is asked for in every view.
 const SHEET_DETAILS_LEAD: &str =
     "In all three views, the same in each, the character shows these features of their look: ";
+/// Environment variable controlling how many independent post-sheet pack items (`Headshot`,
+/// `Portrait`, `Ready`) generate concurrently per hero (default `2`, clamped `1..=3`).
+pub const LOOK_PACK_PARALLEL_VARIABLE: &str = "DF_LOOK_PACK_PARALLEL";
+const DEFAULT_LOOK_PACK_PARALLEL: usize = 2;
+const MAX_LOOK_PACK_PARALLEL: usize = 3;
+
+/// Parses `DF_LOOK_PACK_PARALLEL`, clamping valid integers to `1..=3` and defaulting to `2`.
+pub(super) fn pack_parallelism(setting: Option<&str>) -> usize {
+    setting
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .map(|count| count.clamp(1, MAX_LOOK_PACK_PARALLEL))
+        .unwrap_or(DEFAULT_LOOK_PACK_PARALLEL)
+}
+
+fn configured_pack_parallelism() -> usize {
+    pack_parallelism(crate::environment::text(LOOK_PACK_PARALLEL_VARIABLE).as_deref())
+}
 use super::store::{
     StudioRecord, read_picture, read_poses, read_record_in_players_dir, write_poses,
     write_record_in_players_dir,
@@ -101,6 +119,8 @@ pub struct LookStudio {
     /// Active background portrait pack tasks per seat so abandoning or switching heroes cancels
     /// remaining pack generation before it spends on discarded heroes.
     active_packs: Mutex<BTreeMap<u64, ActivePack>>,
+    /// Wakes waiters (such as `ensure_reference_pack`) whenever a pack item's status changes.
+    pack_notify: Notify,
 }
 
 fn assets(app: &AppState) -> PathBuf {
@@ -415,6 +435,7 @@ impl LookStudio {
             poses: tokio::sync::Mutex::new(()),
             followers: Mutex::new(Vec::new()),
             active_packs: Mutex::new(BTreeMap::new()),
+            pack_notify: Notify::new(),
         }
     }
 
@@ -511,7 +532,19 @@ impl LookStudio {
             }
         }
         app.record_line_and_echo(format!("LOOK pack_cancelled seat={seat} hero={hero}"));
+        self.pack_notify.notify_waiters();
         Some(hero)
+    }
+
+    /// Whether a background portrait pack task is still active for `hero`.
+    fn has_active_pack(&self, hero: u64) -> bool {
+        let packs = self
+            .active_packs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        packs
+            .values()
+            .any(|pack| pack.hero == hero && pack.tasks.iter().any(|task| !task.is_finished()))
     }
 
     async fn studio(app: &AppState) -> Result<Studio, LookError> {
@@ -1084,24 +1117,71 @@ impl LookStudio {
         };
         self.set_lock(app, seat, hero.hero, state).await;
         // A failed portrait is made again first, from the look, as every other item follows it.
-        let mut items = PackItem::ALL.to_vec();
         if portrait.is_none() {
-            items.sort_by_key(|item| *item != PackItem::Portrait);
+            let _ = self.make_item(app, hero.hero, PackItem::Portrait).await;
         }
-        for item in items {
-            let made = self.make_item(app, hero.hero, item).await;
-            if item == PackItem::Sheet {
-                let sheet = made;
-                let state = LockState::Locked {
-                    portrait: self.pack_portrait(app, hero.hero).await,
-                    sheet: sheet.clone(),
-                };
-                self.set_lock(app, seat, hero.hero, state).await;
-                app.record_line_and_echo(format!(
-                    "LOOK locked seat={seat} hero={} sheet={}",
-                    hero.hero,
-                    if sheet.is_some() { "ok" } else { "failed" }
-                ));
+        // Sheet runs next so `ref-<id>` is ready for the remaining items and lock-in completes.
+        let sheet = self.make_item(app, hero.hero, PackItem::Sheet).await;
+        let state = LockState::Locked {
+            portrait: self.pack_portrait(app, hero.hero).await,
+            sheet: sheet.clone(),
+        };
+        self.set_lock(app, seat, hero.hero, state).await;
+        app.record_line_and_echo(format!(
+            "LOOK locked seat={seat} hero={} sheet={}",
+            hero.hero,
+            if sheet.is_some() { "ok" } else { "failed" }
+        ));
+        // Remaining independent pack items run concurrently, bounded by `DF_LOOK_PACK_PARALLEL`
+        // with `Headshot` prioritized first.
+        let remaining = if portrait.is_none() {
+            vec![PackItem::Headshot, PackItem::Ready]
+        } else {
+            vec![PackItem::Headshot, PackItem::Portrait, PackItem::Ready]
+        };
+        self.run_parallel_items(app, hero.hero, remaining, configured_pack_parallelism())
+            .await;
+    }
+
+    /// Runs independent post-sheet pack items concurrently, bounded by `parallel` (clamped
+    /// `1..=3`), prioritizing `Headshot` first. Uses a `JoinSet` so aborting the owning pack
+    /// task cancels every in-flight sub-task cleanly.
+    async fn run_parallel_items(
+        self: &Arc<Self>,
+        app: &Arc<AppState>,
+        hero: u64,
+        mut items: Vec<PackItem>,
+        parallel: usize,
+    ) {
+        items.sort_by_key(|item| match item {
+            PackItem::Headshot => 0u8,
+            PackItem::Portrait => 1u8,
+            PackItem::Ready => 2u8,
+            PackItem::Sheet => 3u8,
+        });
+        let limit = parallel.clamp(1, MAX_LOOK_PACK_PARALLEL);
+        if limit <= 1 || items.len() <= 1 {
+            for item in items {
+                self.make_item(app, hero, item).await;
+            }
+            return;
+        }
+        let mut pending = items.into_iter();
+        let mut running = JoinSet::new();
+        for item in pending.by_ref().take(limit) {
+            let studio = Arc::clone(self);
+            let owner = Arc::clone(app);
+            running.spawn(async move {
+                studio.make_item(&owner, hero, item).await;
+            });
+        }
+        while running.join_next().await.is_some() {
+            if let Some(next) = pending.next() {
+                let studio = Arc::clone(self);
+                let owner = Arc::clone(app);
+                running.spawn(async move {
+                    studio.make_item(&owner, hero, next).await;
+                });
             }
         }
     }
@@ -1122,7 +1202,7 @@ impl LookStudio {
         item: Option<PackItem>,
         unmade: fn(&PackStatus) -> bool,
     ) -> Result<Vec<PackItem>, LookError> {
-        let (seat, items) = {
+        let (seat, has_portrait, items) = {
             let mut open = app.seats().open().await?;
             let seat = open
                 .books()
@@ -1130,11 +1210,15 @@ impl LookStudio {
                 .iter()
                 .find(|record| record.hero == Some(hero))
                 .map(|record| record.seat);
+            let has_portrait = open
+                .books()
+                .hero(hero)
+                .is_some_and(|record| record.portrait.is_some());
             let items = open.books().claim_pack(hero, item, unmade)?;
             if !items.is_empty() {
                 open.save(Book::Heroes).await?;
             }
-            (seat, items)
+            (seat, has_portrait, items)
         };
         if let Some(seat) = seat {
             self.cancel_seat_pack(app, seat, Some(hero)).await;
@@ -1146,9 +1230,20 @@ impl LookStudio {
         let owner = Arc::clone(app);
         let claimed = items.clone();
         let task = tokio::spawn(async move {
-            for item in claimed {
-                studio.make_item(&owner, hero, item).await;
+            let mut remaining = claimed;
+            if !has_portrait
+                && let Some(pos) = remaining.iter().position(|it| *it == PackItem::Portrait)
+            {
+                let portrait = remaining.remove(pos);
+                studio.make_item(&owner, hero, portrait).await;
             }
+            if let Some(pos) = remaining.iter().position(|it| *it == PackItem::Sheet) {
+                let sheet = remaining.remove(pos);
+                studio.make_item(&owner, hero, sheet).await;
+            }
+            studio
+                .run_parallel_items(&owner, hero, remaining, configured_pack_parallelism())
+                .await;
         });
         match seat {
             Some(seat) => self.track_pack(seat, hero, task),
@@ -1157,42 +1252,79 @@ impl LookStudio {
         Ok(items)
     }
 
+    async fn has_media_file(app: &AppState, name: Option<String>) -> Result<bool, LookError> {
+        let Some(name) = name else {
+            return Ok(false);
+        };
+        let media = media_directory(app.playground().files());
+        run_blocking(move || Ok(media.join(name).is_file()), LookError::Stopped).await
+    }
+
+    /// Waits cleanly while a background pack task or running image job is already producing
+    /// `item` for `hero`, avoiding duplicate generation and `NameBusy` collisions.
+    async fn wait_for_pending_item(&self, app: &AppState, hero: u64, item: PackItem) {
+        let job_name = item_name(item, hero);
+        let max_wait = self
+            .generator
+            .deadline()
+            .saturating_add(Duration::from_secs(10));
+        let started = tokio::time::Instant::now();
+        loop {
+            let notified = self.pack_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let status = match app.seats().open().await {
+                Ok(mut open) => open
+                    .books()
+                    .hero(hero)
+                    .map(|record| record.pack.get(item).clone()),
+                Err(_) => None,
+            };
+            let job_running = self.generator.is_job_running(&job_name);
+            let pending_active = status == Some(PackStatus::Pending) && self.has_active_pack(hero);
+            if !job_running && !pending_active {
+                break;
+            }
+            if started.elapsed() >= max_wait {
+                break;
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(50), notified).await;
+        }
+    }
+
     /// Ensures `hero` has its portrait, three-view reference sheet (`ref-<id>.png`), and
-    /// headshot (`head-<id>.png`) generated and present on disk before a game starts. Missing or
-    /// previously failed items are generated in order (`Portrait` -> `Sheet` -> `Headshot`).
+    /// headshot (`head-<id>.png`) generated and present on disk before a game starts. If an
+    /// item is already `Pending` in a background pack job, waits cleanly for it to finish
+    /// instead of colliding with `NameBusy`.
     pub(crate) async fn ensure_reference_pack(
         self: &Arc<Self>,
         app: &Arc<AppState>,
         hero: u64,
     ) -> Result<(), LookError> {
-        let record = {
+        let mut record = {
             let mut open = app.seats().open().await?;
             open.books()
                 .hero(hero)
                 .cloned()
                 .ok_or(SeatError::UnknownHero { hero })?
         };
-        let media = media_directory(app.playground().files());
-        let portrait_name = record.portrait.clone();
-        let sheet_name = record.pack.sheet.picture().map(str::to_owned);
-        let headshot_name = record.pack.headshot.picture().map(str::to_owned);
-        let (has_portrait, has_sheet, has_headshot) = run_blocking(
-            move || {
-                Ok((
-                    portrait_name
-                        .as_deref()
-                        .is_some_and(|name| media.join(name).is_file()),
-                    sheet_name
-                        .as_deref()
-                        .is_some_and(|name| media.join(name).is_file()),
-                    headshot_name
-                        .as_deref()
-                        .is_some_and(|name| media.join(name).is_file()),
-                ))
-            },
-            LookError::Stopped,
-        )
-        .await?;
+        let mut has_portrait = Self::has_media_file(app, record.portrait.clone()).await?;
+        if !has_portrait
+            && (record.pack.portrait == PackStatus::Pending
+                || self
+                    .generator
+                    .is_job_running(&item_name(PackItem::Portrait, hero)))
+        {
+            self.wait_for_pending_item(app, hero, PackItem::Portrait)
+                .await;
+            let mut open = app.seats().open().await?;
+            record = open
+                .books()
+                .hero(hero)
+                .cloned()
+                .ok_or(SeatError::UnknownHero { hero })?;
+            has_portrait = Self::has_media_file(app, record.portrait.clone()).await?;
+        }
         if !has_portrait {
             if record.portrait.is_some() {
                 self.attach(app, hero, None).await?;
@@ -1207,10 +1339,62 @@ impl LookStudio {
                 return Ok(());
             }
         }
+        let mut record = {
+            let mut open = app.seats().open().await?;
+            open.books()
+                .hero(hero)
+                .cloned()
+                .ok_or(SeatError::UnknownHero { hero })?
+        };
+        let mut has_sheet =
+            Self::has_media_file(app, record.pack.sheet.picture().map(str::to_owned)).await?;
+        if !has_sheet
+            && (record.pack.sheet == PackStatus::Pending
+                || self
+                    .generator
+                    .is_job_running(&item_name(PackItem::Sheet, hero)))
+        {
+            self.wait_for_pending_item(app, hero, PackItem::Sheet).await;
+            let mut open = app.seats().open().await?;
+            record = open
+                .books()
+                .hero(hero)
+                .cloned()
+                .ok_or(SeatError::UnknownHero { hero })?;
+            has_sheet =
+                Self::has_media_file(app, record.pack.sheet.picture().map(str::to_owned)).await?;
+        }
         if !has_sheet {
             self.set_item(app, hero, PackItem::Sheet, PackStatus::Pending)
                 .await;
             let _ = self.make_item(app, hero, PackItem::Sheet).await;
+        }
+        let mut record = {
+            let mut open = app.seats().open().await?;
+            open.books()
+                .hero(hero)
+                .cloned()
+                .ok_or(SeatError::UnknownHero { hero })?
+        };
+        let mut has_headshot =
+            Self::has_media_file(app, record.pack.headshot.picture().map(str::to_owned)).await?;
+        if !has_headshot
+            && (record.pack.headshot == PackStatus::Pending
+                || self
+                    .generator
+                    .is_job_running(&item_name(PackItem::Headshot, hero)))
+        {
+            self.wait_for_pending_item(app, hero, PackItem::Headshot)
+                .await;
+            let mut open = app.seats().open().await?;
+            record = open
+                .books()
+                .hero(hero)
+                .cloned()
+                .ok_or(SeatError::UnknownHero { hero })?;
+            has_headshot =
+                Self::has_media_file(app, record.pack.headshot.picture().map(str::to_owned))
+                    .await?;
         }
         if !has_headshot {
             self.set_item(app, hero, PackItem::Headshot, PackStatus::Pending)
@@ -1244,6 +1428,7 @@ impl LookStudio {
                 error.key()
             ));
         }
+        self.pack_notify.notify_waiters();
     }
 
     /// Makes one pack item and records how it ended; its picture when it was made.

@@ -54,6 +54,11 @@ pub const EXECUTABLE_VARIABLE: &str = "DF_IMAGERY_CODEX_EXECUTABLE";
 /// The folder each attempt gets a scratch folder in.
 pub const WORK_DIRECTORY_VARIABLE: &str = "DF_IMAGERY_CODEX_WORKDIR";
 pub const AGENT_MODEL_VARIABLE: &str = "DF_IMAGEGEN_AGENT_MODEL";
+/// Extra space-separated CLI arguments passed before `codex app-server`
+/// (mirrors `DF_TEXT_CODEX_ARGS`).
+pub const EXTRA_ARGUMENTS_VARIABLE: &str = "DF_IMAGERY_CODEX_ARGS";
+/// Reasoning effort override for Codex CLI image turns (default `"low"`).
+pub const REASONING_EFFORT_VARIABLE: &str = "DF_IMAGERY_CODEX_EFFORT";
 /// The dedicated, signed-in Codex home the Codex child runs with.
 pub const CODEX_HOME_VARIABLE: &str = "CODEX_HOME";
 /// Optional OpenAI image model override (default `gpt-image-1`).
@@ -143,6 +148,8 @@ pub enum BackendError {
     Timeout,
     /// The attempt was interrupted after work may have started.
     Interrupted,
+    /// The attempt ended with lost or interrupted output carrying a sanitized diagnostic reason.
+    LostOutput { detail: String },
     /// The account's usage limit stopped it.
     UsageLimited,
     /// The session compute pool did not have enough balance to admit the image job.
@@ -183,6 +190,7 @@ impl BackendError {
             Self::Unaccepted { .. } => "unaccepted",
             Self::Timeout => "timeout",
             Self::Interrupted => "interrupted",
+            Self::LostOutput { .. } => "lost_output",
             Self::UsageLimited => "usage_limited",
             Self::InsufficientPool { .. } => "insufficient_pool",
             Self::ModerationBlocked => "moderation_blocked",
@@ -215,9 +223,10 @@ impl BackendError {
             Self::ModerationBlocked => StatusCode::UNPROCESSABLE_ENTITY,
             Self::TextTooLong { .. } => StatusCode::BAD_REQUEST,
             Self::Timeout => StatusCode::GATEWAY_TIMEOUT,
-            Self::Interrupted | Self::Refused { .. } | Self::ForgeFailed { .. } => {
-                StatusCode::BAD_GATEWAY
-            }
+            Self::Interrupted
+            | Self::LostOutput { .. }
+            | Self::Refused { .. }
+            | Self::ForgeFailed { .. } => StatusCode::BAD_GATEWAY,
             Self::Unreadable { .. } | Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -319,6 +328,11 @@ impl fmt::Display for BackendError {
             )),
             Self::Interrupted => formatter.write_str(
                 "the generation was interrupted after work may have started; nothing was retried",
+            ),
+            Self::LostOutput { detail } => write!(
+                formatter,
+                "the generation was interrupted after work may have started ({detail}); \
+                 nothing was retried"
             ),
             Self::UsageLimited => formatter.write_str(concat!(
                 "the Codex account's usage limit stopped the generation; try again when the ",
@@ -540,10 +554,19 @@ impl CodexSettings {
     }
 }
 
+/// Splits a whitespace-separated extra-arguments env setting into individual CLI tokens.
+pub fn extra_arguments(setting: Option<&str>) -> Vec<String> {
+    setting
+        .map(|text| text.split_whitespace().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
 /// The real backend: the Codex CLI image tool, through the image service's backend.
 #[derive(Debug, Clone)]
 pub struct CodexBackend {
     settings: CodexSettings,
+    extra_args: Vec<String>,
+    reasoning_effort: Option<String>,
 }
 
 fn first_existing(directories: &[PathBuf]) -> Option<PathBuf> {
@@ -565,7 +588,33 @@ fn unfit_ancestor(start: &Path) -> Option<PathBuf> {
 
 impl CodexBackend {
     pub fn new(settings: CodexSettings) -> Self {
-        Self { settings }
+        Self {
+            settings,
+            extra_args: Vec::new(),
+            reasoning_effort: None,
+        }
+    }
+
+    /// Builds a Codex backend from the process environment, including optional runtime tuning
+    /// from `DF_IMAGERY_CODEX_ARGS` and `DF_IMAGERY_CODEX_EFFORT`.
+    pub fn from_process_environment() -> Self {
+        Self::new(CodexSettings::from_process_environment())
+            .with_extra_args(extra_arguments(
+                crate::environment::text(EXTRA_ARGUMENTS_VARIABLE).as_deref(),
+            ))
+            .with_reasoning_effort(crate::environment::text(REASONING_EFFORT_VARIABLE))
+    }
+
+    #[must_use]
+    pub fn with_extra_args(mut self, extra_args: Vec<String>) -> Self {
+        self.extra_args = extra_args;
+        self
+    }
+
+    #[must_use]
+    pub fn with_reasoning_effort(mut self, reasoning_effort: Option<String>) -> Self {
+        self.reasoning_effort = reasoning_effort;
+        self
     }
 
     fn executable(&self) -> Result<PathBuf, BackendError> {
@@ -631,6 +680,8 @@ impl CodexBackend {
             work_root,
             agent_model: self.settings.agent_model.clone(),
             codex_home: Some(codex_home),
+            extra_args: self.extra_args.clone(),
+            reasoning_effort: self.reasoning_effort.clone(),
             deadline,
         })
     }
@@ -698,8 +749,9 @@ impl ImageBackend for CodexBackend {
 fn backend_error(error: OneShotError) -> BackendError {
     match error {
         OneShotError::Timeout => BackendError::Timeout,
-        OneShotError::Interrupted => BackendError::Interrupted,
+        OneShotError::Interrupted { detail } => BackendError::LostOutput { detail },
         OneShotError::UsageLimited => BackendError::UsageLimited,
+        OneShotError::ModerationBlocked => BackendError::ModerationBlocked,
         OneShotError::Transport { kind } => BackendError::ExecutableNotStartable { kind },
         OneShotError::Refused { detail } => BackendError::Refused { detail },
         OneShotError::InvalidConfig(detail) | OneShotError::InvalidRequest(detail) => {
@@ -754,6 +806,9 @@ pub fn backend_from_environment() -> Box<dyn ImageBackend> {
     ) {
         return Box::new(OpenAiImageBackend::from_environment());
     }
+    if mode.as_deref() == Some(LIVE_MODE) && backend.as_deref() == Some(oneshot::BACKEND_NAME) {
+        return Box::new(CodexBackend::from_process_environment());
+    }
     backend_for(
         mode.as_deref(),
         backend.as_deref(),
@@ -766,9 +821,7 @@ pub fn backend_from_environment() -> Box<dyn ImageBackend> {
 /// before it switches.
 pub fn backend_of(switch: &BackendSwitch) -> Arc<dyn ImageBackend> {
     match switch {
-        BackendSwitch::CodexCli {} => {
-            Arc::new(CodexBackend::new(CodexSettings::from_process_environment()))
-        }
+        BackendSwitch::CodexCli {} => Arc::new(CodexBackend::from_process_environment()),
         BackendSwitch::Forge {
             url,
             project,
@@ -1252,5 +1305,54 @@ mod codex_alpha_tests {
         assert!(backend.codex_home_set());
         assert_eq!(backend.check(), Ok(()));
         assert!(work_root.is_dir());
+    }
+
+    #[test]
+    fn codex_extra_args_effort_and_error_mappings_preserve_diagnostics() {
+        use std::time::Duration;
+
+        use df_imagery::oneshot::OneShotError;
+
+        use super::{BackendError, CodexBackend, backend_error, extra_arguments};
+
+        assert_eq!(
+            extra_arguments(Some("  -c features.foo=true  --bar ")),
+            vec!["-c", "features.foo=true", "--bar"]
+        );
+        assert!(extra_arguments(None).is_empty());
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = dir.path().join("codex");
+        std::fs::write(&exe, b"#!/bin/sh\n").expect("writes fake codex");
+        let home = dir.path().join("codex-home");
+        std::fs::create_dir_all(&home).expect("creates codex home");
+        std::fs::write(home.join("auth.json"), b"{}").expect("writes auth.json");
+        let backend = CodexBackend::new(CodexSettings {
+            executable: Some(exe),
+            path_directories: Vec::new(),
+            codex_home: Some(home),
+            work_root: dir.path().join("work"),
+            agent_model: None,
+        })
+        .with_extra_args(vec!["-c".to_owned(), "foo=bar".to_owned()])
+        .with_reasoning_effort(Some("minimal".to_owned()));
+        let cfg = backend
+            .one_shot_config(Duration::from_secs(30))
+            .expect("config builds");
+        assert_eq!(cfg.extra_args, vec!["-c", "foo=bar"]);
+        assert_eq!(cfg.reasoning_effort.as_deref(), Some("minimal"));
+
+        assert_eq!(
+            backend_error(OneShotError::ModerationBlocked),
+            BackendError::ModerationBlocked
+        );
+        assert_eq!(
+            backend_error(OneShotError::Interrupted {
+                detail: "child_eof".to_owned(),
+            }),
+            BackendError::LostOutput {
+                detail: "child_eof".to_owned(),
+            }
+        );
     }
 }
