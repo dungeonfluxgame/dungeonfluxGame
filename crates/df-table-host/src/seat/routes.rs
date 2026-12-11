@@ -252,7 +252,40 @@ async fn hello(
         }
     }
     .await;
-    answer_phone(&state, result)
+    let is_seated = matches!(result, Ok(HelloReply::Seated { .. }));
+    let mut response = answer_phone(&state, result);
+    if is_seated {
+        attach_seat_key_cookie(&state, &headers, &mut response);
+    }
+    response
+}
+
+/// Sets a session-scoped `HttpOnly; SameSite=Strict` `df_seat_key` cookie on seated `PLAY_HELLO`
+/// and `PLAY_JOIN` responses so browser WebSocket upgrades (`WatchFrame`, `WatchSeat`) authenticate
+/// as the player's seat instead of sharing the per-IP unauthenticated tunnel bucket (`ALPHA-024`).
+fn attach_seat_key_cookie(state: &AppState, headers: &HeaderMap, response: &mut Response) {
+    let Some(raw_key) = crate::state::seat_key_from_headers(headers) else {
+        return;
+    };
+    if !df_playground::seat::wire::is_seat_key(raw_key) {
+        return;
+    }
+    let path = match state.session_id() {
+        Some(sid) => format!("/s/{sid}"),
+        None => "/".to_owned(),
+    };
+    let secure = if state.audience_https() {
+        "; Secure"
+    } else {
+        ""
+    };
+    let cookie = format!(
+        "{}={raw_key}; Path={path}; HttpOnly; SameSite=Strict{secure}",
+        crate::state::SEAT_KEY_COOKIE
+    );
+    if let Ok(value) = HeaderValue::from_str(&cookie) {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
 }
 
 fn join_kind(request: &JoinRequest) -> &'static str {
@@ -457,7 +490,12 @@ async fn join(
         }
     }
     .await;
-    answer_code_route(&state, result)
+    let is_seated = matches!(result, Ok(JoinStatus::Seated { .. }));
+    let mut response = answer_code_route(&state, result);
+    if is_seated {
+        attach_seat_key_cookie(&state, &headers, &mut response);
+    }
+    response
 }
 
 /// The key's own seat again, seated through the lobby if the table lost it (a restart).
@@ -499,6 +537,9 @@ async fn seat_guest(state: &AppState, key: &KeyHash, name: &str) -> Result<JoinS
     let card = open.books().seat(key, seat, Holder::Guest, name, now_ms());
     open.save(Book::Seats).await?;
     drop(open);
+    if state.playground().snapshot().controls.stt_on {
+        state.seats().talk().set_stt(seat, true);
+    }
     record_seated(state, &card);
     // Update the TV lobby immediately when a guest takes a seat, before they pick a hero.
     super::lobby::show(state).await;
@@ -584,6 +625,9 @@ async fn seat_account(
         .seat_with_account(key, seat, name, account_id.clone(), now_ms());
     open.save(Book::Seats).await?;
     drop(open);
+    if state.playground().snapshot().controls.stt_on {
+        state.seats().talk().set_stt(seat, true);
+    }
     record_seated(state, &card);
     if let Some(balance_micro_usd) = account_balance_micro_usd {
         let clamped = balance_micro_usd.min(crate::spend::MAX_SESSION_POOL_MICRO_USD);
@@ -2287,14 +2331,18 @@ async fn start_scenario(
 ) -> Result<(), SeatError> {
     let story_adventure = super::adventure::is_story(state);
     let Some(scenario) = state.seats().scenario() else {
-        state
-            .narrative()
-            .kickoff_story_and_intro(state, story_adventure)
-            .await;
-        state
-            .narrative()
-            .begin_opening_scene(state, "New Adventure", "The adventure begins.")
-            .await;
+        let mode = super::adventure::mode(state);
+        if !matches!(mode, super::adventure::AdventureMode::Resume(_)) {
+            let seats: Vec<u64> = party.iter().map(|record| record.seat).collect();
+            let forgotten = state.seats().talk().start_story_clean(&seats);
+            if forgotten > 0 {
+                state.record_line(format!(
+                    "SEAT story_log_cleared seats={} lines={forgotten}",
+                    scenario::seats_text(seats.iter().copied())
+                ));
+            }
+        }
+        state.narrative().open_opening_scene(state, mode).await;
         return Ok(());
     };
     let launches = {

@@ -20,6 +20,9 @@ pub mod draft_images;
 mod draft_images_tests;
 pub mod html;
 pub mod layout;
+mod log;
+#[cfg(test)]
+mod log_tests;
 mod respond;
 mod security;
 mod site;
@@ -206,6 +209,7 @@ pub fn router<S: AccountStore, M: EmailSender>(state: PortalState<S, M>) -> Rout
             post(account_routes::change_email::<S, M>),
         );
     let policy = state.client_address_policy();
+    log::startup_portal(state.origin.as_str());
     finish(routes, state, policy)
 }
 

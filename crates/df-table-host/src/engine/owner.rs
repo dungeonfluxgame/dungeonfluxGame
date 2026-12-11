@@ -349,6 +349,7 @@ pub(super) struct Owner {
     pub(super) recent_turns: VecDeque<TurnReport>,
     pub(super) recent_submissions: VecDeque<SubmissionReport>,
     pub(super) stats: CommitStats,
+    wire_view_throttle: wire_view::WireViewAuditThrottle,
 }
 
 /// The operation ids the owner mints start here for seats and here for the engine, far above any
@@ -476,6 +477,7 @@ impl Owner {
             recent_turns: VecDeque::new(),
             recent_submissions: VecDeque::new(),
             stats: CommitStats::default(),
+            wire_view_throttle: wire_view::WireViewAuditThrottle::default(),
         })
     }
 

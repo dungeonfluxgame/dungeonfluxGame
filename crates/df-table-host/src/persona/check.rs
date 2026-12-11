@@ -60,8 +60,8 @@ pub(crate) use self::pending::{
     PendingRollError, answer_pending_roll, pending_roll, withdraw_pending_roll,
 };
 pub use self::request::CheckRouteError;
-pub(crate) use self::routes::CheckRoutes;
 pub(super) use self::routes::router_over;
+pub(crate) use self::routes::{CheckRoutes, init_check_rolls};
 pub(crate) use self::seat_roll::seat_router;
 
 #[cfg(all(test, feature = "dev-surfaces"))]

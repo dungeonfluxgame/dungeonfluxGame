@@ -46,6 +46,7 @@ pub mod path;
 pub mod phone_kit;
 pub mod plate_fade;
 pub mod plate_fit;
+pub mod qr_scan;
 pub mod role;
 pub mod roll;
 pub mod scene;
@@ -135,6 +136,8 @@ mod path_tests;
 mod plate_fade_tests;
 #[cfg(test)]
 mod plate_fit_tests;
+#[cfg(test)]
+mod qr_scan_tests;
 #[cfg(test)]
 mod role_tests;
 #[cfg(test)]

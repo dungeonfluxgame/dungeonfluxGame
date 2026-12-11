@@ -479,12 +479,19 @@ impl ImageGenerator {
                     "SPEND refused kind=image backend={} reason={refusal:?}",
                     backend.name()
                 ));
-                return Err(GenerateError::Backend {
-                    job: None,
-                    backend: BackendError::Unaccepted {
+                let backend = match refusal {
+                    crate::spend::SpendRefusal::InsufficientPool {
+                        balance_micro_usd,
+                        required_micro_usd,
+                    } => BackendError::InsufficientPool {
+                        balance_micro_usd,
+                        required_micro_usd,
+                    },
+                    crate::spend::SpendRefusal::InvalidMargin(_) => BackendError::Unaccepted {
                         detail: refusal.to_string(),
                     },
-                });
+                };
+                return Err(GenerateError::Backend { job: None, backend });
             }
             Err(_) => return Err(GenerateError::Stopped { job: None }),
         }

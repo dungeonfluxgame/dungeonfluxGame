@@ -31,7 +31,9 @@ use crate::adapters::{ActionBook, DfRulesOwner, RecordedDice, RulesCheckKit, Sea
 use crate::blocking::run_owned;
 use crate::dev_http::{parse_body, reply};
 use crate::persona::routes::PersonaRoutes;
+use crate::speech::Speech;
 use crate::state::AppState;
+use crate::text::TextRuntime;
 
 /// The addresses of the check routes.
 pub(in crate::persona) mod path {
@@ -226,21 +228,46 @@ async fn post_abandon(State(routes): State<Arc<CheckRoutes>>, bytes: Bytes) -> R
     reply(result)
 }
 
+fn build_check_routes(persona: Arc<PersonaRoutes>, dice: Arc<RecordedDice>) -> Arc<CheckRoutes> {
+    let rules = Arc::new(DfRulesOwner::new(
+        SeatRoster::default(),
+        ActionBook::default(),
+    ));
+    Arc::new(CheckRoutes::new(
+        persona,
+        RulesCheckKit::new(rules, dice),
+        Duration::from_millis(LINE_BUDGET_MS),
+    ))
+}
+
+/// Initializes and installs the check roll runner on `app` (`AppState::set_check_rolls`) using
+/// system entropy (`RecordedDice::from_system_entropy`), so seat rolls and DM-called checks work
+/// in production and standalone sessions without dev routes.
+pub(crate) fn init_check_rolls(
+    app: &Arc<AppState>,
+    text: Arc<TextRuntime>,
+    speech: Option<Arc<Speech>>,
+) {
+    let speech = speech
+        .map(|shared| (*shared).clone())
+        .or_else(|| app.speech().cloned())
+        .unwrap_or_else(|| Speech::from_environment(Arc::clone(app)).with_text(Arc::clone(&text)));
+    let persona = Arc::new(PersonaRoutes {
+        app: Arc::clone(app),
+        text,
+        speech,
+    });
+    let routes = build_check_routes(persona, Arc::new(RecordedDice::from_system_entropy()));
+    app.set_check_rolls(routes);
+}
+
 /// The check routes over the persona routes, rolling on `dice`.
 pub(in crate::persona) fn router_over(
     persona: Arc<PersonaRoutes>,
     dice: Arc<RecordedDice>,
 ) -> Router {
-    let rules = Arc::new(DfRulesOwner::new(
-        SeatRoster::default(),
-        ActionBook::default(),
-    ));
     let app = Arc::clone(&persona.app);
-    let routes = Arc::new(CheckRoutes::new(
-        persona,
-        RulesCheckKit::new(rules, dice),
-        Duration::from_millis(LINE_BUDGET_MS),
-    ));
+    let routes = build_check_routes(persona, dice);
     // A seat's roll reaches the same runner from either listener (`seat_roll`).
     app.set_check_rolls(Arc::clone(&routes));
     Router::new()

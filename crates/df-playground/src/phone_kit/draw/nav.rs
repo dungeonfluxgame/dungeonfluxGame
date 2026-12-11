@@ -35,40 +35,33 @@ enum Bar {
     Demo,
 }
 
-/// The pages the "more" sheet reaches beyond the panels. The live phone's are its live pages: a
-/// close look at what is in sight and the paintings. The demo's are its sample pages: the
-/// creator, the look studio and a fight.
+/// The pages and controls the "more" sheet reaches beyond the panels. The live phone's include
+/// its live pages, client mute toggle, and in-game controls (session pool top-up, pause/save for
+/// host, leave the table). The demo's are its sample pages: the creator, the look studio and a
+/// fight.
 fn more_links(bar: Bar) -> Vec<MoreLink> {
-    let mut out: Vec<MoreLink> = match bar {
-        Bar::Live if crate::app::pages::has_paintings() => vec![
-            ("Look closer", crate::pages::screens::LOOK_PAGE),
-            ("Paintings", crate::pages::screens::GALLERY_PAGE),
-            ("Credits & Legal", crate::pages::screens::CREDITS_PAGE),
-        ],
-        Bar::Live => vec![
-            ("Look closer", crate::pages::screens::LOOK_PAGE),
-            ("Credits & Legal", crate::pages::screens::CREDITS_PAGE),
-        ],
-        Bar::Demo => vec![
+    match bar {
+        Bar::Live => {
+            crate::pages::screens::live_more_links(crate::pages::screens::LiveMoreInputs {
+                has_paintings: crate::app::pages::has_paintings(),
+                sound_on: crate::app::sound::is_sound_on(),
+                is_host: crate::app::seat::is_host(),
+                in_game: crate::app::seat::in_game(),
+                session_pool_micro_usd: crate::app::seat::session_pool_micro_usd(),
+            })
+        }
+        Bar::Demo => [
             ("Make a hero", "create"),
             ("Look studio", "studio"),
             ("Battle mode", "battle"),
-        ],
+        ]
+        .into_iter()
+        .map(|(label, page)| MoreLink {
+            label: label.to_owned(),
+            action: page_action(page),
+        })
+        .collect(),
     }
-    .into_iter()
-    .map(|(label, page)| MoreLink {
-        label: label.to_owned(),
-        action: page_action(page),
-    })
-    .collect();
-    if bar == Bar::Live && crate::app::seat::is_host() {
-        out.push(MoreLink {
-            label: crate::seat::wire::HostChoice::PauseSave.label().to_owned(),
-            action: crate::seat::screen::SeatTap::Host(crate::seat::wire::HostChoice::PauseSave)
-                .action(),
-        });
-    }
-    out
 }
 
 fn current() -> PhoneNav {
@@ -272,6 +265,20 @@ pub fn on_action(action: &str) -> bool {
         note_failure(&error);
     }
     true
+}
+
+/// Closes the "more" sheet when open and redraws the bar so non-navigation actions inside the
+/// sheet (such as mute, session pool top-up, pause/save, or leave) dismiss it cleanly.
+pub fn close_more() {
+    let was_open = NAV.with(|nav| {
+        let mut nav = nav.borrow_mut();
+        let open = nav.more_open;
+        nav.apply(NavAction::CloseMore);
+        open
+    });
+    if was_open && let Err(error) = redraw() {
+        note_failure(&error);
+    }
 }
 
 /// Draws the open page again, as it is now: the live pages changed.

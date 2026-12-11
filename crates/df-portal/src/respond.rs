@@ -41,6 +41,7 @@ pub fn form_refused(refusal: FormRefusal) -> Response {
         "account.csrf_refused",
         format!("ACCOUNT csrf_refused reason={}", refusal.label()),
     );
+    crate::log::auth_error("form_csrf", refusal.label(), StatusCode::FORBIDDEN);
     html(
         StatusCode::FORBIDDEN,
         page(
@@ -59,6 +60,11 @@ pub fn service_failed(error: ServiceError) -> Response {
     df_observe::record_audit_line(
         "account.failed",
         format!("ACCOUNT failed reason={}", error.label()),
+    );
+    crate::log::session_error(
+        "customer_service",
+        error.label(),
+        StatusCode::SERVICE_UNAVAILABLE,
     );
     let message = match error {
         ServiceError::Busy => "We are very busy right now. Wait a minute and try again.",

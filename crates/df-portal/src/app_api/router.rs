@@ -422,6 +422,7 @@ pub fn api_router<S: AccountStore, M: EmailSender, P: Ports>(
     routes
         .layer(DefaultBodyLimit::max(MAXIMUM_BODY_BYTES))
         .layer(middleware::from_fn(api_headers))
+        .layer(middleware::from_fn(crate::log::request_logging))
         .with_state(state)
 }
 
@@ -430,5 +431,11 @@ pub fn router<S: AccountStore, M: EmailSender, P: Ports>(
     state: AppApiState<S, M, P>,
     bundle_directory: impl Into<PathBuf>,
 ) -> Router {
+    crate::log::startup_app_api(
+        state.origin.as_str(),
+        state.table_origin.is_configured(),
+        session::live_session_available(&state),
+        !state.dev_sign_in.is_empty(),
+    );
     api_router(state).merge(router_for_bundle(bundle_directory))
 }

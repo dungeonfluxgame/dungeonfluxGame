@@ -101,6 +101,53 @@ pub const USE_ANOTHER_CODE: Tr = Tr::new([
     "Anderen Code verwenden",
     "Utiliser un autre code",
 ]);
+pub const SCAN_QR_CODE: Tr = Tr::new([
+    "Scan QR code",
+    "Escanear código QR",
+    "QR-Code scannen",
+    "Scanner le code QR",
+]);
+pub const CANCEL_QR_SCAN: Tr = Tr::new(["Cancel", "Cancelar", "Abbrechen", "Annuler"]);
+pub const QR_SCAN_HINT: Tr = Tr::new([
+    "Point your camera at the QR code on the table's screen.",
+    "Apunta tu cámara al código QR en la pantalla de la mesa.",
+    "Richte deine Kamera auf den QR-Code auf dem Bildschirm des Tisches.",
+    "Pointez votre caméra vers le code QR affiché sur l'écran de la table.",
+]);
+pub const QR_NO_DETECTOR: Tr = Tr::new([
+    "In-browser QR scanning isn't supported in this browser. Point your phone's camera app at \
+     the table's QR code, or type the room code above.",
+    "El escaneo de QR en el navegador no es compatible aquí. Usa la cámara de tu teléfono o \
+     escribe el código de sala arriba.",
+    "Das Scannen von QR-Codes im Browser wird hier nicht unterstützt. Nutze deine Kamera-App \
+     oder gib den Raumcode oben ein.",
+    "La lecture QR dans le navigateur n'est pas prise en charge ici. Utilisez l'appareil photo \
+     de votre téléphone ou saisissez le code ci-dessus.",
+]);
+pub const QR_NO_CAMERA: Tr = Tr::new([
+    "Camera access wasn't allowed or no camera was found. Point your phone's camera app at the \
+     table's QR code, or type the room code above.",
+    "No se permitió el acceso a la cámara o no se encontró ninguna. Usa la cámara de tu teléfono \
+     o escribe el código de sala arriba.",
+    "Der Kamerazugriff wurde verweigert oder es wurde keine Kamera gefunden. Nutze deine \
+     Kamera-App oder gib den Raumcode oben ein.",
+    "L'accès à la caméra a été refusé ou aucune caméra n'a été trouvée. Utilisez l'appareil \
+     photo de votre téléphone ou saisissez le code ci-dessus.",
+]);
+pub const QR_CROSS_ORIGIN: Tr = Tr::new([
+    "That QR code belongs to another site and was ignored. Scan the QR code on the table's screen.",
+    "Ese código QR pertenece a otro sitio y fue ignorado. Escanea el código QR de la mesa.",
+    "Dieser QR-Code gehört zu einer anderen Website und wurde ignoriert. Scanne den QR-Code \
+     des Tisches.",
+    "Ce code QR appartient à un autre site et a été ignoré. Scannez le code QR de la table.",
+]);
+pub const QR_UNRECOGNIZED: Tr = Tr::new([
+    "That QR code is not a DungeonFlux join code. Aim at the QR code on the table's screen.",
+    "Ese código QR no es un código de DungeonFlux. Apunta al código QR de la mesa.",
+    "Dieser QR-Code ist kein DungeonFlux-Beitrittscode. Richte die Kamera auf den QR-Code des \
+     Tisches.",
+    "Ce code QR n'est pas un code de table DungeonFlux. Visez le code QR affiché sur la table.",
+]);
 
 /// "Request sent to the host of {campaign}. You will see the table on your dashboard once they
 /// approve."

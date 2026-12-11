@@ -13,9 +13,13 @@
 //! player's name, narration, notice or offer is read, so none can reach the guest, whatever a
 //! machine writes for a seated audience. A guest view is never saved.
 //!
-//! Like every read it is of the committed world. A view served to a TV or a phone is one audited
-//! `wire_view` line with its size on the wire; the read a wire intent's route makes to fill the
-//! intent is part of that intent's own `wire_intent` line and writes none.
+//! Like every read it is of the committed world. A view served to a TV or a phone is audited as a
+//! `wire_view` line with its size on the wire whenever the audience's revision or byte length
+//! changes (and at most once per `WIRE_VIEW_UNCHANGED_THROTTLE_MS` when unchanged, so steady-state
+//! polling does not flood stdout); the read a wire intent's route makes to fill the intent is part
+//! of that intent's own `wire_intent` line and writes none.
+
+use std::collections::HashMap;
 
 use prost::Message;
 
@@ -27,9 +31,58 @@ use df_table::projection::ProjectionError;
 
 use super::{Owner, ViewUse};
 use crate::engine::audit::EngineAudit;
+use crate::engine::limits::{MAXIMUM_TRACKED_WIRE_VIEWS, WIRE_VIEW_UNCHANGED_THROTTLE_MS};
 use crate::engine::projection_adapter::{ViewError, project_machine_view};
 use crate::engine::report::{EngineError, ViewCause};
 use crate::engine::request::AudienceSpec;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LastWireView {
+    revision: u64,
+    bytes: usize,
+    at_ms: u64,
+}
+
+/// Bounded per-audience deduplication/throttle state for `ENGINE wire_view` audit lines.
+#[derive(Debug, Default)]
+pub(super) struct WireViewAuditThrottle {
+    entries: HashMap<Audience, LastWireView>,
+}
+
+impl WireViewAuditThrottle {
+    /// Returns `true` when `ENGINE wire_view` should be audited for `audience` at `(revision,
+    /// bytes, now_ms)` and records the emission.
+    fn should_audit(
+        &mut self,
+        audience: Audience,
+        revision: u64,
+        bytes: usize,
+        now_ms: u64,
+    ) -> bool {
+        if let Some(last) = self.entries.get(&audience)
+            && last.revision == revision
+            && last.bytes == bytes
+            && now_ms.saturating_sub(last.at_ms) < WIRE_VIEW_UNCHANGED_THROTTLE_MS
+        {
+            return false;
+        }
+        if !self.entries.contains_key(&audience)
+            && self.entries.len() >= MAXIMUM_TRACKED_WIRE_VIEWS
+            && let Some((&oldest, _)) = self.entries.iter().min_by_key(|(_, entry)| entry.at_ms)
+        {
+            self.entries.remove(&oldest);
+        }
+        self.entries.insert(
+            audience,
+            LastWireView {
+                revision,
+                bytes,
+                at_ms: now_ms,
+            },
+        );
+        true
+    }
+}
 
 /// The hero name of a seat that has not sat down.
 fn guest_name(seat: SeatId) -> String {
@@ -77,7 +130,7 @@ fn unavailable(error: impl ToString) -> EngineError {
 impl Owner {
     /// The committed table's `MachineView` for `spec`.
     pub(super) fn wire_view(
-        &self,
+        &mut self,
         spec: AudienceSpec,
         view_use: ViewUse,
     ) -> Result<wire::MachineView, EngineError> {
@@ -96,11 +149,19 @@ impl Owner {
             Err(error) => return Err(unavailable(error)),
         };
         if view_use == ViewUse::Served {
-            self.audit(EngineAudit::WireView {
-                audience,
-                revision: self.revision(),
-                bytes: view.encoded_len(),
-            });
+            let revision = self.revision();
+            let bytes = view.encoded_len();
+            let now_ms = self.storage_clock.now_ms();
+            if self
+                .wire_view_throttle
+                .should_audit(audience, revision, bytes, now_ms)
+            {
+                self.audit(EngineAudit::WireView {
+                    audience,
+                    revision,
+                    bytes,
+                });
+            }
         }
         Ok(view)
     }
@@ -169,5 +230,58 @@ impl Owner {
             }
         })?;
         Ok(view)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn throttle_suppresses_unchanged_polls_and_emits_on_window_revision_or_byte_change() {
+        let mut throttle = WireViewAuditThrottle::default();
+        assert!(throttle.should_audit(Audience::Public, 1, 200, 1_000));
+        assert!(!throttle.should_audit(Audience::Public, 1, 200, 3_000));
+        assert!(!throttle.should_audit(
+            Audience::Public,
+            1,
+            200,
+            1_000 + WIRE_VIEW_UNCHANGED_THROTTLE_MS - 1
+        ));
+        assert!(throttle.should_audit(
+            Audience::Public,
+            1,
+            200,
+            1_000 + WIRE_VIEW_UNCHANGED_THROTTLE_MS
+        ));
+        assert!(throttle.should_audit(
+            Audience::Public,
+            1,
+            240,
+            1_000 + WIRE_VIEW_UNCHANGED_THROTTLE_MS + 100
+        ));
+        assert!(throttle.should_audit(
+            Audience::Public,
+            2,
+            240,
+            1_000 + WIRE_VIEW_UNCHANGED_THROTTLE_MS + 200
+        ));
+    }
+
+    #[test]
+    fn throttle_evicts_oldest_entry_when_capacity_is_reached() {
+        let mut throttle = WireViewAuditThrottle::default();
+        for seat in 1..=u64::try_from(MAXIMUM_TRACKED_WIRE_VIEWS).unwrap() {
+            assert!(throttle.should_audit(Audience::Seat(SeatId::new(seat)), 1, 100, seat * 10));
+        }
+        assert_eq!(throttle.entries.len(), MAXIMUM_TRACKED_WIRE_VIEWS);
+        assert!(throttle.should_audit(Audience::Public, 1, 100, 10_000));
+        assert_eq!(throttle.entries.len(), MAXIMUM_TRACKED_WIRE_VIEWS);
+        assert!(
+            !throttle
+                .entries
+                .contains_key(&Audience::Seat(SeatId::new(1))),
+            "oldest seat entry should be evicted first"
+        );
     }
 }

@@ -117,3 +117,102 @@ fn media_links_debug_redacts_hmac_key() {
     let link = links.link("plate.png", 1_000).expect("signs link");
     assert_eq!(links.check("plate.png", &link, 1_000), Ok(()));
 }
+
+#[test]
+fn locked_look_sheet_and_hero_pack_fields_are_extracted_while_ignoring_non_media_sheet_text() {
+    let locked = json!({
+        "outcome": "done",
+        "value": {
+            "kept": 1,
+            "versions": [{"id": 1, "picture": "look-2-v1.png"}],
+            "lock": {
+                "hero": 2,
+                "state": "locked",
+                "portrait": "look-2-v1.png",
+                "sheet": "ref-2.png"
+            },
+            "pack": {
+                "sheet": {"state": "ready", "picture": "ref-2.png"},
+                "headshot": {"state": "ready", "picture": "head-2.png"},
+                "portrait": {"state": "ready", "picture": "portrait-2.png"},
+                "ready": {"state": "ready", "picture": "ready-2.png"}
+            },
+            "pages": {
+                "sheet": {"name": "not-a-link.png", "class": "fighter"}
+            }
+        }
+    });
+    let expected = [
+        "head-2.png",
+        "look-2-v1.png",
+        "portrait-2.png",
+        "ready-2.png",
+        "ref-2.png",
+    ];
+    assert_eq!(named(&locked), expected);
+    let mut streamed = super::extract_media_names(locked.to_string().as_bytes());
+    streamed.sort();
+    assert_eq!(streamed, expected);
+}
+
+#[tokio::test]
+async fn newly_written_ref_sheet_is_signed_immediately_and_unsigned_refusal_logs_file() {
+    use axum::extract::{Path as UrlPath, Query, State};
+    use axum::http::{HeaderMap, Method, StatusCode};
+
+    use crate::media_library::media_directory;
+    use crate::test_support::{STARTER_FILES, start};
+
+    let running = start(&STARTER_FILES).await;
+    let state = &running.state;
+    let media_dir = media_directory(state.playground().files());
+    std::fs::create_dir_all(&media_dir).expect("creates media dir");
+    std::fs::write(media_dir.join("look-2-v1.png"), b"png").expect("writes portrait");
+
+    // Warm the directory cache BEFORE `ref-2.png` exists on disk.
+    let before = json!({"value": {"lock": {"portrait": "look-2-v1.png", "sheet": null}}});
+    let signed_before = super::sign_json_media_links(state, before.to_string().as_bytes(), false)
+        .await
+        .expect("signs portrait");
+    assert!(signed_before.contains("look-2-v1.png="), "{signed_before}");
+
+    // Store `ref-2.png` immediately after (within the 250ms fast TTL / same mtime tick).
+    std::fs::write(media_dir.join("ref-2.png"), b"png").expect("writes ref sheet");
+    let after = json!({
+        "value": {
+            "lock": {
+                "hero": 2,
+                "state": "locked",
+                "portrait": "look-2-v1.png",
+                "sheet": "ref-2.png"
+            }
+        }
+    });
+    let signed_after = super::sign_json_media_links(state, after.to_string().as_bytes(), false)
+        .await
+        .expect("signs portrait and newly stored ref-2.png");
+    assert!(signed_after.contains("look-2-v1.png="), "{signed_after}");
+    assert!(signed_after.contains("ref-2.png="), "{signed_after}");
+
+    // Unsigned request for `ref-2.png` returns 404 and logs `file=ref-2.png`.
+    let response = super::signed_media_file(
+        State(std::sync::Arc::clone(state)),
+        UrlPath("ref-2.png".to_owned()),
+        Query(super::LinkQuery { link: None }),
+        Method::GET,
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let log: Vec<String> = state
+        .log()
+        .newest(64)
+        .iter()
+        .map(|entry| entry.text.clone())
+        .collect();
+    assert!(
+        log.iter()
+            .any(|line| line == "HOST media_refused reason=unsigned file=ref-2.png"),
+        "expected file=ref-2.png in HOST media_refused log: {log:?}"
+    );
+}

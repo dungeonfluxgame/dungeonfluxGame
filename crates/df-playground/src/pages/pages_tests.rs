@@ -584,3 +584,104 @@ fn credits_page_contains_verbatim_srd_5_2_1_attribution_under_more() {
         )
     }));
 }
+
+#[test]
+fn in_game_more_links_include_pool_topup_mute_and_leave_table() {
+    use super::screens::{LiveMoreInputs, live_more_links};
+    use crate::seat::screen::SeatTap;
+    use crate::seat::wire::{HostChoice, LobbyStep};
+    use crate::sound_plan::MUTE_TOGGLE_ACTION;
+
+    let links = live_more_links(LiveMoreInputs {
+        has_paintings: true,
+        sound_on: true,
+        is_host: true,
+        in_game: true,
+        session_pool_micro_usd: Some(5_550_000),
+    });
+    assert!(
+        links
+            .iter()
+            .any(|link| link.label == "Mute sound" && link.action == MUTE_TOGGLE_ACTION)
+    );
+    assert!(links.iter().any(|link| {
+        link.label == "Add $5 to session pool (Session pool: $5.55)"
+            && link.action == SeatTap::ContributePool(500).action()
+    }));
+    assert!(links.iter().any(|link| {
+        link.label == HostChoice::PauseSave.label()
+            && link.action == SeatTap::Host(HostChoice::PauseSave).action()
+    }));
+    assert_eq!(
+        links
+            .last()
+            .map(|link| (link.label.as_str(), link.action.as_str())),
+        Some((
+            "Leave the table",
+            SeatTap::Act(LobbyStep::Leave).action().as_str()
+        ))
+    );
+
+    let muted_out_of_game = live_more_links(LiveMoreInputs {
+        has_paintings: false,
+        sound_on: false,
+        is_host: false,
+        in_game: false,
+        session_pool_micro_usd: Some(5_550_000),
+    });
+    assert!(
+        muted_out_of_game
+            .iter()
+            .any(|link| link.label == "Unmute sound" && link.action == MUTE_TOGGLE_ACTION)
+    );
+    assert!(
+        !muted_out_of_game
+            .iter()
+            .any(|link| link.action == SeatTap::ContributePool(500).action())
+    );
+    assert!(
+        !muted_out_of_game
+            .iter()
+            .any(|link| link.action == SeatTap::Act(LobbyStep::Leave).action())
+    );
+}
+
+#[test]
+fn roll_refusal_words_surfaces_check_route_error_messages_cleanly() {
+    use super::sheet::roll_refusal_words;
+    use crate::dev_reply::Rejection;
+    use crate::seat::wire::{SEAT_TROUBLE_WORDS, SeatErrorKind};
+
+    let check_bad_request = Rejection {
+        kind: None,
+        message: "the request cannot be used: the table is not playing".to_owned(),
+    };
+    assert_eq!(
+        roll_refusal_words(&check_bad_request),
+        "The table is not playing"
+    );
+
+    let check_service = Rejection {
+        kind: None,
+        message: "the text service gave no answer".to_owned(),
+    };
+    assert_eq!(
+        roll_refusal_words(&check_service),
+        "The text service gave no answer"
+    );
+
+    let known_seat = Rejection {
+        kind: Some(SeatErrorKind::UnknownKey),
+        message: "raw message".to_owned(),
+    };
+    assert_eq!(
+        roll_refusal_words(&known_seat),
+        SeatErrorKind::UnknownKey.player_words()
+    );
+
+    let empty = Rejection {
+        kind: None,
+        message: "   ".to_owned(),
+    };
+    assert_eq!(roll_refusal_words(&empty), SEAT_TROUBLE_WORDS);
+}

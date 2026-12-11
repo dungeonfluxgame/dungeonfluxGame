@@ -1386,3 +1386,91 @@ async fn a_served_view_is_one_wire_view_line_and_an_intents_own_read_writes_none
     );
     assert_eq!(count_lines(&rig.log, "ENGINE projection "), 0);
 }
+
+#[tokio::test]
+async fn unchanged_wire_view_polls_are_throttled_per_audience_until_revision_advances() {
+    let rig = story_rig(&[]);
+
+    // Repeated polls on the same revision for TV emit only one line within the throttle window.
+    let first_tv = rig
+        .handle
+        .machine_view(AudienceSpec::Tv)
+        .await
+        .expect("first tv view");
+    let second_tv = rig
+        .handle
+        .machine_view(AudienceSpec::Tv)
+        .await
+        .expect("second tv view");
+    assert_eq!(first_tv, second_tv);
+    let _third_tv = rig
+        .handle
+        .machine_view(AudienceSpec::Tv)
+        .await
+        .expect("third tv view");
+
+    // Another audience still logs its first view immediately, then throttles its own repeats.
+    let first_seat = rig
+        .handle
+        .machine_view(AudienceSpec::Seat { seat: 1 })
+        .await
+        .expect("first seat view");
+    let _second_seat = rig
+        .handle
+        .machine_view(AudienceSpec::Seat { seat: 1 })
+        .await
+        .expect("second seat view");
+
+    assert_eq!(
+        wire_lines(&rig),
+        [
+            format!(
+                "ENGINE wire_view audience=tv revision=0 bytes={}",
+                first_tv.encoded_len()
+            ),
+            format!(
+                "ENGINE wire_view audience=seat:1 revision=0 bytes={}",
+                first_seat.encoded_len()
+            ),
+        ]
+    );
+
+    // Advancing the revision logs immediately without waiting for the throttle window.
+    let observed = revision_of(&rig, 1).await;
+    let join = intent(1, tap_kind("join"), 700, observed);
+    rig.handle
+        .machine_intent(1, &join)
+        .await
+        .expect("join receipt");
+    let updated_tv = rig
+        .handle
+        .machine_view(AudienceSpec::Tv)
+        .await
+        .expect("updated tv view");
+    let first_rev = first_tv
+        .revision
+        .as_ref()
+        .and_then(|rev| rev.sequence)
+        .expect("first revision");
+    let updated_rev = updated_tv
+        .revision
+        .as_ref()
+        .and_then(|rev| rev.sequence)
+        .expect("updated revision");
+    assert!(updated_rev > first_rev);
+    let view_lines: Vec<String> = wire_lines(&rig)
+        .into_iter()
+        .filter(|line| line.starts_with("ENGINE wire_view "))
+        .collect();
+    assert_eq!(view_lines.len(), 3, "{view_lines:?}");
+    assert_eq!(
+        view_lines.last().map(String::as_str),
+        Some(
+            format!(
+                "ENGINE wire_view audience=tv revision={updated_rev} bytes={}",
+                updated_tv.encoded_len()
+            )
+            .as_str()
+        )
+    );
+}

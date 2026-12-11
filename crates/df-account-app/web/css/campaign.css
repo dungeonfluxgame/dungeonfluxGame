@@ -206,3 +206,27 @@
 .launcher-section textarea {
   min-height: 7.5rem;
 }
+
+.qr-scanner {
+  display: grid;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  background: var(--smoke);
+  border: 1px solid var(--ash);
+  border-radius: var(--radius);
+}
+
+.qr-scanner-video {
+  display: block;
+  width: 100%;
+  max-height: 18rem;
+  border-radius: var(--radius-control);
+  background: var(--black);
+  object-fit: cover;
+}
+
+.qr-scanner-hint {
+  margin: 0;
+  font-family: var(--sans);
+  color: var(--tallow);
+}

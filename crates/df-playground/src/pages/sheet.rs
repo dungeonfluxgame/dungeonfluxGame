@@ -9,13 +9,43 @@
 
 use super::screens::PageTap;
 use super::wire::{HeroSheetView, SeatPages, SheetSkill, SheetSpell, SheetSpellcasting};
+use crate::dev_reply::Rejection;
 use crate::fixture::RollKind;
 use crate::kit::roll_card::{Tone, mode_word, outcome_word};
 use crate::phone_kit::PhonePanels;
 use crate::phone_kit::page::{Block, Chip, Mark, Row, Stat};
 use crate::phone_kit::shell::{EmptyState, PillTone};
 use crate::seat::screen::SeatTap;
-use crate::seat::wire::{PendingRoll, SeatCheck, SeatRolled};
+use crate::seat::wire::{PendingRoll, SEAT_TROUBLE_WORDS, SeatCheck, SeatErrorKind, SeatRolled};
+use crate::timeline::cut;
+
+/// Longest server error sentence shown on the Roll page, in characters.
+const MAXIMUM_ROLL_ERROR_CHARACTERS: usize = 240;
+
+/// Turns a `/play/seat/roll` refusal into readable words for the Roll page: uses the curated
+/// `SeatErrorKind` wording when present, otherwise surfaces the server's `CheckRouteError`
+/// message cleanly instead of dropping it to a generic fallback.
+pub fn roll_refusal_words(rejection: &Rejection<SeatErrorKind>) -> String {
+    if let Some(kind) = rejection.kind {
+        return kind.player_words().to_owned();
+    }
+    let raw = rejection.message.trim();
+    let trimmed = raw
+        .strip_prefix("the request cannot be used: ")
+        .unwrap_or(raw)
+        .trim();
+    if trimmed.is_empty() {
+        return SEAT_TROUBLE_WORDS.to_owned();
+    }
+    let mut words = String::with_capacity(trimmed.len());
+    let mut chars = trimmed.chars();
+    if let Some(first) = chars.next() {
+        words.push(first.to_ascii_uppercase());
+        words.push_str(chars.as_str());
+    }
+    cut(&mut words, MAXIMUM_ROLL_ERROR_CHARACTERS);
+    words
+}
 
 /// The Hero page.
 pub const HERO_PAGE: &str = "hero";

@@ -521,6 +521,7 @@ fn join_screen(token: Option<&str>) -> JoinScreen {
         submit: Submit::Idle,
         after_hold: None,
         requested: None,
+        qr_scan: crate::qr_scan::QrScanState::Closed,
     }
 }
 
@@ -709,6 +710,38 @@ fn without_a_token_a_signed_in_person_gets_the_room_code_form() {
     assert_eq!(
         control(&tree, "Look up code").attribute("type"),
         Some("submit")
+    );
+    assert_eq!(
+        control(&tree, "Scan QR code").on_click,
+        Some(Intent::OpenQrScanner)
+    );
+}
+
+#[test]
+fn opening_the_qr_scanner_renders_the_inline_viewfinder_and_cancel_button() {
+    let mut screen = join_screen(None);
+    screen.qr_scan = crate::qr_scan::QrScanState::Scanning { problem: None };
+    let tree = join_page(signed_in(true), screen);
+    assert_eq!(count_tag(&tree, "video"), 1);
+    assert!(is_disabled(control(&tree, "Scan QR code")));
+    assert_eq!(
+        control(&tree, "Cancel").on_click,
+        Some(Intent::CancelQrScanner)
+    );
+
+    let mut fallback = join_screen(None);
+    fallback.qr_scan =
+        crate::qr_scan::QrScanState::Unavailable(crate::qr_scan::QrScanProblem::NoDetector);
+    let fallback_tree = join_page(signed_in(true), fallback);
+    assert_eq!(count_tag(&fallback_tree, "video"), 0);
+    assert!(
+        fallback_tree
+            .text_content()
+            .contains("In-browser QR scanning isn't supported")
+    );
+    assert_eq!(
+        control(&fallback_tree, "Cancel").on_click,
+        Some(Intent::CancelQrScanner)
     );
 }
 

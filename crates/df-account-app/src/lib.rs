@@ -20,6 +20,7 @@ pub mod node;
 pub mod patch;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod poll_timer;
+pub mod qr_scan;
 pub mod route;
 pub mod state;
 pub mod view;
@@ -33,5 +34,7 @@ mod dom;
 #[cfg(target_arch = "wasm32")]
 mod runtime;
 
+#[cfg(test)]
+mod qr_scan_tests;
 #[cfg(test)]
 mod style_tests;

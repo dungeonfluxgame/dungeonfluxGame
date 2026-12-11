@@ -172,6 +172,10 @@ pub enum Intent {
     /// Ask the host to approve a room-code request.
     AskToJoin,
     ClearCodeLookup,
+    /// Open the inline camera QR scanner on `/app/join`.
+    OpenQrScanner,
+    /// Close the inline camera QR scanner and stop its camera tracks.
+    CancelQrScanner,
     CreateInvitation(crate::wire_campaign::InvitationKind),
     RevokeInvitation {
         invitation_id: String,
@@ -301,6 +305,8 @@ impl std::fmt::Debug for Intent {
                 .finish(),
             Self::AskToJoin => formatter.write_str("AskToJoin"),
             Self::ClearCodeLookup => formatter.write_str("ClearCodeLookup"),
+            Self::OpenQrScanner => formatter.write_str("OpenQrScanner"),
+            Self::CancelQrScanner => formatter.write_str("CancelQrScanner"),
             Self::CreateInvitation(kind) => formatter
                 .debug_tuple("CreateInvitation")
                 .field(kind)
@@ -701,6 +707,11 @@ pub enum Msg {
     /// The browser would not keep, read back or drop the checkout attempt (storage refused or the
     /// kept text was unreadable): a reload cannot be trusted to resume it.
     ReferenceNotKept,
+    /// Result or error from the inline camera QR scanner on `/app/join`.
+    QrScanOutcome {
+        generation: u64,
+        outcome: crate::qr_scan::QrScanOutcome,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -820,6 +831,12 @@ pub enum Effect {
         filename: String,
         content: String,
     },
+    /// Start the inline camera QR scanner on `/app/join`.
+    StartQrScanner {
+        generation: u64,
+    },
+    /// Stop the inline camera QR scanner and release all camera tracks.
+    StopQrScanner,
 }
 
 impl std::fmt::Debug for Effect {
@@ -931,6 +948,11 @@ impl std::fmt::Debug for Effect {
                 .field("filename", filename)
                 .field("content_bytes", &content.len())
                 .finish(),
+            Self::StartQrScanner { generation } => formatter
+                .debug_struct("StartQrScanner")
+                .field("generation", generation)
+                .finish(),
+            Self::StopQrScanner => formatter.write_str("StopQrScanner"),
         }
     }
 }
@@ -1125,9 +1147,14 @@ impl Model {
             }
             Msg::LeaveRefused => self.credit_leave_refused(),
             Msg::FileSaveAttempted { is_started } => self.file_save_attempted(is_started),
-            Msg::Replied { .. } | Msg::OperationIssued { .. } | Msg::TimerFired { .. } => {
-                Vec::new()
-            }
+            Msg::QrScanOutcome {
+                generation,
+                outcome,
+            } if generation == self.generation => self.qr_scan_outcome(outcome),
+            Msg::Replied { .. }
+            | Msg::OperationIssued { .. }
+            | Msg::TimerFired { .. }
+            | Msg::QrScanOutcome { .. } => Vec::new(),
         }
     }
 

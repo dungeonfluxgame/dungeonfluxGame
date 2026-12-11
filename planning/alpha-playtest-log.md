@@ -4,10 +4,10 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 
 ## Test Environment
 
-- **Build:** `v0.5.0` (`94f96f82`) → fixes staged for `v0.5.1`
+- **Build:** `v0.5.1` (`dd0512b4`) — live & verified
 - **Host:** `https://dungeonfluxdnd.com` (`157.230.52.8`, DigitalOcean `dungeonflux-demo`)
 - **Started:** `2026-12-10`
-- **Active Session ID:** `b8f4f3655ffa451fc402d1ce39eb1fdd`
+- **Active Session ID:** `876409b8c17f8e6e82b84440d40df575` (Game Code: `PJHDX4`)
 - **Account:** `alpha@dungeonflux.local` (Alpha Dev — `$100.00` study balance live)
 
 ---
@@ -16,17 +16,37 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 
 | ID | Severity | Area | Status | Summary |
 | :--- | :--- | :--- | :--- | :--- |
-| `ALPHA-001` | High | TV / Media | Fixed in `v0.5.1` | Signed `/s/<sid>/playground/media/*` (`tv-lobby-hall.png`, `sting-reveal.mp3`) returns **HTTP 500** |
-| `ALPHA-002` | Low | Phone UI / Copy | Fixed in `v0.5.1` | Hero picker input placeholder says "Enter your premise and plot points..." |
-| `ALPHA-003` | Medium | Portal / Launch | Fixed in `v0.5.1` | Clicking an adventure card loops on "Set up funding first" instead of launching live |
-| `ALPHA-004` | Medium | TV & Phone / Browser API | Fixed in `v0.5.1` | Prevent laptops/phones from sleeping during play using the Screen Wake Lock API |
-| `ALPHA-005` | High | Deployment / ImageGen | Fixed in `v0.5.1` | Pictures switched off at live table (`DF_IMAGERY_MODE=live` + `DF_IMAGERY_BACKEND=openai` missing from `compose.alpha.yml` / `demo.env`) |
-| `ALPHA-006` | High | TV UI / Legal Footer | Fixed in `v0.5.1` | Remove SRD 5.2.1 attribution text from the live TV screen (move to Credits/Settings + website/account footers) |
-| `ALPHA-007` | High | TV UI / Fullscreen Layout | Fixed in `v0.5.1` | TV lobby does not fill the entire screen (aspect-ratio letterboxing / black bars on non-16:9 screens) |
-| `ALPHA-008` | High | Billing / Session Pool | Fixed in `v0.5.1` | Clicking "Add $5 to session pool" in lobby returns HTTP 409 (`the table did not take that yet; try again`) |
-| `ALPHA-009` | Low | Phone UI / Legal Footer | Fixed in `v0.5.1` | Remove SRD 5.2.1 attribution footer from the live in-game phone screen too (keep in Credits/Settings & website/account footers) |
-| `ALPHA-010` | High | Audio / TTS / Music | Fixed in `v0.5.1` | No TTS narration or lobby background music (`release_defaults` boots with `tts=false`, `stt=false`, `music=false` + media route returns HTTP 500) |
-| `ALPHA-011` | High | ImageGen / Runtime Gate | Fixed in `v0.5.1` | Game should block starting/continuing in live play when image generation is disabled or unavailable |
+| `ALPHA-001` | High | TV / Media | Verified on `v0.5.1` | Signed `/s/<sid>/playground/media/*` (`tv-lobby-hall.png`, `sting-reveal.mp3`) returns **HTTP 500** |
+| `ALPHA-002` | Low | Phone UI / Copy | Verified on `v0.5.1` | Hero picker input placeholder says "Enter your premise and plot points..." |
+| `ALPHA-003` | Medium | Portal / Launch | Verified on `v0.5.1` | Clicking an adventure card loops on "Set up funding first" instead of launching live |
+| `ALPHA-004` | Medium | TV & Phone / Browser API | Verified on `v0.5.1` | Prevent laptops/phones from sleeping during play using the Screen Wake Lock API |
+| `ALPHA-005` | High | Deployment / ImageGen | Verified on `v0.5.1` | Pictures switched off at live table (`DF_IMAGERY_MODE=live` + `DF_IMAGERY_BACKEND=openai` missing from `compose.alpha.yml` / `demo.env`) |
+| `ALPHA-006` | High | TV UI / Legal Footer | Verified on `v0.5.1` | Remove SRD 5.2.1 attribution text from the live TV screen (move to Credits/Settings + website/account footers) |
+| `ALPHA-007` | High | TV UI / Fullscreen Layout | Verified on `v0.5.1` | TV lobby does not fill the entire screen (aspect-ratio letterboxing / black bars on non-16:9 screens) |
+| `ALPHA-008` | High | Billing / Session Pool | Verified on `v0.5.1` | Clicking "Add $5 to session pool" in lobby returns HTTP 409 (`the table did not take that yet; try again`) |
+| `ALPHA-009` | Low | Phone UI / Legal Footer | Verified on `v0.5.1` | Remove SRD 5.2.1 attribution footer from the live in-game phone screen too (keep in Credits/Settings & website/account footers) |
+| `ALPHA-010` | High | Audio / TTS / Music | Verified on `v0.5.1` | No TTS narration or lobby background music (`release_defaults` boots with `tts=false`, `stt=false`, `music=false` + media route returns HTTP 500) |
+| `ALPHA-011` | High | ImageGen / Runtime Gate | Verified on `v0.5.1` | Game should block starting/continuing in live play when image generation is disabled or unavailable |
+| `ALPHA-012` | Medium | Phone UI / Navigation | Fixed in `v0.5.2` | No way to go back between selecting a hero, creating a new hero, and the ready lobby without leaving the table |
+| `ALPHA-013` | Medium | Phone / Portal Join UX | Fixed in `v0.5.2` | Add a camera QR-code scanner option on the room-code join screen so players can scan the TV QR code instead of typing it manually |
+| `ALPHA-014` | High | Look Studio / Error Copy | Fixed in `v0.5.2` | `InsufficientPool` during Look Studio returns `502` / `"your words could not be read just now; try again"` AND caches/replays the failure even after top-up |
+| `ALPHA-015` | High | Look Studio / Custom Prompts | Fixed in `v0.5.2` | Look Studio drops/ignores custom appearance text (`changes=0`) when tapping Render/Refine instead of faithfully forwarding custom visual descriptions and tune-ups to imagegen |
+| `ALPHA-016` | Medium | Look Studio / Media Signing | Fixed in `v0.5.2` | `ref-1.png` / `ref-2.png` requested unsigned right after `IMAGEGEN stored` (`HOST media_refused reason=unsigned` → HTTP 404) |
+| `ALPHA-017` | High | TV Audio / TTS Queue | Fixed in `v0.5.2` | Double DM TTS plays simultaneously (`voice-1.mp3` and `voice-2.mp3` overlap on TV because voice cues fire immediately without a sequential voice queue) |
+| `ALPHA-018` | Medium | Observability / Logging | Fixed in `v0.5.2` | Multi-session game logs lack `session_id`, `ENGINE wire_view` spams ~60% of stdout, `dungeonflux-alpha-portal` emits 0 stdout logs, and `HOST media_refused` omits filename |
+| `ALPHA-019` | High | Story / Opening Scene Plate | Fixed in `v0.5.2` | Opening scene (`narrative.rs`) never triggers `ImageGenerator` to render the scene plate — hardcodes `tv-lobby-hall.png` over `painters_day.json` so the display plate stays empty |
+| `ALPHA-020` | Blocker | Story / DM Turn Loop | Fixed in `v0.5.2` | **No autonomous DM/Storyteller turn loop runs in production** after `open_opening_scene`: player actions (`SEAT said`) sit unconsumed in `seats().talk()` and TV stays stuck on `"<Hero> is acting..."` forever |
+| `ALPHA-021` | High | Phone Audio / STT | Fixed in `v0.5.2` | Ensure phone microphone Speech-to-Text (STT) works end-to-end in live sessions (HTTPS mic capture, `/s/<sid>/...` route, provider credentials, Deepgram `mip_opt_out=true`, session spend billing) |
+| `ALPHA-022` | Blocker | Multi-Session Traffic & Timeouts | Fixed in `v0.5.2` | `bounded_requests` treats all `/s/<sid>/...` requests as unauthenticated (`429` on same Wi-Fi) and `deadline_of` misses `/s/<sid>` prefix (`504` at 30s on AI turns/Look/STT/Rolls) |
+| `ALPHA-023` | Blocker | Dice / Roll Tab (Production) | Fixed in `v0.5.2` | Entire Roll tab & all DM-called rolls return `400 ChecksNotStarted` in production because `app.set_check_rolls` is never initialized in `start_studio` |
+| `ALPHA-024` | Blocker | Multi-Player gRPC WebSockets | Fixed in `v0.5.2` | 3+ phones on same Wi-Fi hit `429` on `WatchFrame`/`WatchSeat` WS because server never sets `df_seat_key` cookie |
+| `ALPHA-025` | Blocker | Multi-Session File Isolation | Fixed in `v0.5.2` | Concurrent `/s/<sid>` sessions share `story.json`, `personas/`, and `voices.json` under global `assets/` |
+| `ALPHA-026` | High | Spellcasting (Production) | Fixed in `v0.5.2` | `cast_consumer_ready()` hardcoded to `cfg!(feature = "dev-surfaces")` — hides all Cast / Cast as ritual buttons in production |
+| `ALPHA-027` | High | In-Game `More` Menu Controls | Fixed in `v0.5.2` | No in-game `"Add $5 to session pool"`, `"Leave the table"`, or audio mute button once play starts (only shown in Lobby) |
+| `ALPHA-028` | High | Host Pause & Save (Production) | Open | `"Pause & save"` in-game returns `409 NothingToContinue` in standalone production sessions |
+| `ALPHA-029` | Medium | Dice RNG Seed | Fixed in `v0.5.2` | `start_standalone_engine` uses hardcoded `DEV_DICE_SEED` instead of OS CSPRNG entropy |
+| `ALPHA-030` | Blocker (Battle) | 3D Combat `/s/<sid>/battle` | Open | Battle iframe URLs omit `/s/<sid>` prefix, `compose.alpha.yml` doesn't run `df-battle`, and battle proxy needs session-scoped routing |
+| `ALPHA-031` | Medium | Session Lifecycle / Cleanup | Fixed in `v0.5.2` | Add Host **"End session"** action (API + dashboard/in-game button) to cleanly kill older/unused sessions and free `SessionRegistry` slots + idle session eviction |
 
 ---
 
@@ -163,6 +183,86 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
   boot/accept new sessions or block proceeding past hero creation / game start when image
   generation is disabled or misconfigured, surfacing a clear service-unavailable status rather than
   degrading into a text-only session.
+
+### `ALPHA-012` — Cannot go back between selecting a hero and creating a new hero without leaving the table
+- **Severity:** Medium (Phone UI / lobby navigation)
+- **Area:** Phone client (`/s/<session_id>/play`) — `df-playground` hero picker / creation / ready screens (`crates/df-playground/src/seat/screen.rs`, `crates/df-playground/src/look/studio.rs`, `crates/df-playground/src/app/look.rs`)
+- **Status:** Open
+- **Observed:** Once a player selects a character (or enters hero creation), there is no way to navigate back to switch between selecting an existing character and creating a new character without leaving the table entirely.
+- **Expected:** Provide clear Back / Switch Hero navigation between the ready lobby, hero selection screen, and new-hero creation flow while keeping the player seated at the table.
+
+### `ALPHA-013` — Add in-app camera QR scanner option on the room-code join screen
+- **Severity:** Medium (Phone / Portal join UX)
+- **Area:** Room-code join screen (`df-playground` join screen & `df-account-app` `/app/join`)
+- **Status:** Open
+- **Observed:** On the room-code entry screen, players must manually type the 6-character room code even though the TV displays a scannable QR code.
+- **Expected:** Provide a **"Scan QR code"** button on the room-code screen that opens the player device's rear camera (`getUserMedia({ video: { facingMode: "environment" } })`), decodes the TV QR code (extracting the session join URL or room code), and joins the table automatically—with clean camera permission handling and manual-entry fallback.
+
+### `ALPHA-014` — Empty session pool surfaces confusing `"your words could not be read just now; try again"` error in Look Studio
+- **Severity:** Medium (Look Studio / billing UX)
+- **Area:** Look Studio (`crates/df-table-host/src/look/request.rs`, `crates/df-table-host/src/look/studio.rs`)
+- **Status:** Open
+- **Observed:** When a player is in a session with `$0.00` in the session compute pool (e.g., an unfunded guest session after a container restart) and tries to refine/describe a hero in Look Studio, `SPEND refused kind=text ... reason=InsufficientPool { balance_micro_usd: 0 }` maps to generic `LookError::TextService` -> `"your words could not be read just now; try again"`, giving the user no clue that the session pool is empty.
+- **Expected:** Propagate `InsufficientPool` cleanly so the phone displays an actionable message (e.g., `"The session compute pool is empty — add credit in the lobby to continue."`) instead of `"your words could not be read just now; try again"`.
+
+### `ALPHA-015` — Look Studio ignores/drops custom appearance text (`changes=0`) on hero generation & tune-ups
+- **Severity:** High (Look Studio core UX)
+- **Area:** Look Studio (`crates/df-playground/src/app/look.rs`, `crates/df-playground/src/look/studio.rs`, `crates/df-table-host/src/look/studio.rs`)
+- **Status:** Open
+- **Observed:** Server logs on live alpha showed `LOOK refine seat=2 version=1 parent=none changes=0` and `version=2 parent=none changes=0` (`prompt_chars=467` vs `469`). Text typed into `"Details in your words"` (`WORDS_FIELD_ID`) is ignored when tapping Render/Refine unless `"Read details"` is tapped first, and `REFINE_PROMPT_FIELD_ID` is hidden until a version is already kept — so custom player appearance instructions are frequently dropped silently.
+- **Expected:** Always read and forward any non-empty custom appearance / tune-up text directly into the image generation prompt (on both initial render and tune-ups), respecting all player visual choices faithfully (within Stripe AUP / provider safety boundaries prohibiting NSFW nudity and hate symbols, and surfacing a clear refusal message if an upstream provider rejects a prompt rather than silently ignoring it).
+
+### `ALPHA-016` — Reference sheet thumbnail returns 404 on locked-in Look Studio screen
+- **Severity:** Low (UI polish / media signing)
+- **Area:** Look Studio (`crates/df-playground/src/look/studio.rs` / `crates/df-table-host/src/look/routes.rs`)
+- **Status:** Open
+- **Observed:** Immediately after clicking **Lock in**, the `"Your hero, to open full screen"` strip showed a broken image icon for `Reference sheet` because `GET /s/<sid>/playground/media/ref-2.png` was requested without a signed `?ml=` query parameter (returning HTTP 404).
+- **Expected:** Sign `ref-*.png` links alongside `look-*.png` links (or show a `"Making..."` placeholder tile until the reference sheet exists and is signed).
+
+### `ALPHA-017` — Double DM TTS plays simultaneously (overlapping `voice-*.mp3` narration clips on TV)
+- **Severity:** High (audio experience / narration intelligibility)
+- **Area:** TV Audio Playback (`crates/df-playground/src/audio.rs` / `df-table-host` speech cue pacing)
+- **Status:** Open
+- **Observed:** Immediately after starting the game, the server emitted `voice-1.mp3` (202 chars, `cue=2`, `rev=48`) and 1.1 seconds later emitted `voice-2.mp3` (431 chars, `cue=3`, `rev=49`) via `PLAYGROUND sound`. The TV audio player started both `<audio>` clips immediately without queuing, causing two DM voices to speak over each other at once.
+- **Expected:** Route TTS/voice clips (`voice-*.mp3` or a dedicated narration/voice channel) through a strict **sequential FIFO playback queue** on the TV so each spoken line finishes cleanly before the next starts (keeping short SFX stings like `sting-reveal.mp3` independent from voice queuing).
+
+### `ALPHA-018` — Production logging & observability blind spots (from live log monitor)
+- **Severity:** Medium (operations & debugging)
+- **Area:** `df-table-host`, `df-portal`, and nginx logging (`deploy/demo/`)
+- **Status:** Open
+- **Observed:** Live Playtest Log Monitor found:
+  1. Multi-session game logs (`SEAT`, `LOOK`, `TEXT`, `IMAGEGEN`, `SPEND`, `SPEECH`, `TEMPO`, `HOST media_refused`) omit `session_id`, making concurrent sessions indistinguishable on stdout.
+  2. `dungeonflux-alpha-portal` emits **0 lines** to container stdout/stderr (`docker logs dungeonflux-alpha-portal` is empty).
+  3. `ENGINE wire_view` logs every ~2s per seat even on unchanged revisions (~60% of container stdout noise).
+  4. `HOST media_refused reason=unsigned` omits `session_id`, filename, and status code.
+  5. Nginx `dungeonflux.access.log` omits timestamps.
+- **Expected:** Tag per-session game logs with `session=<id>`, throttle unchanged `ENGINE wire_view` logs, emit structured request/startup/error logs to stdout from `df-portal`, include filename/session in `HOST media_refused`, and include ISO timestamps in nginx access log format.
+
+### `ALPHA-019` — Opening scene never generates a scene plate (display plate stays empty after Start)
+- **Severity:** High (core visual tabletop experience)
+- **Area:** Opening scene presentation (`crates/df-table-host/src/narrative.rs:444-477`, `crates/df-table-host/src/persona/plate.rs`)
+- **Status:** Open
+- **Observed:** After clicking **Start the game**, the Storyteller announced `"A Wager Beneath Summer Lanterns"` at `"The Hearth & Hound Tavern"`, but `IMAGEGEN` was **never called** for the opening scene — `narrative.rs:447` hardcoded `OPENING_BACKDROP` (`tv-lobby-hall.png`) on top of `painters_day.json`, leaving the TV display plate empty instead of rendering the opening scene artwork with the party/location.
+- **Expected:** On game start (`open_opening_scene`), immediately kick off live scene-plate image generation for the opening location & party (showing a crisp loading state / stand-in until the generated plate lands, then swapping the live `TvBackdrop` plate automatically once rendered — and continuing to generate/update scene plates on scene transitions and actions).
+
+### `ALPHA-020` — No autonomous DM/Storyteller turn loop runs in production after opening scene (stuck on `"<Hero> is acting..."`)
+- **Severity:** **Blocker** (gameplay cannot advance past turn 1)
+- **Area:** Production DM / Storyteller turn runner (`crates/df-table-host/src/narrative.rs`, `crates/df-table-host/src/seat/routes.rs`, `crates/df-table-host/src/seat.rs`, `crates/df-table-host/src/persona/story_next.rs`, `crates/df-table-host/src/persona/plate.rs`)
+- **Status:** Open
+- **Observed:** After clicking **Start the game**, `narrative.rs` ran the opening intro + `open_opening_scene` (`ask=1796962814932`) and exited. When Seat 2 submitted an action (`SEAT said seat=2 kind=answer ask=1796962814932 chars=58`), `seat/routes.rs` queued the message in `seats().talk()` and showed `"<Hero> is acting..."` on TV — and nothing ever consumed it. `seats().next_line()` is currently only polled by dev CLI routes (`seat/routes/dev.rs:217`), not by an in-process Storyteller task in standalone/production `df-table`.
+- **Expected:** When a live session transitions from lobby to play (`open_opening_scene`), spawn a bounded per-session **autonomous Storyteller / DM loop** that:
+  1. Generates and pushes the live opening scene plate (`ALPHA-019`),
+  2. Listens on `seats().next_line(...)` for every player action/dialogue/roll (handling both single-player and multi-player turns cleanly without deadlocking),
+  3. Runs the LLM Storyteller + SRD 5.2.1 rules/reality gate + dice roll calls when needed (billed through the session spend pool),
+  4. Renders/updates the live TV scene plate (`ImageGenerator`) when the scene/composition changes,
+  5. Speaks the Storyteller's response via ElevenLabs TTS (queued sequentially per `ALPHA-017`), updates the TV narration + Story log + Tempo music, clears the `"<Hero> is acting..."` spinner, and posts the next `Ask` to the active player(s).
+
+### `ALPHA-021` — Phone Speech-to-Text (STT) microphone end-to-end in live sessions
+- **Severity:** High (core tabletop hands-free voice input)
+- **Area:** Phone STT (`crates/df-playground/src/**`, `crates/df-table-host/src/speech/**`, `crates/df-table-host/src/seat/routes.rs`, `/etc/dungeonflux/demo.env`)
+- **Status:** Open
+- **Observed:** Requested during alpha playtest to ensure voice input from player phones works reliably in live HTTPS `/s/<sid>/play` sessions.
+- **Expected:** Tapping/holding the mic button on the phone captures audio cleanly (`getUserMedia({ audio: true })` + `MediaRecorder`), posts to the session-scoped STT endpoint, transcribes via the configured STT provider (passing `mip_opt_out=true` on Deepgram per `AGENTS.md`, discarding raw audio immediately with zero biometric voiceprints, billing the session compute pool), and populates/submits the transcribed words smoothly.
 
 ---
 

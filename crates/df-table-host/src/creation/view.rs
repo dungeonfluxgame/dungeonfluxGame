@@ -165,7 +165,8 @@ fn spellcasting_view(casting: &Spellcasting) -> SheetSpellcasting {
         save_dc: casting.save_dc,
         attack_bonus: casting.attack_bonus,
         prepared_max: casting.prepared_max,
-        // The host decides: a table with no consumer for a cast lists spells without Cast.
+        // The host advertises casting readiness; individual casts are still gated at runtime by
+        // `SeatDesk::cast_consumer_ready(seat)` before any slot is spent.
         casting_available: super::cast::cast_consumer_ready(),
         spells: casting
             .spells

@@ -28,10 +28,18 @@ use axum::response::{IntoResponse, Response};
 use tokio::sync::Semaphore;
 
 use df_playground::limits::{FRAME_REQUEST_TIMEOUT_MS, WORK_REQUEST_TIMEOUT_MS};
-use df_playground::path::{PLAY_LOOK, PLAY_SEAT_ACTION, PLAY_SEAT_TRANSCRIBE, SEAT_KEY_HEADER};
+use df_playground::path::{
+    LINK_HEADER, PLAY_CREATION_BACKSTORY_GENERATE, PLAY_LOOK, PLAY_SEAT_ACTION, PLAY_SEAT_ROLL,
+    PLAY_SEAT_TRANSCRIBE, SEAT_KEY_HEADER, session_id_of_path, strip_session_prefix,
+};
+use df_table::ports::Clock as _;
 
 use crate::limits::{MAXIMUM_PLAYER_REQUESTS, MAXIMUM_RESPONSE_BYTES};
-use crate::state::{AppState, PrincipalTunnelLimiter};
+use crate::observe::WallClock;
+use crate::sessions::SessionRegistry;
+use crate::state::{
+    AppState, PrincipalTunnelLimiter, constant_time_eq, display_token_from_headers,
+};
 
 /// Maximum concurrent unauthenticated requests allowed on the player listener out of
 /// [`MAXIMUM_PLAYER_REQUESTS`], reserving at least 48 slots for seated players and TV displays.
@@ -120,14 +128,19 @@ impl TrafficCounts {
 }
 
 /// How long the player listener gives a request to be answered: a request that waits on work
-/// (a recording written down, a look made, a lobby action that starts the game) the phone's own
-/// `WORK_REQUEST_TIMEOUT_MS`; any other the phone's `FRAME_REQUEST_TIMEOUT_MS`, which covers the
-/// frame's long wait. The phone gives up at the same bounds, so the two ends agree.
+/// (a recording written down, a look made, a roll, backstory generation, or a lobby/turn action)
+/// gets the phone's own `WORK_REQUEST_TIMEOUT_MS`; any other gets `FRAME_REQUEST_TIMEOUT_MS`,
+/// which covers the frame's long wait. The phone gives up at the same bounds, so the two ends
+/// agree. Strips any `/s/<session_id>` prefix before matching so session-scoped work routes get
+/// the full work deadline too.
 fn deadline_of(method: &Method, path: &str) -> Duration {
+    let inner = strip_session_prefix(path);
     let work = method == Method::POST
-        && (path.starts_with(PLAY_LOOK)
-            || path == PLAY_SEAT_TRANSCRIBE
-            || path == PLAY_SEAT_ACTION);
+        && (inner.starts_with(PLAY_LOOK)
+            || inner == PLAY_SEAT_TRANSCRIBE
+            || inner == PLAY_SEAT_ACTION
+            || inner == PLAY_SEAT_ROLL
+            || inner == PLAY_CREATION_BACKSTORY_GENERATE);
     Duration::from_millis(if work {
         WORK_REQUEST_TIMEOUT_MS
     } else {
@@ -135,30 +148,56 @@ fn deadline_of(method: &Method, path: &str) -> Duration {
     })
 }
 
-/// Whether the request carries a valid seat key or display token (header or cookie).
+/// Whether the request carries a valid seat key, display token, or session-scoped signed grant
+/// (header or cookie).
 ///
-/// Verifies credentials against `AppState` so forged headers can never bypass unauthenticated
-/// pool isolation.
-async fn is_authenticated_request(state: &AppState, headers: &HeaderMap) -> bool {
+/// Verifies credentials against `AppState` (and signed session grants when `path` is scoped under
+/// `/s/<session_id>/...`) so forged headers can never bypass unauthenticated pool isolation.
+async fn is_authenticated_request(state: &AppState, path: &str, headers: &HeaderMap) -> bool {
     if state.has_valid_display_token(headers) {
         return true;
     }
-    crate::state::seat_key_from_headers(headers).is_some()
+    if crate::state::seat_key_from_headers(headers).is_some()
         && state.seat_of_headers(headers).await.is_some()
+    {
+        return true;
+    }
+    if let (Some(session_id), Some(secret)) = (session_id_of_path(path), state.account_secret()) {
+        let now_ms = WallClock.now_ms();
+        if let Some(display_token) = display_token_from_headers(headers)
+            && df_campaign::account_grant::verify_display(
+                &secret,
+                display_token,
+                session_id,
+                now_ms,
+            )
+            .is_ok()
+        {
+            return true;
+        }
+        if let Some(link_token) = headers
+            .get(LINK_HEADER)
+            .and_then(|value| value.to_str().ok())
+            && let Ok(claims) = df_campaign::account_grant::verify(&secret, link_token, now_ms)
+            && claims
+                .table_id
+                .as_deref()
+                .is_some_and(|tid| constant_time_eq(tid.as_bytes(), session_id.as_bytes()))
+        {
+            return true;
+        }
+    }
+    false
 }
 
-/// The player listener's bounds: at most `MAXIMUM_PLAYER_REQUESTS` requests are answered at once
-/// (one past them is a 503 at once), unauthenticated requests (including `GET /playground/frame`
-/// long-polls) are isolated in a bounded sub-pool (`MAX_UNAUTHENTICATED_PLAYER_REQUESTS`, and
-/// `MAX_UNAUTHENTICATED_REQUESTS_PER_IP` per client IP) so seated players and TV displays always
-/// retain reserved capacity, and a request not answered within its deadline (`deadline_of`) is a
-/// 504, its work dropped.
-pub(crate) async fn bounded_requests(
-    State((state, traffic)): State<(Arc<AppState>, Arc<PlayerTraffic>)>,
+async fn run_bounded_requests(
+    state: &AppState,
+    traffic: &Arc<PlayerTraffic>,
     request: Request,
     next: Next,
 ) -> Response {
-    let authenticated = is_authenticated_request(&state, request.headers()).await;
+    let authenticated =
+        is_authenticated_request(state, request.uri().path(), request.headers()).await;
     let (_unauth_ip_guard, _unauth_slot) = if authenticated {
         (None, None)
     } else {
@@ -191,6 +230,36 @@ pub(crate) async fn bounded_requests(
             StatusCode::GATEWAY_TIMEOUT.into_response()
         }
     }
+}
+
+/// The player listener's bounds: at most `MAXIMUM_PLAYER_REQUESTS` requests are answered at once
+/// (one past them is a 503 at once), unauthenticated requests (including `GET /playground/frame`
+/// long-polls) are isolated in a bounded sub-pool (`MAX_UNAUTHENTICATED_PLAYER_REQUESTS`, and
+/// `MAX_UNAUTHENTICATED_REQUESTS_PER_IP` per client IP) so seated players and TV displays always
+/// retain reserved capacity, and a request not answered within its deadline (`deadline_of`) is a
+/// 504, its work dropped.
+pub(crate) async fn bounded_requests(
+    State((state, traffic)): State<(Arc<AppState>, Arc<PlayerTraffic>)>,
+    request: Request,
+    next: Next,
+) -> Response {
+    run_bounded_requests(&state, &traffic, request, next).await
+}
+
+/// Session-aware variant of [`bounded_requests`] that resolves `/s/<session_id>/...` requests
+/// against their isolated session [`AppState`] in [`SessionRegistry`] so seated phones and TV
+/// displays in multi-session rooms bypass the unauthenticated per-IP/sub-pool cap.
+pub(crate) async fn bounded_requests_for_session(
+    State((state, registry, traffic)): State<(Arc<AppState>, SessionRegistry, Arc<PlayerTraffic>)>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let session_state = match session_id_of_path(request.uri().path()) {
+        Some(session_id) => registry.get_state(session_id).await,
+        None => None,
+    };
+    let effective = session_state.as_deref().unwrap_or(&state);
+    run_bounded_requests(effective, &traffic, request, next).await
 }
 
 /// The entity tag of an answer's bytes.

@@ -330,6 +330,7 @@ pub(crate) fn routes(
         Arc::clone(&traffic),
         crate::sessions::max_sessions_from_env(),
     );
+    let registry_for_traffic = registry.clone();
     let scoped = Router::new()
         .route(
             "/s/{session_id}/{*tail}",
@@ -338,10 +339,16 @@ pub(crate) fn routes(
         .with_state(registry);
     session_routes(Arc::clone(&state), Arc::clone(&traffic))
         .merge(scoped)
-        .layer(DefaultBodyLimit::max(MAXIMUM_PLAYER_REQUEST_BYTES))
+        .layer(DefaultBodyLimit::max(
+            crate::speech::limits::MAXIMUM_ADMITTED_AUDIO_BYTES,
+        ))
         .layer(middleware::from_fn_with_state(
-            (Arc::clone(&state), Arc::clone(&traffic)),
-            traffic::bounded_requests,
+            (
+                Arc::clone(&state),
+                registry_for_traffic,
+                Arc::clone(&traffic),
+            ),
+            traffic::bounded_requests_for_session,
         ))
         // A route layer: an address no player route has answers 404, whatever its method and
         // headers, so a developer address is never told apart by the guard's refusal.

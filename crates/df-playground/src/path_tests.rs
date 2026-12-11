@@ -118,8 +118,8 @@ fn scrub_secret_query_params_strips_bearer_secrets_and_preserves_safe_params() {
 #[test]
 fn session_scoped_paths_prefix_stateful_routes_and_leave_static_assets_global() {
     use crate::path::{
-        PLAY_ROOM, THEME, TV_AUTH, current_session_id, is_valid_session_id, media_file,
-        scoped_path, session_id_of_path, set_session_id, strip_session_prefix,
+        PLAY_ROOM, PLAY_SEAT_TRANSCRIBE, THEME, TV_AUTH, current_session_id, is_valid_session_id,
+        media_file, scoped_path, session_id_of_path, set_session_id, strip_session_prefix,
     };
 
     let sid = "0123456789abcdef0123456789abcdef";
@@ -138,6 +138,10 @@ fn session_scoped_paths_prefix_stateful_routes_and_leave_static_assets_global() 
     set_session_id(Some(sid));
     assert_eq!(current_session_id().as_deref(), Some(sid));
     assert_eq!(scoped_path(PLAY_ROOM), format!("/s/{sid}/play/room"));
+    assert_eq!(
+        scoped_path(PLAY_SEAT_TRANSCRIBE),
+        format!("/s/{sid}/play/seat/transcribe")
+    );
     assert_eq!(scoped_path(TV_AUTH), format!("/s/{sid}/tv/auth"));
     assert_eq!(
         scoped_path("/playground/grpc"),

@@ -141,7 +141,130 @@ fn a_request_that_waits_on_work_is_given_the_phones_long_bound_and_any_other_the
         work
     );
     assert_eq!(super::deadline_of(&Method::POST, "/play/seat/action"), work);
+    assert_eq!(super::deadline_of(&Method::POST, "/play/seat/roll"), work);
+    assert_eq!(
+        super::deadline_of(&Method::POST, "/play/creation/backstory/generate"),
+        work
+    );
     assert_eq!(super::deadline_of(&Method::GET, "/play/look"), short);
     assert_eq!(super::deadline_of(&Method::GET, "/playground/frame"), short);
     assert_eq!(super::deadline_of(&Method::POST, "/play/seat/say"), short);
+}
+
+#[test]
+fn session_scoped_work_requests_receive_the_work_deadline() {
+    use axum::http::Method;
+    let sid = "876409b8c17f8e6e82b84440d40df575";
+    let work = std::time::Duration::from_millis(df_playground::limits::WORK_REQUEST_TIMEOUT_MS);
+    let short = std::time::Duration::from_millis(df_playground::limits::FRAME_REQUEST_TIMEOUT_MS);
+
+    for path in [
+        format!("/s/{sid}/play/seat/action"),
+        format!("/s/{sid}/play/seat/transcribe"),
+        format!("/s/{sid}/play/look/refine"),
+        format!("/s/{sid}/play/seat/roll"),
+        format!("/s/{sid}/play/creation/backstory/generate"),
+    ] {
+        assert_eq!(
+            super::deadline_of(&Method::POST, &path),
+            work,
+            "POST {path} must get WORK_REQUEST_TIMEOUT_MS"
+        );
+    }
+
+    assert_eq!(
+        super::deadline_of(&Method::GET, &format!("/s/{sid}/play/look")),
+        short
+    );
+    assert_eq!(
+        super::deadline_of(&Method::GET, &format!("/s/{sid}/playground/frame")),
+        short
+    );
+    assert_eq!(
+        super::deadline_of(&Method::POST, &format!("/s/{sid}/play/seat/say")),
+        short
+    );
+}
+
+#[tokio::test]
+async fn bounded_requests_for_session_authenticates_seated_players_in_isolated_sessions() {
+    use axum::http::StatusCode;
+    use axum::routing::get;
+    use axum::{Router, middleware};
+
+    let running = start(&STARTER_FILES).await;
+    let traffic = Arc::new(PlayerTraffic::default());
+    let registry =
+        crate::sessions::SessionRegistry::new(Arc::clone(&running.state), Arc::clone(&traffic), 4);
+    let sid = "876409b8c17f8e6e82b84440d40df575";
+    let session_state = registry
+        .ensure_session(sid)
+        .await
+        .expect("creates isolated session");
+    let seat_key = "4444444444444444444444444444444444444444444444444444444444444444";
+    {
+        let mut open = session_state.seats().open().await.expect("opens seats");
+        open.books().seat(
+            &crate::seat::key::KeyHash::of(seat_key),
+            1,
+            crate::seat::book::Holder::Guest,
+            "Bram",
+            1,
+        );
+        open.save(crate::seat::book::Book::Seats)
+            .await
+            .expect("saves seat");
+    }
+
+    // Exhaust the entire unauthenticated sub-pool so only authenticated requests pass.
+    let held = Arc::clone(&traffic.unauth_slots)
+        .acquire_many_owned(
+            u32::try_from(super::MAX_UNAUTHENTICATED_PLAYER_REQUESTS).expect("small"),
+        )
+        .await
+        .expect("takes every unauth slot");
+
+    let app = Router::new()
+        .route(
+            "/s/{session_id}/play/room",
+            get(|| async { StatusCode::OK }),
+        )
+        .layer(middleware::from_fn_with_state(
+            (Arc::clone(&running.state), registry, Arc::clone(&traffic)),
+            super::bounded_requests_for_session,
+        ));
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("binds ephemeral port");
+    let port = listener.local_addr().expect("has address").port();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+
+    let unauth_req = format!(
+        "GET /s/{sid}/play/room HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    );
+    let unauth_reply = raw_exchange(port, &unauth_req).await;
+    assert!(
+        unauth_reply.starts_with("HTTP/1.1 503"),
+        "unauthenticated session request must hit 503 when unauth pool is full: {unauth_reply}"
+    );
+
+    let auth_req = format!(
+        "GET /s/{sid}/play/room HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+         {}: {seat_key}\r\nConnection: close\r\n\r\n",
+        df_playground::path::SEAT_KEY_HEADER
+    );
+    let auth_reply = raw_exchange(port, &auth_req).await;
+    assert!(
+        auth_reply.starts_with("HTTP/1.1 200"),
+        "seated player on /s/<sid>/... must bypass unauth pool: {auth_reply}"
+    );
+
+    drop(held);
+    server.abort();
 }

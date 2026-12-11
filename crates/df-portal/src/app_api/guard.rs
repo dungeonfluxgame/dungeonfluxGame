@@ -123,7 +123,7 @@ impl From<ApiError> for ApiFailure {
 
 impl From<ServiceError> for ApiFailure {
     fn from(error: ServiceError) -> Self {
-        match error {
+        let failure = match error {
             ServiceError::Suspended => Self::new(ApiError::refused(
                 df_account_app::wire::Refusal::AccountSuspended,
             )),
@@ -132,7 +132,9 @@ impl From<ServiceError> for ApiFailure {
             ServiceError::Unavailable
             | ServiceError::InvalidRecord
             | ServiceError::RandomUnavailable => Self::of(ErrorCode::Unavailable),
-        }
+        };
+        crate::log::session_error("api_service", error.label(), status_of(failure.error.code));
+        failure
     }
 }
 
@@ -198,12 +200,26 @@ pub enum Refused {
     DeviceHeader,
 }
 
+impl Refused {
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::ContentType => "content_type",
+            Self::FetchSite => "fetch_site",
+            Self::Origin => "origin",
+            Self::Token => "token",
+            Self::DeviceCookie => "device_cookie",
+            Self::DeviceHeader => "device_header",
+        }
+    }
+}
+
 impl From<Refused> for ApiFailure {
     fn from(refused: Refused) -> Self {
         df_observe::record_audit_line(
             "app_api.csrf_refused",
             format!("APP_API csrf_refused reason={refused:?}"),
         );
+        crate::log::auth_error("api_csrf", refused.key(), StatusCode::FORBIDDEN);
         Self::of(ErrorCode::CsrfRefused)
     }
 }
@@ -333,6 +349,16 @@ async fn session_of<G: GuardState>(
     }
 }
 
+fn signed_out_failure(headers: &HeaderMap) -> ApiFailure {
+    let reason = if cookie(headers, SESSION_COOKIE).is_some() {
+        "invalid_or_expired_session"
+    } else {
+        "missing_session_cookie"
+    };
+    crate::log::auth_error("session_auth", reason, StatusCode::UNAUTHORIZED);
+    ApiFailure::of(ErrorCode::SignedOut)
+}
+
 /// A signed-in caller on a read.
 pub struct SignedIn(pub Authenticated);
 
@@ -343,7 +369,7 @@ impl<G: GuardState> FromRequestParts<G> for SignedIn {
         session_of(state, &parts.headers)
             .await?
             .map(Self)
-            .ok_or_else(|| ApiFailure::of(ErrorCode::SignedOut))
+            .ok_or_else(|| signed_out_failure(&parts.headers))
     }
 }
 
@@ -374,7 +400,7 @@ impl<G: GuardState> FromRequestParts<G> for SessionPost {
         check_shape(&parts.headers, state.origin())?;
         let caller = session_of(state, &parts.headers)
             .await?
-            .ok_or_else(|| ApiFailure::of(ErrorCode::SignedOut))?;
+            .ok_or_else(|| signed_out_failure(&parts.headers))?;
         check_token(&caller.csrf, &parts.headers)?;
         Ok(Self(caller))
     }

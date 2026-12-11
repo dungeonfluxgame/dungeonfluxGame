@@ -3058,3 +3058,25 @@ body:has(.tv-role) {
 .srd-credits-footer:hover .srd-attribution {
   color: rgba(203, 213, 225, 0.78);
 }
+
+/* Inline camera QR scanner panel on the phone room-code join screen. */
+.ph-qr-scanner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  margin-top: 12px;
+}
+.ph-qr-video {
+  width: 100%;
+  max-height: 260px;
+  border-radius: 10px;
+  background: #07090f;
+  object-fit: cover;
+}
+.ph-qr-status {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ui-muted-warm, #d8d0c2);
+}

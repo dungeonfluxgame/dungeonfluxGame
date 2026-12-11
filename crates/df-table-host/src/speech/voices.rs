@@ -77,9 +77,28 @@ pub(super) struct VoiceBook {
     file: VoicesFile,
 }
 
-/// The voices file of the host's playground.
+/// The voices file of the host's playground, isolated per session when `app.session_id()` is set.
 pub(super) fn voices_path(app: &AppState) -> PathBuf {
-    app.playground().files().assets().join(VOICES_FILE)
+    let assets = app.playground().files().assets();
+    match app.session_id().filter(|sid| !sid.is_empty()) {
+        Some(sid) => assets.join("sessions").join(sid).join(VOICES_FILE),
+        None => assets.join(VOICES_FILE),
+    }
+}
+
+/// For a per-session path `<assets>/sessions/<sid>/voices.json`, returns the read-only base
+/// template `<assets>/voices.json` so a fresh session inherits configured default/narrator voices
+/// without ever writing back to the shared file.
+fn seed_voices_path(path: &Path) -> Option<PathBuf> {
+    if path.file_name().and_then(|name| name.to_str()) != Some(VOICES_FILE) {
+        return None;
+    }
+    let session_dir = path.parent()?;
+    let sessions_dir = session_dir.parent()?;
+    if sessions_dir.file_name().and_then(|name| name.to_str()) != Some("sessions") {
+        return None;
+    }
+    Some(sessions_dir.parent()?.join(VOICES_FILE))
 }
 
 /// That `voice` can be sent to the supplier as a voice id.
@@ -109,14 +128,31 @@ fn invalid(cause: VoicesCause) -> SpeechError {
 }
 
 impl VoiceBook {
-    /// The book at `path`: empty when there is no file.
+    /// The book at `path`: empty when there is no file (for a per-session path, falls back
+    /// read-only to the base `<assets>/voices.json` seed when present).
     pub(super) fn read(path: &Path) -> Result<Self, SpeechError> {
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self {
-                    file: VoicesFile::default(),
-                });
+                if let Some(seed) = seed_voices_path(path) {
+                    match std::fs::read(&seed) {
+                        Ok(seed_bytes) => seed_bytes,
+                        Err(seed_error) if seed_error.kind() == std::io::ErrorKind::NotFound => {
+                            return Ok(Self {
+                                file: VoicesFile::default(),
+                            });
+                        }
+                        Err(seed_error) => {
+                            return Err(SpeechError::VoicesUnreadable {
+                                cause: IoCause::from_kind(seed_error.kind()),
+                            });
+                        }
+                    }
+                } else {
+                    return Ok(Self {
+                        file: VoicesFile::default(),
+                    });
+                }
             }
             Err(error) => {
                 return Err(SpeechError::VoicesUnreadable {
@@ -299,5 +335,91 @@ fn split(path: &Path) -> Result<(&Path, &str), SpeechError> {
         _ => Err(SpeechError::VoicesUnwritable {
             cause: IoCause::InvalidData,
         }),
+    }
+}
+
+#[cfg(test)]
+mod session_isolation_tests {
+    use std::sync::Arc;
+
+    use super::{VOICES_FILE, VoiceBook, change_voice, voices_path};
+    use crate::state::AppState;
+
+    #[test]
+    fn distinct_sessions_resolve_isolated_voices_paths_and_preserve_seed_defaults() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let assets = dir.path().join("assets");
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(&assets).expect("assets dir");
+        std::fs::create_dir_all(&pkg).expect("pkg dir");
+        std::fs::write(
+            assets.join(VOICES_FILE),
+            r#"{"default":"voice-default","voices":{"narrator":"voice-narrator"}}"#,
+        )
+        .expect("writes seed voices");
+
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let base = AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            crate::playground::PlaygroundFiles::new(assets.clone(), pkg),
+        );
+
+        assert_eq!(voices_path(&base), assets.join(VOICES_FILE));
+
+        let sid_a = "cccccccccccccccccccccccccccccccc";
+        let sid_b = "dddddddddddddddddddddddddddddddd";
+        let state_a = AppState::new_for_session(
+            &base,
+            sid_a.to_owned(),
+            assets.join("sessions").join(sid_a).join("players"),
+        );
+        let state_b = AppState::new_for_session(
+            &base,
+            sid_b.to_owned(),
+            assets.join("sessions").join(sid_b).join("players"),
+        );
+
+        let path_a = voices_path(&state_a);
+        let path_b = voices_path(&state_b);
+        assert_ne!(path_a, path_b);
+        assert_eq!(
+            path_a,
+            assets.join("sessions").join(sid_a).join(VOICES_FILE)
+        );
+        assert_eq!(
+            path_b,
+            assets.join("sessions").join(sid_b).join(VOICES_FILE)
+        );
+
+        // Fresh sessions inherit default/narrator from seed without mutating global voices.json.
+        let seeded_a = VoiceBook::read(&path_a).expect("reads seed for session A");
+        assert_eq!(seeded_a.default_voice(), Some("voice-default"));
+        assert_eq!(seeded_a.voice_of("narrator"), Some("voice-narrator"));
+
+        // Writing a character voice in session A isolates it from session B and the global file.
+        change_voice(&path_a, "innkeeper", Some("voice-a-only")).expect("writes session A voice");
+        assert!(path_a.exists());
+        assert!(!path_b.exists());
+        assert_eq!(
+            VoiceBook::read(&path_a)
+                .expect("reads A")
+                .voice_of("innkeeper"),
+            Some("voice-a-only")
+        );
+        assert_eq!(
+            VoiceBook::read(&path_b)
+                .expect("reads B")
+                .voice_of("innkeeper"),
+            None
+        );
+        assert_eq!(
+            VoiceBook::read(&assets.join(VOICES_FILE))
+                .expect("reads global")
+                .voice_of("innkeeper"),
+            None
+        );
     }
 }

@@ -171,6 +171,8 @@ fn a_build_tap_reads_back_from_its_action() {
         BuildTap::Open(Some(BuildPart::Skills)),
         BuildTap::Surprise,
         BuildTap::Submit,
+        BuildTap::EditLook,
+        BuildTap::SwitchHero,
         BuildTap::Pick {
             set: vec![
                 ("strength".to_owned(), "14".to_owned()),

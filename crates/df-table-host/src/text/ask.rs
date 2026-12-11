@@ -10,13 +10,16 @@
 use std::fmt;
 
 use df_ai::text::{TextOutcome, TextRequest, TextUsage, UnavailableReason};
-use df_ai::text_attempts::{DurableTextError, OperationKey, Qualification, Submission, Verdict};
+use df_ai::text_attempts::{
+    AttemptState, DurableTextError, OperationKey, Qualification, Submission, Verdict,
+};
 
 use super::codex_text::{GateClass, in_class};
 use super::{
     ServiceReason, TextRoute, TextRuntime, TextServiceCause, estimate_text_supplier_micro_usd,
-    profile_provider_model, text_usage_charge,
+    profile_provider_model, text_usage_charge, with_pre_reserved_pool,
 };
+use crate::spend::{OwnedPoolReservation, SpendRefusal};
 
 /// What the text service gave for a question: the reader's value, and whether it was a replay of
 /// an answer the service had already qualified.
@@ -238,6 +241,43 @@ impl TextRoute {
         in_class(class, self.service.submit(key, request)).await
     }
 
+    /// Atomically reserves session pool capacity before admitting a fresh text call when `key` is
+    /// not already answered in the attempt store. Refusing here prevents caching an `Unavailable`
+    /// outcome under `key`, so retrying the exact same request after topping up the pool succeeds.
+    fn reserve_pool_before_submit<E>(
+        &self,
+        key: &OperationKey,
+        request: &TextRequest,
+    ) -> Result<Option<(OwnedPoolReservation, u64)>, TextAskError<E>> {
+        let Some(spend) = &self.spend else {
+            return Ok(None);
+        };
+        if matches!(
+            self.store.state(key),
+            Some(AttemptState::Settled {
+                outcome: TextOutcome::Answered(_),
+                ..
+            })
+        ) {
+            return Ok(None);
+        }
+        let estimated = estimate_text_supplier_micro_usd(request);
+        match spend.reserve_pool_owned(estimated) {
+            Ok(reservation) => Ok(Some((reservation, estimated))),
+            Err(refusal) => {
+                (self.record)(format!(
+                    "SPEND refused kind=text profile={} reason={refusal:?}",
+                    request.profile.as_str()
+                ));
+                let reason = match refusal {
+                    SpendRefusal::InsufficientPool { .. } => ServiceReason::InsufficientPool,
+                    SpendRefusal::InvalidMargin(_) => ServiceReason::Configuration,
+                };
+                Err(with_reason(TextServiceCause::Refused, reason))
+            }
+        }
+    }
+
     /// Asks the service `request` under `key` and reads its answer with `read`: a fresh answer
     /// that reads is qualified (kept), one that does not is rejected; an answer the service
     /// already qualified replays through `read` without a call.
@@ -247,8 +287,8 @@ impl TextRoute {
         request: &TextRequest,
         read: impl Fn(&serde_json::Value) -> Result<T, E>,
     ) -> Result<Asked<T>, TextAskError<E>> {
-        let submitted = self
-            .submit(key, request)
+        let reservation = self.reserve_pool_before_submit(key, request)?;
+        let submitted = with_pre_reserved_pool(reservation, self.submit(key, request))
             .await
             .map_err(|error| with_reason(TextServiceCause::Refused, refusal_reason(error)))?;
         match submitted {
@@ -287,7 +327,16 @@ impl TextRoute {
         request: &TextRequest,
         read: impl Fn(&serde_json::Value) -> Result<T, E>,
     ) -> (Result<Asked<T>, TextAskError<E>>, TextCallBilling) {
-        let submitted = match self.submit(key, request).await {
+        let reservation = match self.reserve_pool_before_submit(key, request) {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                return (
+                    Err(error),
+                    TextCallBilling::unbilled(request.profile.as_str()),
+                );
+            }
+        };
+        let submitted = match with_pre_reserved_pool(reservation, self.submit(key, request)).await {
             Ok(submitted) => submitted,
             Err(error) => {
                 return (

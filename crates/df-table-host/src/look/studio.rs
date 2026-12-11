@@ -72,13 +72,13 @@ struct VersionCall {
 }
 
 /// What a new version is made from: the version it edits, if any, and the draft.
-struct VersionPlan {
-    parent: Option<LookVersion>,
-    draft: LookDraft,
-    changes: Vec<String>,
-    prompt: String,
-    base: String,
-    things: Vec<ThingReference>,
+pub(super) struct VersionPlan {
+    pub(super) parent: Option<LookVersion>,
+    pub(super) draft: LookDraft,
+    pub(super) changes: Vec<String>,
+    pub(super) prompt: String,
+    pub(super) base: String,
+    pub(super) things: Vec<ThingReference>,
 }
 
 /// The look studio of the host.
@@ -111,6 +111,10 @@ fn invalid_request(error: GenerateRequestError) -> LookError {
 /// The closed failure of a picture the image service did not store.
 pub(crate) fn failure_of(error: &GenerateError) -> PictureFailure {
     match error {
+        GenerateError::Backend {
+            backend: crate::imagegen::BackendError::ModerationBlocked,
+            ..
+        } => PictureFailure::Held,
         GenerateError::InvalidBody(_)
         | GenerateError::InvalidRequest(_)
         | GenerateError::NameBusy { .. }
@@ -253,10 +257,24 @@ fn parent_of(record: &StudioRecord, kept: Option<u64>) -> Result<Option<LookVers
     Ok(Some(parent.clone()))
 }
 
+/// Lead instruction giving a player's custom description top visual priority over defaults.
+const CUSTOM_FIRST_LEAD: &str = concat!(
+    "Priority player appearance instructions (depict every requested trait, hairstyle, facial ",
+    "hair, expression, scar, clothing, and aesthetic faithfully and visibly, overriding any ",
+    "conflicting baseline default): "
+);
+
+/// Reinforcing suffix on tune-up edits so requested changes visibly override unchanged boilerplate.
+const CUSTOM_EDIT_TAIL: &str = concat!(
+    " Make the requested visual change clearly and unmistakably visible in the edited picture; ",
+    "keep the hero's identity, pose, head-to-feet framing, plain studio background, and light ",
+    "only where they do not conflict with the requested change."
+);
+
 /// What a new version of `hero` with the settled `draft` is made from: a first render of the
 /// whole description on `base_pose`, or an edit of `parent` asking only for what changed (plus
 /// any custom refinement prompt), with the base pose shown as a reference.
-fn plan_version(
+pub(super) fn plan_version(
     studio: &Studio,
     hero: &PublicHero,
     draft: LookDraft,
@@ -269,11 +287,13 @@ fn plan_version(
         .filter(|text| !text.is_empty())
         .map(str::to_owned);
     let Some(parent) = parent else {
-        let mut description = studio.description(hero, &draft)?;
-        if let Some(extra) = &custom {
-            description.push_str(". ");
-            description.push_str(extra);
-        }
+        let base_description = studio.description(hero, &draft)?;
+        let description = match &custom {
+            Some(extra) => format!(
+                "{CUSTOM_FIRST_LEAD}{extra}. Hero context and baseline traits: {base_description}"
+            ),
+            None => base_description,
+        };
         let prompt = studio.first_prompt(&description);
         return Ok(VersionPlan {
             parent: None,
@@ -284,19 +304,32 @@ fn plan_version(
             things: Vec::new(),
         });
     };
-    let mut changes = studio.changes(&hero.species, &parent.draft, &draft)?;
-    if let Some(extra) = custom {
-        changes.push(extra);
+    let control_changes = studio.changes(&hero.species, &parent.draft, &draft)?;
+    let mut changes = Vec::with_capacity(control_changes.len() + usize::from(custom.is_some()));
+    if let Some(extra) = &custom {
+        changes.push(extra.clone());
     }
+    changes.extend(control_changes.iter().cloned());
     if changes.is_empty() {
         return Err(LookError::NothingChanged);
     }
+    let prompt = match &custom {
+        Some(extra) => {
+            let mut prompt_changes = Vec::with_capacity(control_changes.len() + 1);
+            prompt_changes.push(format!(
+                "Apply this requested visual change prominently and visibly: {extra}"
+            ));
+            prompt_changes.extend(control_changes);
+            format!("{}{CUSTOM_EDIT_TAIL}", studio.edit_prompt(&prompt_changes))
+        }
+        None => studio.edit_prompt(&changes),
+    };
     let base = parent.picture.clone().ok_or(LookError::NotKeepable {
         version: parent.id,
         state: parent.state,
     })?;
     Ok(VersionPlan {
-        prompt: studio.edit_prompt(&changes),
+        prompt,
         draft,
         changes,
         parent: Some(parent),
@@ -695,6 +728,15 @@ impl LookStudio {
                 };
                 self.settle(app, seat, &pending, Err(failed), 0, category)
                     .await?;
+                if matches!(
+                    &error,
+                    GenerateError::Backend {
+                        backend: crate::imagegen::BackendError::InsufficientPool { .. },
+                        ..
+                    }
+                ) {
+                    return Err(LookError::InsufficientPool);
+                }
                 return Err(LookError::Generate { cause: error });
             }
         };

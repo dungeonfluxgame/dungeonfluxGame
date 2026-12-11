@@ -5,6 +5,7 @@ use super::{actions, is_busy, panel};
 use crate::{
     copy, money,
     node::{Node, el},
+    qr_scan::{QR_VIDEO_ID, QrScanProblem, QrScanState},
     route::Route,
     state::{Field, Form, Intent, JoinScreen, Model, Remote},
     view::{
@@ -178,6 +179,73 @@ fn sign_in_for_code(lang: crate::copy::Lang) -> Node {
         .into()
 }
 
+fn qr_problem_copy(problem: QrScanProblem, lang: crate::copy::Lang) -> &'static str {
+    match problem {
+        QrScanProblem::NoDetector => copy::join::QR_NO_DETECTOR.get(lang),
+        QrScanProblem::NoCamera => copy::join::QR_NO_CAMERA.get(lang),
+        QrScanProblem::CrossOrigin => copy::join::QR_CROSS_ORIGIN.get(lang),
+        QrScanProblem::Unrecognized => copy::join::QR_UNRECOGNIZED.get(lang),
+    }
+}
+
+fn qr_scanner_panel(state: QrScanState, lang: crate::copy::Lang) -> Option<Node> {
+    match state {
+        QrScanState::Closed => None,
+        QrScanState::Scanning { problem } => {
+            let mut panel = el("section")
+                .class("qr-scanner")
+                .child(
+                    el("video")
+                        .class("qr-scanner-video")
+                        .attr("id", QR_VIDEO_ID)
+                        .attr("playsinline", "")
+                        .attr("muted", "")
+                        .attr("autoplay", ""),
+                )
+                .child(
+                    el("p")
+                        .class("qr-scanner-hint")
+                        .text(copy::join::QR_SCAN_HINT.get(lang)),
+                );
+            if let Some(problem) = problem {
+                panel = panel.child(
+                    el("div")
+                        .class("problem")
+                        .attr("role", "alert")
+                        .child(el("p").text(qr_problem_copy(problem, lang))),
+                );
+            }
+            Some(
+                panel
+                    .child(actions(vec![button(
+                        copy::join::CANCEL_QR_SCAN.get(lang),
+                        Some(Intent::CancelQrScanner),
+                        ButtonKind::Secondary,
+                        false,
+                    )]))
+                    .into(),
+            )
+        }
+        QrScanState::Unavailable(problem) => Some(
+            el("section")
+                .class("qr-scanner")
+                .child(
+                    el("div")
+                        .class("problem")
+                        .attr("role", "alert")
+                        .child(el("p").text(qr_problem_copy(problem, lang))),
+                )
+                .child(actions(vec![button(
+                    copy::join::CANCEL_QR_SCAN.get(lang),
+                    Some(Intent::CancelQrScanner),
+                    ButtonKind::Secondary,
+                    false,
+                )]))
+                .into(),
+        ),
+    }
+}
+
 fn room_code(
     screen: &JoinScreen,
     offset_east_minutes: i32,
@@ -186,7 +254,8 @@ fn room_code(
 ) -> Node {
     let error = screen.submit.error();
     let Some(preview) = &screen.code_preview else {
-        return form(Form::CodeLookup, copy::join::LOOK_UP_ROOM_CODE.get(lang))
+        let is_scanning = matches!(screen.qr_scan, QrScanState::Scanning { .. });
+        let lookup_form = form(Form::CodeLookup, copy::join::LOOK_UP_ROOM_CODE.get(lang))
             .child(error_summary(error))
             .child(text_field(
                 TextField {
@@ -199,12 +268,24 @@ fn room_code(
                 },
                 error,
             ))
-            .child(submit_button(
-                copy::join::LOOK_UP_CODE.get(lang),
-                copy::join::LOOKING_UP.get(lang),
-                screen.submit.is_sending(),
-            ))
-            .into();
+            .child(actions(vec![
+                submit_button(
+                    copy::join::LOOK_UP_CODE.get(lang),
+                    copy::join::LOOKING_UP.get(lang),
+                    screen.submit.is_sending(),
+                ),
+                button(
+                    copy::join::SCAN_QR_CODE.get(lang),
+                    Some(Intent::OpenQrScanner),
+                    ButtonKind::Secondary,
+                    screen.submit.is_sending() || is_scanning,
+                ),
+            ]));
+        let mut stack = el("div").class("stack").child(lookup_form);
+        if let Some(scanner) = qr_scanner_panel(screen.qr_scan, lang) {
+            stack = stack.child(scanner);
+        }
+        return stack.into();
     };
     el("div")
         .class("stack")
@@ -252,6 +333,7 @@ mod i18n_tests {
             submit: Submit::Idle,
             after_hold: None,
             requested: None,
+            qr_scan: QrScanState::Closed,
         };
         let text = join(&screen, &model, Lang::Es).text_content();
         assert!(text.contains("Unirse a una mesa"));

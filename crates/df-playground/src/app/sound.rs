@@ -3,6 +3,8 @@
 //! the toolbar; the sound and music switches are the toolbar's `Switch`es, sent to the host like
 //! the others.
 
+use std::cell::Cell;
+
 use wasm_bindgen::JsCast;
 #[cfg(feature = "studio")]
 use wasm_bindgen_futures::spawn_local;
@@ -16,10 +18,41 @@ use super::state::with_app;
 use crate::audio;
 #[cfg(feature = "studio")]
 use crate::controls::ControlsChange;
-use crate::sound_plan::AudioPrefs;
+use crate::sound_plan::{AudioPrefs, MUTE_TOGGLE_ACTION, apply_local_mute};
 
 /// The `data-action` of the volume slider.
 pub const VOLUME_ACTION: &str = "audio:volume";
+
+thread_local! {
+    /// Local per-device mute toggled from the phone's More menu; preserved across host pref polls.
+    static LOCAL_MUTED: Cell<bool> = const { Cell::new(false) };
+    /// Last audio prefs sent by the host so unmuting restores the host's setting cleanly.
+    static HOST_PREFS: Cell<AudioPrefs> = Cell::new(AudioPrefs::default());
+}
+
+/// Whether sound is currently unmuted on this client.
+pub fn is_sound_on() -> bool {
+    audio::prefs().sound_on
+}
+
+/// Toggles local client mute when the player taps the More sheet's mute control.
+pub fn on_action(action: &str) -> bool {
+    if action != MUTE_TOGGLE_ACTION {
+        return false;
+    }
+    let currently_on = audio::prefs().sound_on;
+    let next_muted = currently_on;
+    LOCAL_MUTED.with(|cell| cell.set(next_muted));
+    let base = HOST_PREFS.with(Cell::get);
+    let next = AudioPrefs {
+        sound_on: !next_muted,
+        ..base
+    };
+    audio::set_prefs(next);
+    #[cfg(feature = "studio")]
+    schedule_report();
+    true
+}
 
 /// The volume the slider of the event holds, when the event is the slider's.
 fn slider_of(event: &Event) -> Option<u8> {
@@ -63,8 +96,11 @@ pub fn on_release(event: &Event) -> bool {
 
 /// Takes `prefs`, which the host now holds, as the page's. A volume dragged and not yet let go is
 /// left alone until the host's own volume changes, because the host only hears it on release.
+/// A local mute toggled on this phone stays active across host preference updates.
 pub fn take_host_prefs(prefs: AudioPrefs) {
-    audio::set_prefs(prefs);
+    HOST_PREFS.with(|cell| cell.set(prefs));
+    let locally_muted = LOCAL_MUTED.with(Cell::get);
+    audio::set_prefs(apply_local_mute(prefs, locally_muted));
     #[cfg(feature = "studio")]
     schedule_report();
 }

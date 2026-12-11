@@ -376,6 +376,9 @@ pub struct AppState {
     /// The look studio, set once when the services start, so the phone's look routes on either
     /// listener reach the same picture generator and text service.
     look: OnceLock<Arc<crate::look::LookStudio>>,
+    /// The shared scene-plate image generator, lazily initialized from environment or injected
+    /// in tests.
+    image_generator: OnceLock<Arc<crate::imagegen::ImageGenerator>>,
     /// The check runner the persona routes started, so a seat's roll on either listener reaches
     /// the same judge, dice and table.
     check_rolls: OnceLock<Arc<crate::persona::check::CheckRoutes>>,
@@ -402,6 +405,9 @@ pub struct AppState {
     display_token: String,
     /// Optional session identifier when this state backs one isolated `/s/<session_id>/...` room.
     session_id: Option<String>,
+    /// Optional short session tag prefixed onto audit lines (`session=<tag> ...`) for concurrent
+    /// multi-session log readability.
+    session_tag: OnceLock<String>,
     /// Per-session (or single-table) players storage directory (`seats.json`, `heroes.json`,
     /// `creation.json`, `looks/`, `session-pool.json`).
     players_dir: PathBuf,
@@ -566,6 +572,7 @@ impl AppState {
             media_links: crate::media_links::MediaLinks::new(),
             speech: OnceLock::new(),
             look: OnceLock::new(),
+            image_generator: OnceLock::new(),
             check_rolls: OnceLock::new(),
             tempo: OnceLock::new(),
             text: OnceLock::new(),
@@ -577,6 +584,7 @@ impl AppState {
             battle_session: crate::battle_session::BattleSession::default(),
             display_token,
             session_id,
+            session_tag: OnceLock::new(),
             players_dir,
             public_origin: Mutex::new(None),
             account_secret: Mutex::new(None),
@@ -676,6 +684,21 @@ impl AppState {
         self.look.get()
     }
 
+    /// Injects a test image generator for scene-plate rendering.
+    #[cfg(test)]
+    pub(crate) fn set_image_generator(&self, generator: Arc<crate::imagegen::ImageGenerator>) {
+        let _ = self.image_generator.set(generator);
+    }
+
+    /// Returns the shared image generator for live scene-plate rendering, lazily initializing from
+    /// the process environment on first use.
+    pub(crate) fn image_generator(&self) -> Arc<crate::imagegen::ImageGenerator> {
+        Arc::clone(
+            self.image_generator
+                .get_or_init(|| Arc::new(crate::imagegen::ImageGenerator::from_environment(self))),
+        )
+    }
+
     /// Remembers the check runner the persona routes started. A second call keeps the first: the
     /// host runs one table of rolls.
     pub(crate) fn set_check_rolls(&self, checks: Arc<crate::persona::check::CheckRoutes>) {
@@ -748,6 +771,19 @@ impl AppState {
     /// Optional session identifier when this state serves an isolated `/s/<session_id>/...` room.
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
+    }
+
+    /// Sets the short session tag prefixed onto audit lines (`session=<tag> ...`). First call wins.
+    pub(crate) fn set_session_tag(&self, tag: String) {
+        let trimmed = tag.trim();
+        if !trimmed.is_empty() {
+            let _ = self.session_tag.set(trimmed.to_owned());
+        }
+    }
+
+    /// Returns the active short session log tag, if set.
+    pub(crate) fn session_tag(&self) -> Option<&str> {
+        self.session_tag.get().map(String::as_str)
     }
 
     /// Per-session (or single-table) players directory (`seats.json`, `heroes.json`,
@@ -958,20 +994,63 @@ impl AppState {
     pub(crate) const DM_DONE_DWELL: Duration = Duration::from_secs(5);
     /// How long the DM narration box dwells when another character starts speaking (2 s).
     pub(crate) const DM_SPEAKER_DWELL: Duration = Duration::from_secs(2);
+    /// Encoded bitrate of `SpeechOutputFormat::Mp3At22050Hz32Kbps` in bytes per second.
+    pub(crate) const VOICE_CLIP_BYTES_PER_SEC: u64 = 4_000;
+
+    /// Estimates spoken MP3 duration from `clip_bytes` at 32 kbps (`4_000` bytes/sec).
+    pub(crate) fn estimated_audio_duration(clip_bytes: u64) -> Duration {
+        let millis = clip_bytes
+            .saturating_mul(1_000)
+            .div_ceil(Self::VOICE_CLIP_BYTES_PER_SEC);
+        Duration::from_millis(millis)
+    }
+
+    /// Computes the DM narration fallback dwell floor: at least `fallback` (reading time), and
+    /// when a voice clip of `clip_bytes` is attached, at least `estimated_audio_duration +
+    /// DM_DONE_DWELL` so TV subtitles remain visible for the full spoken clip.
+    pub(crate) fn narration_dwell_for_clip(
+        fallback: Duration,
+        clip_bytes: Option<u64>,
+    ) -> Duration {
+        match clip_bytes {
+            Some(bytes) if bytes > 0 => fallback
+                .max(Self::estimated_audio_duration(bytes).saturating_add(Self::DM_DONE_DWELL)),
+            _ => fallback,
+        }
+    }
 
     /// Schedules clearing the DM narration box after `fallback` (reading-time ceiling) and tracks
     /// `clip` so [`Self::on_dm_clip_ended`] switches to [`Self::DM_DONE_DWELL`] (5 s) as soon as
-    /// the DM's TTS clip finishes playing on `/tv`.
+    /// the DM's TTS clip finishes playing on `/tv`. When `clip` names a stored media file, its
+    /// byte length extends the fallback ceiling to cover the entire spoken audio clip.
     pub(crate) fn schedule_dm_narration_clear(
         self: &Arc<Self>,
         clip: Option<String>,
         fallback: Duration,
     ) {
+        let clip_bytes = clip.as_deref().and_then(|name| {
+            let path = crate::media_library::media_directory(self.playground().files()).join(name);
+            std::fs::metadata(path).ok().map(|meta| meta.len())
+        });
+        self.schedule_dm_narration_clear_with_bytes(clip, clip_bytes, fallback);
+    }
+
+    /// Schedules clearing the DM narration box using an explicit `clip_bytes` length (avoiding a
+    /// filesystem stat when the caller already has `Voiced::Played { bytes, .. }`), cancelling any
+    /// prior clear timer first.
+    pub(crate) fn schedule_dm_narration_clear_with_bytes(
+        self: &Arc<Self>,
+        clip: Option<String>,
+        clip_bytes: Option<u64>,
+        fallback: Duration,
+    ) {
+        self.narration_rest.cancel();
+        let dwell = Self::narration_dwell_for_clip(fallback, clip_bytes);
         *self
             .dm_voice_clip
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = clip;
-        self.arm_narration_clear(fallback);
+        self.arm_narration_clear(dwell);
     }
 
     /// Called when `/tv` reports that `media` finished playing. If it matches the active DM voice
@@ -1501,7 +1580,11 @@ impl AppState {
     /// once it has been answered. It takes no lock but the log's, so it may run under the canvas
     /// lock.
     pub(crate) fn record_line(&self, text: String) {
-        self.log().push(text);
+        let line = match self.session_tag() {
+            Some(tag) => format!("session={tag} {text}"),
+            None => text,
+        };
+        self.log().push(line);
     }
 
     /// Records one audit line and queues it for the terminal at once, for work that goes on after

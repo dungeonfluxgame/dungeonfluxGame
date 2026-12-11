@@ -68,6 +68,9 @@ use crate::view::seat::{NAME_FIELD_ID, build};
 
 /// Where a phone keeps its seat key in the browser's storage, apart from its name.
 const SEAT_KEY_STORAGE: &str = "df-phone-seat-key";
+/// Where a phone keeps a signed `#account_token=` in `sessionStorage` (keyed by session id)
+/// across reloads until `PLAY_JOIN` seats the phone.
+const ACCOUNT_TOKEN_STORAGE: &str = "df-phone-account-token";
 /// The id of the room code field, read when Next is tapped.
 const CODE_FIELD_ID: &str = "ph-join-code";
 /// The page address's query key of the room code a join link carries.
@@ -126,6 +129,47 @@ pub(crate) fn is_host() -> bool {
             .as_ref()
             .is_some_and(|page| page.machine.is_host() || page.host_key.is_some())
     })
+}
+
+/// Whether this phone is currently in active gameplay (`view.story.is_some()`).
+pub(crate) fn in_game() -> bool {
+    SEAT.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .and_then(|page| page.machine.view())
+            .is_some_and(|view| view.story.is_some())
+    })
+}
+
+/// Current session pool balance in micro-USD, if reported by the host.
+pub(crate) fn session_pool_micro_usd() -> Option<u64> {
+    SEAT.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .and_then(|page| page.machine.view())
+            .and_then(|view| view.session_pool.as_ref())
+            .map(|pool| pool.balance_micro_usd)
+    })
+}
+
+/// Session-scoped `sessionStorage` key for persisting `#account_token=` until `PLAY_JOIN` seats
+/// the phone.
+fn account_token_storage_key() -> String {
+    match crate::path::current_session_id() {
+        Some(session_id) => format!("{ACCOUNT_TOKEN_STORAGE}:{session_id}"),
+        None => ACCOUNT_TOKEN_STORAGE.to_owned(),
+    }
+}
+
+/// Clears any persisted `#account_token=` from `sessionStorage` once the phone is seated or the
+/// token was refused.
+fn clear_stored_account_token() {
+    let key = account_token_storage_key();
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.session_storage().ok().flatten())
+    {
+        let _ = storage.remove_item(&key);
+    }
 }
 
 fn saved_adventure_id(index: usize) -> Option<String> {
@@ -295,9 +339,9 @@ fn on_key(event: &Event) {
 }
 
 /// Reads `?code=`, `?host=`, and `?account_token=` (or their `#...` fragment equivalents) once
-/// during phone boot and immediately scrubs those sensitive parameters from the browser address
-/// bar via `history.replaceState` so they do not persist in browser history, Referer, or shoulder-
-/// surfed URLs.
+/// during phone boot, persists `#account_token` in `sessionStorage` keyed by `session_id` before
+/// scrubbing so a mobile refresh on flaky Wi-Fi before `PLAY_JOIN` completes never loses it, and
+/// immediately scrubs sensitive parameters from the browser address bar via `history.replaceState`.
 fn take_and_scrub_url_secrets(window: &Window) -> (Option<String>, Option<String>, Option<String>) {
     let location = window.location();
     let search = location.search().unwrap_or_default();
@@ -307,16 +351,29 @@ fn take_and_scrub_url_secrets(window: &Window) -> (Option<String>, Option<String
         .map(str::trim)
         .filter(|key| !key.is_empty())
         .map(str::to_owned);
-    let account_token = url_param_value(&search, &hash, ACCOUNT_TOKEN_QUERY_KEY)
+    let from_url_account_token = url_param_value(&search, &hash, ACCOUNT_TOKEN_QUERY_KEY)
         .map(str::trim)
         .filter(|token| !token.is_empty())
         .map(str::to_owned);
+    let storage_key = account_token_storage_key();
+    let session_storage = window.session_storage().ok().flatten();
+    if let Some(token) = &from_url_account_token
+        && let Some(storage) = &session_storage
+    {
+        let _ = storage.set_item(&storage_key, token);
+    }
     if let Ok(pathname) = location.pathname()
         && let Some(cleaned) = scrub_secret_query_params(&pathname, &search, &hash)
         && let Ok(history) = window.history()
     {
         let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&cleaned));
     }
+    let account_token = from_url_account_token.or_else(|| {
+        session_storage
+            .and_then(|storage| storage.get_item(&storage_key).ok().flatten())
+            .map(|token| token.trim().to_owned())
+            .filter(|token| !token.is_empty())
+    });
     (code, host_key, account_token)
 }
 
@@ -437,6 +494,9 @@ fn draw() {
             page.name.clone_from(&typed);
         }
         let asks_code = needs_code(page);
+        if !asks_code {
+            super::qr_scan::stop();
+        }
         let mut screen = if asks_code {
             Some(code_screen(&page.machine, page.code_problem.as_deref()))
         } else {
@@ -561,6 +621,12 @@ fn set_field_value_by_id(id: &str, value: &str) {
     }
 }
 
+/// Populates the room-code input from a scanned QR code and submits it immediately.
+pub(super) async fn submit_scanned_code(code: String) {
+    set_field_value_by_id(CODE_FIELD_ID, &code);
+    enter_code().await;
+}
+
 /// Takes the code typed in the code field when the host says it is the table's
 /// (`path::PLAY_JOIN_CODE`); else says why not: not a room code's shape, the host's refusal, or
 /// that it did not reach the table.
@@ -611,6 +677,16 @@ fn change_machine(change: impl FnOnce(&mut SeatMachine)) {
     };
     let was_creating = creating();
     with_seat(|page| change(&mut page.machine));
+    let seated_now = with_seat(|page| {
+        matches!(
+            page.machine.state(),
+            SeatState::Seated { .. } | SeatState::ChooseHero { .. } | SeatState::Creation { .. }
+        )
+    })
+    .unwrap_or(false);
+    if seated_now {
+        clear_stored_account_token();
+    }
     match (was_creating, creating()) {
         (false, true) => super::look::enter(),
         (true, false) => super::look::leave(),
@@ -657,6 +733,17 @@ pub(super) fn redraw() {
 /// Back from the look studio to the player's heroes.
 pub(super) fn back() {
     apply(SeatEvent::Back);
+    spawn_local(async {
+        poll_once().await;
+    });
+}
+
+/// Returns from the seated lobby or hero build review to the hero picker without leaving the table.
+pub(super) fn switch_hero() {
+    apply(SeatEvent::SwitchHero);
+    spawn_local(async {
+        poll_once().await;
+    });
 }
 
 /// Reopens the look studio from a seated hero's build review.
@@ -1346,17 +1433,28 @@ async fn join(request: &JoinRequest) {
         draw();
         return;
     }
-    if answer.is_ok() {
-        crate::net::clear_link_token();
-        with_seat(|page| {
-            page.code = None;
-            page.account_token = None;
-        });
-    } else if matches!(answer, Err(CallError::Refused(_)))
-        && matches!(request, JoinRequest::Account { .. })
-    {
-        crate::net::clear_link_token();
-        with_seat(|page| page.account_token = None);
+    match &answer {
+        Ok(JoinStatus::Seated { .. }) => {
+            clear_stored_account_token();
+            crate::net::clear_link_token();
+            with_seat(|page| {
+                page.code = None;
+                page.account_token = None;
+            });
+        }
+        Ok(_) => {
+            crate::net::clear_link_token();
+            with_seat(|page| {
+                page.code = None;
+                page.account_token = None;
+            });
+        }
+        Err(CallError::Refused(_)) if matches!(request, JoinRequest::Account { .. }) => {
+            clear_stored_account_token();
+            crate::net::clear_link_token();
+            with_seat(|page| page.account_token = None);
+        }
+        Err(_) => {}
     }
     settle(answer, SeatEvent::JoinAnswered);
 }
@@ -1398,6 +1496,8 @@ async fn on_tap(tap: SeatTap) {
             .await;
         }
         SeatTap::EnterCode => enter_code().await,
+        SeatTap::ScanQr => super::qr_scan::start(),
+        SeatTap::CancelScanQr => super::qr_scan::stop(),
         SeatTap::RoomPrivacy(private) => {
             let answer =
                 post::<_, RoomPrivacyReply>(PLAY_SEAT_PRIVACY, &RoomPrivacyRequest { private })
@@ -1646,13 +1746,17 @@ async fn on_tap(tap: SeatTap) {
                 Ok(_) => {
                     if let Ok(view) = get::<SeatView>(PLAY_SEAT_VIEW).await {
                         apply(SeatEvent::ViewLoaded(Box::new(view)));
+                        crate::phone_kit::draw::nav::refresh();
                     }
                 }
                 Err(error) => {
-                    log_error(
-                        ErrorSource::Net,
-                        &format!("could not add to session pool: {}", player_words(&error)),
-                    );
+                    let message =
+                        format!("Could not add to session pool: {}", player_words(&error));
+                    log_error(ErrorSource::Net, &message);
+                    if in_game() {
+                        super::pages::note_problem(Some(message.clone()));
+                        super::voice::show_refusal(&message);
+                    }
                 }
             }
         }
@@ -1665,6 +1769,10 @@ async fn on_tap(tap: SeatTap) {
             settle(card.map_err(seat_error), SeatEvent::HeroChosen);
         }
         SeatTap::MakeHero => apply(SeatEvent::MakeHero),
+        SeatTap::SwitchHero => {
+            apply(SeatEvent::SwitchHero);
+            poll_once().await;
+        }
         SeatTap::Act(action) => {
             // A tap again on the same step while it is on its way is the same press: the screen
             // it answers is not drawn yet, and the button there is about to become another one.

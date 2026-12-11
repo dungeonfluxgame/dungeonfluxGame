@@ -233,6 +233,8 @@ pub enum LookError {
         cause: TextServiceCause,
         reason: Option<ServiceReason>,
     },
+    /// The session compute pool does not have enough balance to pay for this look operation.
+    InsufficientPool,
     /// Jev's answer did not read (`replayed` when it was a replay).
     AnswerRefused {
         replayed: bool,
@@ -315,7 +317,7 @@ impl LookError {
             Self::EmptyWords { .. } => LookErrorKind::EmptyWords,
             Self::TextServiceMissing { .. } => LookErrorKind::TextServiceMissing,
             Self::InvalidModel { .. } => LookErrorKind::InvalidModel,
-            Self::TextService { .. } => LookErrorKind::TextService,
+            Self::TextService { .. } | Self::InsufficientPool => LookErrorKind::TextService,
             Self::AnswerRefused { .. } => LookErrorKind::AnswerRefused,
             Self::InvalidOperationKey { .. } => LookErrorKind::InvalidOperationKey,
             Self::Held { .. } => LookErrorKind::Held,
@@ -356,6 +358,7 @@ impl LookError {
             Self::TextServiceMissing { .. } => "text_service_missing",
             Self::InvalidModel { .. } => "invalid_model",
             Self::TextService { .. } => "text_service",
+            Self::InsufficientPool => "insufficient_pool",
             Self::AnswerRefused { .. } => "answer_refused",
             Self::InvalidOperationKey => "invalid_operation_key",
             Self::Held { .. } => "held",
@@ -443,6 +446,9 @@ impl fmt::Display for LookError {
             Self::TextService { .. } | Self::AnswerRefused { .. } => {
                 formatter.write_str("your words could not be read just now; try again")
             }
+            Self::InsufficientPool => {
+                formatter.write_str(crate::imagegen::IMAGEGEN_INSUFFICIENT_POOL_MESSAGE)
+            }
             Self::InvalidOperationKey => {
                 formatter.write_str("the text service's operation key is not valid")
             }
@@ -466,6 +472,20 @@ impl fmt::Display for LookError {
                         ..
                     },
             } => formatter.write_str(crate::imagegen::IMAGEGEN_UNAVAILABLE_MESSAGE),
+            Self::Generate {
+                cause:
+                    GenerateError::Backend {
+                        backend: crate::imagegen::BackendError::InsufficientPool { .. },
+                        ..
+                    },
+            } => formatter.write_str(crate::imagegen::IMAGEGEN_INSUFFICIENT_POOL_MESSAGE),
+            Self::Generate {
+                cause:
+                    GenerateError::Backend {
+                        backend: crate::imagegen::BackendError::ModerationBlocked,
+                        ..
+                    },
+            } => formatter.write_str(crate::imagegen::IMAGEGEN_MODERATION_REFUSED_MESSAGE),
             Self::Generate { .. } => {
                 formatter.write_str("the picture could not be made just now; try again")
             }
@@ -516,6 +536,7 @@ impl RouteError for LookError {
             | Self::Locked { .. }
             | Self::LockBusy => StatusCode::CONFLICT,
             Self::Held { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::InsufficientPool => StatusCode::PAYMENT_REQUIRED,
             Self::TextServiceMissing { .. } | Self::StudioClosed => StatusCode::SERVICE_UNAVAILABLE,
             Self::TextService { .. } | Self::AnswerRefused { .. } => StatusCode::BAD_GATEWAY,
             Self::Generate { cause } => cause.status(),

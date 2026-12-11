@@ -86,9 +86,14 @@ pub(super) fn guidance_file_name(id: &PersonaId) -> String {
     format!("{id}{GUIDANCE_SUFFIX}")
 }
 
-/// The `personas` folder of the host's playground.
+/// The `personas` folder of the host's playground, isolated per session when `app.session_id()`
+/// is set.
 pub(super) fn persona_directory(app: &AppState) -> PathBuf {
-    app.playground().files().assets().join(PERSONA_DIRECTORY)
+    let assets = app.playground().files().assets();
+    match app.session_id().filter(|sid| !sid.is_empty()) {
+        Some(sid) => assets.join("sessions").join(sid).join(PERSONA_DIRECTORY),
+        None => assets.join(PERSONA_DIRECTORY),
+    }
 }
 
 /// The display names of the personas the campaign has state for (`ids`: the persona states its
@@ -425,5 +430,61 @@ pub(crate) async fn summaries_of(app: &AppState, names: Vec<String>) -> Vec<Pers
             app.record_line(format!("PERSONA unreadable error={}", error.key()));
             Vec::new()
         }
+    }
+}
+
+#[cfg(test)]
+mod session_isolation_tests {
+    use std::sync::Arc;
+
+    use super::{PERSONA_DIRECTORY, list_personas, persona_directory};
+    use crate::state::AppState;
+
+    #[test]
+    fn distinct_sessions_resolve_isolated_persona_directories() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let assets = dir.path().join("assets");
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(&assets).expect("assets dir");
+        std::fs::create_dir_all(&pkg).expect("pkg dir");
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let base = AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            crate::playground::PlaygroundFiles::new(assets.clone(), pkg),
+        );
+
+        assert_eq!(persona_directory(&base), assets.join(PERSONA_DIRECTORY));
+
+        let sid_a = "11111111111111111111111111111111";
+        let sid_b = "22222222222222222222222222222222";
+        let state_a = AppState::new_for_session(
+            &base,
+            sid_a.to_owned(),
+            assets.join("sessions").join(sid_a).join("players"),
+        );
+        let state_b = AppState::new_for_session(
+            &base,
+            sid_b.to_owned(),
+            assets.join("sessions").join(sid_b).join("players"),
+        );
+
+        let dir_a = persona_directory(&state_a);
+        let dir_b = persona_directory(&state_b);
+        assert_ne!(dir_a, dir_b);
+        assert_eq!(
+            dir_a,
+            assets.join("sessions").join(sid_a).join(PERSONA_DIRECTORY)
+        );
+        assert_eq!(
+            dir_b,
+            assets.join("sessions").join(sid_b).join(PERSONA_DIRECTORY)
+        );
+        assert!(
+            list_personas(&dir_a).expect("empty session dir").is_empty(),
+            "missing session personas directory falls back cleanly to empty"
+        );
     }
 }

@@ -11,9 +11,13 @@ use crate::look::studio::{LookViewer, ViewItem};
 use crate::phone_kit::PhonePanels;
 use crate::phone_kit::nav::page_action;
 use crate::phone_kit::page::{Block, Chip, MapNode, MapWay, Mark, NodeState, PickCard, Row, Stat};
-use crate::phone_kit::shell::{ButtonKind, ButtonSpec, EmptyState, PillTone, TabBadge, TabKey};
+use crate::phone_kit::shell::{
+    ButtonKind, ButtonSpec, EmptyState, MoreLink, PillTone, TabBadge, TabKey,
+};
 use crate::phone_kit::talk::{TalkPanel, ThreadLine};
-use crate::seat::wire::{SeatView, StoryLine};
+use crate::seat::screen::SeatTap;
+use crate::seat::wire::{HostChoice, LobbyStep, SeatView, StoryLine};
+use crate::sound_plan::MUTE_TOGGLE_ACTION;
 use crate::speaker_card::Portrait;
 
 /// The page of what the character carries.
@@ -1549,6 +1553,75 @@ pub fn new_painting(pages: &SeatPages, seen: u64) -> Option<&Kept> {
 /// The highest `seq` the pages keep: what the phone has seen once it has drawn them.
 pub fn newest_seq(pages: &SeatPages) -> u64 {
     pages.kept.iter().map(|kept| kept.seq).max().unwrap_or(0)
+}
+
+/// Formats a micro-USD balance as dollars and cents (`$5.55`).
+pub fn format_pool_balance(micro_usd: u64) -> String {
+    let dollars = micro_usd / 1_000_000;
+    let cents = (micro_usd % 1_000_000) / 10_000;
+    format!("${dollars}.{cents:02}")
+}
+
+/// Inputs deciding what links and actions the live phone's "more" sheet offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveMoreInputs {
+    pub has_paintings: bool,
+    pub sound_on: bool,
+    pub is_host: bool,
+    pub in_game: bool,
+    pub session_pool_micro_usd: Option<u64>,
+}
+
+/// The extra links and in-game controls listed inside the live phone's "more" sheet.
+pub fn live_more_links(inputs: LiveMoreInputs) -> Vec<MoreLink> {
+    let mut out = vec![MoreLink {
+        label: "Look closer".to_owned(),
+        action: page_action(LOOK_PAGE),
+    }];
+    if inputs.has_paintings {
+        out.push(MoreLink {
+            label: "Paintings".to_owned(),
+            action: page_action(GALLERY_PAGE),
+        });
+    }
+    out.push(MoreLink {
+        label: "Credits & Legal".to_owned(),
+        action: page_action(CREDITS_PAGE),
+    });
+    out.push(MoreLink {
+        label: if inputs.sound_on {
+            "Mute sound".to_owned()
+        } else {
+            "Unmute sound".to_owned()
+        },
+        action: MUTE_TOGGLE_ACTION.to_owned(),
+    });
+    if inputs.in_game {
+        let pool_label = match inputs.session_pool_micro_usd {
+            Some(balance) => format!(
+                "Add $5 to session pool (Session pool: {})",
+                format_pool_balance(balance)
+            ),
+            None => "Add $5 to session pool".to_owned(),
+        };
+        out.push(MoreLink {
+            label: pool_label,
+            action: SeatTap::ContributePool(500).action(),
+        });
+    }
+    if inputs.is_host {
+        out.push(MoreLink {
+            label: HostChoice::PauseSave.label().to_owned(),
+            action: SeatTap::Host(HostChoice::PauseSave).action(),
+        });
+    }
+    if inputs.in_game {
+        out.push(MoreLink {
+            label: "Leave the table".to_owned(),
+            action: SeatTap::Act(LobbyStep::Leave).action(),
+        });
+    }
+    out
 }
 
 /// The in-app Credits & Legal sheet containing the verbatim SRD 5.2.1 CC-BY-4.0 notice.

@@ -5,7 +5,7 @@ use axum::{
         Form, Path, Query, Request, State,
         rejection::{FormRejection, QueryRejection},
     },
-    http::{HeaderMap, header},
+    http::{HeaderMap, StatusCode, header},
     middleware::Next,
     response::{Html, IntoResponse, Redirect, Response},
 };
@@ -60,6 +60,7 @@ fn form_is_authorized<S, M, P>(
 }
 
 fn failure(reason: OAuthRefusal) -> Response {
+    crate::log::auth_error("oauth", reason.label(), StatusCode::SEE_OTHER);
     Redirect::to(&format!("/app/oauth/error/{}", reason.label())).into_response()
 }
 
@@ -202,6 +203,11 @@ pub(super) async fn callback<S: AccountStore, M: EmailSender, P: Ports>(
                 "ACCOUNT oauth_previous_session_kept outcome={}",
                 error.label()
             ),
+        );
+        crate::log::session_error(
+            "oauth_previous_session",
+            error.label(),
+            StatusCode::INTERNAL_SERVER_ERROR,
         );
     }
     let mut response = Redirect::to(path).into_response();

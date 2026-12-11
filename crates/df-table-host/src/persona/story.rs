@@ -705,11 +705,15 @@ pub(super) fn malformed(reason: impl Into<String>) -> StoryError {
 }
 
 pub(crate) fn story_path(app: &AppState) -> PathBuf {
-    app.playground()
-        .files()
-        .assets()
-        .join(EMOTIONS_DIRECTORY)
-        .join(STORY_FILE)
+    let assets = app.playground().files().assets();
+    match app.session_id().filter(|sid| !sid.is_empty()) {
+        Some(sid) => assets
+            .join("sessions")
+            .join(sid)
+            .join(EMOTIONS_DIRECTORY)
+            .join(STORY_FILE),
+        None => assets.join(EMOTIONS_DIRECTORY).join(STORY_FILE),
+    }
 }
 
 /// Where the record of story-made personas is kept: beside the stored plot.
@@ -752,6 +756,11 @@ pub(super) fn note_story_made(made: &mut BTreeMap<String, String>, story: &Story
 }
 
 fn write_story_file(path: &Path, text: &str) -> Result<(), StoryError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| StoryError::Unwritable {
+            cause: IoCause::from_kind(error.kind()),
+        })?;
+    }
     // On Windows a concurrent reader or file watcher can briefly return PermissionDenied;
     // retry a few times before refusing the write.
     const ATTEMPTS: usize = 6;
@@ -3266,5 +3275,91 @@ mod prompt_safety_tests {
                 "{name} must require SRD 5.2.1 and forbid WotC Product Identity"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod session_isolation_tests {
+    use std::sync::Arc;
+
+    use super::{EMOTIONS_DIRECTORY, STORY_FILE, STORY_MADE_FILE, story_made_path, story_path};
+    use crate::state::AppState;
+
+    fn test_base_state(dir: &std::path::Path) -> AppState {
+        let assets = dir.join("assets");
+        let pkg = dir.join("pkg");
+        std::fs::create_dir_all(&assets).expect("assets dir");
+        std::fs::create_dir_all(&pkg).expect("pkg dir");
+        let log = Arc::new(crate::event_log::EventLog::default());
+        AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.to_path_buf(),
+            crate::playground::PlaygroundFiles::new(assets, pkg),
+        )
+    }
+
+    #[test]
+    fn distinct_sessions_resolve_isolated_story_and_story_made_paths() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let base = test_base_state(dir.path());
+        let assets = base.playground().files().assets().to_path_buf();
+
+        assert_eq!(
+            story_path(&base),
+            assets.join(EMOTIONS_DIRECTORY).join(STORY_FILE)
+        );
+        assert_eq!(
+            story_made_path(&base),
+            assets.join(EMOTIONS_DIRECTORY).join(STORY_MADE_FILE)
+        );
+
+        let sid_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let sid_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let state_a = AppState::new_for_session(
+            &base,
+            sid_a.to_owned(),
+            assets.join("sessions").join(sid_a).join("players"),
+        );
+        let state_b = AppState::new_for_session(
+            &base,
+            sid_b.to_owned(),
+            assets.join("sessions").join(sid_b).join("players"),
+        );
+
+        let path_a = story_path(&state_a);
+        let path_b = story_path(&state_b);
+        assert_ne!(path_a, path_b);
+        assert_eq!(
+            path_a,
+            assets
+                .join("sessions")
+                .join(sid_a)
+                .join(EMOTIONS_DIRECTORY)
+                .join(STORY_FILE)
+        );
+        assert_eq!(
+            path_b,
+            assets
+                .join("sessions")
+                .join(sid_b)
+                .join(EMOTIONS_DIRECTORY)
+                .join(STORY_FILE)
+        );
+        assert_eq!(
+            story_made_path(&state_a),
+            assets
+                .join("sessions")
+                .join(sid_a)
+                .join(EMOTIONS_DIRECTORY)
+                .join(STORY_MADE_FILE)
+        );
+        assert_ne!(story_made_path(&state_a), story_made_path(&state_b));
+
+        // Writing to session A creates its parent folder without touching session B.
+        super::write_story_file(&path_a, "{}").expect("writes session A story");
+        assert!(path_a.exists());
+        assert!(!path_b.exists());
     }
 }

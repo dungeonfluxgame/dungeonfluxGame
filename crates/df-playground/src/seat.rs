@@ -180,6 +180,8 @@ pub enum SeatEvent {
     HeroesLoaded(Vec<HeroCard>),
     /// The host recorded the hero the player chose for their seat.
     HeroChosen(SeatCard),
+    /// Return from the seated lobby to the hero picker without leaving the table.
+    SwitchHero,
     MakeHero,
     ViewLoaded(Box<SeatView>),
     IntentAnswered(SeatIntentReply),
@@ -214,6 +216,9 @@ pub struct SeatMachine {
     settings: bool,
     /// Whether this phone holds the host seat, remembered across live play when `table` clears.
     is_host: bool,
+    /// Player intentionally navigated back to the hero picker while keeping their seat, so lobby
+    /// polls carrying the previous hero do not bounce them out of `ChooseHero`.
+    switching_hero: bool,
 }
 
 impl Default for SeatMachine {
@@ -228,6 +233,7 @@ impl Default for SeatMachine {
             table: None,
             settings: false,
             is_host: false,
+            switching_hero: false,
         }
     }
 }
@@ -324,6 +330,22 @@ impl SeatMachine {
                 SeatEvent::Back,
             ) => self.go(SeatState::WhoAreYou),
             (SeatState::Creation { seat }, SeatEvent::Back) => {
+                self.switching_hero = true;
+                self.go(SeatState::ChooseHero { seat, heroes: None })
+            }
+            (SeatState::ChooseHero { seat, .. }, SeatEvent::Back)
+                if seat.hero.is_some() && (seat.hero_locked || seat.plays.is_some()) =>
+            {
+                self.switching_hero = false;
+                let view = self.table.take();
+                self.go(SeatState::Seated { seat, view })
+            }
+            (SeatState::Seated { seat, view }, SeatEvent::SwitchHero)
+                if view.as_deref().is_none_or(|view| {
+                    view.stage != wire::TableStage::Playing && view.story.is_none()
+                }) =>
+            {
+                self.switching_hero = true;
                 self.go(SeatState::ChooseHero { seat, heroes: None })
             }
             (state, SeatEvent::JoinAnswered(status)) => self.joined(&state, status),
@@ -335,7 +357,11 @@ impl SeatMachine {
                 })
             }
             (SeatState::ChooseHero { .. }, SeatEvent::HeroChosen(seat)) => {
-                seat.hero.is_some() && self.seated(seat)
+                if seat.hero.is_none() {
+                    return false;
+                }
+                self.switching_hero = false;
+                self.seated(seat)
             }
             (SeatState::ChooseHero { seat, .. }, SeatEvent::MakeHero) => {
                 self.go(SeatState::Creation { seat })
@@ -351,7 +377,9 @@ impl SeatMachine {
                     .iter()
                     .find(|player| player.you)
                     .and_then(|player| player.hero.as_ref());
-                if view.story.is_some() || own_hero.is_some() {
+                let started = view.story.is_some() || view.stage == wire::TableStage::Playing;
+                if started || (!self.switching_hero && own_hero.is_some()) {
+                    self.switching_hero = false;
                     seat.hero_locked = true;
                     self.returning = Some(seat.clone());
                     self.table = None;
@@ -379,6 +407,7 @@ impl SeatMachine {
             (SeatState::Seated { .. }, SeatEvent::IntentAnswered(reply)) => match reply {
                 SeatIntentReply::Left => {
                     self.returning = None;
+                    self.switching_hero = false;
                     self.go(SeatState::WhoAreYou)
                 }
                 SeatIntentReply::Declined { reason } => {
@@ -395,6 +424,7 @@ impl SeatMachine {
     }
 
     fn hello(&mut self, hello: HelloReply) -> bool {
+        self.switching_hero = false;
         match hello {
             HelloReply::Seated { seat } => self.seated(seat),
             HelloReply::Returning { seat, friends } => {
@@ -466,6 +496,7 @@ impl SeatMachine {
                 ) =>
             {
                 self.returning = None;
+                self.switching_hero = false;
                 self.go(SeatState::WhoAreYou)
             }
             _ => {

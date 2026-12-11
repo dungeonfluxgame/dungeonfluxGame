@@ -66,7 +66,6 @@ pub(crate) mod talk;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
-#[cfg(feature = "dev-surfaces")]
 use std::time::Duration;
 
 use tokio::sync::Notify;
@@ -79,9 +78,7 @@ use self::presence::Presence;
 use self::request::SeatError;
 use self::room::{Missed, RoomDoor};
 use self::scenario::Scenario;
-#[cfg(feature = "dev-surfaces")]
-use self::talk::InboxEntry;
-use self::talk::{CastNote, SeatTalk};
+use self::talk::{CastNote, InboxEntry, SeatTalk};
 use crate::blocking::run_blocking;
 use crate::io_cause::IoCause;
 use crate::observe::WallClock;
@@ -337,7 +334,6 @@ impl SeatDesk {
     }
 
     /// Notes that a runner asked the inboxes of `seats` just now.
-    #[cfg(feature = "dev-surfaces")]
     fn note_inbox_polled(&self, seats: &[u64]) {
         let now = WallClock.now_ms();
         let mut polled = self
@@ -371,7 +367,6 @@ impl SeatDesk {
         self.said.notify_waiters();
     }
 
-    #[cfg(feature = "dev-surfaces")]
     /// The next entry of one of `seats` (the oldest waiting), with its seat, waiting up to
     /// `patience` for one; `None` when none came.
     pub(crate) async fn next_line(

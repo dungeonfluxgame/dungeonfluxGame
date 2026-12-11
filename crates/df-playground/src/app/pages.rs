@@ -33,7 +33,7 @@ use crate::pages::screens::{
     TALK_FIELD_ID, TALK_PAGE, TableWaits, WayCard, clue_viewer, new_painting, newest_seq,
     painting_page, panels, speakable_of,
 };
-use crate::pages::sheet::{RollShown, check_label, roll_of};
+use crate::pages::sheet::{RollShown, check_label, roll_of, roll_refusal_words};
 use crate::pages::wire::{BagAct, NoteAsk, PagesErrorKind, SeatPages};
 use crate::path::{
     PLAY_CREATION, PLAY_CREATION_CHOOSE, PLAY_CREATION_SUBMIT, PLAY_CREATION_SURPRISE,
@@ -938,6 +938,15 @@ async fn on_build_tap(tap: BuildTap) {
             }
             return;
         }
+        BuildTap::SwitchHero => {
+            with_build(|build| {
+                build.ui.part = None;
+                build.ui.problem = None;
+            });
+            LAST_BUILD.with(|last| *last.borrow_mut() = None);
+            super::seat::switch_hero();
+            return;
+        }
         BuildTap::SaveBackstory => {
             let quick = backstory_field(crate::pages::build::BACKSTORY_QUICK_FIELD_ID);
             let details = backstory_field(crate::pages::build::BACKSTORY_DETAILS_FIELD_ID);
@@ -1065,7 +1074,7 @@ async fn send_roll(check: SeatCheck) {
         },
         Err(CallError::Refused(rejection)) => RollShown::Told {
             check: label,
-            words: refusal_words(rejection.kind),
+            words: roll_refusal_words(&rejection),
         },
         Err(_) => RollShown::Told {
             check: label,

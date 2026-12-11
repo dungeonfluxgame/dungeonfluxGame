@@ -112,10 +112,12 @@ pub enum ServiceReason {
     Rejected,
     /// The attempt held no candidate.
     NotACandidate,
+    /// The session compute pool did not have enough balance to admit the call.
+    InsufficientPool,
 }
 
 impl ServiceReason {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::RequestRefused,
         Self::Conflict,
         Self::Store,
@@ -131,6 +133,7 @@ impl ServiceReason {
         Self::Unknown,
         Self::Rejected,
         Self::NotACandidate,
+        Self::InsufficientPool,
     ];
 
     pub fn key(self) -> &'static str {
@@ -150,6 +153,7 @@ impl ServiceReason {
             Self::Unknown => "unknown",
             Self::Rejected => "rejected",
             Self::NotACandidate => "not_a_candidate",
+            Self::InsufficientPool => "insufficient_pool",
         }
     }
 

@@ -26,6 +26,8 @@ pub enum SeatTap {
     PickFriend(u64),
     PlayHero(u64),
     MakeHero,
+    /// Return from the seated lobby to the hero picker without leaving the table.
+    SwitchHero,
     Act(LobbyStep),
     /// Start again from the room.
     Retry,
@@ -35,6 +37,10 @@ pub enum SeatTap {
     Roll,
     /// Take the room code typed in the code field.
     EnterCode,
+    /// Open the inline camera QR scanner on the room-code join screen.
+    ScanQr,
+    /// Close the inline camera QR scanner and release the camera stream.
+    CancelScanQr,
     /// Toggle whether the TV lobby hides both the join code and QR (streaming/private room mode).
     RoomPrivacy(bool),
     /// A choice of the host menu (`SeatAction::Host`).
@@ -83,11 +89,14 @@ impl SeatTap {
             Self::PickFriend(id) => format!("friend-pick-{id}"),
             Self::PlayHero(id) => format!("hero-{id}"),
             Self::MakeHero => "new-hero".to_owned(),
+            Self::SwitchHero => "switch-hero".to_owned(),
             Self::Act(action) => format!("act-{}", action.key()),
             Self::Retry => "retry".to_owned(),
             Self::Say(index) => format!("say-{index}"),
             Self::Roll => "roll".to_owned(),
             Self::EnterCode => "enter-code".to_owned(),
+            Self::ScanQr => "scan-qr".to_owned(),
+            Self::CancelScanQr => "cancel-scan-qr".to_owned(),
             Self::RoomPrivacy(true) => "privacy-hide".to_owned(),
             Self::RoomPrivacy(false) => "privacy-show".to_owned(),
             Self::Host(choice) => format!("host-{}", choice.key()),
@@ -120,9 +129,12 @@ impl SeatTap {
             "back" => Some(Self::Back),
             "join-guest" => Some(Self::JoinGuest),
             "new-hero" => Some(Self::MakeHero),
+            "switch-hero" => Some(Self::SwitchHero),
             "retry" => Some(Self::Retry),
             "roll" => Some(Self::Roll),
             "enter-code" => Some(Self::EnterCode),
+            "scan-qr" => Some(Self::ScanQr),
+            "cancel-scan-qr" => Some(Self::CancelScanQr),
             "privacy-hide" => Some(Self::RoomPrivacy(true)),
             "privacy-show" => Some(Self::RoomPrivacy(false)),
             "chronicle-keep-all" => Some(Self::ChronicleKeepAll),
@@ -502,7 +514,10 @@ pub fn code_screen(machine: &SeatMachine, problem: Option<&str>) -> JoinScreen {
             tone: PillTone::Danger,
             glyph: Some(PhoneGlyph::Warning),
         }),
-        buttons: vec![button("Next", ButtonKind::Primary, SeatTap::EnterCode)],
+        buttons: vec![
+            button("Next", ButtonKind::Primary, SeatTap::EnterCode),
+            button("Scan QR code", ButtonKind::Secondary, SeatTap::ScanQr),
+        ],
         ..JoinScreen::default()
     }
 }
@@ -929,6 +944,14 @@ fn choose_hero(machine: &SeatMachine, seat: &SeatCard, heroes: Option<&[HeroCard
             }
         }
     }
+    // A seated player browsing heroes can return straight to the lobby with their current hero.
+    if seat.hero.is_some() && (seat.hero_locked || seat.plays.is_some()) {
+        screen.buttons.push(button(
+            "Back to lobby",
+            ButtonKind::Secondary,
+            SeatTap::Back,
+        ));
+    }
     // The host may put the TV back on its home screen before a hero is chosen.
     if machine.table().is_some_and(|view| view.is_host) {
         screen.buttons.push(button(
@@ -1077,6 +1100,11 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
         ButtonKind::Secondary,
         SeatTap::ContributePool(500),
     ));
+    buttons.push(button(
+        "Switch hero",
+        ButtonKind::Secondary,
+        SeatTap::SwitchHero,
+    ));
     if view.is_host {
         buttons.push(button(
             HostChoice::Home.label(),
@@ -1103,9 +1131,8 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
         format!("{} {}.", lobby_lead(&view.players), waiting_for_host(view))
     };
     if let Some(pool) = &view.session_pool {
-        let dollars = pool.balance_micro_usd / 1_000_000;
-        let cents = (pool.balance_micro_usd % 1_000_000) / 10_000;
-        lead.push_str(&format!(" Session pool: ${dollars}.{cents:02}."));
+        let balance = crate::pages::screens::format_pool_balance(pool.balance_micro_usd);
+        lead.push_str(&format!(" Session pool: {balance}."));
     }
     Some(JoinScreen {
         header: Some(seat_header(machine, seat)),

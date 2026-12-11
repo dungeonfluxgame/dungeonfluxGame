@@ -421,10 +421,14 @@ mod screens {
             SeatTap::PickFriend(12),
             SeatTap::PlayHero(3),
             SeatTap::MakeHero,
+            SeatTap::SwitchHero,
             SeatTap::Act(LobbyStep::Ready),
             SeatTap::Act(LobbyStep::Leave),
             SeatTap::Retry,
             SeatTap::Roll,
+            SeatTap::EnterCode,
+            SeatTap::ScanQr,
+            SeatTap::CancelScanQr,
             SeatTap::RoomPrivacy(true),
             SeatTap::RoomPrivacy(false),
             SeatTap::ChronicleKeepAll,
@@ -730,6 +734,79 @@ mod screens {
             story_screen.field_placeholder.as_deref(),
             Some("Enter your premise and plot points (one per line)...")
         );
+    }
+
+    #[test]
+    fn switching_hero_from_seated_lobby_returns_to_hero_picker_without_leaving_seat() {
+        let mut machine = seated();
+        let mut view = lobby_view(true);
+        view.players[0].hero = Some(crate::seat::wire::TableHero {
+            id: 4,
+            name: "Vix".to_owned(),
+            species: "elf".to_owned(),
+            class: "fighter".to_owned(),
+            portrait: None,
+            pack: HeroPack::default(),
+        });
+        machine.apply(SeatEvent::ViewLoaded(Box::new(view.clone())));
+        let lobby = screen_of(&machine).expect("lobby screen");
+        assert!(
+            lobby
+                .buttons
+                .iter()
+                .any(|button| button.label == "Switch hero" && button.tap == SeatTap::SwitchHero),
+            "lobby must offer Switch hero separately from Leave the table"
+        );
+        assert!(
+            lobby
+                .buttons
+                .iter()
+                .any(|button| button.tap == SeatTap::Act(LobbyStep::Leave)),
+            "Leave the table remains separate"
+        );
+
+        assert!(machine.apply(SeatEvent::SwitchHero));
+        assert_eq!(machine.state().key(), "choose_hero");
+        assert_eq!(
+            machine.returning(),
+            Some(&with_hero(card(1, PlayerKind::Guest))),
+            "player keeps their seat when switching heroes"
+        );
+
+        // Lobby polls carrying the previous hero must not snap the player back out of ChooseHero.
+        assert!(machine.apply(SeatEvent::HeroesLoaded(Vec::new())));
+        assert!(machine.apply(SeatEvent::ViewLoaded(Box::new(view.clone()))));
+        assert_eq!(machine.state().key(), "choose_hero");
+
+        let picker = screen_of(&machine).expect("hero picker screen");
+        assert!(
+            picker
+                .buttons
+                .iter()
+                .any(|button| button.label == "Back to lobby" && button.tap == SeatTap::Back),
+            "seated player browsing heroes can go back to lobby"
+        );
+
+        // Hero picker -> Make a new hero -> Back returns to hero picker without leaving table.
+        assert!(machine.apply(SeatEvent::MakeHero));
+        assert_eq!(machine.state().key(), "creation");
+        assert!(machine.apply(SeatEvent::Back));
+        assert_eq!(machine.state().key(), "choose_hero");
+        assert!(machine.apply(SeatEvent::ViewLoaded(Box::new(view))));
+        assert_eq!(machine.state().key(), "choose_hero");
+
+        // Back from hero picker returns straight to seated lobby with current hero.
+        assert!(machine.apply(SeatEvent::Back));
+        assert_eq!(machine.state().key(), "seated");
+    }
+
+    #[test]
+    fn code_screen_offers_scan_qr_code_alongside_manual_entry() {
+        let machine = at_who_are_you();
+        let screen = crate::seat::screen::code_screen(&machine, None);
+        let taps: Vec<SeatTap> = screen.buttons.iter().map(|button| button.tap).collect();
+        assert_eq!(taps, vec![SeatTap::EnterCode, SeatTap::ScanQr]);
+        assert_eq!(screen.buttons[1].label, "Scan QR code");
     }
 }
 

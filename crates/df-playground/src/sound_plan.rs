@@ -4,10 +4,15 @@
 //! The audio module starts and stops the browser's elements; this module only says which ones. It
 //! reads no clock and touches no element, so native tests cover it.
 
+use std::collections::VecDeque;
+
 use serde::{Deserialize, Serialize};
 
 use crate::controls::Device;
 use crate::scene::{Cue, Track};
+
+/// Maximum waiting voice narration clips held in the FIFO queue before dropping the oldest.
+pub const MAXIMUM_QUEUED_VOICES: usize = 16;
 
 /// The playback preferences: sound on or muted, the background music on or off, and a master
 /// volume over each sound's own. The host keeps them across restarts (`Controls::audio`), so every
@@ -123,8 +128,98 @@ pub fn music_change(playing: Option<&Track>, wanted: Option<&Track>) -> MusicCha
     }
 }
 
+/// The `data-action` of the phone's local sound mute toggle in the "more" sheet.
+pub const MUTE_TOGGLE_ACTION: &str = "audio:mute-toggle";
+
+/// Combines the host's audio preferences with the phone's local mute override so host pref polls
+/// never unmute a player who muted locally.
+pub fn apply_local_mute(host_prefs: AudioPrefs, locally_muted: bool) -> AudioPrefs {
+    AudioPrefs {
+        sound_on: host_prefs.sound_on && !locally_muted,
+        ..host_prefs
+    }
+}
+
 /// The browser's volume, from 0 to 1, for a percent. A percent over 100 is held at full (the
 /// scene checks it before it gets here).
 pub fn volume_of(percent: u8) -> f64 {
     f64::from(percent.min(crate::limits::MAXIMUM_VOLUME_PERCENT)) / 100.0
+}
+
+/// Whether `media` is a spoken TTS/narration clip (`voice-*.mp3`, etc.) that must play one at a
+/// time in FIFO order instead of overlapping. Short SFX stings (such as `sting-reveal.mp3`) return
+/// `false` so they play independently without blocking or being blocked by voice narration.
+pub fn is_voice_cue(media: &str) -> bool {
+    let name = media.rsplit('/').next().unwrap_or(media);
+    name.len() > 6
+        && name
+            .get(..6)
+            .is_some_and(|head| head.eq_ignore_ascii_case("voice-"))
+}
+
+/// One voice narration cue waiting in [`VoiceQueue`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueuedVoice {
+    pub id: u64,
+    pub media: String,
+    pub volume_percent: u8,
+}
+
+/// Strict sequential FIFO queue for voice narration clips: only one clip plays at a time and the
+/// next starts only when the active clip ends or fails.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct VoiceQueue {
+    active: Option<u64>,
+    pending: VecDeque<QueuedVoice>,
+}
+
+impl VoiceQueue {
+    /// Queues `voice`. Returns `Some(voice)` immediately if no voice clip is currently playing, or
+    /// `None` if another clip is active (in which case `voice` waits in FIFO order).
+    pub fn enqueue(&mut self, voice: QueuedVoice) -> Option<QueuedVoice> {
+        if self.active == Some(voice.id) || self.pending.iter().any(|item| item.id == voice.id) {
+            return None;
+        }
+        if self.active.is_none() {
+            self.active = Some(voice.id);
+            return Some(voice);
+        }
+        if self.pending.len() >= MAXIMUM_QUEUED_VOICES {
+            self.pending.pop_front();
+        }
+        self.pending.push_back(voice);
+        None
+    }
+
+    /// Marks the active clip `cue_id` finished (ended or failed) and returns the next waiting
+    /// voice clip to start, if any. Stale completions for non-active ids are ignored.
+    pub fn finish(&mut self, cue_id: u64) -> Option<QueuedVoice> {
+        if self.active != Some(cue_id) {
+            return None;
+        }
+        match self.pending.pop_front() {
+            Some(next) => {
+                self.active = Some(next.id);
+                Some(next)
+            }
+            None => {
+                self.active = None;
+                None
+            }
+        }
+    }
+
+    /// Drops active and queued voice clips (called when the host restarts).
+    pub fn clear(&mut self) {
+        self.active = None;
+        self.pending.clear();
+    }
+
+    pub fn active(&self) -> Option<u64> {
+        self.active
+    }
+
+    pub fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
 }

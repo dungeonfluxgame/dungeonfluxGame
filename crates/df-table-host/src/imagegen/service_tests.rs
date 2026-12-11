@@ -1108,7 +1108,7 @@ async fn imagegen_bills_post_generation_validation_failure_timeout_tokens_and_bl
     assert!(matches!(
         refused,
         GenerateError::Backend {
-            backend: BackendError::Unaccepted { .. },
+            backend: BackendError::InsufficientPool { .. },
             ..
         }
     ));

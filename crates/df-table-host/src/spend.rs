@@ -340,6 +340,57 @@ impl Drop for PoolReservation<'_> {
     }
 }
 
+/// Owned RAII hold on the session pool, for async scopes that outlive a local `&SessionSpendLedger`
+/// borrow. Automatically releases the reserved micro-USD on drop if not committed.
+pub struct OwnedPoolReservation {
+    ledger: Arc<SessionSpendLedger>,
+    held_micro_usd: u64,
+}
+
+impl OwnedPoolReservation {
+    /// Explicitly releases the reservation before drop.
+    pub fn release(mut self) {
+        self.release_inner();
+    }
+
+    /// Atomically releases this hold and commits `charge` inside one ledger lock acquisition.
+    pub fn commit(mut self, charge: SpendCharge) -> (SpendEntry, u64) {
+        let (entry, balance, revision, snapshot) = {
+            let mut guard = self
+                .ledger
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if self.held_micro_usd > 0 {
+                guard.reserved_micro_usd =
+                    guard.reserved_micro_usd.saturating_sub(self.held_micro_usd);
+                self.held_micro_usd = 0;
+            }
+            self.ledger.record_call_locked(&mut guard, charge)
+        };
+        self.ledger.schedule_persist(revision, snapshot);
+        (entry, balance)
+    }
+
+    fn release_inner(&mut self) {
+        if self.held_micro_usd > 0 {
+            let mut guard = self
+                .ledger
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.reserved_micro_usd = guard.reserved_micro_usd.saturating_sub(self.held_micro_usd);
+            self.held_micro_usd = 0;
+        }
+    }
+}
+
+impl Drop for OwnedPoolReservation {
+    fn drop(&mut self) {
+        self.release_inner();
+    }
+}
+
 struct PersistSlot {
     pending: Option<(u64, SessionPoolSnapshot)>,
     latest_revision: u64,
@@ -800,6 +851,31 @@ impl SessionSpendLedger {
         &self,
         estimated_supplier_micro_usd: u64,
     ) -> Result<PoolReservation<'_>, SpendRefusal> {
+        let billed = self.reserve_billed(estimated_supplier_micro_usd)?;
+        Ok(PoolReservation {
+            ledger: self,
+            billed,
+            held_micro_usd: billed.billed_micro_usd,
+        })
+    }
+
+    /// Like [`Self::reserve_pool`], returning an owned [`OwnedPoolReservation`] that can cross
+    /// async task-local scopes without borrowing the ledger.
+    pub fn reserve_pool_owned(
+        self: &Arc<Self>,
+        estimated_supplier_micro_usd: u64,
+    ) -> Result<OwnedPoolReservation, SpendRefusal> {
+        let billed = self.reserve_billed(estimated_supplier_micro_usd)?;
+        Ok(OwnedPoolReservation {
+            ledger: Arc::clone(self),
+            held_micro_usd: billed.billed_micro_usd,
+        })
+    }
+
+    fn reserve_billed(
+        &self,
+        estimated_supplier_micro_usd: u64,
+    ) -> Result<BilledCost, SpendRefusal> {
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let billed = apply_profit_margin(
             estimated_supplier_micro_usd,
@@ -827,11 +903,7 @@ impl SessionSpendLedger {
         guard.reserved_micro_usd = guard
             .reserved_micro_usd
             .saturating_add(billed.billed_micro_usd);
-        Ok(PoolReservation {
-            ledger: self,
-            billed,
-            held_micro_usd: billed.billed_micro_usd,
-        })
+        Ok(billed)
     }
 
     /// Pre-quotes a video generation call using canonical Fal.ai list rates from

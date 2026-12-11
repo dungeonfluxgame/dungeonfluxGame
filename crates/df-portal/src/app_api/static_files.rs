@@ -159,5 +159,6 @@ pub fn router_for_bundle(directory: impl Into<PathBuf>) -> Router {
         .route("/app", get(shell))
         .route("/app/", get(shell))
         .route("/app/{*path}", get(file_or_shell))
+        .layer(axum::middleware::from_fn(crate::log::request_logging))
         .with_state(Arc::new(directory.into()))
 }

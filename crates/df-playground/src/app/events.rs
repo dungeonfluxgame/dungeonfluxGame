@@ -118,10 +118,16 @@ pub fn on_click(event: &Event) {
     if crate::phone_kit::draw::nav::on_action(&action) {
         return;
     }
+    if sound::on_action(&action) {
+        crate::phone_kit::draw::nav::close_more();
+        return;
+    }
     if super::seat::dispatch(&action) {
+        crate::phone_kit::draw::nav::close_more();
         return;
     }
     if super::pages::dispatch(&action) {
+        crate::phone_kit::draw::nav::close_more();
         return;
     }
     let handled = voice::on_action(&action);

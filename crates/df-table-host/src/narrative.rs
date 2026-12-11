@@ -5,6 +5,9 @@
 //! party persona binding + opening Act asks on `/play`, and typed musical impulses to
 //! `crate::tempo::TempoDirector`.
 
+mod scene_plate;
+mod turn_loop;
+
 use std::sync::{Arc, Mutex, PoisonError};
 
 use df_playground::fixture::PlateKind;
@@ -12,7 +15,13 @@ use df_playground::overlay::{Edit, Glyph, Progress, StoryMark};
 use df_playground::scene::{ImageSlot, SceneChange};
 use df_playground::seat::wire::{AskKind, StoryDraft, SuggestedLine};
 
+use self::scene_plate::{
+    PAINTING_SCENE_TITLE, build_opening_plate_prompt, collect_seated_hero_visuals,
+    spawn_scene_plate_render,
+};
+use self::turn_loop::{DmSessionHandle, DmSessionSeed, spawn_dm_loop};
 use crate::persona::story::{Story, StoryRequest, StoryScene};
+use crate::seat::adventure::AdventureMode;
 use crate::seat::book::Book;
 use crate::seat::talk::Asking;
 use crate::state::AppState;
@@ -105,6 +114,7 @@ struct DirectorState {
     draft: Option<StoryDraft>,
     constraints: SessionZeroConstraints,
     active_scene_index: usize,
+    dm_session: Option<DmSessionHandle>,
 }
 
 /// Single shared Narrative Engine facade owned by [`AppState`].
@@ -365,12 +375,15 @@ impl NarrativeDirector {
             .await
             .is_ok()
             && has_stinger;
-        let intro_clip = match &voiced {
-            Some(crate::speech::Voiced::Played { clip, .. }) => Some(clip.clone()),
-            _ => None,
+        let (intro_clip, intro_clip_bytes) = match &voiced {
+            Some(crate::speech::Voiced::Played { clip, bytes, .. }) => {
+                (Some(clip.clone()), Some(*bytes))
+            }
+            _ => (None, None),
         };
-        app.schedule_dm_narration_clear(
+        app.schedule_dm_narration_clear_with_bytes(
             intro_clip,
+            intro_clip_bytes,
             crate::persona::routes::rest_of_narration(&opening_intro),
         );
 
@@ -394,54 +407,61 @@ impl NarrativeDirector {
         crate::persona::story::read_story(&path).ok()
     }
 
-    /// Transitions `/tv` and `/play` from the Lobby into the plotted opening scene:
-    /// - Shows the story title, scene progress, backdrop, and opening narration on `/tv`.
-    /// - Binds every seated hero to its persona so `/play` opens the live Play screen.
-    /// - Records the opening narration on the Story log and sends 3 contextual opening Act cards
-    ///   to every seated phone.
-    /// - Posts a typed [`NarrativeSignal::OpeningScene`] impulse to
-    ///   [`crate::tempo::TempoDirector`].
-    pub async fn begin_opening_scene(
-        &self,
-        app: &AppState,
-        fallback_title: &str,
-        fallback_blurb: &str,
-    ) {
-        let story = self.load_story(app);
-        let (title, place, total_scenes, narration, asking) = match &story {
-            Some(plotted) => {
-                let title = if plotted.title.trim().is_empty() {
-                    fallback_title.to_owned()
-                } else {
-                    plotted.title.clone()
-                };
-                let total = u16::try_from(plotted.scenes.len().max(1)).unwrap_or(1);
-                let first_scene = plotted.scenes.first();
-                let place = first_scene
-                    .map(|scene| scene.place.clone())
-                    .unwrap_or_else(|| "Opening Scene".to_owned());
-                let narration = compose_opening_narration(plotted, first_scene);
-                let asking = opening_ask_for_story(plotted, first_scene);
-                (title, place, total, narration, asking)
-            }
-            None => {
-                let title = fallback_title.to_owned();
-                let place = "Opening Scene".to_owned();
-                let narration = fallback_blurb.to_owned();
-                let asking = fallback_opening_ask(&title);
-                (title, place, 1, narration, asking)
+    /// Stops any active autonomous Storyteller loop and scene-plate render owned by this session.
+    pub fn stop_dm_session(&self) {
+        let existing = self.lock().dm_session.take();
+        if let Some(handle) = existing {
+            handle.stop();
+        }
+    }
+
+    /// Unified production opening transition from the lobby into live play (`ALPHA-017`,
+    /// `ALPHA-019`, `ALPHA-020`):
+    /// - Emits ONE unified opening narration + optional TTS clip + stinger + Tempo signal (never
+    ///   double-voicing or leaking `story.json` into Free Roam).
+    /// - Binds every seated hero to its persona, records the opening beat on Story, and posts the
+    ///   first party Ask to `/play`.
+    /// - Starts the bounded autonomous Storyteller turn loop and kicks off live 16:9 opening
+    ///   scene-plate generation.
+    pub(crate) async fn open_opening_scene(&self, app: &Arc<AppState>, mode: AdventureMode) {
+        self.stop_dm_session();
+
+        let (seat_ids, hero_names) = bind_seated_personas(app).await;
+        let opening = match &mode {
+            AdventureMode::FreeRoam => free_roam_opening(&hero_names),
+            AdventureMode::Story | AdventureMode::Resume(_) => {
+                story_mode_opening(self.load_story(app))
             }
         };
 
         self.lock().active_scene_index = 0;
 
-        // 1. Voice opening narration if TTS is started, then update TV with opening backdrop,
-        //    story mark, opening narration, and synchronized voice clip.
+        // Synthesize ONE Storyteller TTS clip before swapping the fixture and TV scene.
         let voiced = match app.speech() {
-            Some(speech) => speech.narrate(&narration).await,
+            Some(speech) => speech.narrate(&opening.narration).await,
             None => None,
         };
+        let (clip_name, clip_bytes) = match &voiced {
+            Some(crate::speech::Voiced::Played { clip, bytes, .. }) => {
+                (Some(clip.clone()), Some(*bytes))
+            }
+            _ => (None, None),
+        };
+
+        // Switch to the clean scene fixture BEFORE placing the narration and backdrop so the
+        // scene transition clears the lobby cleanly without wiping the narration box.
+        let _ = crate::playground::go_fixture(app, "painters_day.json").await;
+
         let mut changes = vec![
+            SceneChange::Home {
+                edit: df_playground::home::change::HomeEdit::Clear {},
+            },
+            SceneChange::Screen {
+                edit: df_playground::lobby::change::ScreenEdit::LobbyClear {},
+            },
+            SceneChange::Screen {
+                edit: df_playground::lobby::change::ScreenEdit::LoadingClear {},
+            },
             SceneChange::Image {
                 slot: ImageSlot::TvBackdrop,
                 media: OPENING_BACKDROP.to_owned(),
@@ -453,17 +473,17 @@ impl NarrativeDirector {
             },
             SceneChange::Story {
                 mark: StoryMark {
-                    title: title.clone(),
+                    title: opening.title.clone(),
                     progress: Some(Progress {
                         index: 1,
-                        total: total_scenes,
-                        title: Some(clean_phrase(&place)),
+                        total: opening.total_scenes,
+                        title: Some(clean_phrase(&opening.place)),
                     }),
                 },
             },
             SceneChange::Narration {
-                text: Some(narration.clone()),
-                speaker: Edit::Set(title.clone()),
+                text: Some(opening.narration.clone()),
+                speaker: Edit::Set("Storyteller".to_owned()),
                 badge: Edit::Set(Glyph::Star),
                 continue_label: Edit::Keep,
                 voice: None,
@@ -471,55 +491,232 @@ impl NarrativeDirector {
                 progress: Edit::Keep,
             },
         ];
-        if let Some(crate::speech::Voiced::Played { clip, .. }) = &voiced {
+        let stinger_path = crate::media_library::media_directory(app.playground().files())
+            .join(STORY_STINGER_MEDIA);
+        let has_stinger = stinger_path.is_file();
+        if has_stinger {
+            changes.push(SceneChange::Sound {
+                media: STORY_STINGER_MEDIA.to_owned(),
+                target: df_playground::scene::Target::Tv,
+                volume_percent: STORY_STINGER_VOLUME,
+            });
+        }
+        if let Some(clip) = &clip_name {
             changes.push(crate::speech::sound_change(clip));
         }
-        let _ = crate::playground::apply_scene_changes(app, changes).await;
+        let stinger_played = crate::playground::apply_scene_changes(app, changes)
+            .await
+            .is_ok()
+            && has_stinger;
+        app.schedule_dm_narration_clear_with_bytes(
+            clip_name,
+            clip_bytes,
+            crate::persona::routes::rest_of_narration(&opening.narration),
+        );
 
-        // 2. Bind each seated hero to a persona so `/play` switches to the live Play screen.
-        let mut seat_ids = Vec::new();
-        if let Ok(mut open) = app.seats().open().await {
-            let bindings: Vec<(u64, String)> = open
-                .books()
-                .records()
-                .iter()
-                .map(|record| {
-                    let persona = record.persona.clone().unwrap_or_else(|| {
-                        record.hero.map_or_else(
-                            || format!("seat-{}", record.seat),
-                            |hero_id| format!("hero-{hero_id}"),
-                        )
-                    });
-                    (record.seat, persona)
-                })
-                .collect();
-            for (seat, persona) in bindings {
-                let _ = open.books().bind_persona(seat, Some(&persona));
-                seat_ids.push(seat);
-            }
-            let _ = open.save(Book::Seats).await;
-        }
-
-        // 3. Record opening narration on the Story log and post the first party Ask to `/play`.
         let ask_id = {
             let mut talk = app.seats().talk();
-            talk.hear(None, &narration);
+            talk.hear(None, &opening.narration);
             if seat_ids.is_empty() {
                 0
             } else {
-                talk.ask(&seat_ids, asking)
+                talk.ask(&seat_ids, opening.asking)
             }
         };
 
-        // 4. Signal TempoDirector (respecting creation_paused mute state).
         if let Some(tempo) = app.tempo() {
             let _ = tempo.signal(NarrativeSignal::OpeningScene).await;
         }
 
-        app.record_line(format!(
-            "NARRATIVE opening_scene title={title} place={place} seats={} ask={ask_id}",
-            seat_ids.len()
+        let seed = DmSessionSeed {
+            adventure_title: opening.title.clone(),
+            adventure_mode: mode.clone(),
+            current_location: clean_phrase(&opening.place),
+            total_scenes: opening.total_scenes,
+            scene_index: 1,
+        };
+        let handle = spawn_dm_loop(Arc::clone(app), seed);
+        let plate_slot = handle.plate_slot();
+        self.lock().dm_session = Some(handle);
+
+        let heroes = collect_seated_hero_visuals(app).await;
+        let plate_prompt =
+            build_opening_plate_prompt(&opening.place, &opening.plate_atmosphere, &heroes);
+        spawn_scene_plate_render(
+            Arc::clone(app),
+            plate_slot,
+            "opening",
+            PAINTING_SCENE_TITLE,
+            plate_prompt,
+        );
+
+        app.record_line_and_echo(format!(
+            "NARRATIVE opening_scene mode={} title={:?} place={:?} seats={} ask={ask_id} \
+             stinger_played={stinger_played} voiced={}",
+            mode.key(),
+            opening.title,
+            opening.place,
+            seat_ids.len(),
+            matches!(voiced, Some(crate::speech::Voiced::Played { .. }))
         ));
+    }
+}
+
+struct OpeningBeat {
+    title: String,
+    place: String,
+    total_scenes: u16,
+    narration: String,
+    plate_atmosphere: String,
+    asking: Asking,
+}
+
+async fn bind_seated_personas(app: &AppState) -> (Vec<u64>, Vec<String>) {
+    let mut seat_ids = Vec::new();
+    let mut hero_names = Vec::new();
+    if let Ok(mut open) = app.seats().open().await {
+        let mut records = open.books().records().to_vec();
+        records.sort_by_key(|record| record.seat);
+        let bindings: Vec<(u64, String, String)> = records
+            .iter()
+            .map(|record| {
+                let persona = record.persona.clone().unwrap_or_else(|| {
+                    record.hero.map_or_else(
+                        || format!("seat-{}", record.seat),
+                        |hero_id| format!("hero-{hero_id}"),
+                    )
+                });
+                let display_name = record
+                    .hero
+                    .and_then(|hero_id| open.books().hero(hero_id))
+                    .map(|hero| hero.name.clone())
+                    .unwrap_or_else(|| record.name.clone());
+                (record.seat, persona, display_name)
+            })
+            .collect();
+        for (seat, persona, name) in bindings {
+            let _ = open.books().bind_persona(seat, Some(&persona));
+            seat_ids.push(seat);
+            if !name.trim().is_empty() {
+                hero_names.push(name);
+            }
+        }
+        let _ = open.save(Book::Seats).await;
+    }
+    (seat_ids, hero_names)
+}
+
+fn free_roam_opening(hero_names: &[String]) -> OpeningBeat {
+    let title = "Free Roam".to_owned();
+    let place = "Lantern Crossroads".to_owned();
+    let party_intro = if hero_names.is_empty() {
+        "You stand together".to_owned()
+    } else {
+        format!("{} gather", join_prose_list(hero_names))
+    };
+    let narration = format!(
+        "Amber lanternlight cuts through the cool morning mist at Lantern Crossroads, where \
+         merchants unlatch canvas stalls beside the warm stone doorway of the Wayfarer's Rest. \
+         {party_intro} near the weathered timber charter board as town bells chime the hour and \
+         the cobbled road winds onward toward the hills."
+    );
+    let plate_atmosphere = "Morning mist curling over wet cobblestones of a lively walled \
+        medieval market crossroads at dawn, warm amber street lanterns glowing beside a stone \
+        tavern doorway, timber notice board, canvas market stalls, distant hills beyond a stone \
+        gate."
+        .to_owned();
+    let asking = Asking {
+        kind: AskKind::Line,
+        prompt: "Lantern Crossroads wakes around you. Where do you begin?".to_owned(),
+        cards: vec![
+            SuggestedLine {
+                label: "Step into the Wayfarer's Rest".to_owned(),
+                line: "I push open the tavern door and listen for local rumours over a warm mug."
+                    .to_owned(),
+                thing: None,
+            },
+            SuggestedLine {
+                label: "Inspect the charter board".to_owned(),
+                line: "I walk over to the timber charter board to read the newest postings and \
+                       bounties."
+                    .to_owned(),
+                thing: None,
+            },
+            SuggestedLine {
+                label: "Stroll the market lane".to_owned(),
+                line: "I weave through the waking market stalls and ask a merchant what news \
+                       arrived with the dawn caravans."
+                    .to_owned(),
+                thing: None,
+            },
+        ],
+        note: None,
+    };
+    OpeningBeat {
+        title,
+        place,
+        total_scenes: 1,
+        narration,
+        plate_atmosphere,
+        asking,
+    }
+}
+
+fn story_mode_opening(story: Option<Story>) -> OpeningBeat {
+    match story {
+        Some(plotted) => {
+            let title = if plotted.title.trim().is_empty() {
+                "New Adventure".to_owned()
+            } else {
+                plotted.title.clone()
+            };
+            let total_scenes = u16::try_from(plotted.scenes.len().max(1)).unwrap_or(1);
+            let first_scene = plotted.scenes.first();
+            let place = first_scene
+                .map(|scene| scene.place.clone())
+                .unwrap_or_else(|| "Opening Scene".to_owned());
+            let narration = compose_opening_narration(&plotted, first_scene);
+            let plate_atmosphere = first_scene
+                .map(|scene| {
+                    if scene.dressing.is_empty() {
+                        plotted.hook.clone()
+                    } else {
+                        format!(
+                            "Key details visible in the scene: {}.",
+                            scene.dressing.join(", ")
+                        )
+                    }
+                })
+                .unwrap_or_else(|| plotted.hook.clone());
+            let asking = opening_ask_for_story(&plotted, first_scene);
+            OpeningBeat {
+                title,
+                place,
+                total_scenes,
+                narration,
+                plate_atmosphere,
+                asking,
+            }
+        }
+        None => {
+            let title = "New Adventure".to_owned();
+            let place = "Opening Scene".to_owned();
+            let narration = "Morning mist clings to the cobblestones beyond the walled town \
+                gate as your party steps into the square and the first bells ring."
+                .to_owned();
+            let plate_atmosphere = "Atmospheric walled fantasy town square at dawn, lantern \
+                glow, cobblestones, stone archways and market roofs."
+                .to_owned();
+            let asking = fallback_opening_ask(&title);
+            OpeningBeat {
+                title,
+                place,
+                total_scenes: 1,
+                narration,
+                plate_atmosphere,
+                asking,
+            }
+        }
     }
 }
 
@@ -671,6 +868,9 @@ fn fallback_opening_ask(title: &str) -> Asking {
         note: None,
     }
 }
+
+#[cfg(test)]
+mod narrative_tests;
 
 #[cfg(test)]
 mod tests {

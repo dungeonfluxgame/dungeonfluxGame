@@ -781,3 +781,14 @@ async fn a_wire_intent_through_the_route_writes_its_line_and_no_projection_line(
         "{line}"
     );
 }
+
+#[test]
+fn standalone_dice_seed_uses_os_entropy_rather_than_a_fixed_constant() {
+    let seeds: Vec<u64> = (0..4)
+        .map(|_| super::routes::standalone_dice_seed().expect("os entropy"))
+        .collect();
+    assert!(
+        seeds.windows(2).any(|pair| pair[0] != pair[1]),
+        "standalone dice seeds must vary across sessions: {seeds:?}"
+    );
+}

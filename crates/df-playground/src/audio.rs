@@ -27,7 +27,9 @@ use crate::media::AudioState;
 use crate::page_log::{self, now_ms, with_log};
 use crate::path::media_file;
 use crate::scene::{Cue, Track};
-use crate::sound_plan::{AudioPrefs, MusicChange, fresh_cues, music_change};
+use crate::sound_plan::{
+    AudioPrefs, MusicChange, QueuedVoice, VoiceQueue, fresh_cues, is_voice_cue, music_change,
+};
 use crate::timeline::{EndReason, ErrorSource, TimelineKind};
 
 /// The attribute of an audio element that holds the sequence number of its timeline record.
@@ -56,6 +58,10 @@ struct Engine {
     music_blocked: bool,
     /// Sounds started and not yet over. One the browser refuses or cannot load is let go at once.
     effects: Vec<HtmlAudioElement>,
+    /// Sequential FIFO playback queue for TTS/voice narration clips so two voices never overlap.
+    voice_queue: VoiceQueue,
+    /// Currently playing voice narration element and its cue id, if any.
+    active_voice: Option<(u64, HtmlAudioElement)>,
 }
 
 thread_local! {
@@ -89,6 +95,9 @@ pub fn set_prefs(prefs: AudioPrefs) {
     let action = with_engine(|engine| {
         let before = std::mem::replace(&mut engine.prefs, prefs);
         for audio in &engine.effects {
+            apply_prefs(audio, &prefs, false);
+        }
+        if let Some((_, audio)) = &engine.active_voice {
             apply_prefs(audio, &prefs, false);
         }
         let Some((track, audio)) = &engine.music else {
@@ -148,7 +157,7 @@ pub fn note_error(message: String) {
 fn open_record(audio: &HtmlAudioElement, media: &str, kind: Kind) {
     let kind = match kind {
         Kind::Music => TimelineKind::Music,
-        Kind::Effect => TimelineKind::Sound,
+        Kind::Effect | Kind::Voice => TimelineKind::Sound,
     };
     let now = now_ms();
     if let Some(seq) = with_log(|log| log.open(kind, media, now, None, None))
@@ -177,12 +186,24 @@ fn on_media_ended(event: &Event) {
         .and_then(|target| target.dyn_into::<HtmlAudioElement>().ok())
     {
         end_record(&audio, EndReason::Ended);
+        advance_voice_if_active(&audio);
     }
 }
 
 /// Forgets which cues were taken in, because the host that numbered them started again.
 pub fn forget_cues() {
-    with_engine(|engine| engine.seen_cue = None);
+    let stopped_voice = with_engine(|engine| {
+        engine.seen_cue = None;
+        engine.voice_queue.clear();
+        engine.active_voice.take()
+    });
+    if let Some((_, audio)) = stopped_voice {
+        end_record(&audio, EndReason::Removed);
+        if let Err(error) = audio.pause() {
+            note_error(format!("could not pause narration: {}", js_message(&error)));
+        }
+        audio.set_src("");
+    }
 }
 
 fn new_audio(
@@ -214,6 +235,7 @@ fn is_lock(error: &JsValue) -> bool {
 enum Kind {
     Music,
     Effect,
+    Voice,
 }
 
 /// Lets an effect go: it will not play, so nothing should keep it.
@@ -222,8 +244,68 @@ fn release_effect(audio: &HtmlAudioElement) {
     with_engine(|engine| engine.effects.retain(|held| held != audio));
 }
 
+/// If `audio` is the currently active voice clip, finishes it and starts the next queued clip.
+fn advance_voice_if_active(audio: &HtmlAudioElement) {
+    let next = with_engine(|engine| {
+        let is_active = engine
+            .active_voice
+            .as_ref()
+            .is_some_and(|(_, current)| current == audio);
+        if !is_active {
+            return None;
+        }
+        let (cue_id, _) = engine.active_voice.take()?;
+        engine.voice_queue.finish(cue_id)
+    });
+    if let Some(next) = next {
+        play_voice(next);
+    }
+}
+
+/// Marks a voice clip failed and advances the FIFO queue to the next waiting voice clip.
+fn fail_voice(audio: &HtmlAudioElement) {
+    end_record(audio, EndReason::Failed);
+    advance_voice_if_active(audio);
+}
+
+/// Starts a queued voice narration clip, stepping to the next clip if element creation fails.
+fn play_voice(mut voice: QueuedVoice) {
+    loop {
+        match new_audio(&voice.media, voice.volume_percent, false, false) {
+            Ok(audio) => {
+                EFFECT_FAILED.with(|handler| {
+                    if let Err(error) = audio
+                        .add_event_listener_with_callback("error", handler.as_ref().unchecked_ref())
+                    {
+                        note_error(format!(
+                            "could not watch narration for failure: {}",
+                            js_message(&error)
+                        ));
+                    }
+                });
+                with_engine(|engine| engine.active_voice = Some((voice.id, audio.clone())));
+                start(&audio, voice.media, Kind::Voice);
+                return;
+            }
+            Err(error) => {
+                note_error(format!(
+                    "could not play '{}': {}",
+                    voice.media,
+                    js_message(&error)
+                ));
+                let next = with_engine(|engine| engine.voice_queue.finish(voice.id));
+                match next {
+                    Some(queued) => voice = queued,
+                    None => return,
+                }
+            }
+        }
+    }
+}
+
 /// Starts an audio element and its timeline record. A refusal is recorded and ends the record; for
-/// music it also marks it blocked, and an effect that did not start is let go.
+/// music it also marks it blocked, an effect that did not start is let go, and a voice clip that
+/// failed advances the voice queue so subsequent narration is never stalled.
 fn start(audio: &HtmlAudioElement, media: String, kind: Kind) {
     open_record(audio, &media, kind);
     let promise = match audio.play() {
@@ -231,8 +313,10 @@ fn start(audio: &HtmlAudioElement, media: String, kind: Kind) {
         Err(error) => {
             note_error(format!("could not play '{media}': {}", js_message(&error)));
             end_record(audio, EndReason::Failed);
-            if kind == Kind::Effect {
-                release_effect(audio);
+            match kind {
+                Kind::Effect => release_effect(audio),
+                Kind::Voice => fail_voice(audio),
+                Kind::Music => {}
             }
             return;
         }
@@ -251,8 +335,10 @@ fn start(audio: &HtmlAudioElement, media: String, kind: Kind) {
             Err(error) => {
                 note_refusal(&error, &media, kind);
                 end_record(&audio, EndReason::Failed);
-                if kind == Kind::Effect {
-                    release_effect(&audio);
+                match kind {
+                    Kind::Effect => release_effect(&audio),
+                    Kind::Voice => fail_voice(&audio),
+                    Kind::Music => {}
                 }
             }
         }
@@ -273,7 +359,7 @@ fn note_refusal(error: &JsValue, media: &str, kind: Kind) {
     }
 }
 
-/// An effect's file failed to load or play: let it go.
+/// An effect or voice clip failed to load or play: let it go and advance the voice queue if needed.
 fn on_effect_error(event: &Event) {
     let Some(audio) = event
         .target()
@@ -282,7 +368,17 @@ fn on_effect_error(event: &Event) {
         return;
     };
     note_error(format!("a sound did not load: {}", audio.src()));
-    release_effect(&audio);
+    let is_voice = with_engine(|engine| {
+        engine
+            .active_voice
+            .as_ref()
+            .is_some_and(|(_, current)| current == &audio)
+    });
+    if is_voice {
+        fail_voice(&audio);
+    } else {
+        release_effect(&audio);
+    }
 }
 
 fn user_activation_seen() -> bool {
@@ -404,6 +500,19 @@ pub fn play_cues(cues: &[Cue], cue_count: u64, device: Device) {
     }
     for cue in fresh.play {
         with_engine(|engine| engine.last_cue = engine.last_cue.max(cue.id));
+        if is_voice_cue(&cue.media) {
+            let start_now = with_engine(|engine| {
+                engine.voice_queue.enqueue(QueuedVoice {
+                    id: cue.id,
+                    media: cue.media.clone(),
+                    volume_percent: cue.volume_percent,
+                })
+            });
+            if let Some(voice) = start_now {
+                play_voice(voice);
+            }
+            continue;
+        }
         match new_audio(&cue.media, cue.volume_percent, false, false) {
             Ok(audio) => {
                 hold_effect(&audio);

@@ -2,7 +2,10 @@
 
 use crate::controls::Device;
 use crate::scene::{Cue, Target, Track};
-use crate::sound_plan::{AudioPrefs, FreshCues, MusicChange, fresh_cues, music_change, volume_of};
+use crate::sound_plan::{
+    AudioPrefs, FreshCues, MAXIMUM_QUEUED_VOICES, MusicChange, QueuedVoice, VoiceQueue,
+    apply_local_mute, fresh_cues, is_voice_cue, music_change, volume_of,
+};
 
 fn cue(id: u64, target: Target) -> Cue {
     Cue {
@@ -181,4 +184,111 @@ fn a_first_run_has_the_sound_on_the_music_off_and_a_volume_a_slider_can_reach() 
     );
     assert!(!prefs.music_plays());
     assert!(prefs.volume_percent <= 100);
+}
+
+#[test]
+fn voice_media_classification_separates_tts_narration_from_sfx_stings() {
+    assert!(is_voice_cue("voice-1.mp3"));
+    assert!(is_voice_cue("voice-37.mp3"));
+    assert!(is_voice_cue("VOICE-2.ogg"));
+    assert!(is_voice_cue("media/voice-9.mp3"));
+    assert!(!is_voice_cue("sting-reveal.mp3"));
+    assert!(!is_voice_cue("bell.mp3"));
+    assert!(!is_voice_cue("voice-"));
+    assert!(!is_voice_cue("tavern-music.mp3"));
+}
+
+#[test]
+fn voice_queue_plays_narration_clips_strictly_sequentially_in_fifo_order() {
+    let mut queue = VoiceQueue::default();
+    let first = QueuedVoice {
+        id: 2,
+        media: "voice-1.mp3".to_owned(),
+        volume_percent: 90,
+    };
+    let second = QueuedVoice {
+        id: 3,
+        media: "voice-2.mp3".to_owned(),
+        volume_percent: 90,
+    };
+    let third = QueuedVoice {
+        id: 4,
+        media: "voice-3.mp3".to_owned(),
+        volume_percent: 85,
+    };
+
+    // First voice clip starts immediately; subsequent clips wait instead of overlapping.
+    assert_eq!(queue.enqueue(first.clone()), Some(first));
+    assert_eq!(queue.active(), Some(2));
+    assert_eq!(queue.enqueue(second.clone()), None);
+    assert_eq!(queue.enqueue(third.clone()), None);
+    assert_eq!(queue.pending_len(), 2);
+
+    // Duplicate enqueue for an active or already queued cue is ignored.
+    assert_eq!(queue.enqueue(second.clone()), None);
+    assert_eq!(queue.pending_len(), 2);
+
+    // Stale finish for a non-active cue does not interrupt the playing clip.
+    assert_eq!(queue.finish(99), None);
+    assert_eq!(queue.active(), Some(2));
+
+    // When cue 2 ends (or fails), cue 3 starts next, then cue 4, then idle.
+    assert_eq!(queue.finish(2), Some(second));
+    assert_eq!(queue.active(), Some(3));
+    assert_eq!(
+        queue.finish(2),
+        None,
+        "duplicate ended/error for cue 2 ignored"
+    );
+    assert_eq!(queue.finish(3), Some(third));
+    assert_eq!(queue.active(), Some(4));
+    assert_eq!(queue.finish(4), None);
+    assert_eq!(queue.active(), None);
+    assert_eq!(queue.pending_len(), 0);
+}
+
+#[test]
+fn voice_queue_stays_bounded_when_flooded_and_clears_on_restart() {
+    let mut queue = VoiceQueue::default();
+    let _ = queue.enqueue(QueuedVoice {
+        id: 1,
+        media: "voice-1.mp3".to_owned(),
+        volume_percent: 80,
+    });
+    for id in 2..=(MAXIMUM_QUEUED_VOICES as u64 + 5) {
+        assert_eq!(
+            queue.enqueue(QueuedVoice {
+                id,
+                media: format!("voice-{id}.mp3"),
+                volume_percent: 80,
+            }),
+            None
+        );
+    }
+    assert_eq!(queue.pending_len(), MAXIMUM_QUEUED_VOICES);
+    queue.clear();
+    assert_eq!(queue.active(), None);
+    assert_eq!(queue.pending_len(), 0);
+}
+
+#[test]
+fn local_mute_override_survives_host_audio_pref_updates() {
+    let host_on = AudioPrefs {
+        sound_on: true,
+        music_on: true,
+        volume_percent: 85,
+    };
+    let muted = apply_local_mute(host_on, true);
+    assert!(!muted.sound_on);
+    assert!(muted.music_on);
+    assert_eq!(muted.volume_percent, 85);
+
+    let unmuted = apply_local_mute(host_on, false);
+    assert!(unmuted.sound_on);
+
+    let host_off = AudioPrefs {
+        sound_on: false,
+        ..host_on
+    };
+    assert!(!apply_local_mute(host_off, false).sound_on);
 }

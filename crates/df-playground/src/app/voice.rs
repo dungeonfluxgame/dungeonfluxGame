@@ -328,13 +328,32 @@ fn on_mic() {
     }
 }
 
-/// Asks the browser for the microphone, for the words of `target`. This is called from the click,
-/// so the browser may ask the person.
+/// Asks the browser for the microphone, for the words of `target`. This is called synchronously
+/// inside the click event so mobile Safari unlocks `AudioContext` and permits `getUserMedia`.
 fn begin_recording(target: MicTarget) {
-    let ready = try_with_app(|app| composer_inputs(app).0.mic == MicLook::Ready).unwrap_or(false);
+    let ready = match target {
+        MicTarget::Composer => {
+            try_with_app(|app| composer_inputs(app).0.mic == MicLook::Ready).unwrap_or(false)
+        }
+        MicTarget::Talk => talk_mic(super::pages::seat_stt()) == TalkMic::Ready,
+    };
     if !ready {
         return;
     }
+    if target == MicTarget::Talk {
+        super::pages::note_problem(None);
+    }
+    let pending = match Capture::begin_open() {
+        Ok(pending) => pending,
+        Err(error) => {
+            with_voice(|voice| {
+                voice.target = target;
+                voice.note = None;
+            });
+            fail_capture(error);
+            return;
+        }
+    };
     let generation = with_voice(|voice| {
         voice.state = step(voice.state, ComposerEvent::MicPressed, voice.has_text());
         voice.target = target;
@@ -346,7 +365,7 @@ fn begin_recording(target: MicTarget) {
     });
     sync();
     spawn_local(async move {
-        let opened = Capture::open().await;
+        let opened = pending.finish().await;
         let asking = with_voice(|voice| {
             voice.generation == generation && voice.state == ComposerState::RequestingMic
         });
@@ -461,13 +480,23 @@ fn stop_recording(reached_longest: bool) {
     }
 }
 
+/// Owns request-lived microphone PCM bytes and zeroes them on drop, even if cancelled mid-flight.
+struct ScrubBytes(Vec<u8>);
+
+impl Drop for ScrubBytes {
+    fn drop(&mut self) {
+        self.0.fill(0);
+    }
+}
+
 /// Sends a recording to the host and puts the text it writes down in the box as a draft. A
 /// seated phone sends it on its seat's route, by its own switch.
-async fn transcribe(mut recording: Vec<u8>, generation: u64) {
+async fn transcribe(recording: Vec<u8>, generation: u64) {
+    let recording = ScrubBytes(recording);
     // The release client is always a seat's phone; the studio may also write a recording down
-    // through the development host.
+    // through the development host when no seat key is active.
     #[cfg(feature = "studio")]
-    let seated = with_app(|app| app.seat_play.is_some());
+    let seated = with_app(|app| app.seat_play.is_some()) || super::seat::seat_key().is_some();
     #[cfg(feature = "studio")]
     let address = if seated {
         path::PLAY_SEAT_TRANSCRIBE
@@ -477,7 +506,7 @@ async fn transcribe(mut recording: Vec<u8>, generation: u64) {
     #[cfg(not(feature = "studio"))]
     let address = path::PLAY_SEAT_TRANSCRIBE;
     // Writing a recording down waits on the speech service: it is given the time of work.
-    let request = Call::post_bytes(address, path::SPEECH_CONTENT_TYPE, &recording)
+    let request = Call::post_bytes(address, path::SPEECH_CONTENT_TYPE, &recording.0)
         .within(WORK_REQUEST_TIMEOUT_MS);
     #[cfg(feature = "studio")]
     let answer = if seated {
@@ -487,8 +516,7 @@ async fn transcribe(mut recording: Vec<u8>, generation: u64) {
     };
     #[cfg(not(feature = "studio"))]
     let answer = super::seat::seat_call::<Transcript, SpeechErrorKind>(request).await;
-    // The recording is request-lived: scrub it as soon as the host has answered.
-    recording.fill(0);
+    // The recording is request-lived: scrub and release it as soon as the host has answered.
     drop(recording);
     let current = with_voice(|voice| {
         voice.generation == generation && voice.state == ComposerState::Transcribing

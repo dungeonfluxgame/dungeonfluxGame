@@ -328,6 +328,104 @@ mod studio_page {
         assert!(page.apply_local(&LookTap::ViewClose));
         assert_eq!(page.screen().viewer, None);
     }
+
+    #[test]
+    fn start_and_studio_screens_offer_back_navigation_without_leaving_the_table() {
+        use crate::look::wire::{LookStartOptions, StartCard};
+        let start = LookPage {
+            studio: Some(LookStudioView {
+                has_hero: false,
+                kept: None,
+                versions: Vec::new(),
+                lock: None,
+                no_picture: None,
+            }),
+            options: Some(LookStartOptions {
+                species: vec![StartCard {
+                    id: "elf".to_owned(),
+                    label: "Elf".to_owned(),
+                    line: String::new(),
+                    picture: None,
+                    icon: None,
+                }],
+                classes: vec![StartCard {
+                    id: "wizard".to_owned(),
+                    label: "Wizard".to_owned(),
+                    line: String::new(),
+                    picture: None,
+                    icon: None,
+                }],
+            }),
+            ..LookPage::default()
+        };
+        let start_buttons = start.screen().buttons;
+        assert!(start_buttons.iter().any(|button| {
+            button.label == "Back to hero list" && button.action == Some(LookTap::Done.action())
+        }));
+
+        let editing = page(None, Vec::new());
+        assert!(editing.screen().buttons.iter().any(|button| {
+            button.label == "Back" && button.action == Some(LookTap::Done.action())
+        }));
+
+        let comparing = page(
+            Some(1),
+            vec![
+                version(1, VersionState::Ready),
+                version(2, VersionState::Ready),
+            ],
+        );
+        assert!(comparing.screen().buttons.iter().any(|button| {
+            button.label == "Back" && button.action == Some(LookTap::Done.action())
+        }));
+    }
+
+    #[test]
+    fn refine_captures_custom_text_from_either_or_both_look_studio_fields() {
+        use crate::look::studio::{REFINE_PROMPT_FIELD_ID, WORDS_FIELD_ID, combine_refine_prompt};
+        let initial = page(None, Vec::new());
+        // Both custom appearance fields are rendered on the initial look screen.
+        let initial_screen = initial.screen();
+        let field_ids: Vec<&str> = initial_screen
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Field { id: Some(id), .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(field_ids.contains(&REFINE_PROMPT_FIELD_ID));
+        assert!(field_ids.contains(&WORDS_FIELD_ID));
+
+        // Text typed only in "Details in your words" is never silently dropped.
+        let from_words = initial.refine_ask(Some("   "), Some("silver hair and amber eyes"));
+        assert_eq!(from_words.kept, None);
+        assert_eq!(
+            from_words.prompt.as_deref(),
+            Some("silver hair and amber eyes")
+        );
+
+        // Text typed in the refine prompt box is sent on tune-ups with the kept version.
+        let kept_page = page(Some(1), vec![version(1, VersionState::Ready)]);
+        let from_refine = kept_page.refine_ask(Some("add a brass spyglass"), Some(""));
+        assert_eq!(from_refine.kept, Some(1));
+        assert_eq!(from_refine.prompt.as_deref(), Some("add a brass spyglass"));
+
+        // Text in both boxes is combined cleanly; identical text is not duplicated.
+        let combined = kept_page.refine_ask(
+            Some("silver-blue robes"),
+            Some("scar across the left cheek"),
+        );
+        assert_eq!(
+            combined.prompt.as_deref(),
+            Some("silver-blue robes\nscar across the left cheek")
+        );
+        assert_eq!(
+            combine_refine_prompt(Some("glowing eyes"), Some("glowing eyes")).as_deref(),
+            Some("glowing eyes")
+        );
+        assert_eq!(combine_refine_prompt(Some("  "), None), None);
+    }
 }
 
 #[test]

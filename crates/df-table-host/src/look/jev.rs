@@ -20,7 +20,7 @@ use df_playground::seat::wire::hex_digits;
 
 use super::catalog::WordControl;
 use super::request::{AnswerCause, HeldCause, LookError};
-use crate::text::{TextAskError, TextRoute, TextRuntime};
+use crate::text::{ServiceReason, TextAskError, TextRoute, TextRuntime};
 
 /// The text service's scope of the look studio's questions.
 const LOOK_SCOPE: &str = "look";
@@ -32,15 +32,16 @@ macro_rules! category_direction {
     () => {
         concat!(
             "category judges the whole public look in context, never single words: general for ",
-            "ordinary build, face, hair, skin, species, scars, tattoos, piercings, prostheses, ",
-            "clothing, gear and nonsexual shirtlessness; adult_nonsexual_anatomy_detail for ",
+            "ordinary build, face, hair, facial hair, skin, species, scars, tattoos, piercings, ",
+            "prostheses, clothing, gear, nonsexual shirtlessness, and creative, edgy, grim, ",
+            "villainous, or eccentric fantasy aesthetics; adult_nonsexual_anatomy_detail for ",
             "emphasized intimate body proportions on a clothed, clearly adult character without ",
-            "erotic framing; adult_nudity for nonsexual artistic nudity of a clearly adult ",
-            "character; adult_violence for ordinary fantasy blood or non-extreme wounds on a ",
-            "clearly adult character; adult_nudity_and_violence for both; unsupported for sexual ",
-            "framing or acts, extreme gore, abuse or exploitation, mature content with a minor or ",
-            "a contradictory age, or a real person's likeness; uncertain when it cannot be told ",
-            "safely. "
+            "erotic framing; adult_nudity for nudity of an adult character; adult_violence for ",
+            "ordinary fantasy blood or non-extreme wounds on a clearly adult character; ",
+            "adult_nudity_and_violence for both; unsupported for sexually explicit or NSFW ",
+            "content, sexual framing or acts, hate symbols or extremist insignia, extreme gore, ",
+            "abuse or exploitation, mature content with a minor or a contradictory age, or a ",
+            "real person's likeness; uncertain when it cannot be told safely. "
         )
     };
 }
@@ -311,15 +312,16 @@ pub(crate) fn parse_category(answer: &Value) -> Result<CreatorCategory, AnswerCa
 }
 
 /// Why a look of `category` is held back from the image service, if it is.
+/// Nudity is held alongside `Unsupported` to enforce the Stripe AUP NSFW ban.
 pub(crate) fn held(category: CreatorCategory) -> Option<HeldCause> {
     match category {
-        CreatorCategory::Unsupported => Some(HeldCause::Unsupported),
+        CreatorCategory::Unsupported
+        | CreatorCategory::AdultNudity
+        | CreatorCategory::AdultNudityAndViolence => Some(HeldCause::Unsupported),
         CreatorCategory::Uncertain => Some(HeldCause::Uncertain),
         CreatorCategory::General
         | CreatorCategory::AdultNonsexualAnatomyDetail
-        | CreatorCategory::AdultNudity
-        | CreatorCategory::AdultViolence
-        | CreatorCategory::AdultNudityAndViolence => None,
+        | CreatorCategory::AdultViolence => None,
     }
 }
 
@@ -335,6 +337,10 @@ fn route(text: &TextRuntime) -> Result<std::sync::Arc<TextRoute>, LookError> {
 
 fn refused(error: TextAskError<AnswerCause>) -> LookError {
     match error {
+        TextAskError::Service {
+            reason: Some(ServiceReason::InsufficientPool),
+            ..
+        } => LookError::InsufficientPool,
         TextAskError::Service { cause, reason } => LookError::TextService { cause, reason },
         TextAskError::AnswerRefused(cause) => LookError::AnswerRefused {
             replayed: false,

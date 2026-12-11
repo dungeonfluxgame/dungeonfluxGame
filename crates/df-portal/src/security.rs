@@ -6,6 +6,7 @@
 //! pre-session, must not be cross-site, and a present `Origin` must equal the configured origin.
 
 use std::net::SocketAddr;
+use std::time::Instant;
 
 use axum::{
     extract::{ConnectInfo, FromRequestParts, MatchedPath, Request},
@@ -124,6 +125,11 @@ impl IntoResponse for ClientAddressRefused {
             "portal.client_address_refused",
             format!("PORTAL client_address_refused reason={}", self.0.label()),
         );
+        crate::log::session_error(
+            "client_address",
+            self.0.label(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        );
         (
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             [(header::CACHE_CONTROL, "no-store")],
@@ -225,8 +231,10 @@ fn route_name(path: Option<&MatchedPath>) -> &'static str {
 /// Adds the security headers, keeps account pages out of caches, and opens one span per request
 /// named by its route template. Query strings, bodies and cookies are never recorded.
 pub async fn headers_and_span(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
     let route = route_name(request.extensions().get::<MatchedPath>());
     let is_asset = route == "/portal/{asset}";
+    let started = Instant::now();
     let mut span = df_observe::begin(
         &df_observe::OperationContext {
             trace_parent: String::new(),
@@ -252,6 +260,8 @@ pub async fn headers_and_span(request: Request, next: Next) -> Response {
     if !is_asset {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
+    let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    crate::log::http_request(&method, route, response.status(), latency_ms);
     span.finish_unmeasured(response.status().as_str());
     response
 }

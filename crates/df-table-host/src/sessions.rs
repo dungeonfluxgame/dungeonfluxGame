@@ -170,11 +170,20 @@ impl SessionRegistry {
                 existing.last_active_ms.store(now, Ordering::Relaxed);
                 existing.clone()
             } else {
-                // Evict stale sessions before enforcing capacity.
-                guard.retain(|_, entry| {
-                    now.saturating_sub(entry.last_active_ms.load(Ordering::Relaxed))
-                        < IDLE_SESSION_TTL_MS
-                });
+                // Evict stale sessions before enforcing capacity, stopping their DM loops cleanly.
+                let stale_keys: Vec<String> = guard
+                    .iter()
+                    .filter(|(_, entry)| {
+                        now.saturating_sub(entry.last_active_ms.load(Ordering::Relaxed))
+                            >= IDLE_SESSION_TTL_MS
+                    })
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                for key in stale_keys {
+                    if let Some(evicted) = guard.remove(&key) {
+                        evicted.state.narrative().stop_dm_session();
+                    }
+                }
                 if guard.len() >= self.max_sessions {
                     let evict_key = guard
                         .iter()
@@ -187,7 +196,9 @@ impl SessionRegistry {
                     let Some(key) = evict_key else {
                         return Err(StatusCode::SERVICE_UNAVAILABLE);
                     };
-                    guard.remove(&key);
+                    if let Some(evicted) = guard.remove(&key) {
+                        evicted.state.narrative().stop_dm_session();
+                    }
                 }
 
                 let players_dir = self
@@ -203,6 +214,8 @@ impl SessionRegistry {
                     session_id.to_owned(),
                     players_dir,
                 ));
+                let short_id: String = session_id.chars().take(8).collect();
+                state.set_session_tag(short_id);
                 let links = self.base.player_links();
                 if !links.is_empty() {
                     state.set_player_links(links.to_vec());
@@ -234,6 +247,55 @@ impl SessionRegistry {
 
         ensure_lobby_open(&entry).await;
         Ok(Some(entry))
+    }
+
+    /// Cleanly terminates an active session (`ALPHA-031`), stopping its autonomous DM loop and
+    /// freeing its slot in the registry. Returns `true` if the session existed and was closed.
+    pub(crate) async fn close_session(&self, session_id: &str) -> bool {
+        let removed = {
+            let mut guard = self.sessions.write().await;
+            let entry = guard.remove(session_id);
+            let remaining = guard.len();
+            entry.map(|e| (e, remaining))
+        };
+        let Some((entry, remaining)) = removed else {
+            return false;
+        };
+        entry.state.narrative().stop_dm_session();
+        self.base
+            .record_line(format!("SESSION closed id={session_id} active={remaining}"));
+        true
+    }
+
+    /// Returns whether `headers` authorize closing `session_id` as Host (either holding the Host
+    /// seat in `entry.state` or presenting a valid Host `DFACCT1:` grant bound to `session_id`).
+    async fn can_close_session(
+        &self,
+        session_id: &str,
+        entry: &SessionEntry,
+        headers: &HeaderMap,
+    ) -> bool {
+        if let Some(seat) = entry.state.seat_of_headers(headers).await
+            && let Ok(mut open) = entry.state.seats().open().await
+            && open
+                .books()
+                .records()
+                .iter()
+                .any(|record| record.seat == seat && record.holder.is_host())
+        {
+            return true;
+        }
+        if let Some(secret) = self.base.account_secret()
+            && let Some(link_token) = headers.get(LINK_HEADER).and_then(|v| v.to_str().ok())
+            && let Ok(claims) = verify(&secret, link_token, now_ms())
+            && claims.role == df_campaign::account_grant::AccountRole::Host
+            && claims.table_id.as_deref().is_some_and(|tid| {
+                crate::state::constant_time_eq(tid.as_bytes(), session_id.as_bytes())
+            })
+        {
+            return true;
+        }
+        false
     }
 }
 
@@ -313,6 +375,36 @@ pub(crate) async fn dispatch_session(
             request.headers().clone(),
         )
         .await;
+    }
+
+    // Host-authenticated session kill-switch (`POST /s/<sid>/play/session/end`, `ALPHA-031`).
+    if request.method() == Method::POST && inner_path == "/play/session/end" {
+        let existing = {
+            let guard = registry.sessions.read().await;
+            guard.get(&session_id).cloned()
+        };
+        let Some(entry) = existing else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if !registry
+            .can_close_session(&session_id, &entry, request.headers())
+            .await
+        {
+            return (
+                StatusCode::FORBIDDEN,
+                "host authorization required to end session",
+            )
+                .into_response();
+        }
+        registry.close_session(&session_id).await;
+        return (
+            StatusCode::OK,
+            axum::Json(serde_json::json!({
+                "closed": true,
+                "session_id": session_id,
+            })),
+        )
+            .into_response();
     }
 
     let entry = match registry
@@ -801,5 +893,174 @@ mod tests {
             .unwrap();
         let fixture_resp = call_router(app, fixture_req).await;
         assert_eq!(fixture_resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn session_audit_lines_carry_short_session_tag_prefix() {
+        let (_dir, base, _app) = test_host(false);
+        let session_id = mint_session_id().unwrap();
+        let players_dir = base
+            .playground()
+            .files()
+            .assets()
+            .join("sessions")
+            .join(&session_id)
+            .join(crate::seat::PLAYERS_DIRECTORY);
+        let state = AppState::new_for_session(&base, session_id.clone(), players_dir);
+        let short_id: String = session_id.chars().take(8).collect();
+        state.set_session_tag(short_id.clone());
+
+        base.record_line("SINGLE_TABLE_EVENT ok=true".to_owned());
+        state.record_line("SCOPED_SESSION_EVENT ok=true".to_owned());
+
+        let entries = base.log().after_sequence(0, 64);
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.text == "SINGLE_TABLE_EVENT ok=true"),
+            "single-table host must not prefix lines"
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.text
+                    == format!("session={short_id} SCOPED_SESSION_EVENT ok=true")),
+            "session state must prefix lines with session=<short_id>"
+        );
+    }
+
+    #[tokio::test]
+    async fn session_transcribe_accepts_audio_over_one_mib_without_413_and_defaults_seat_stt_on() {
+        use df_playground::path::{PLAY_SEAT_TRANSCRIBE, SPEECH_CONTENT_TYPE};
+
+        let (_dir, _base, app) = test_host(false);
+        let now = WallClock.now_ms();
+        let session_id = mint_session_id().unwrap();
+        let acct = mint(
+            SECRET,
+            &AccountGrantClaims {
+                account_id: "acct-stt-test".to_owned(),
+                display_name: "VoiceTester".to_owned(),
+                role: AccountRole::Host,
+                table_id: Some(session_id.clone()),
+                account_balance_micro_usd: Some(5_000_000),
+                issued_at_ms: now.saturating_sub(1_000),
+                expires_at_ms: now + 60_000,
+            },
+        )
+        .unwrap();
+
+        let seat_key = hex_digits(&[0x55; 32]);
+        let join_body = serde_json::to_string(&JoinRequest::Account {
+            code: String::new(),
+            token: Some(acct.clone()),
+        })
+        .unwrap();
+        let join_req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/s/{session_id}/play/join"))
+            .header(header::HOST, "127.0.0.1:63309")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(SEAT_KEY_HEADER, &seat_key)
+            .header(LINK_HEADER, HeaderValue::from_str(&acct).unwrap())
+            .body(Body::from(join_body))
+            .unwrap();
+        let join_resp = call_router(app.clone(), join_req).await;
+        assert_eq!(join_resp.status(), StatusCode::OK);
+
+        // Send a 1.2 MiB PCM audio payload (> 1 MiB MAXIMUM_PLAYER_REQUEST_BYTES, <= 2 MB
+        // MAXIMUM_ADMITTED_AUDIO_BYTES) through `/s/<sid>/play/seat/transcribe` and verify it is
+        // routed to `seat_transcribe` rather than rejected with 413 Payload Too Large.
+        let large_pcm = vec![0_u8; 1_200_000];
+        let transcribe_req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/s/{session_id}{PLAY_SEAT_TRANSCRIBE}"))
+            .header(header::HOST, "127.0.0.1:63309")
+            .header(header::CONTENT_TYPE, SPEECH_CONTENT_TYPE)
+            .header(SEAT_KEY_HEADER, &seat_key)
+            .body(Body::from(large_pcm))
+            .unwrap();
+        let transcribe_resp = call_router(app, transcribe_req).await;
+        assert_ne!(
+            transcribe_resp.status(),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "outer /s/<sid> router must allow up to 2 MB audio payloads for transcribe"
+        );
+    }
+
+    #[tokio::test]
+    async fn seating_defaults_per_seat_stt_on_only_when_host_stt_enabled() {
+        use df_playground::controls::ControlsChange;
+
+        let (_dir, base, _app) = test_host(false);
+        let registry = super::SessionRegistry::new(
+            Arc::clone(&base),
+            Arc::new(crate::player::PlayerTraffic::default()),
+            4,
+        );
+        let session_id = mint_session_id().unwrap();
+        let session_state = registry.ensure_session(&session_id).await.unwrap();
+        // Enable host STT on this session.
+        session_state
+            .playground()
+            .change_all(vec![ControlsChange::Stt(true)], &[], 0, |_| {})
+            .expect("enable stt");
+
+        let router = crate::player::session_routes(
+            Arc::clone(&session_state),
+            Arc::new(crate::player::PlayerTraffic::default()),
+        );
+        let seat_key = hex_digits(&[0x66; 32]);
+        let join_body = serde_json::to_string(&JoinRequest::Guest {
+            name: "MicGuest".to_owned(),
+            code: session_state.seats().room_code(),
+        })
+        .unwrap();
+        let join_req = Request::builder()
+            .method(Method::POST)
+            .uri("/play/join")
+            .header(header::HOST, "127.0.0.1:63309")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(SEAT_KEY_HEADER, &seat_key)
+            .body(Body::from(join_body))
+            .unwrap();
+        let resp = call_router(router, join_req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(
+            session_state.seats().talk().stt_on(1),
+            "guest seated while host controls.stt_on is true must default per-seat STT ON"
+        );
+
+        // When host controls.stt_on is false (dev default), per-seat STT stays OFF.
+        let session_off_id = mint_session_id().unwrap();
+        let state_off = registry.ensure_session(&session_off_id).await.unwrap();
+        state_off
+            .playground()
+            .change_all(vec![ControlsChange::Stt(false)], &[], 0, |_| {})
+            .expect("disable stt");
+        let router_off = crate::player::session_routes(
+            Arc::clone(&state_off),
+            Arc::new(crate::player::PlayerTraffic::default()),
+        );
+        let seat_key_off = hex_digits(&[0x67; 32]);
+        let join_off_body = serde_json::to_string(&JoinRequest::Guest {
+            name: "QuietGuest".to_owned(),
+            code: state_off.seats().room_code(),
+        })
+        .unwrap();
+        let join_off_req = Request::builder()
+            .method(Method::POST)
+            .uri("/play/join")
+            .header(header::HOST, "127.0.0.1:63309")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(SEAT_KEY_HEADER, &seat_key_off)
+            .body(Body::from(join_off_body))
+            .unwrap();
+        let resp_off = call_router(router_off, join_off_req).await;
+        assert_eq!(resp_off.status(), StatusCode::OK);
+        assert!(
+            !state_off.seats().talk().stt_on(1),
+            "guest seated while host controls.stt_on is false must keep per-seat STT OFF"
+        );
     }
 }

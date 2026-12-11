@@ -80,3 +80,25 @@ fn the_buffer_tracks_time_and_the_newest_level() {
     buffer.take(&[0.0; 100]);
     assert_eq!(buffer.level_permille(), 0);
 }
+
+#[test]
+fn mobile_safari_sample_rate_resamples_to_16khz_pcm16() {
+    // 44.1 kHz is the default AudioContext sample rate on many iPhones; 1 second must resample
+    // cleanly to 16,000 signed 16-bit little-endian samples (32,000 bytes).
+    let mut buffer = CaptureBuffer::new(44_100);
+    buffer.take(&vec![0.25_f32; 44_100]);
+    assert_eq!(buffer.elapsed_ms(), 1_000);
+    let pcm = buffer.finish().expect("mobile recording encodes");
+    assert_eq!(pcm.len(), 32_000);
+}
+
+#[test]
+fn safari_and_chrome_permission_errors_map_to_permission_denied() {
+    for name in ["NotAllowedError", "SecurityError", "PermissionDeniedError"] {
+        assert_eq!(
+            classify_media_error(name),
+            MicrophoneError::PermissionDenied,
+            "{name}"
+        );
+    }
+}

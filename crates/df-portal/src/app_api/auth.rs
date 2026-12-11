@@ -4,6 +4,7 @@
 //! whether an address has an account are the same for both.
 
 use axum::extract::State;
+use axum::http::StatusCode;
 
 use df_account_app::wire::{
     Accepted, ApiError, CSRF_FORM, DevVerifyLinkRequest, DevVerifyLinkView, ErrorCode,
@@ -108,14 +109,30 @@ pub(super) async fn sign_in<S: AccountStore, M: EmailSender, P: Ports>(
         .await?
     {
         LoginOutcome::SignedIn(issued) => issued,
-        LoginOutcome::Refused => return refused(Refusal::WrongPassword),
+        LoginOutcome::Refused => {
+            crate::log::auth_error(
+                "api_sign_in",
+                "wrong_password",
+                StatusCode::UNPROCESSABLE_ENTITY,
+            );
+            return refused(Refusal::WrongPassword);
+        }
         LoginOutcome::VerificationRequired => {
+            crate::log::auth_error("api_sign_in", "not_verified", StatusCode::FORBIDDEN);
             return Err(ApiFailure::of(ErrorCode::NotVerified));
         }
-        LoginOutcome::Throttled => return Err(ApiFailure::of(ErrorCode::Throttled)),
+        LoginOutcome::Throttled => {
+            crate::log::auth_error("api_sign_in", "throttled", StatusCode::TOO_MANY_REQUESTS);
+            return Err(ApiFailure::of(ErrorCode::Throttled));
+        }
     };
     let token = issued.token.text();
     let Some(fresh) = state.service.authenticate(&token).await? else {
+        crate::log::session_error(
+            "api_sign_in",
+            "fresh_session_missing",
+            StatusCode::SERVICE_UNAVAILABLE,
+        );
         return Err(ApiFailure::of(ErrorCode::Unavailable));
     };
     if let Some(previous) = guard.caller
@@ -128,6 +145,11 @@ pub(super) async fn sign_in<S: AccountStore, M: EmailSender, P: Ports>(
                 "APP_API sign_in previous_session_kept reason={}",
                 error.label()
             ),
+        );
+        crate::log::session_error(
+            "api_sign_in",
+            error.label(),
+            StatusCode::INTERNAL_SERVER_ERROR,
         );
     }
     let view = signed_in_view(&state, &fresh).await?;
@@ -197,6 +219,11 @@ pub(super) async fn verify_email<S: AccountStore, M: EmailSender, P: Ports>(
                             "APP_API verify_email previous_session_kept reason={}",
                             error.label()
                         ),
+                    );
+                    crate::log::session_error(
+                        "api_verify_email",
+                        error.label(),
+                        StatusCode::INTERNAL_SERVER_ERROR,
                     );
                 }
             }

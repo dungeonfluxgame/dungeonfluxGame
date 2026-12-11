@@ -15,10 +15,11 @@ mod frames;
 mod look;
 mod page;
 pub(crate) mod pages;
+mod qr_scan;
 #[cfg(feature = "studio")]
 mod report;
 pub(crate) mod seat;
-mod sound;
+pub(crate) mod sound;
 mod state;
 #[cfg(feature = "studio")]
 mod toolbar;

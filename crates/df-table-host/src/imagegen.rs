@@ -40,6 +40,7 @@ pub mod service;
 pub(crate) use self::backend::imagegen_required;
 pub use self::backend::{
     ALLOW_NO_IMAGEGEN_VARIABLE, BackendError, BackendLimits, CodexBackend, CodexSettings,
+    IMAGEGEN_INSUFFICIENT_POOL_MESSAGE, IMAGEGEN_MODERATION_REFUSED_MESSAGE,
     IMAGEGEN_UNAVAILABLE_MESSAGE, ImageBackend, OpenAiImageBackend, REQUIRE_IMAGEGEN_VARIABLE,
     SwitchedOff, backend_for, backend_from_environment, backend_of,
 };

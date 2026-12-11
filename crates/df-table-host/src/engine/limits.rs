@@ -116,3 +116,10 @@ pub const STORE_OPEN_DEADLINE_MS: u64 = 120_000;
 pub const COMMITTER_JOIN_MS: u64 = 5_000;
 /// How long the host waits after recording a fatal store line before it exits.
 pub const FAULT_FLUSH_MS: u64 = 1_000;
+
+/// Minimum milliseconds before an unchanged `(audience, revision, bytes)` `ENGINE wire_view`
+/// audit line is emitted again; any revision or byte-length change logs immediately.
+pub const WIRE_VIEW_UNCHANGED_THROTTLE_MS: u64 = 60_000;
+/// Most distinct audiences remembered for `wire_view` audit throttling; the oldest entry is
+/// evicted first.
+pub const MAXIMUM_TRACKED_WIRE_VIEWS: usize = 64;

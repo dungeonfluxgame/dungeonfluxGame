@@ -9,7 +9,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use js_sys::Reflect;
+use js_sys::{Array, Function, Promise, Reflect};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
@@ -18,6 +18,56 @@ use web_sys::{
 };
 
 use crate::voice_capture::{CaptureBuffer, MicrophoneError, Taken, classify_media_error};
+
+/// Buffer size for mono `ScriptProcessorNode` capture; widely supported on iOS Safari and Android
+/// Chrome without dropping callbacks.
+const CAPTURE_BLOCK_FRAMES: u32 = 4_096;
+
+/// A microphone request started synchronously inside a click gesture, waiting for the browser's
+/// `getUserMedia` promise to settle. Dropping it before `finish` closes its `AudioContext`.
+pub struct PendingCapture {
+    context: AudioContext,
+    stream_promise: Promise,
+    consumed: bool,
+}
+
+impl PendingCapture {
+    /// Finishes opening the microphone once `getUserMedia` resolves.
+    pub async fn finish(mut self) -> Result<Capture, MicrophoneError> {
+        self.consumed = true;
+        let context = Clone::clone(&self.context);
+        let stream_promise = Clone::clone(&self.stream_promise);
+        let stream = match JsFuture::from(stream_promise).await {
+            Ok(stream) => stream.unchecked_into::<MediaStream>(),
+            Err(thrown) => {
+                close_context(&context);
+                return Err(classify_media_error(&exception_name(&thrown)));
+            }
+        };
+        if stream.get_audio_tracks().length() == 0 {
+            stop_tracks(&stream);
+            close_context(&context);
+            return Err(MicrophoneError::NoDevice);
+        }
+        match Capture::start(&context, &stream).await {
+            Ok(capture) => Ok(capture),
+            Err(error) => {
+                // Late or failed: nothing may be left open.
+                stop_tracks(&stream);
+                close_context(&context);
+                Err(error)
+            }
+        }
+    }
+}
+
+impl Drop for PendingCapture {
+    fn drop(&mut self) {
+        if !self.consumed {
+            close_context(&self.context);
+        }
+    }
+}
 
 /// One microphone recording, from the moment the browser gave the microphone until it is released.
 pub struct Capture {
@@ -61,35 +111,48 @@ fn close_context(context: &AudioContext) {
     }
 }
 
+/// Creates an `AudioContext`, falling back to `webkitAudioContext` on older iOS Safari.
+fn create_audio_context() -> Result<AudioContext, MicrophoneError> {
+    if let Ok(context) = AudioContext::new() {
+        return Ok(context);
+    }
+    let window = web_sys::window().ok_or(MicrophoneError::Unsupported)?;
+    let ctor = Reflect::get(&window, &JsValue::from_str("webkitAudioContext"))
+        .map_err(|_| MicrophoneError::Unsupported)?
+        .dyn_into::<Function>()
+        .map_err(|_| MicrophoneError::Unsupported)?;
+    Reflect::construct(&ctor, &Array::new())
+        .map_err(|_| MicrophoneError::Unsupported)?
+        .dyn_into::<AudioContext>()
+        .map_err(|_| MicrophoneError::Unsupported)
+}
+
 impl Capture {
-    /// Asks for the microphone and starts reading it. Call it from the click that asked for it.
-    pub async fn open() -> Result<Self, MicrophoneError> {
+    /// Starts asking for the microphone synchronously inside the click gesture: creates and
+    /// resumes the `AudioContext` (so mobile Safari unlocks audio during user activation) and
+    /// invokes `getUserMedia({ audio: true })` before returning to async code.
+    pub fn begin_open() -> Result<PendingCapture, MicrophoneError> {
         let devices = media_devices()?;
-        // Made before the first wait, inside the click, so the browser lets it run.
-        let context = AudioContext::new().map_err(|_| MicrophoneError::Unsupported)?;
+        let context = create_audio_context()?;
+        // Resume synchronously inside the click gesture so iOS Safari does not leave the context
+        // suspended after the permission prompt resolves.
+        if let Ok(resuming) = context.resume() {
+            drop(resuming);
+        }
         let constraints = MediaStreamConstraints::new();
         constraints.set_audio(&JsValue::TRUE);
-        let asked = devices.get_user_media_with_constraints(&constraints);
-        let stream = match asked {
-            Ok(promise) => JsFuture::from(promise).await,
-            Err(thrown) => Err(thrown),
-        };
-        let stream = match stream {
-            Ok(stream) => stream.unchecked_into::<MediaStream>(),
+        let stream_promise = match devices.get_user_media_with_constraints(&constraints) {
+            Ok(promise) => promise,
             Err(thrown) => {
                 close_context(&context);
                 return Err(classify_media_error(&exception_name(&thrown)));
             }
         };
-        match Self::start(&context, &stream).await {
-            Ok(capture) => Ok(capture),
-            Err(error) => {
-                // Late or failed: nothing may be left open.
-                stop_tracks(&stream);
-                close_context(&context);
-                Err(error)
-            }
-        }
+        Ok(PendingCapture {
+            context,
+            stream_promise,
+            consumed: false,
+        })
     }
 
     async fn start(context: &AudioContext, stream: &MediaStream) -> Result<Self, MicrophoneError> {
@@ -105,9 +168,14 @@ impl Capture {
         let source = context
             .create_media_stream_source(stream)
             .map_err(|_| MicrophoneError::Failed)?;
-        // The browser picks the block size; channel 0 is the microphone.
+        // Explicit mono input with a 4096-frame block is reliable across iOS Safari and Android
+        // Chrome; fall back to browser defaults if unavailable.
         let processor = context
-            .create_script_processor()
+            .create_script_processor_with_buffer_size_and_number_of_input_channels(
+                CAPTURE_BLOCK_FRAMES,
+                1,
+            )
+            .or_else(|_| context.create_script_processor())
             .map_err(|_| MicrophoneError::Failed)?;
         // A positive whole sample rate, so the conversion holds.
         let shared = Rc::new(RefCell::new(Some(CaptureBuffer::new(rate_hz as u32))));

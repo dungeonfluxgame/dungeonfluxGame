@@ -532,16 +532,19 @@ pub(crate) fn player_router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-/// Starts the host's core media/AI services (text runtime, look studio, speech TTS/STT, and tempo
-/// music director) from this process's environment and keeps them on `app` for the player
-/// listener: used by the production host and by each isolated `/s/<session_id>/...` session.
+/// Starts the host's core media/AI services (text runtime, look studio, speech TTS/STT, check
+/// roll runner, and tempo music director) from this process's environment and keeps them on `app`
+/// for the player listener: used by the production host and by each isolated `/s/<session_id>/...`
+/// session.
 pub(crate) fn start_studio(app: &Arc<AppState>) {
     let text = crate::locate::text_runtime(app);
     app.set_text(Arc::clone(&text));
     let generator = Arc::new(ImageGenerator::from_environment(app));
     app.set_look(Arc::new(LookStudio::new(generator, Arc::clone(&text))));
-    let speech = crate::speech::Speech::from_environment(Arc::clone(app)).with_text(text);
-    app.set_speech(speech);
+    let speech =
+        crate::speech::Speech::from_environment(Arc::clone(app)).with_text(Arc::clone(&text));
+    app.set_speech(speech.clone());
+    crate::persona::check::init_check_rolls(app, text, Some(Arc::new(speech)));
     let music = crate::music::MusicService::from_environment();
     let tempo = crate::tempo::TempoDirector::new(Arc::clone(app), music);
     app.set_tempo(tempo);
@@ -674,6 +677,29 @@ mod tests {
             payload["message"],
             crate::imagegen::IMAGEGEN_UNAVAILABLE_MESSAGE,
             "{payload}"
+        );
+    }
+
+    #[test]
+    fn start_studio_initializes_check_rolls_runner() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let assets = dir.path().join("assets");
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(&assets).expect("assets dir");
+        std::fs::create_dir_all(&pkg).expect("pkg dir");
+        let log = std::sync::Arc::new(crate::event_log::EventLog::default());
+        let app = std::sync::Arc::new(crate::state::AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, std::sync::Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            crate::playground::PlaygroundFiles::new(assets, pkg),
+        ));
+        assert!(app.check_rolls().is_none(), "unset before start_studio");
+        super::start_studio(&app);
+        assert!(
+            app.check_rolls().is_some(),
+            "start_studio must install check_rolls for production roll support"
         );
     }
 }

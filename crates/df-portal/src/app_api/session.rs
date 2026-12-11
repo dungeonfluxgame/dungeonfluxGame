@@ -2,6 +2,7 @@
 //! `GET operation` (a fresh idempotency key).
 
 use axum::extract::State;
+use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use df_account_app::wire::{
@@ -162,6 +163,11 @@ pub(super) async fn mint_table_token<S: AccountStore, M: EmailSender, P: Ports>(
     ApiBody(body): ApiBody<TableTokenRequest>,
 ) -> ApiResult<TableTokenReply> {
     let Some(secret) = secret_from_env() else {
+        crate::log::session_error(
+            "mint_table_token",
+            "grant_secret_missing",
+            StatusCode::SERVICE_UNAVAILABLE,
+        );
         return Err(ApiFailure::of(ErrorCode::Unavailable));
     };
     reply(mint_table_token_with_secret(&state, &caller, body, &secret).await?)
@@ -257,6 +263,11 @@ pub(super) async fn create_live_session<S: AccountStore, M: EmailSender, P: Port
     ApiBody(body): ApiBody<LiveSessionRequest>,
 ) -> ApiResult<LiveSessionView> {
     let Some(secret) = secret_from_env() else {
+        crate::log::session_error(
+            "create_live_session",
+            "grant_secret_missing",
+            StatusCode::SERVICE_UNAVAILABLE,
+        );
         return Err(ApiFailure::of(ErrorCode::Unavailable));
     };
     reply(create_live_session_with_secret(&state, &caller, body, &secret).await?)
@@ -269,6 +280,11 @@ pub(super) async fn create_live_session_with_secret<S: AccountStore, M: EmailSen
     secret: &[u8],
 ) -> Result<LiveSessionView, ApiFailure> {
     if !caller.account.is_verified {
+        crate::log::session_error(
+            "create_live_session",
+            "account_not_verified",
+            StatusCode::FORBIDDEN,
+        );
         return Err(ApiFailure::of(ErrorCode::Forbidden));
     }
     let session_id = match body

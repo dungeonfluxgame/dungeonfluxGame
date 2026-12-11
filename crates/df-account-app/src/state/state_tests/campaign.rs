@@ -293,6 +293,74 @@ fn a_room_code_cannot_be_looked_up_while_signed_out() {
 }
 
 #[test]
+fn scanning_a_qr_room_code_populates_and_submits_lookup_and_cancel_stops_camera() {
+    let mut model = booted(Route::Join { token: None }, signed_in(true));
+    let opened = click(&mut model, Intent::OpenQrScanner);
+    assert!(has_effect(
+        &opened,
+        &Effect::StartQrScanner {
+            generation: model.generation
+        }
+    ));
+    let cancelled = click(&mut model, Intent::CancelQrScanner);
+    assert!(has_effect(&cancelled, &Effect::StopQrScanner));
+
+    click(&mut model, Intent::OpenQrScanner);
+    let scanned = model.update(Msg::QrScanOutcome {
+        generation: model.generation,
+        outcome: crate::qr_scan::QrScanOutcome::Scanned(crate::qr_scan::ScannedQr::RoomCode(
+            "PJHDX4".to_owned(),
+        )),
+    });
+    assert!(has_effect(&scanned, &Effect::StopQrScanner));
+    assert_eq!(
+        first_call(&scanned),
+        Some(&ApiCall::CodeLookup(RoomCodeLookupRequest {
+            code: "PJHDX4".to_owned(),
+        }))
+    );
+    let Screen::Join(screen) = &model.screen else {
+        panic!("join");
+    };
+    assert_eq!(screen.code, "PJHDX4");
+    assert_eq!(screen.qr_scan, crate::qr_scan::QrScanState::Closed);
+}
+
+#[test]
+fn scanning_a_same_origin_session_url_leaves_to_that_session_and_stops_camera() {
+    let mut model = booted(Route::Join { token: None }, signed_in(true));
+    click(&mut model, Intent::OpenQrScanner);
+    let url = "/s/876409b8c17f8e6e82b84440d40df575/play?code=PJHDX4".to_owned();
+    let effects = model.update(Msg::QrScanOutcome {
+        generation: model.generation,
+        outcome: crate::qr_scan::QrScanOutcome::Scanned(crate::qr_scan::ScannedQr::Navigate(
+            url.clone(),
+        )),
+    });
+    assert!(has_effect(&effects, &Effect::StopQrScanner));
+    assert!(has_effect(&effects, &Effect::Leave(url)));
+}
+
+#[test]
+fn scanning_a_portal_invite_url_navigates_in_app_and_loads_preview() {
+    let mut model = booted(Route::Join { token: None }, signed_in(true));
+    click(&mut model, Intent::OpenQrScanner);
+    let effects = model.update(Msg::QrScanOutcome {
+        generation: model.generation,
+        outcome: crate::qr_scan::QrScanOutcome::Scanned(crate::qr_scan::ScannedQr::Navigate(
+            "/app/join#token=0a1b2c".to_owned(),
+        )),
+    });
+    assert!(has_effect(&effects, &Effect::StopQrScanner));
+    assert_eq!(
+        first_call(&effects),
+        Some(&ApiCall::JoinPreview(TokenBody {
+            token: "0a1b2c".to_owned(),
+        }))
+    );
+}
+
+#[test]
 fn the_dashboard_offers_the_remembered_invitation_and_accepts_it_without_a_token() {
     let mut model = booted(Route::Dashboard, signed_in(true));
     let effects = deliver(

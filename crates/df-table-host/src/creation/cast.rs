@@ -68,8 +68,7 @@ pub enum CastError {
     InvalidVitals { cause: VitalsError },
     /// The creation record or the hero's vitals could not be read or kept.
     Storage { cause: IoCause },
-    /// No consumer in this build applies a cast (the dungeon master's inbox is a development
-    /// surface), so nothing is spent.
+    /// No consumer is currently listening to apply a cast, so nothing is spent.
     NotAvailable,
     /// A task stopped without an answer.
     Stopped,
@@ -149,10 +148,11 @@ impl From<CreationRouteError> for CastError {
     }
 }
 
-/// Whether this build has a consumer that applies a player's cast: the dungeon master's inbox,
-/// which only a development host serves.
+/// Whether this build offers spellcasting on the hero sheet: both development and production
+/// hosts run a Storyteller consumer on `SeatDesk::next_line`, while each actual cast is still
+/// checked at runtime against `SeatDesk::cast_consumer_ready(seat)` via [`require_cast_consumer`].
 pub(crate) fn cast_consumer_ready() -> bool {
-    cfg!(feature = "dev-surfaces")
+    true
 }
 
 /// Refuses a cast, before anything is spent, when no consumer will apply it.
@@ -659,6 +659,42 @@ mod srd_gate_tests {
         assert_eq!(
             after_incense.count, 1,
             "one incense consumed by Find Familiar"
+        );
+    }
+}
+
+#[cfg(test)]
+mod cast_availability_tests {
+    use super::{CastError, cast_consumer_ready, require_cast_consumer};
+
+    #[test]
+    fn casting_is_offered_in_production_and_dev_builds_while_runtime_gate_still_refuses_when_idle()
+    {
+        assert!(
+            cast_consumer_ready(),
+            "production builds must not permanently hide spellcasting"
+        );
+        require_cast_consumer(true).expect("ready consumer allows cast");
+        assert_eq!(
+            require_cast_consumer(false),
+            Err(CastError::NotAvailable),
+            "runtime check still refuses casts when no consumer is polling"
+        );
+
+        let picks = std::collections::BTreeMap::from([
+            ("species".to_owned(), "human".to_owned()),
+            ("class".to_owned(), "wizard".to_owned()),
+        ]);
+        let filled =
+            df_rules::hero::fill_build(&picks, &Default::default(), &mut |count| count / 2)
+                .expect("fills wizard build");
+        let sheet = df_rules::hero::derive_hero("hero-1", "Brin", &filled).expect("legal sheet");
+        let view = crate::creation::sheet_view(&sheet);
+        assert!(
+            view.spellcasting
+                .expect("wizard has spellcasting")
+                .casting_available,
+            "sheet_view must advertise casting_available in production builds"
         );
     }
 }

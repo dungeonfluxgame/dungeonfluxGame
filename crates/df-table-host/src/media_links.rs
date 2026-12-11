@@ -11,7 +11,7 @@
 //! `<expiry, unix seconds>.<HMAC-SHA256 of the name and expiry, hex>` under a secret the host
 //! draws at start, so links die with the host. The loopback dev listener serves media unsigned.
 //!
-//! Lines: `HOST media_refused reason=unsigned|bad_signature|expired`.
+//! Lines: `HOST media_refused reason=unsigned|bad_signature|expired file=<name>`.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -82,9 +82,9 @@ static SIGNED_LINK_CACHE: OnceLock<Mutex<SignedLinkCache>> = OnceLock::new();
 static MEDIA_DIR_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedMediaDir>>> = OnceLock::new();
 
 /// The fields of an answer that hold a media library file the host chose: a picture, a plate, a
-/// portrait, a pack item's picture, a campaign card art plate, a sound or an image's media. Any
-/// other string, a player's own words among them, is never signed.
-const MEDIA_FIELDS: [&str; 5] = ["picture", "plate", "portrait", "media", "art"];
+/// portrait, a reference sheet, a pack item's picture, a campaign card art plate, a sound or an
+/// image's media. Any other string, a player's own words among them, is never signed.
+const MEDIA_FIELDS: [&str; 6] = ["picture", "plate", "portrait", "sheet", "media", "art"];
 
 /// The domain tag of a media link's signature.
 const LINK_TAG: &str = "df-table media link";
@@ -426,14 +426,19 @@ async fn media_file_set(directory: PathBuf, needed: &[String]) -> Arc<HashSet<St
         }
     };
     let dir_for_io = directory.clone();
+    let needed_names = needed.to_vec();
     let refreshed = crate::blocking::run_blocking(
         move || {
             let current_mtime = std::fs::metadata(&dir_for_io)
                 .and_then(|meta| meta.modified())
                 .ok();
+            // Do not skip rescanning when a requested file is missing from the cached set: on
+            // coarse-mtime filesystems a brand-new generated image (`ref-*.png`) can land within
+            // the same directory mtime tick as the previous scan.
             if let Some((prev_mtime, files)) = cached_mtime
                 && prev_mtime.is_some()
                 && prev_mtime == current_mtime
+                && needed_names.iter().all(|name| files.contains(name))
             {
                 return Ok::<_, ()>((current_mtime, files));
             }
@@ -613,7 +618,12 @@ pub(crate) async fn signed_media_file(
         None => Err("unsigned"),
     };
     if let Err(reason) = checked {
-        state.record_line(format!("HOST media_refused reason={reason}"));
+        let file = if is_plain_file_name(&name) {
+            name.as_str()
+        } else {
+            "-"
+        };
+        state.record_line(format!("HOST media_refused reason={reason} file={file}"));
         return StatusCode::NOT_FOUND.into_response();
     }
     crate::media_library::media_file(State(state), UrlPath(name), method, headers).await

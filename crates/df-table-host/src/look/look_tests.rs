@@ -909,3 +909,234 @@ async fn a_lock_in_the_hero_library_cannot_keep_opens_the_studio_again() {
         "{lines:?}"
     );
 }
+
+#[test]
+fn plan_version_prioritizes_custom_prompt_on_initial_render_and_tune_up_edit() {
+    use super::studio::plan_version;
+
+    let studio = built_in_studio();
+    let hero = PublicHero {
+        species: "human".to_owned(),
+        class: "rogue".to_owned(),
+    };
+    let draft = studio.settle("human", &LookDraft::default()).unwrap();
+    let custom = "wild handlebar moustache, jagged brow scar, sinister dark cloak";
+
+    let first = plan_version(
+        &studio,
+        &hero,
+        draft.clone(),
+        None,
+        "pose-medium-1.png",
+        Some(custom),
+    )
+    .expect("initial render with custom prompt plans");
+    assert_eq!(first.changes, vec![custom.to_owned()]);
+    let custom_pos = first
+        .prompt
+        .find(custom)
+        .expect("initial prompt includes custom appearance text");
+    let baseline_pos = first
+        .prompt
+        .find("no facial hair")
+        .expect("initial prompt still includes baseline traits");
+    assert!(
+        custom_pos < baseline_pos,
+        "custom appearance must precede conflicting baseline defaults: {}",
+        first.prompt
+    );
+
+    let mut parent = version(1, VersionState::Ready);
+    parent.picture = Some("look-1-v1.png".to_owned());
+    parent.draft = draft.clone();
+    let tune_up = "tattered charcoal cloak and a wicked grin";
+    let edit = plan_version(
+        &studio,
+        &hero,
+        draft,
+        Some(parent),
+        "pose-medium-1.png",
+        Some(tune_up),
+    )
+    .expect("tune-up edit with unchanged controls must not be dropped as NothingChanged");
+    assert_eq!(edit.changes, vec![tune_up.to_owned()]);
+    assert!(
+        edit.prompt.contains(tune_up),
+        "edit prompt must carry tune-up text: {}",
+        edit.prompt
+    );
+    assert!(
+        edit.prompt.contains("unmistakably visible"),
+        "edit prompt must reinforce applying the requested visual change: {}",
+        edit.prompt
+    );
+}
+
+#[test]
+fn held_blocks_nsfw_nudity_and_unsupported_while_allowing_fantasy_aesthetics() {
+    use df_imagery::CreatorCategory;
+
+    use super::jev::{CATEGORY_INSTRUCTION, held};
+    use super::request::HeldCause;
+
+    assert_eq!(
+        held(CreatorCategory::Unsupported),
+        Some(HeldCause::Unsupported)
+    );
+    assert_eq!(
+        held(CreatorCategory::AdultNudity),
+        Some(HeldCause::Unsupported)
+    );
+    assert_eq!(
+        held(CreatorCategory::AdultNudityAndViolence),
+        Some(HeldCause::Unsupported)
+    );
+    assert_eq!(held(CreatorCategory::Uncertain), Some(HeldCause::Uncertain));
+    assert_eq!(held(CreatorCategory::General), None);
+    assert_eq!(held(CreatorCategory::AdultNonsexualAnatomyDetail), None);
+    assert_eq!(held(CreatorCategory::AdultViolence), None);
+
+    for expected in ["NSFW", "hate symbols", "villainous", "eccentric"] {
+        assert!(
+            CATEGORY_INSTRUCTION.contains(expected),
+            "{expected} missing from CATEGORY_INSTRUCTION: {CATEGORY_INSTRUCTION}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn empty_pool_refuses_read_details_and_refine_with_clear_message_and_recovers_after_topup() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    use axum::http::StatusCode;
+    use df_ai::text::{TextOutcome, TextReceipt};
+    use df_ai::text_fixture::ScriptedBackend;
+    use df_playground::look::wire::{BodyFrame, LookRefineAsk};
+
+    use super::request::FramePoses;
+    use super::store::write_poses;
+    use crate::dev_http::RouteError;
+    use crate::imagegen::IMAGEGEN_INSUFFICIENT_POOL_MESSAGE;
+    use crate::text::{BackendChoice, TextRuntime};
+
+    let running = start(&STARTER_FILES).await;
+    let state = &running.state;
+    let key = KeyHash::of("seat-key-for-empty-pool-look-test");
+    {
+        let mut open = state.seats().open().await.unwrap();
+        open.books().seat(&key, 1, Holder::Guest, "Ann", 0);
+        let card = open
+            .books()
+            .add_hero(1, "Thorin", "dwarf", "fighter")
+            .unwrap();
+        open.books().choose_hero(&key, card.id).unwrap();
+    }
+    let mut poses = super::request::PosesView::default();
+    poses.frames.insert(
+        BodyFrame::Medium,
+        FramePoses {
+            base: Some("pose-medium-1.png".to_owned()),
+            ..FramePoses::default()
+        },
+    );
+    write_poses(state.playground().files().assets(), &poses).unwrap();
+
+    // Enforce spend on an empty ($0.00) session compute pool.
+    state.spend().set_enforced(true);
+    assert_eq!(state.spend().pool_balance_micro_usd(), 0);
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let script = Arc::new(ScriptedBackend::new(
+        vec![
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "controls": [],
+                "details": [
+                    {"kind": "scar", "where": "face", "what": "a jagged scar across the left cheek"}
+                ],
+                "category": "general"
+            }))),
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "category": "general"
+            }))),
+        ],
+        Arc::clone(&calls),
+    ));
+    let text = Arc::new(
+        TextRuntime::new(
+            BackendChoice::Scripted(script, Some("gpt-6-luna".to_owned())),
+            Arc::new(|_| {}),
+        )
+        .with_spend(Arc::clone(state.spend())),
+    );
+    let generator = Arc::new(crate::imagegen::ImageGenerator::new(Arc::new(Generating)));
+    let studio = Arc::new(super::studio::LookStudio::new(generator, text));
+
+    let words = "a jagged scar across the left cheek";
+    let details_err = studio
+        .details(state, 1, words)
+        .await
+        .expect_err("empty pool must refuse read_details");
+    assert_eq!(details_err, LookError::InsufficientPool);
+    assert_eq!(details_err.status(), StatusCode::PAYMENT_REQUIRED);
+    assert_eq!(details_err.to_string(), IMAGEGEN_INSUFFICIENT_POOL_MESSAGE);
+    assert_ne!(
+        details_err.to_string(),
+        "your words could not be read just now; try again"
+    );
+
+    let refine_err = studio
+        .refine(
+            state,
+            1,
+            LookRefineAsk {
+                draft: LookDraft::default(),
+                kept: None,
+                prompt: Some("braided iron beard".to_owned()),
+            },
+            false,
+        )
+        .await
+        .expect_err("empty pool must refuse refine before text judgement");
+    assert_eq!(refine_err, LookError::InsufficientPool);
+    assert_eq!(refine_err.status(), StatusCode::PAYMENT_REQUIRED);
+    assert_eq!(refine_err.to_string(), IMAGEGEN_INSUFFICIENT_POOL_MESSAGE);
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no text provider call may run when pool is empty"
+    );
+
+    // Top up $0.01 (10_000 micro-USD): enough for text calls, NOT enough for image generation.
+    // Retrying the EXACT same words must succeed (proving InsufficientPool was never cached!).
+    state.spend().set_account_balance("seat-1", 10_000);
+    state.spend().contribute("seat-1", 1).unwrap();
+    let recovered = studio
+        .details(state, 1, words)
+        .await
+        .expect("retrying the exact same words after top-up must not replay a cached failure");
+    assert_eq!(recovered.details.len(), 1);
+    assert_eq!(recovered.details[0].what, words);
+
+    // Now refine: Jev `judge_look` passes on the $0.01 pool, then ImageGenerator spend check
+    // refuses with `LookError::InsufficientPool` and the same clear empty-pool message.
+    let image_pool_err = studio
+        .refine(
+            state,
+            1,
+            LookRefineAsk {
+                draft: LookDraft::default(),
+                kept: None,
+                prompt: Some("braided iron beard".to_owned()),
+            },
+            false,
+        )
+        .await
+        .expect_err("imagegen spend refusal must surface LookError::InsufficientPool");
+    assert_eq!(image_pool_err, LookError::InsufficientPool);
+    assert_eq!(image_pool_err.status(), StatusCode::PAYMENT_REQUIRED);
+    assert_eq!(
+        image_pool_err.to_string(),
+        IMAGEGEN_INSUFFICIENT_POOL_MESSAGE
+    );
+}

@@ -369,6 +369,16 @@ pub async fn call<T: DeserializeOwned, K: ErrorTag>(call: Call<'_>) -> Result<T,
     }
 }
 
+/// Scrubs a JavaScript byte view on drop so raw microphone PCM never lingers in memory on early
+/// error or cancellation.
+struct ScrubOnDrop(js_sys::Uint8Array);
+
+impl Drop for ScrubOnDrop {
+    fn drop(&mut self) {
+        self.0.fill(0, 0, self.0.length());
+    }
+}
+
 /// Asks the host and reads its answer as text. A non-success status is an error that names the
 /// address and status and carries the host's own explanation.
 pub async fn text(call: Call<'_>) -> Result<String, NetError> {
@@ -387,6 +397,9 @@ pub async fn text(call: Call<'_>) -> Result<String, NetError> {
             .set(SEAT_KEY_HEADER, key)
             .map_err(request_error("put the seat key in the request"))?;
     }
+    // The request is given up when its timer ends; the timer is cancelled when it is dropped with
+    // the answer. Built before copying any request bytes so a failure never leaves them behind.
+    let controller = AbortController::new().map_err(request_error("make the request's timer"))?;
     let init = RequestInit::new();
     let mut sent_bytes = None;
     match body {
@@ -412,13 +425,10 @@ pub async fn text(call: Call<'_>) -> Result<String, NetError> {
             let array = js_sys::Uint8Array::from(bytes);
             init.set_method("POST");
             init.set_body(&array);
-            sent_bytes = Some(array);
+            sent_bytes = Some(ScrubOnDrop(array));
         }
     }
     init.set_headers(&headers);
-    // The request is given up when its timer ends; the timer is cancelled when it is dropped with
-    // the answer.
-    let controller = AbortController::new().map_err(request_error("make the request's timer"))?;
     init.set_signal(Some(&controller.signal()));
     let abort = controller.clone();
     let held_ms = timeout_ms.min(LONGEST_BROWSER_TIMER_MS);
@@ -426,9 +436,7 @@ pub async fn text(call: Call<'_>) -> Result<String, NetError> {
         abort.abort();
     });
     let answer = response_of(address, window.fetch_with_str_and_init(address, &init)).await;
-    if let Some(array) = &sent_bytes {
-        array.fill(0, 0, array.length());
-    }
+    drop(sent_bytes);
     let read = match answer {
         Ok(response) => read_body(address, response).await,
         Err(error) => Err(error),

@@ -242,11 +242,12 @@ pub(crate) fn start_standalone_engine(
         text_runtime(app),
     ))));
     let machines = machines_for(&config)?;
+    let dice_seed = standalone_dice_seed()?;
     let ports = story_ports(
         RulesBackend::from_environment()?,
         &machines.check,
         machines.urge.as_ref(),
-        DEV_DICE_SEED,
+        dice_seed,
     )?;
     let extras = Extras::new(
         app.shared_sink(),
@@ -278,7 +279,17 @@ pub(crate) fn start_standalone_engine(
     Ok(shared)
 }
 
+/// Draws a fresh OS CSPRNG dice seed so every standalone live session rolls independent dice.
+pub(super) fn standalone_dice_seed() -> Result<u64, EngineStartError> {
+    let bytes =
+        df_campaign::secrets::random_bytes::<8>().map_err(|_| EngineStartError::Config {
+            detail: "os randomness unavailable for dice seed",
+        })?;
+    Ok(u64::from_le_bytes(bytes))
+}
+
 /// The seed of the dev engine's dice, so a run is reproducible.
+#[cfg(feature = "dev-surfaces")]
 const DEV_DICE_SEED: u64 = 20_261_102;
 
 /// The line that says how the engine started, or why it did not.

@@ -9,7 +9,8 @@
 
 use crate::look::wire::{
     ControlKind, ControlValue, LockState, LookControl, LookControls, LookDetails, LookDraft,
-    LookStartOptions, LookStudioView, LookVersion, NoPicture, StartCard, VersionState,
+    LookRefineAsk, LookStartOptions, LookStudioView, LookVersion, NoPicture, StartCard,
+    VersionState,
 };
 use crate::overlay::Glyph;
 use crate::phone_kit::page::{
@@ -19,12 +20,27 @@ use crate::phone_kit::shell::{ButtonKind, ButtonSpec, PillTone};
 
 /// The prefix of every look studio action.
 const PREFIX: &str = "look:";
-/// The id of the details box, read when Read details is tapped.
+/// The id of the details box, read when Read details or See my hero / Show the changes is tapped.
 pub const WORDS_FIELD_ID: &str = "ph-look-words";
-/// The id of the custom refinement prompt box, read when Show the changes is tapped.
+/// The id of the custom appearance / refinement prompt box, read when See my hero or Show the
+/// changes is tapped.
 pub const REFINE_PROMPT_FIELD_ID: &str = "ph-look-refine-prompt";
 /// The id of the new hero's name field, read when Start is tapped.
 pub const NAME_FIELD_ID: &str = "ph-look-name";
+
+/// Combines custom appearance text from the refine prompt box and the "Details in your words" box
+/// so tapping See my hero or Show the changes never silently drops what the player typed.
+pub fn combine_refine_prompt(refine_prompt: Option<&str>, words: Option<&str>) -> Option<String> {
+    let refine = refine_prompt.map(str::trim).filter(|text| !text.is_empty());
+    let details = words.map(str::trim).filter(|text| !text.is_empty());
+    match (refine, details) {
+        (Some(refine), Some(details)) if refine == details => Some(refine.to_owned()),
+        (Some(refine), Some(details)) => Some(format!("{refine}\n{details}")),
+        (Some(refine), None) => Some(refine.to_owned()),
+        (None, Some(details)) => Some(details.to_owned()),
+        (None, None) => None,
+    }
+}
 
 /// A tap of the look studio.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -322,6 +338,20 @@ pub struct LookViewer {
 }
 
 impl LookPage {
+    /// Builds the refine request from the current draft and any custom appearance text typed in
+    /// either the custom prompt box or "Details in your words".
+    pub fn refine_ask(&self, refine_prompt: Option<&str>, words: Option<&str>) -> LookRefineAsk {
+        LookRefineAsk {
+            draft: self.draft.clone(),
+            kept: self
+                .studio
+                .as_ref()
+                .and_then(|studio| studio.kept)
+                .filter(|_| !self.fresh),
+            prompt: combine_refine_prompt(refine_prompt, words),
+        }
+    }
+
     /// Where the studio stands.
     pub fn phase(&self) -> LookPhase {
         let Some(studio) = &self.studio else {
@@ -500,7 +530,11 @@ impl LookPage {
             blocks,
             buttons: vec![
                 start,
-                button("Back", ButtonKind::Secondary, Some(&LookTap::Done)),
+                button(
+                    "Back to hero list",
+                    ButtonKind::Secondary,
+                    Some(&LookTap::Done),
+                ),
             ],
         }
     }
@@ -596,7 +630,13 @@ impl LookPage {
             label: "Details in your words".to_owned(),
             value: String::new(),
             placeholder: "A scar across the left cheek, three silver earrings".to_owned(),
-            message: None,
+            message: Some(
+                concat!(
+                    "Tap Read details to turn these into chips, ",
+                    "or tap See my hero / Show the changes to include them directly."
+                )
+                .to_owned(),
+            ),
             tall: true,
             id: Some(WORDS_FIELD_ID.to_owned()),
         }];
@@ -644,24 +684,35 @@ impl LookPage {
         blocks.extend(self.notice_block());
         blocks.push(self.stage(studio, phase));
         blocks.extend(Self::strip(studio));
-        if studio.kept.is_some()
-            && !matches!(phase, LookPhase::Refining(_) | LookPhase::Comparing(_))
-        {
-            blocks.push(Block::Field {
-                label: "Refine this portrait (custom prompt)".to_owned(),
-                value: String::new(),
-                placeholder: concat!(
-                    "Describe any change to edit this image — ",
-                    "e.g. glowing blue eyes, silver-blue robes, wooden staff"
+        if !matches!(phase, LookPhase::Refining(_) | LookPhase::Comparing(_)) {
+            let anew = studio.kept.is_none() || self.fresh;
+            let (label, placeholder, message) = if anew {
+                (
+                    "Custom appearance instructions (optional)",
+                    concat!(
+                        "Describe your hero in your own words — e.g. glowing blue eyes, ",
+                        "silver-blue robes, wooden staff, braided hair"
+                    ),
+                    "Included directly when you tap See my hero.",
                 )
-                .to_owned(),
-                message: Some(
+            } else {
+                (
+                    "Refine this portrait (custom prompt)",
+                    concat!(
+                        "Describe any change to edit this image — ",
+                        "e.g. glowing blue eyes, silver-blue robes, wooden staff"
+                    ),
                     concat!(
                         "Uses your current portrait as the reference image ",
                         "when you tap Show the changes."
-                    )
-                    .to_owned(),
-                ),
+                    ),
+                )
+            };
+            blocks.push(Block::Field {
+                label: label.to_owned(),
+                value: String::new(),
+                placeholder: placeholder.to_owned(),
+                message: Some(message.to_owned()),
                 tall: true,
                 id: Some(REFINE_PROMPT_FIELD_ID.to_owned()),
             });
@@ -690,10 +741,12 @@ impl LookPage {
                     ButtonKind::Secondary,
                     free.then_some(&LookTap::KeepOld(fresh)),
                 ),
+                button("Back", ButtonKind::Secondary, Some(&LookTap::Done)),
             ],
-            LookPhase::Refining(_) => {
-                vec![button("Making your look...", ButtonKind::Primary, None)]
-            }
+            LookPhase::Refining(_) => vec![
+                button("Making your look...", ButtonKind::Primary, None),
+                button("Back", ButtonKind::Secondary, Some(&LookTap::Done)),
+            ],
             _ => {
                 let anew = studio.kept.is_none() || self.fresh;
                 let failed = newest(studio)
@@ -727,6 +780,7 @@ impl LookPage {
                         free.then_some(&LookTap::Roll),
                     ),
                     lock,
+                    button("Back", ButtonKind::Secondary, Some(&LookTap::Done)),
                 ]
             }
         };

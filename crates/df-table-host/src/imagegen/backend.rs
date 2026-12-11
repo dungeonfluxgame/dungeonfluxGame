@@ -71,6 +71,12 @@ pub const ALLOW_NO_IMAGEGEN_VARIABLE: &str = "DF_ALLOW_NO_IMAGEGEN";
 /// Refusal message returned when live play requires image generation that is disabled/unavailable.
 pub const IMAGEGEN_UNAVAILABLE_MESSAGE: &str =
     "Image generation is unavailable at this table; live play requires hero and scene artwork.";
+/// Player-facing message when the session compute pool cannot cover a paid look/image call.
+pub const IMAGEGEN_INSUFFICIENT_POOL_MESSAGE: &str =
+    "The session compute pool is empty — add credit in the lobby to continue.";
+/// Player-facing message when the upstream image provider declines a prompt for safety/moderation.
+pub const IMAGEGEN_MODERATION_REFUSED_MESSAGE: &str =
+    "The image service declined that description — adjust your wording and try again.";
 
 /// Whether live play requires an active image generator on this host.
 pub(crate) fn imagegen_required() -> bool {
@@ -139,6 +145,13 @@ pub enum BackendError {
     Interrupted,
     /// The account's usage limit stopped it.
     UsageLimited,
+    /// The session compute pool did not have enough balance to admit the image job.
+    InsufficientPool {
+        balance_micro_usd: u64,
+        required_micro_usd: u64,
+    },
+    /// The upstream image provider declined the prompt under its content/safety moderation policy.
+    ModerationBlocked,
     /// The service refused or failed the request.
     Refused { detail: String },
     /// The text sent, or the negative prompt beside it, is longer than the backend takes:
@@ -171,6 +184,8 @@ impl BackendError {
             Self::Timeout => "timeout",
             Self::Interrupted => "interrupted",
             Self::UsageLimited => "usage_limited",
+            Self::InsufficientPool { .. } => "insufficient_pool",
+            Self::ModerationBlocked => "moderation_blocked",
             Self::Refused { .. } => "refused",
             Self::TextTooLong { .. } => "text_too_long",
             Self::ForgeFailed { .. } => "forge_failed",
@@ -196,6 +211,8 @@ impl BackendError {
             | Self::WorkRootUnfit { .. }
             | Self::Unaccepted { .. }
             | Self::UsageLimited => StatusCode::SERVICE_UNAVAILABLE,
+            Self::InsufficientPool { .. } => StatusCode::PAYMENT_REQUIRED,
+            Self::ModerationBlocked => StatusCode::UNPROCESSABLE_ENTITY,
             Self::TextTooLong { .. } => StatusCode::BAD_REQUEST,
             Self::Timeout => StatusCode::GATEWAY_TIMEOUT,
             Self::Interrupted | Self::Refused { .. } | Self::ForgeFailed { .. } => {
@@ -307,6 +324,10 @@ impl fmt::Display for BackendError {
                 "the Codex account's usage limit stopped the generation; try again when the ",
                 "limit resets"
             )),
+            Self::InsufficientPool { .. } => {
+                formatter.write_str(IMAGEGEN_INSUFFICIENT_POOL_MESSAGE)
+            }
+            Self::ModerationBlocked => formatter.write_str(IMAGEGEN_MODERATION_REFUSED_MESSAGE),
             Self::Refused { detail } => write!(
                 formatter,
                 concat!(
@@ -1046,7 +1067,28 @@ fn openai_size(width_px: u32, height_px: u32) -> &'static str {
     }
 }
 
-fn openai_error(error: OpenAiImageError) -> BackendError {
+/// Whether an OpenAI Images API error response is a provider safety/moderation refusal.
+fn is_openai_moderation_error(status: u16, detail: &str) -> bool {
+    if status != StatusCode::BAD_REQUEST.as_u16() {
+        return false;
+    }
+    let lower = detail.to_ascii_lowercase();
+    [
+        "content_policy_violation",
+        "moderation_blocked",
+        "safety system",
+        "safety policy",
+        "safety filter",
+        "content policy",
+        "usage polic",
+        "moderation system",
+        "rejected by moderation",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+pub(super) fn openai_error(error: OpenAiImageError) -> BackendError {
     match error.cause {
         OpenAiImageCause::Timeout => BackendError::Timeout,
         OpenAiImageCause::InvalidConfig
@@ -1057,6 +1099,11 @@ fn openai_error(error: OpenAiImageError) -> BackendError {
         OpenAiImageCause::Malformed => BackendError::Unreadable {
             kind: error.cause.key().to_owned(),
         },
+        OpenAiImageCause::ApiStatus(status)
+            if is_openai_moderation_error(status, &error.detail) =>
+        {
+            BackendError::ModerationBlocked
+        }
         OpenAiImageCause::ApiStatus(_) | OpenAiImageCause::Transport => BackendError::ForgeFailed {
             detail: error.to_string(),
         },

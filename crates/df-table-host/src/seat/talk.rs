@@ -65,7 +65,6 @@ pub(crate) enum InboxEntry {
 }
 
 impl InboxEntry {
-    #[cfg(feature = "dev-surfaces")]
     /// When the host took it, in milliseconds since the Unix epoch.
     fn at_ms(&self) -> u64 {
         match self {
@@ -603,7 +602,6 @@ impl SeatTalk {
         dropped
     }
 
-    #[cfg(feature = "dev-surfaces")]
     /// The oldest entry waiting in the inboxes of `seats` (the earlier seat of the list first when
     /// two were taken at once), taken out of it, with its seat.
     pub(crate) fn take_line(&mut self, seats: &[u64]) -> Option<(u64, InboxEntry)> {
@@ -616,6 +614,7 @@ impl SeatTalk {
             .min_by_key(|(at_ms, _)| *at_ms)
             .map(|(_, seat)| seat)?;
         let line = self.inboxes.get_mut(&seat)?.pop_front()?;
+        #[cfg(feature = "dev-surfaces")]
         if let InboxEntry::Line(taken) = &line {
             crate::fixture_host::note(crate::fixture_host::barrier::Barrier::LineTaken {
                 seat,

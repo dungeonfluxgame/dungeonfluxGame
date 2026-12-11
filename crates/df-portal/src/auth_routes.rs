@@ -140,6 +140,11 @@ async fn revoke_previous_session<S: AccountStore, M: EmailSender>(
                 error.label()
             ),
         );
+        crate::log::session_error(
+            "revoke_previous_session",
+            error.label(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        );
     }
 }
 
@@ -513,29 +518,38 @@ pub async fn login<S: AccountStore, M: EmailSender>(
             revoke_previous_session(&state, &headers, &token, client, "portal.login").await;
             signed_in_redirect(state.home, &token, issued.max_age_s)
         }
-        Ok(LoginOutcome::Refused) => html(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            login_page(
-                &secret.form_token("login"),
-                &body.email,
-                &[FieldError {
-                    field: "email",
-                    message: "Email or password is incorrect.",
-                }],
-            ),
-        ),
-        Ok(LoginOutcome::VerificationRequired) => html(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            login_page(
-                &secret.form_token("login"),
-                &body.email,
-                &[FieldError {
-                    field: "email",
-                    message: "Verify your email address first: open the link we emailed you.",
-                }],
-            ),
-        ),
-        Ok(LoginOutcome::Throttled) => throttled(),
+        Ok(LoginOutcome::Refused) => {
+            crate::log::auth_error("login", "wrong_password", StatusCode::UNPROCESSABLE_ENTITY);
+            html(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                login_page(
+                    &secret.form_token("login"),
+                    &body.email,
+                    &[FieldError {
+                        field: "email",
+                        message: "Email or password is incorrect.",
+                    }],
+                ),
+            )
+        }
+        Ok(LoginOutcome::VerificationRequired) => {
+            crate::log::auth_error("login", "not_verified", StatusCode::UNPROCESSABLE_ENTITY);
+            html(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                login_page(
+                    &secret.form_token("login"),
+                    &body.email,
+                    &[FieldError {
+                        field: "email",
+                        message: "Verify your email address first: open the link we emailed you.",
+                    }],
+                ),
+            )
+        }
+        Ok(LoginOutcome::Throttled) => {
+            crate::log::auth_error("login", "throttled", StatusCode::TOO_MANY_REQUESTS);
+            throttled()
+        }
         Err(error) => service_failed(error),
     }
 }

@@ -46,7 +46,9 @@ use df_commerce::margin::{
 use self::codex_text::{CodexRoute, CodexTextBackend};
 use self::responses_text::{ResponsesRoute, ResponsesTextBackend};
 use crate::environment;
-use crate::spend::{SessionSpendLedger, SpendCharge, format_spend_audit_line};
+use crate::spend::{
+    OwnedPoolReservation, SessionSpendLedger, SpendCharge, format_spend_audit_line,
+};
 
 pub use self::ask::{Asked, TextAskError, TextCallBilling};
 pub use self::cause::{ServiceReason, TextServiceCause};
@@ -220,11 +222,39 @@ pub fn text_usage_charge(profile: &str, usage: &TextUsage) -> (String, String, u
     (provider, model, supplier_micro_usd)
 }
 
+tokio::task_local! {
+    /// Pool reservation acquired by `TextRoute::ask` / `ask_metered` before durable admission,
+    /// consumed by `HostTextBackend::complete` so insufficient-pool refusals never poison the
+    /// attempt store and concurrent calls never double-reserve.
+    static PRE_RESERVED_POOL: Mutex<Option<(OwnedPoolReservation, u64)>>;
+}
+
+/// Runs `work` with a pre-acquired pool reservation visible to `HostTextBackend::complete`.
+/// Boxed to keep axum handler futures shallow enough for rustc's default `Send` recursion limit.
+pub(super) fn with_pre_reserved_pool<'a, T: 'a>(
+    reservation: Option<(OwnedPoolReservation, u64)>,
+    work: impl Future<Output = T> + Send + 'a,
+) -> std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>> {
+    match reservation {
+        Some(reserved) => Box::pin(PRE_RESERVED_POOL.scope(Mutex::new(Some(reserved)), work)),
+        None => Box::pin(work),
+    }
+}
+
+fn take_pre_reserved_pool() -> Option<(OwnedPoolReservation, u64)> {
+    PRE_RESERVED_POOL
+        .try_with(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).take())
+        .ok()
+        .flatten()
+}
+
 impl TextBackend for HostTextBackend {
     async fn complete(&self, request: &TextRequest) -> TextReceipt {
-        let reservation = if let Some(spend) = &self.spend {
+        let reservation = if let Some(reserved) = take_pre_reserved_pool() {
+            Some(reserved)
+        } else if let Some(spend) = &self.spend {
             let estimated = estimate_text_supplier_micro_usd(request);
-            match spend.reserve_pool(estimated) {
+            match spend.reserve_pool_owned(estimated) {
                 Ok(reservation) => Some((reservation, estimated)),
                 Err(refusal) => {
                     (self.record)(format!(
@@ -565,6 +595,8 @@ pub struct TextRoute {
     service: HostTextService,
     profile: TextProfile,
     record: Arc<dyn Fn(String) + Send + Sync>,
+    spend: Option<Arc<SessionSpendLedger>>,
+    store: Arc<MemoryAttemptStore>,
 }
 
 impl TextRoute {
@@ -613,6 +645,8 @@ impl RouteParts {
             service,
             profile,
             record: Arc::clone(&self.record),
+            spend: self.spend.clone(),
+            store: Arc::clone(&self.store),
         }
     }
 }

@@ -236,6 +236,17 @@ fn each_backend_error_answers_the_status_of_its_kind_of_failure() {
         (BackendError::ExecutableNotOnPath, unavailable),
         (BackendError::UsageLimited, unavailable),
         (
+            BackendError::InsufficientPool {
+                balance_micro_usd: 0,
+                required_micro_usd: 48_000,
+            },
+            StatusCode::PAYMENT_REQUIRED,
+        ),
+        (
+            BackendError::ModerationBlocked,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
             BackendError::TextTooLong {
                 characters: 4001,
                 maximum: 4000,
@@ -291,6 +302,11 @@ fn a_backend_error_key_is_its_serde_name_and_it_reads_back() {
         BackendError::Timeout,
         BackendError::Interrupted,
         BackendError::UsageLimited,
+        BackendError::InsufficientPool {
+            balance_micro_usd: 0,
+            required_micro_usd: 48_000,
+        },
+        BackendError::ModerationBlocked,
         BackendError::Refused {
             detail: "policy".to_owned(),
         },
@@ -481,4 +497,99 @@ fn imagegen_required_policy_fails_closed_in_production_and_respects_overrides() 
     assert!(imagegen_required_for(Some("true"), None, false));
     assert!(imagegen_required_for(Some("1"), None, false));
     assert!(!imagegen_required_for(Some("true"), Some("true"), false));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn openai_moderation_and_safety_refusals_map_to_clear_refusal_message() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use df_providers::{OpenAiImageCause, OpenAiImageClient, OpenAiImageConfig, OpenAiImageError};
+
+    use super::backend::{IMAGEGEN_MODERATION_REFUSED_MESSAGE, OpenAiImageBackend, openai_error};
+    use super::request::GenerateError;
+    use crate::look::request::LookError;
+
+    for detail in [
+        "content_policy_violation: blocked",
+        "moderation_blocked: Your request was rejected by the safety system.",
+        "Your request was rejected as a result of our safety system.",
+        "Request violates our usage policies.",
+    ] {
+        let mapped = openai_error(OpenAiImageError::new(
+            OpenAiImageCause::ApiStatus(400),
+            detail,
+        ));
+        assert_eq!(mapped, BackendError::ModerationBlocked, "{detail}");
+        assert_eq!(mapped.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(mapped.to_string(), IMAGEGEN_MODERATION_REFUSED_MESSAGE);
+        let look_error = LookError::Generate {
+            cause: GenerateError::Backend {
+                job: None,
+                backend: mapped,
+            },
+        };
+        assert_eq!(look_error.to_string(), IMAGEGEN_MODERATION_REFUSED_MESSAGE);
+    }
+
+    // Non-moderation 400 parameter errors and 500 failures must not become moderation refusals.
+    let bad_param = openai_error(OpenAiImageError::new(
+        OpenAiImageCause::ApiStatus(400),
+        "Invalid value: '999x999'. Supported values are '1024x1024'.",
+    ));
+    assert!(matches!(bad_param, BackendError::ForgeFailed { .. }));
+    let server_err = openai_error(OpenAiImageError::new(
+        OpenAiImageCause::ApiStatus(500),
+        "safety system internal error",
+    ));
+    assert!(matches!(server_err, BackendError::ForgeFailed { .. }));
+
+    // End-to-end loopback HTTP check against OpenAiImageBackend::generate.
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("binds loopback");
+    let address = listener.local_addr().expect("local addr");
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accepts");
+        let mut buf = [0_u8; 4096];
+        let _ = socket.read(&mut buf).await;
+        let body = concat!(
+            r#"{"error":{"code":"moderation_blocked","#,
+            r#""message":"Your request was rejected as a result of our safety system. "#,
+            r#"Your prompt may contain text that is not allowed by our safety system."}}"#
+        );
+        let response = format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket
+            .write_all(response.as_bytes())
+            .await
+            .expect("writes response");
+    });
+
+    let config = OpenAiImageConfig::new(
+        "sk-test-moderation-key",
+        "gpt-image-1",
+        format!("http://{address}/v1"),
+    )
+    .expect("valid loopback config");
+    let backend = OpenAiImageBackend::new(OpenAiImageClient::new(config));
+    let request = BackendRequest {
+        text: "a test portrait".to_owned(),
+        negative: None,
+        width_px: 1024,
+        height_px: 1536,
+        base: None,
+        references: Vec::new(),
+        priority: Priority::Normal,
+    };
+    let error = backend
+        .generate(&request, Duration::from_secs(5))
+        .await
+        .expect_err("moderation 400 must fail");
+    server.await.expect("server completes");
+    assert_eq!(error, BackendError::ModerationBlocked);
+    assert_eq!(error.to_string(), IMAGEGEN_MODERATION_REFUSED_MESSAGE);
 }

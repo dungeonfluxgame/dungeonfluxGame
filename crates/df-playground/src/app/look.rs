@@ -22,8 +22,7 @@ use crate::look::studio::{
 };
 use crate::look::wire::{
     LookAgainAsk, LookControls, LookDetails, LookDetailsAsk, LookDraft, LookErrorKind, LookLockAsk,
-    LookRefineAsk, LookRollAsk, LookStartAsk, LookStartOptions, LookStudioView, LookVersion,
-    LookVersionAsk,
+    LookRollAsk, LookStartAsk, LookStartOptions, LookStudioView, LookVersion, LookVersionAsk,
 };
 use crate::net::{Call, CallError};
 use crate::path::{
@@ -265,23 +264,16 @@ async fn ask(tap: LookTap) {
         }
         LookTap::Refine => {
             // A new roll renders a new person from the base pose; otherwise the kept look is
-            // edited with only what changed (plus any custom refinement prompt).
-            let prompt = field_value(REFINE_PROMPT_FIELD_ID)
-                .map(|text| text.trim().to_owned())
-                .filter(|text| !text.is_empty());
-            let ask = read(|page| LookRefineAsk {
-                draft: page.draft.clone(),
-                kept: page
-                    .studio
-                    .as_ref()
-                    .and_then(|studio| studio.kept)
-                    .filter(|_| !page.fresh),
-                prompt,
-            });
+            // edited with only what changed (plus any custom appearance or tune-up text from
+            // either input box so typed instructions are never silently dropped).
+            let refine_prompt = field_value(REFINE_PROMPT_FIELD_ID);
+            let words = field_value(WORDS_FIELD_ID);
+            let ask = read(|page| page.refine_ask(refine_prompt.as_deref(), words.as_deref()));
             let made = value(post::<_, LookVersion>(PLAY_LOOK_REFINE, &ask).await).await;
             if let Some(version) = made {
                 // The version's draft has every control the player left unset rolled: show it.
                 set_field(REFINE_PROMPT_FIELD_ID, "");
+                set_field(WORDS_FIELD_ID, "");
                 change(|page| {
                     page.draft = version.draft;
                     page.fresh = false;

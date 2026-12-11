@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
     api::{ApiCall, JoinDecision, Reply},
+    qr_scan::{QrScanOutcome, QrScanState, ScannedQr, split_relative_parts},
     route::{LauncherPress, Route},
     wire::{ApiError, Refusal},
     wire_campaign::{
@@ -56,6 +57,8 @@ pub struct JoinScreen {
     pub after_hold: Option<Route>,
     /// The table whose host was asked to approve this person.
     pub requested: Option<JoinRequested>,
+    /// Inline camera QR scanner state on the room-code form.
+    pub qr_scan: QrScanState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +136,7 @@ impl Model {
                     submit: Submit::Idle,
                     after_hold: None,
                     requested: None,
+                    qr_scan: QrScanState::Closed,
                 });
                 effects
             }
@@ -234,11 +238,56 @@ impl Model {
             Intent::ClearCodeLookup => {
                 screen.code_preview = None;
                 screen.submit = Submit::Idle;
-                return Vec::new();
+                screen.qr_scan = QrScanState::Closed;
+                return vec![Effect::StopQrScanner];
+            }
+            Intent::OpenQrScanner if is_signed_in => {
+                screen.qr_scan = QrScanState::Scanning { problem: None };
+                return vec![Effect::StartQrScanner { generation }];
+            }
+            Intent::CancelQrScanner => {
+                screen.qr_scan = QrScanState::Closed;
+                return vec![Effect::StopQrScanner];
             }
             _ => return Vec::new(),
         };
         vec![Effect::Api { generation, call }]
+    }
+
+    pub(super) fn qr_scan_outcome(&mut self, outcome: QrScanOutcome) -> Vec<Effect> {
+        let Screen::Join(screen) = &mut self.screen else {
+            return vec![Effect::StopQrScanner];
+        };
+        match outcome {
+            QrScanOutcome::Scanned(ScannedQr::Navigate(url)) => {
+                screen.qr_scan = QrScanState::Closed;
+                let (path, query, fragment) = split_relative_parts(&url);
+                let parsed = Route::parse(path, query, fragment);
+                if matches!(parsed, Route::Join { token: Some(_) }) {
+                    let mut effects = vec![Effect::StopQrScanner];
+                    effects.extend(self.navigate(parsed, History::Replace));
+                    return effects;
+                }
+                vec![Effect::StopQrScanner, Effect::Leave(url)]
+            }
+            QrScanOutcome::Scanned(ScannedQr::RoomCode(code)) => {
+                screen.qr_scan = QrScanState::Closed;
+                screen.code = code;
+                let mut effects = vec![Effect::StopQrScanner];
+                effects.extend(self.submit_campaign(Form::CodeLookup));
+                effects
+            }
+            QrScanOutcome::Problem(problem) => {
+                screen.qr_scan = QrScanState::Scanning {
+                    problem: Some(problem),
+                };
+                Vec::new()
+            }
+            QrScanOutcome::Unavailable(problem) => {
+                screen.qr_scan = QrScanState::Unavailable(problem);
+                vec![Effect::StopQrScanner]
+            }
+        }
     }
 
     fn overview_intent(&mut self, intent: Intent) -> Vec<Effect> {
