@@ -469,7 +469,6 @@ pub struct MusicService {
 
 impl MusicService {
     /// The service over ElevenLabs, with the speech key from the environment.
-    #[cfg(feature = "dev-surfaces")]
     pub fn from_environment() -> Self {
         Self::with_composer(Arc::new(ElevenLabsComposer::from_environment()))
     }

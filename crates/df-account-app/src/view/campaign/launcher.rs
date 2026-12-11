@@ -1,7 +1,7 @@
 //! The game launcher (#2021): the Play now tab, and the settings the host sets before the game on
 //! the session page. The server decides every value and permission; this only draws them.
 
-use super::{actions, panel};
+use super::{actions, lit_panel, panel};
 use crate::{
     copy::{self, launcher as words},
     money,
@@ -31,6 +31,42 @@ pub(in crate::view) fn launcher_new(
         return page
             .child(el("p").text(words::CONFIRM_EMAIL_FIRST.get(lang)))
             .child(back_to_games(lang))
+            .into();
+    }
+    if model.live_session_available() {
+        if let Some(session) = &model.live_session {
+            return page
+                .child(lit_panel(words::TABLE_IS_READY.get(lang)).child(
+                    crate::view::customer::live_session_links(session, model, lang),
+                ))
+                .child(back_to_games(lang))
+                .into();
+        }
+        if model.starting_live_session.is_sending() || screen.is_checking_key {
+            return page
+                .child(loading(words::SETTING_UP_YOUR_TABLE.get(lang)))
+                .into();
+        }
+        let start = Intent::StartLiveSession {
+            session_id: None,
+            adventure_id: screen.adventure.clone(),
+        };
+        if let Some(error) = model.starting_live_session.error() {
+            return page
+                .child(error_summary(Some(error)))
+                .child(actions(vec![
+                    button(
+                        copy::shell::TRY_AGAIN.get(lang),
+                        Some(start),
+                        ButtonKind::Primary,
+                        false,
+                    ),
+                    back_link(lang),
+                ]))
+                .into();
+        }
+        return page
+            .child(start_panel(screen, model, start, false, lang))
             .into();
     }
     if let Remote::Failed(error) = &model.play_operation {
@@ -809,6 +845,7 @@ mod i18n_tests {
                 operator: None,
             }),
             dev_sign_in: None,
+            live_session_available: false,
         });
         let screen = LauncherNewScreen {
             adventure: None,

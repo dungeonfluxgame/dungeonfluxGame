@@ -579,6 +579,7 @@ mod tests {
                 display_name: "Alice".to_owned(),
                 role: df_campaign::account_grant::AccountRole::Player,
                 table_id: None,
+                account_balance_micro_usd: None,
                 issued_at_ms: 1_000,
                 expires_at_ms: 10_000,
             },

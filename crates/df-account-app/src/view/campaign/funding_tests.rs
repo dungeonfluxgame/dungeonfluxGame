@@ -38,7 +38,7 @@ fn quote() -> HostCreditView {
 fn fundinghook_host_sees_the_customer_price_credit_and_unchecked_consent() {
     let tree = lobby(
         &screen(FundingNote::HostCredit(quote())),
-        0,
+        &Model::default(),
         crate::copy::Lang::En,
     );
     let text = tree.text_content();
@@ -70,7 +70,7 @@ fn fundinghook_host_sees_the_customer_price_credit_and_unchecked_consent() {
 fn fundinghook_players_have_no_credit_control_or_private_host_balance() {
     let tree = lobby(
         &screen(FundingNote::WaitingForSponsor),
-        0,
+        &Model::default(),
         crate::copy::Lang::En,
     );
     assert!(
@@ -88,7 +88,7 @@ fn fundinghook_insufficient_credit_has_a_plain_start_blocker() {
     quote.available_micro_dollars = 2_999_999;
     let text = lobby(
         &screen(FundingNote::HostCredit(quote)),
-        0,
+        &Model::default(),
         crate::copy::Lang::En,
     )
     .text_content();

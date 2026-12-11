@@ -49,6 +49,10 @@ pub struct AccountGrantClaims {
     /// Optional audience binding to a single table/session identifier (required for host grants).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table_id: Option<String>,
+    /// Optional verified account credit balance (micro-USD) from the portal so standalone hosts
+    /// can seed the player's spendable balance for Shared Session Compute Authorization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_balance_micro_usd: Option<u64>,
     pub issued_at_ms: u64,
     pub expires_at_ms: u64,
 }
@@ -373,6 +377,7 @@ mod tests {
             display_name: "Mara".to_owned(),
             role: AccountRole::Host,
             table_id: Some("table-42".to_owned()),
+            account_balance_micro_usd: Some(10_000_000),
             issued_at_ms: 1_000,
             expires_at_ms: 10_000,
         };
@@ -404,6 +409,7 @@ mod tests {
             display_name: "Bram".to_owned(),
             role: AccountRole::Player,
             table_id: None,
+            account_balance_micro_usd: None,
             issued_at_ms: 1_000,
             expires_at_ms: 10_000,
         };
@@ -464,6 +470,7 @@ mod tests {
                 display_name: "Host".to_owned(),
                 role: AccountRole::Host,
                 table_id: Some(session_a.clone()),
+                account_balance_micro_usd: None,
                 issued_at_ms: 1_000,
                 expires_at_ms: 10_000,
             },

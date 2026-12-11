@@ -24,6 +24,7 @@ fn model_with(screen: PlayScreen) -> Model {
             operator: None,
         }),
         dev_sign_in: None,
+        live_session_available: false,
     });
     model.screen = Screen::Play(screen);
     model

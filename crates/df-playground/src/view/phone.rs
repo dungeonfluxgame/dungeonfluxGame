@@ -158,7 +158,6 @@ fn player_shell(document: &Document) -> Result<PhoneShell, JsValue> {
     append(&screen, &dock)?;
     paint_live(document, &screen)?;
     append(&section, &screen)?;
-    append(&section, &crate::view::srd_credits_footer(document)?)?;
     Ok(PhoneShell { section, slots })
 }
 

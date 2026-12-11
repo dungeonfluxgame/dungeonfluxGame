@@ -174,3 +174,5 @@ mod splat;
 mod turn_order_page;
 #[cfg(target_arch = "wasm32")]
 mod vfx_stage;
+#[cfg(target_arch = "wasm32")]
+mod wake_lock;

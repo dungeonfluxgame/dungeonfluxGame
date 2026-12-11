@@ -111,6 +111,7 @@ fn play_panel(screen: &DashboardScreen, model: &Model, lang: Lang) -> Node {
             },
             Some(Intent::StartLiveSession {
                 session_id: session_target,
+                adventure_id: None,
             }),
             ButtonKind::Secondary,
             !is_verified || model.starting_live_session.is_sending(),
@@ -154,6 +155,8 @@ pub(in crate::view) fn live_session_links(
     let is_busy = model.starting_live_session.is_sending();
     el("div")
         .class("live-session-links")
+        .attr("tabindex", "-1")
+        .attr("data-df-focus", "live-session")
         .child(
             el("p")
                 .class("hint")
@@ -186,7 +189,10 @@ pub(in crate::view) fn live_session_links(
                 ))
                 .child(button(
                     text::NEW_LIVE_SESSION.get(lang),
-                    Some(Intent::StartLiveSession { session_id: None }),
+                    Some(Intent::StartLiveSession {
+                        session_id: None,
+                        adventure_id: None,
+                    }),
                     ButtonKind::Quiet,
                     is_busy,
                 )),

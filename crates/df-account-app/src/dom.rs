@@ -176,6 +176,7 @@ impl Dom {
             FocusTarget::ErrorSummary => "[data-df-focus=\"error-summary\"]",
             FocusTarget::Notice => "[data-df-focus=\"notice\"]",
             FocusTarget::Dialog => "[data-df-focus=\"dialog\"]",
+            FocusTarget::LiveSession => "[data-df-focus=\"live-session\"]",
         };
         let Some(found) = self.mount.query_selector(selector)? else {
             return Ok(());
@@ -193,8 +194,9 @@ impl Dom {
             options.set_prevent_scroll(true);
             return element.focus_with_options(&options);
         }
-        if target == FocusTarget::Dialog {
-            // The confirm step opens above the button that opened it: bring it into view.
+        if matches!(target, FocusTarget::Dialog | FocusTarget::LiveSession) {
+            // The confirm step or newly started live session opens away from the button: bring it
+            // into view.
             element.scroll_into_view();
         }
         element.focus()

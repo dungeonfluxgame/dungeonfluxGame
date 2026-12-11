@@ -399,15 +399,9 @@ async fn serve_started(
         Some(start) => Some(crate::credentials::install(
             crate::credentials::HostCredentials::from_grant(&start.descriptor.providers),
         )),
-        None if matches!(
-            crate::environment::text("DF_TABLE_ENV_CREDENTIALS").as_deref(),
-            Some("true" | "1")
-        ) =>
-        {
-            Some(crate::credentials::install(
-                crate::credentials::HostCredentials::from_environment(),
-            ))
-        }
+        None if crate::credentials::env_credentials_enabled() => Some(crate::credentials::install(
+            crate::credentials::HostCredentials::from_environment(),
+        )),
         None => None,
     };
     // The production host does not run without a durable telemetry store.
@@ -534,7 +528,20 @@ async fn serve_started(
     // The phone's look and hero routes need the host's one look studio; the development host
     // starts it with its services routes.
     #[cfg(not(feature = "dev-surfaces"))]
-    crate::look::routes::start_studio(&state);
+    {
+        crate::look::routes::start_studio(&state);
+        if state.imagegen_required() && !state.look().is_some_and(|look| look.generates()) {
+            state.record_line_and_echo(
+                "IMAGEGEN startup_warning enabled=false \
+                 detail=live_play_blocked_until_imagegen_configured"
+                    .to_owned(),
+            );
+            announce(
+                "WARNING: image generation is disabled; live play and hero lock-in are blocked \
+                 (set DF_IMAGERY_MODE=live and DF_IMAGERY_BACKEND=openai with DF_OPENAI_API_KEY)",
+            );
+        }
+    }
     // Show a fixture from the first request: the host reconciles what is shown with the files at
     // startup and when a fixture is written or removed, never when a page reads.
     if let Err(problem) = crate::playground::reconcile_fixtures(&state) {

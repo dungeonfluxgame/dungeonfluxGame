@@ -437,3 +437,48 @@ fn a_forge_job_takes_the_set_size_and_steps_and_without_them_the_request_s_own()
     assert_eq!(unreachable_forge().tuning(), BackendTuning::default());
     assert_eq!(SwitchedOff.tuning(), BackendTuning::default());
 }
+
+#[test]
+fn standalone_env_credentials_with_openai_key_defaults_to_openai_unless_mode_is_off() {
+    use super::backend::should_default_openai_backend;
+
+    // Default to OpenAI when mode is unset, env credentials are on, and an OpenAI key exists.
+    assert!(should_default_openai_backend(None, None, true, true));
+    assert!(should_default_openai_backend(
+        None,
+        Some("openai"),
+        true,
+        true
+    ));
+    // Explicit `off` mode, missing key, or disabled env credentials must stay off.
+    assert!(!should_default_openai_backend(
+        Some("off"),
+        None,
+        true,
+        true
+    ));
+    assert!(!should_default_openai_backend(None, None, false, true));
+    assert!(!should_default_openai_backend(None, None, true, false));
+    assert!(!should_default_openai_backend(
+        None,
+        Some("forge"),
+        true,
+        true
+    ));
+}
+
+#[test]
+fn imagegen_required_policy_fails_closed_in_production_and_respects_overrides() {
+    use super::backend::imagegen_required_for;
+
+    // Production builds fail closed by default unless DF_ALLOW_NO_IMAGEGEN=true|1.
+    assert!(imagegen_required_for(None, None, true));
+    assert!(!imagegen_required_for(None, Some("true"), true));
+    assert!(!imagegen_required_for(None, Some("1"), true));
+    assert!(!imagegen_required_for(Some("true"), Some("true"), true));
+    // Dev builds default to off so unit tests pass, but DF_REQUIRE_IMAGEGEN=true|1 enforces it.
+    assert!(!imagegen_required_for(None, None, false));
+    assert!(imagegen_required_for(Some("true"), None, false));
+    assert!(imagegen_required_for(Some("1"), None, false));
+    assert!(!imagegen_required_for(Some("true"), Some("true"), false));
+}

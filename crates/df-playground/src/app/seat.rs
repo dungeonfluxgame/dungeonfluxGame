@@ -284,7 +284,11 @@ fn on_key(event: &Event) {
     }
     let field = target.map(|target| target.id());
     match field.as_deref() {
-        Some(NAME_FIELD_ID) => spawn_local(on_tap(SeatTap::JoinGuest)),
+        Some(NAME_FIELD_ID) => {
+            if with_seat(|page| matches!(page.machine.state(), SeatState::Guest)).unwrap_or(false) {
+                spawn_local(on_tap(SeatTap::JoinGuest));
+            }
+        }
         Some(CODE_FIELD_ID) => spawn_local(on_tap(SeatTap::EnterCode)),
         _ => {}
     }

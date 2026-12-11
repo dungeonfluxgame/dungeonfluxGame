@@ -472,7 +472,6 @@ pub fn shell(document: &Document) -> Result<TvShell, JsValue> {
     }
     append(&stage, &top)?;
     append(&section, &stage)?;
-    append(&section, &crate::view::srd_credits_footer(document)?)?;
     Ok(TvShell {
         section,
         handles: TvHandles {
@@ -655,7 +654,7 @@ fn battle_overlay(document: &Document, scene: &TvScene) -> Result<Option<Element
     let frame = element(document, "iframe", "tv-battle-frame")?;
     frame.set_attribute("src", &src)?;
     frame.set_attribute("title", &battle.title)?;
-    frame.set_attribute("allow", "autoplay; fullscreen")?;
+    frame.set_attribute("allow", "autoplay; fullscreen; screen-wake-lock")?;
     append(&overlay, &frame)?;
     Ok(Some(overlay))
 }

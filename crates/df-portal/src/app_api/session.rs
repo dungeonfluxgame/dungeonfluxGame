@@ -21,12 +21,43 @@ use super::{
         presession_for_visitor, reply,
     },
     ids::hex,
-    ports::{OperatorDirectory, PortError, Ports, TablePhase, TablePlacement},
+    ports::{FinancePort, OperatorDirectory, PortError, Ports, TablePhase, TablePlacement},
     state::AppApiState,
 };
 
 pub(super) fn dev_sign_in_hints<S, M, P>(state: &AppApiState<S, M, P>) -> Option<Vec<DevSignIn>> {
     (!state.dev_sign_in.is_empty()).then(|| (*state.dev_sign_in).clone())
+}
+
+/// Whether standalone single-host live sessions (`POST /app/api/live-session`) are active: true
+/// when no multi-host table placement domain is configured and the shared table-grant secret is
+/// present.
+pub(super) fn live_session_available<S, M, P>(state: &AppApiState<S, M, P>) -> bool {
+    !state.table_origin.is_configured() && secret_from_env().is_some()
+}
+
+/// Reads the caller's available credit balance (purchased + free play, in micro-USD) from the
+/// finance port, clamped strictly to the FinCEN closed-loop pilot ceiling (`<= $500`, strictly
+/// under `$2,000`). Returns `None` if the finance read is temporarily unavailable.
+async fn available_balance_micro_usd<S: AccountStore, M: EmailSender, P: Ports>(
+    state: &AppApiState<S, M, P>,
+    caller: &Authenticated,
+) -> Option<u64> {
+    let overview = state
+        .ports
+        .finance()
+        .overview(caller.account.id, caller.account.is_verified)
+        .await
+        .ok()?;
+    let ceiling = df_commerce::margin::clamped_balance_cap_micro_usd(
+        df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD,
+    );
+    let available = overview
+        .balance
+        .purchased_available_micro_dollars
+        .saturating_add(overview.balance.promotional_available_micro_dollars)
+        .min(ceiling);
+    Some(available)
 }
 
 /// The session view of a signed-in caller, with the operator's capabilities when it has any.
@@ -62,6 +93,7 @@ pub(super) async fn signed_in_view<S: AccountStore, M: EmailSender, P: Ports>(
             operator,
         }),
         dev_sign_in: dev_sign_in_hints(state),
+        live_session_available: live_session_available(state),
     })
 }
 
@@ -78,6 +110,7 @@ pub(super) async fn get_session<S: AccountStore, M: EmailSender, P: Ports>(
         csrf: secret.form_token(CSRF_FORM),
         account: None,
         dev_sign_in: dev_sign_in_hints(&state),
+        live_session_available: live_session_available(&state),
     };
     let mut answer = Reply::new(view);
     if let Some(cookie) = cookie {
@@ -189,6 +222,7 @@ pub(super) async fn mint_table_token_with_secret<S: AccountStore, M: EmailSender
         .map(|name| name.as_str().to_owned())
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| "Adventurer".to_owned());
+    let account_balance_micro_usd = available_balance_micro_usd(state, caller).await;
     let issued_at_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -198,6 +232,7 @@ pub(super) async fn mint_table_token_with_secret<S: AccountStore, M: EmailSender
         display_name: display_name.clone(),
         role,
         table_id: table_id.clone(),
+        account_balance_micro_usd,
         issued_at_ms,
         expires_at_ms,
     };
@@ -260,6 +295,18 @@ pub(super) async fn create_live_session_with_secret<S: AccountStore, M: EmailSen
         }
         None => mint_session_id().map_err(|_| ApiFailure::of(ErrorCode::Unavailable))?,
     };
+    if let Some(raw_adventure) = body
+        .adventure_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        && (raw_adventure.len() > 64
+            || !raw_adventure
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
+    {
+        return Err(ApiFailure::of(ErrorCode::Invalid));
+    }
     let account_id = super::ids::account_text(caller.account.id);
     let display_name = caller
         .account
@@ -268,6 +315,7 @@ pub(super) async fn create_live_session_with_secret<S: AccountStore, M: EmailSen
         .map(|name| name.as_str().to_owned())
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| "Adventurer".to_owned());
+    let account_balance_micro_usd = available_balance_micro_usd(state, caller).await;
     let issued_at_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -280,6 +328,7 @@ pub(super) async fn create_live_session_with_secret<S: AccountStore, M: EmailSen
             display_name,
             role: AccountRole::Host,
             table_id: Some(session_id.clone()),
+            account_balance_micro_usd,
             issued_at_ms,
             expires_at_ms: account_expires_at_ms,
         },

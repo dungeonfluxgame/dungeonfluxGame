@@ -155,6 +155,7 @@ pub(super) async fn sign_out<S: AccountStore, M: EmailSender, P: Ports>(
         csrf: secret.form_token(CSRF_FORM),
         account: None,
         dev_sign_in: dev_sign_in_hints(&state),
+        live_session_available: super::session::live_session_available(&state),
     })
     .with_cookie(clear_secret_cookie(SESSION_COOKIE, SameSite::Lax));
     if let Some(cookie) = cookie {

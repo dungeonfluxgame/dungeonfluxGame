@@ -26,6 +26,8 @@ pub const CLUES_PAGE: &str = "clues";
 pub const LOOK_PAGE: &str = "look";
 /// Every painting the character made.
 pub const GALLERY_PAGE: &str = "gallery";
+/// In-app credits and legal attribution page (SRD 5.2.1 CC-BY-4.0), reached from "More".
+pub const CREDITS_PAGE: &str = "credits";
 /// The page of one item: `item-<id>`.
 const ITEM_PREFIX: &str = "item-";
 /// The page of one painting: `painting-<id>`.
@@ -422,6 +424,7 @@ pub fn panels(page: &str, input: &PagesInput<'_>) -> Option<PhonePanels> {
         CLUES_PAGE => clues(input),
         LOOK_PAGE => look(input),
         GALLERY_PAGE => gallery(input),
+        CREDITS_PAGE => credits_page(),
         super::sheet::HERO_PAGE => {
             super::sheet::hero_page(input.pages, input.hero, input.ui.problem.as_deref())
         }
@@ -1546,4 +1549,21 @@ pub fn new_painting(pages: &SeatPages, seen: u64) -> Option<&Kept> {
 /// The highest `seq` the pages keep: what the phone has seen once it has drawn them.
 pub fn newest_seq(pages: &SeatPages) -> u64 {
     pages.kept.iter().map(|kept| kept.seq).max().unwrap_or(0)
+}
+
+/// The in-app Credits & Legal sheet containing the verbatim SRD 5.2.1 CC-BY-4.0 notice.
+pub fn credits_page() -> PhonePanels {
+    blocks(vec![
+        heading(
+            "Credits & Legal",
+            Some("Rules & open-license attribution".to_owned()),
+        ),
+        Block::Caption {
+            text: crate::copy::SRD_CREDITS_FOOTER_ARIA_LABEL.to_owned(),
+        },
+        Block::Paragraph {
+            text: crate::copy::SRD_5_2_1_ATTRIBUTION.to_owned(),
+        },
+        back_button("Back", "back"),
+    ])
 }

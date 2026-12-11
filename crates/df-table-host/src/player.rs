@@ -305,6 +305,7 @@ pub(crate) fn session_routes(state: Arc<AppState>, traffic: Arc<PlayerTraffic>) 
             state,
             crate::server::announce_changes,
         ))
+        .layer(DefaultBodyLimit::max(MAXIMUM_PLAYER_REQUEST_BYTES))
 }
 
 /// The player listener's routes, counting what they send in `traffic`: a JSON answer a phone

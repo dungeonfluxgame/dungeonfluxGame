@@ -60,9 +60,45 @@ pub const CODEX_HOME_VARIABLE: &str = "CODEX_HOME";
 pub const OPENAI_MODEL_VARIABLE: &str = "DF_IMAGERY_OPENAI_MODEL";
 /// Optional OpenAI Images API base URL override (default `https://api.openai.com/v1`).
 pub const OPENAI_BASE_URL_VARIABLE: &str = "DF_IMAGERY_OPENAI_BASE_URL";
-/// Development environment variables holding an OpenAI API key for `DF_IMAGERY_BACKEND=openai`.
-#[cfg(feature = "dev-surfaces")]
+/// Environment variables holding an OpenAI API key for `DF_IMAGERY_BACKEND=openai`.
 const OPENAI_KEY_VARIABLES: [&str; 2] = ["DF_OPENAI_API_KEY", "OPENAI_API_KEY"];
+/// Environment variable explicitly requiring live image generation before hero lock-in or
+/// game start.
+pub const REQUIRE_IMAGEGEN_VARIABLE: &str = "DF_REQUIRE_IMAGEGEN";
+/// Environment variable explicitly allowing hero lock-in and game start without live image
+/// generation (for headless/CI tests).
+pub const ALLOW_NO_IMAGEGEN_VARIABLE: &str = "DF_ALLOW_NO_IMAGEGEN";
+/// Refusal message returned when live play requires image generation that is disabled/unavailable.
+pub const IMAGEGEN_UNAVAILABLE_MESSAGE: &str =
+    "Image generation is unavailable at this table; live play requires hero and scene artwork.";
+
+/// Whether live play requires an active image generator on this host.
+pub(crate) fn imagegen_required() -> bool {
+    let require_env = crate::environment::text(REQUIRE_IMAGEGEN_VARIABLE);
+    let allow_none_env = crate::environment::text(ALLOW_NO_IMAGEGEN_VARIABLE);
+    imagegen_required_for(
+        require_env.as_deref(),
+        allow_none_env.as_deref(),
+        cfg!(not(feature = "dev-surfaces")),
+    )
+}
+
+/// Pure policy check for [`imagegen_required`]: explicit `DF_ALLOW_NO_IMAGEGEN=true|1` overrides,
+/// then explicit `DF_REQUIRE_IMAGEGEN=true|1`, otherwise production builds (`!dev-surfaces`) fail
+/// closed while dev builds default to off so local/unit tests stay unblocked.
+pub(crate) fn imagegen_required_for(
+    require_env: Option<&str>,
+    allow_none_env: Option<&str>,
+    production_build: bool,
+) -> bool {
+    if matches!(allow_none_env, Some("true" | "1")) {
+        return false;
+    }
+    if matches!(require_env, Some("true" | "1")) {
+        return true;
+    }
+    production_build
+}
 
 /// The value of `MODE_VARIABLE` that switches generation on.
 const LIVE_MODE: &str = "live";
@@ -655,9 +691,25 @@ fn backend_error(error: OneShotError) -> BackendError {
     }
 }
 
+/// Whether standalone env credentials with an OpenAI API key should default live image generation
+/// to OpenAI when `DF_IMAGERY_MODE` is unset. Explicit `DF_IMAGERY_MODE=off` (or any non-live
+/// mode) still disables image generation.
+pub(crate) fn should_default_openai_backend(
+    mode: Option<&str>,
+    backend: Option<&str>,
+    env_credentials: bool,
+    has_openai_key: bool,
+) -> bool {
+    mode.is_none()
+        && matches!(backend, None | Some(OPENAI_IMAGE_BACKEND))
+        && env_credentials
+        && has_openai_key
+}
+
 /// The backend this process's environment asks for: with `DF_IMAGERY_MODE=live`, the Codex
-/// backend for `DF_IMAGERY_BACKEND=codex-cli` and the Forge backend for `forge`; otherwise one
-/// that says it is not switched on.
+/// backend for `DF_IMAGERY_BACKEND=codex-cli`, the Forge backend for `forge`, or OpenAI for
+/// `openai`. When `DF_IMAGERY_MODE` is unset and standalone env credentials are enabled with an
+/// OpenAI key, defaults to OpenAI; otherwise one that says it is not switched on.
 pub fn backend_from_environment() -> Box<dyn ImageBackend> {
     let mode = crate::environment::text(MODE_VARIABLE);
     let backend = crate::environment::text(BACKEND_VARIABLE);
@@ -671,6 +723,14 @@ pub fn backend_from_environment() -> Box<dyn ImageBackend> {
         return Box::new(ForgeImageBackend::new(client_from_environment()));
     }
     if mode.as_deref() == Some(LIVE_MODE) && backend.as_deref() == Some(OPENAI_IMAGE_BACKEND) {
+        return Box::new(OpenAiImageBackend::from_environment());
+    }
+    if should_default_openai_backend(
+        mode.as_deref(),
+        backend.as_deref(),
+        crate::credentials::env_credentials_enabled(),
+        crate::environment::first_text(&OPENAI_KEY_VARIABLES).is_some(),
+    ) {
         return Box::new(OpenAiImageBackend::from_environment());
     }
     backend_for(
@@ -967,8 +1027,9 @@ impl OpenAiImageBackend {
 
 fn openai_image_key() -> Option<zeroize::Zeroizing<String>> {
     use df_campaign::table_link::descriptor::ProviderCapability;
-    #[cfg(feature = "dev-surfaces")]
-    if let Some(key) = crate::environment::first_text(&OPENAI_KEY_VARIABLES) {
+    if (cfg!(feature = "dev-surfaces") || crate::credentials::env_credentials_enabled())
+        && let Some(key) = crate::environment::first_text(&OPENAI_KEY_VARIABLES)
+    {
         return Some(zeroize::Zeroizing::new(key));
     }
     crate::credentials::key(ProviderCapability::Image)

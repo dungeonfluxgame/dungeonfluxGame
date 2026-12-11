@@ -88,6 +88,7 @@ mod tests {
                 google_enabled: enabled,
                 csrf: "test-csrf".to_owned(),
                 dev_sign_in: None,
+                live_session_available: false,
                 account: signed_in.then(|| AccountView {
                     email: "google@example.test".to_owned(),
                     id: "00ab".to_owned(),

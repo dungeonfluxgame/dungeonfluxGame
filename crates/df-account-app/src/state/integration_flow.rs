@@ -383,6 +383,7 @@ mod tests {
                     operator: None,
                 }),
                 dev_sign_in: None,
+                live_session_available: false,
             }),
             ..Model::default()
         }

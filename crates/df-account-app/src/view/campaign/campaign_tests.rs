@@ -30,6 +30,7 @@ fn signed_in(is_verified: bool) -> Model {
             operator: None,
         }),
         dev_sign_in: None,
+        live_session_available: false,
     });
     model
 }
@@ -41,6 +42,7 @@ fn signed_out() -> Model {
         csrf: "csrf".to_owned(),
         account: None,
         dev_sign_in: None,
+        live_session_available: false,
     });
     model
 }

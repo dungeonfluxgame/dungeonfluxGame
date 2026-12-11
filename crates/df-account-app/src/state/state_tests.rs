@@ -20,6 +20,7 @@ pub(super) fn anonymous() -> SessionView {
         csrf: "csrf-anonymous".to_owned(),
         account: None,
         dev_sign_in: None,
+        live_session_available: false,
     }
 }
 
@@ -35,6 +36,7 @@ pub(super) fn signed_in(is_verified: bool) -> SessionView {
             operator: None,
         }),
         dev_sign_in: None,
+        live_session_available: false,
     }
 }
 

@@ -43,8 +43,12 @@ fn more_links(bar: Bar) -> Vec<MoreLink> {
         Bar::Live if crate::app::pages::has_paintings() => vec![
             ("Look closer", crate::pages::screens::LOOK_PAGE),
             ("Paintings", crate::pages::screens::GALLERY_PAGE),
+            ("Credits & Legal", crate::pages::screens::CREDITS_PAGE),
         ],
-        Bar::Live => vec![("Look closer", crate::pages::screens::LOOK_PAGE)],
+        Bar::Live => vec![
+            ("Look closer", crate::pages::screens::LOOK_PAGE),
+            ("Credits & Legal", crate::pages::screens::CREDITS_PAGE),
+        ],
         Bar::Demo => vec![
             ("Make a hero", "create"),
             ("Look studio", "studio"),

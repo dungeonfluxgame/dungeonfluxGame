@@ -80,6 +80,12 @@ impl PageRole {
         matches!(self, Self::Playground | Self::Tv)
     }
 
+    /// Whether this role acquires a browser Screen Wake Lock so TVs and player phones stay awake
+    /// during live sessions.
+    pub fn keeps_screen_awake(self) -> bool {
+        matches!(self, Self::Tv | Self::Phone)
+    }
+
     /// The start of the names this page gives itself (`page-xxxxxxxx`, `phone-xxxxxxxx`,
     /// `tv-xxxxxxxx`).
     fn client_prefix(self) -> &'static str {

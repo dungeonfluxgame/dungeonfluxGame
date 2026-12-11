@@ -21,6 +21,17 @@ use zeroize::Zeroizing;
 use df_campaign::table_link::SecretText;
 use df_campaign::table_link::descriptor::{ProviderCapability, ProviderGrant};
 
+/// Environment variable opting a standalone (non-placed) host into process environment credentials.
+pub const ENV_CREDENTIALS_VARIABLE: &str = "DF_TABLE_ENV_CREDENTIALS";
+
+/// Whether standalone process environment credentials (`DF_TABLE_ENV_CREDENTIALS=true|1`) are on.
+pub(crate) fn env_credentials_enabled() -> bool {
+    matches!(
+        crate::environment::text(ENV_CREDENTIALS_VARIABLE).as_deref(),
+        Some("true" | "1")
+    )
+}
+
 /// Every capability a descriptor can key, in the order of `ProviderCapability`.
 const CAPABILITIES: [ProviderCapability; 5] = [
     ProviderCapability::Text,
@@ -88,6 +99,10 @@ impl std::fmt::Debug for HostCredentials {
 }
 
 static INSTALLED: RwLock<Option<Arc<HostCredentials>>> = RwLock::new(None);
+
+/// Serializes unit tests that install process-wide credentials into [`INSTALLED`].
+#[cfg(test)]
+pub(crate) static TEST_CREDENTIALS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Holds installed credentials: dropping it removes them (and wipes them once no call holds a
 /// copy), but only if they are still the installed ones.

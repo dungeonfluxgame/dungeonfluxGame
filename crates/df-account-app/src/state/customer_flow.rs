@@ -604,12 +604,19 @@ impl Model {
 
     /// Starts (or refreshes) an isolated live game session (`/s/<session_id>/tv` and
     /// `/s/<session_id>/play`) with session-bound host and display tokens.
-    pub(super) fn start_live_session(&mut self, session_id: Option<String>) -> Vec<Effect> {
+    pub(super) fn start_live_session(
+        &mut self,
+        session_id: Option<String>,
+        adventure_id: Option<String>,
+    ) -> Vec<Effect> {
         if self.account().is_none() || self.starting_live_session.is_sending() {
             return Vec::new();
         }
         self.starting_live_session = Submit::Sending;
-        vec![self.api(ApiCall::LiveSession(LiveSessionRequest { session_id }))]
+        vec![self.api(ApiCall::LiveSession(LiveSessionRequest {
+            session_id,
+            adventure_id,
+        }))]
     }
 
     pub(super) fn live_session_started(
@@ -620,7 +627,7 @@ impl Model {
             Ok(view) => {
                 self.starting_live_session = Submit::Idle;
                 self.live_session = Some(view);
-                Vec::new()
+                vec![Effect::Focus(FocusTarget::LiveSession)]
             }
             Err(error) => {
                 self.starting_live_session = Submit::Refused(error);

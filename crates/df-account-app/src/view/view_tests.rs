@@ -30,6 +30,7 @@ fn session(is_signed_in: bool, is_operator: bool) -> SessionView {
             }),
         }),
         dev_sign_in: None,
+        live_session_available: false,
     }
 }
 

@@ -364,6 +364,11 @@ impl LookStudio {
         &self.text
     }
 
+    /// Whether the underlying image generator is switched on and able to produce artwork.
+    pub(crate) fn generates(&self) -> bool {
+        self.generator.generates()
+    }
+
     /// Keeps a follower task until it ends, dropping those already ended.
     fn keep(&self, task: JoinHandle<()>) {
         let mut followers = self
@@ -844,6 +849,17 @@ impl LookStudio {
         ask: LookLockAsk,
         wait: bool,
     ) -> Result<LookStudioView, LookError> {
+        if app.imagegen_required() && !self.generator.generates() {
+            app.record_line_and_echo(format!(
+                "LOOK refused seat={seat} stage=lock cause=imagegen_unavailable"
+            ));
+            return Err(LookError::Generate {
+                cause: GenerateError::Backend {
+                    job: None,
+                    backend: crate::imagegen::BackendError::NotSwitchedOn,
+                },
+            });
+        }
         let hero = Self::seat_hero(app, seat).await?;
         let (kept, view) = self
             .with_record(app, seat, |record| {

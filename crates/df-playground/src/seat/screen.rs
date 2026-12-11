@@ -206,11 +206,16 @@ pub struct JoinScreen {
     pub cards: Vec<JoinCard>,
     /// Who is at the table, as pills that wrap.
     pub roster: Vec<Pill>,
-    /// Whether the guest's name field is shown.
+    /// Whether a text field is shown (guest name, hero picker/passport input, or custom story).
     pub name_field: bool,
-    /// The text field's label when it asks for something other than the guest's name (the host's
-    /// own story); `None` is the name's.
+    /// The text field's label when it asks for something other than the guest's name; `None` is
+    /// the name's.
     pub field_label: Option<String>,
+    /// The text field's placeholder when it differs from the guest name's default (`"Your name"`).
+    pub field_placeholder: Option<String>,
+    /// Whether the text field is a multi-line textarea (used for custom story premise & plot
+    /// points); `false` renders a single-line text input.
+    pub field_multiline: bool,
     pub empty: Option<EmptyState>,
     pub loading: Option<LoadingState>,
     /// The host's sentence for a refusal of this screen.
@@ -835,6 +840,9 @@ fn host_chooser(machine: &SeatMachine, seat: &SeatCard, view: &SeatView) -> Opti
     }
     screen.name_field = true;
     screen.field_label = Some("Your story & plot points".to_owned());
+    screen.field_placeholder =
+        Some("Enter your premise and plot points (one per line)...".to_owned());
+    screen.field_multiline = true;
     screen.buttons.push(button(
         &offers.sampler_title,
         ButtonKind::Primary,
@@ -874,6 +882,8 @@ fn choose_hero(machine: &SeatMachine, seat: &SeatCard, heroes: Option<&[HeroCard
         heading: Some("Your hero".to_owned()),
         name_field: true,
         field_label: Some("Passport code, new hero name, or account ID".to_owned()),
+        field_placeholder: Some("Enter hero name, passport code, or account ID...".to_owned()),
+        field_multiline: false,
         buttons: vec![
             button("Make a new hero", ButtonKind::Primary, SeatTap::MakeHero),
             button(

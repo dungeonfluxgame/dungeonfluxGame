@@ -196,6 +196,10 @@ pub struct SessionView {
     pub account: Option<AccountView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dev_sign_in: Option<Vec<DevSignIn>>,
+    /// True when this deployment launches standalone live sessions directly via
+    /// `POST /app/api/live-session` instead of placing tables on separate table hosts.
+    #[serde(default)]
+    pub live_session_available: bool,
 }
 
 impl std::fmt::Debug for SessionView {
@@ -206,6 +210,7 @@ impl std::fmt::Debug for SessionView {
             .field("csrf", &"[redacted]")
             .field("account", &self.account)
             .field("dev_sign_in", &self.dev_sign_in)
+            .field("live_session_available", &self.live_session_available)
             .finish()
     }
 }
@@ -392,6 +397,8 @@ impl std::fmt::Debug for TableTokenView {
 pub struct LiveSessionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adventure_id: Option<String>,
 }
 
 /// Session-scoped TV and player URLs returned by `POST /app/api/live-session`.
@@ -1844,6 +1851,7 @@ mod tests {
                 email: "dev@example.test".to_owned(),
                 password: password.to_owned(),
             }]),
+            live_session_available: false,
         };
         let session_dbg = format!("{session:?}");
         assert!(!session_dbg.contains(csrf), "leaked csrf: {session_dbg}");

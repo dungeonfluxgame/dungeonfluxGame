@@ -2179,7 +2179,10 @@ async fn live_session_mints_unique_session_ids_and_strictly_scoped_tv_and_player
     let first = create_live_session_with_secret(
         &state,
         &host,
-        LiveSessionRequest { session_id: None },
+        LiveSessionRequest {
+            session_id: None,
+            adventure_id: Some("charter-beneath-the-hill".to_owned()),
+        },
         SECRET,
     )
     .await
@@ -2187,7 +2190,10 @@ async fn live_session_mints_unique_session_ids_and_strictly_scoped_tv_and_player
     let second = create_live_session_with_secret(
         &state,
         &host,
-        LiveSessionRequest { session_id: None },
+        LiveSessionRequest {
+            session_id: None,
+            adventure_id: None,
+        },
         SECRET,
     )
     .await
@@ -2222,6 +2228,11 @@ async fn live_session_mints_unique_session_ids_and_strictly_scoped_tv_and_player
         acct_claims.table_id.as_deref(),
         Some(first.session_id.as_str())
     );
+    assert_eq!(
+        acct_claims.account_balance_micro_usd,
+        Some(10_000_000),
+        "verified host with $10 trial carries real available balance"
+    );
 
     // 3. Stranger cannot start a live session for a campaign session they do not manage.
     let refused = create_live_session_with_secret(
@@ -2229,6 +2240,7 @@ async fn live_session_mints_unique_session_ids_and_strictly_scoped_tv_and_player
         &stranger,
         LiveSessionRequest {
             session_id: Some(t.hex.clone()),
+            adventure_id: None,
         },
         SECRET,
     )
@@ -2242,10 +2254,117 @@ async fn live_session_mints_unique_session_ids_and_strictly_scoped_tv_and_player
         &host,
         LiveSessionRequest {
             session_id: Some(t.hex.clone()),
+            adventure_id: None,
         },
         SECRET,
     )
     .await
     .expect("host opens live session for campaign session");
     assert_eq!(managed.session_id, t.hex);
+
+    // 5. Malformed adventure_id is rejected as Invalid.
+    let invalid_adv = create_live_session_with_secret(
+        &state,
+        &host,
+        LiveSessionRequest {
+            session_id: None,
+            adventure_id: Some("../evil/path".to_owned()),
+        },
+        SECRET,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(invalid_adv.error.code, ErrorCode::Invalid);
+}
+
+#[tokio::test]
+async fn minted_account_grants_embed_real_balance_clamped_to_fincen_pilot_cap() {
+    use df_account_app::wire::LiveSessionRequest;
+    use df_campaign::account_grant::{AccountRole, verify};
+
+    use crate::{
+        PortalOrigin,
+        app_api::{
+            AppApiState,
+            session::{
+                TableTokenRequest, create_live_session_with_secret, mint_table_token_with_secret,
+            },
+        },
+    };
+
+    const SECRET: &[u8] = b"portal-balance-grant-test-secret-0123456789";
+
+    let harness = Harness::new().await;
+    let (_t, people) = table(&harness).await;
+    let state = AppApiState::new(
+        harness.service.clone(),
+        PortalOrigin::parse(super::fixtures::ORIGIN).unwrap(),
+        std::sync::Arc::clone(&harness.ports),
+    );
+    let token_cookie = people
+        .host
+        .cookie(crate::SESSION_COOKIE)
+        .expect("signed-in cookie")
+        .to_owned();
+    let host = harness
+        .service
+        .authenticate(&token_cookie)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // 1. Freshly verified account starts with $10.00 (10_000_000 micro-USD) free-play credit.
+    let table_reply = mint_table_token_with_secret(
+        &state,
+        &host,
+        TableTokenRequest {
+            role: Some(AccountRole::Player),
+            session_id: None,
+        },
+        SECRET,
+    )
+    .await
+    .expect("mints player token");
+    let claims = verify(SECRET, &table_reply.token, 0).expect("verifies");
+    assert_eq!(claims.account_balance_micro_usd, Some(10_000_000));
+
+    // 2. Purchasing $25.00 adds to free-play credit -> $35.00 (35_000_000 micro-USD).
+    harness
+        .ports
+        .finance
+        .credit_purchase(host.account.id, 2_500, "chk-alpha-25");
+    let live =
+        create_live_session_with_secret(&state, &host, LiveSessionRequest::default(), SECRET)
+            .await
+            .expect("mints live session");
+    let prefix = format!("/s/{}/play#account_token=", live.session_id);
+    let acct_token = live.play_url.strip_prefix(&prefix).expect("play token");
+    let live_claims = verify(SECRET, acct_token, 0).expect("verifies");
+    assert_eq!(live_claims.account_balance_micro_usd, Some(35_000_000));
+
+    // 3. Any balance above the $500 FinCEN pilot ceiling is strictly clamped to 500_000_000.
+    harness
+        .ports
+        .finance
+        .credit_purchase(host.account.id, 100_000, "chk-alpha-1000");
+    let capped_reply = mint_table_token_with_secret(
+        &state,
+        &host,
+        TableTokenRequest {
+            role: Some(AccountRole::Player),
+            session_id: None,
+        },
+        SECRET,
+    )
+    .await
+    .expect("mints capped token");
+    let capped_claims = verify(SECRET, &capped_reply.token, 0).expect("verifies");
+    assert_eq!(
+        capped_claims.account_balance_micro_usd,
+        Some(df_commerce::margin::DEFAULT_PILOT_BALANCE_CAP_MICRO_USD)
+    );
+    assert!(
+        capped_claims.account_balance_micro_usd.unwrap()
+            < 2_000 * df_commerce::margin::MICRO_USD_PER_DOLLAR
+    );
 }

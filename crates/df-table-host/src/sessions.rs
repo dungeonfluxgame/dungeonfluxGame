@@ -6,11 +6,12 @@
 //! read-only static assets, verified release packages, and the host event sink.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::Router;
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use df_campaign::account_grant::{is_valid_session_id, verify, verify_display};
@@ -263,20 +264,38 @@ fn split_session_path(path: &str) -> Option<(&str, String)> {
     Some((session_id, inner))
 }
 
-fn rewrite_request_uri(request: &mut Request, inner_path: &str) -> Result<(), StatusCode> {
-    let rewritten = match request.uri().query() {
+/// Builds a clean inner [`Request`] for `entry.router` with `inner_path` and the original query,
+/// method, version, headers, body, and connection/upgrade extensions (`ConnectInfo<SocketAddr>`,
+/// `hyper::upgrade::OnUpgrade`), while stripping outer Axum routing extensions (`UrlParams`,
+/// `MatchedPath`) so inner `Path<T>` extractors see only their own route parameters.
+fn build_inner_request(request: Request, inner_path: &str) -> Result<Request, StatusCode> {
+    let (mut parts, body) = request.into_parts();
+    let rewritten = match parts.uri.query() {
         Some(query) => format!("{inner_path}?{query}"),
         None => inner_path.to_owned(),
     };
     let uri: Uri = rewritten.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
-    *request.uri_mut() = uri;
-    Ok(())
+    let mut builder = axum::http::Request::builder()
+        .method(parts.method)
+        .uri(uri)
+        .version(parts.version);
+    if let Some(headers) = builder.headers_mut() {
+        *headers = parts.headers;
+    }
+    let mut inner = builder.body(body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    if let Some(connect_info) = parts.extensions.remove::<ConnectInfo<SocketAddr>>() {
+        inner.extensions_mut().insert(connect_info);
+    }
+    if let Some(on_upgrade) = parts.extensions.remove::<hyper::upgrade::OnUpgrade>() {
+        inner.extensions_mut().insert(on_upgrade);
+    }
+    Ok(inner)
 }
 
 /// Axum handler mounted at `/s/{session_id}/{*tail}` on the player listener.
 pub(crate) async fn dispatch_session(
     State(registry): State<SessionRegistry>,
-    mut request: Request,
+    request: Request,
 ) -> Response {
     let raw_path = request.uri().path().to_owned();
     let Some((session_id, inner_path)) = split_session_path(&raw_path) else {
@@ -326,10 +345,11 @@ pub(crate) async fn dispatch_session(
         }
     };
 
-    if let Err(status) = rewrite_request_uri(&mut request, &inner_path) {
-        return (status, "invalid session route").into_response();
-    }
-    call_router(entry.router, request).await
+    let inner_request = match build_inner_request(request, &inner_path) {
+        Ok(inner) => inner,
+        Err(status) => return (status, "invalid session route").into_response(),
+    };
+    call_router(entry.router, inner_request).await
 }
 
 #[cfg(test)]
@@ -481,6 +501,7 @@ mod tests {
                 display_name: "Alice".to_owned(),
                 role: AccountRole::Host,
                 table_id: Some(session_a.clone()),
+                account_balance_micro_usd: None,
                 issued_at_ms: now.saturating_sub(1_000),
                 expires_at_ms: now + 60_000,
             },
@@ -493,6 +514,7 @@ mod tests {
                 display_name: "Bob".to_owned(),
                 role: AccountRole::Host,
                 table_id: Some(session_b.clone()),
+                account_balance_micro_usd: None,
                 issued_at_ms: now.saturating_sub(1_000),
                 expires_at_ms: now + 60_000,
             },
@@ -660,5 +682,124 @@ mod tests {
             .unwrap();
         let join_b_resp = call_router(app, join_b_req).await;
         assert_eq!(join_b_resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn session_scoped_media_and_nested_path_routes_return_200_never_500() {
+        use df_playground::path::MEDIA_LINKS_HEADER;
+
+        let (dir, _state, app) = test_host(true);
+        let assets = dir.path().join("assets");
+        let media = assets.join("media");
+        std::fs::create_dir_all(&media).unwrap();
+        // Minimal valid 1x1 PNG header/bytes and stub MP3 bytes.
+        let png_bytes: &[u8] = &[
+            0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H',
+            b'D', b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xde,
+        ];
+        let mp3_bytes = b"\xff\xfb\x90\x00lobby-music-bytes";
+        std::fs::write(media.join("tv-lobby-hall.png"), png_bytes).unwrap();
+        std::fs::write(media.join("lobby-gathering-ef5979ae.mp3"), mp3_bytes).unwrap();
+        let lobby_music_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/playground/lobby.music.json");
+        std::fs::copy(&lobby_music_src, assets.join("lobby.music.json")).unwrap();
+
+        let now = WallClock.now_ms();
+        let session_id = mint_session_id().unwrap();
+        let disp = mint_display(
+            SECRET,
+            &DisplayGrantClaims {
+                session_id: session_id.clone(),
+                issued_at_ms: now.saturating_sub(1_000),
+                expires_at_ms: now + 60_000,
+            },
+        )
+        .unwrap();
+
+        // Poll TV frame briefly until the lobby backdrop and lobby music cue are applied so
+        // `x-df-media-links` carries signed links for both `tv-lobby-hall.png` and the lobby MP3.
+        let mut links_map = std::collections::HashMap::<String, String>::new();
+        for _ in 0..40 {
+            let frame_req = Request::builder()
+                .method(Method::GET)
+                .uri(format!("/s/{session_id}/tv/frame"))
+                .header(header::HOST, "127.0.0.1:63309")
+                .header(DISPLAY_HEADER, &disp)
+                .body(Body::empty())
+                .unwrap();
+            let frame_resp = call_router(app.clone(), frame_req).await;
+            assert_eq!(frame_resp.status(), StatusCode::OK);
+            if let Some(raw) = frame_resp
+                .headers()
+                .get(MEDIA_LINKS_HEADER)
+                .and_then(|v| v.to_str().ok())
+            {
+                for pair in raw.split(';') {
+                    if let Some((name, sig)) = pair.split_once('=') {
+                        links_map.insert(name.to_owned(), sig.to_owned());
+                    }
+                }
+            }
+            if links_map.contains_key("tv-lobby-hall.png")
+                && links_map.contains_key("lobby-gathering-ef5979ae.mp3")
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let png_sig = links_map
+            .get("tv-lobby-hall.png")
+            .expect("tv/frame must sign tv-lobby-hall.png");
+        let mp3_sig = links_map
+            .get("lobby-gathering-ef5979ae.mp3")
+            .expect("lobby music must activate and sign lobby-gathering-ef5979ae.mp3");
+
+        // Signed PNG media request under `/s/<sid>/playground/media/<name>?ml=<sig>` must return
+        // 200 OK (never 500 from leaked outer Axum path params).
+        let png_req = Request::builder()
+            .method(Method::GET)
+            .uri(format!(
+                "/s/{session_id}/playground/media/tv-lobby-hall.png?ml={png_sig}"
+            ))
+            .header(header::HOST, "127.0.0.1:63309")
+            .body(Body::empty())
+            .unwrap();
+        let png_resp = call_router(app.clone(), png_req).await;
+        assert_eq!(png_resp.status(), StatusCode::OK);
+        let got_png = axum::body::to_bytes(png_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(got_png.as_ref(), png_bytes);
+
+        // Signed MP3 audio request under `/s/<sid>/playground/media/<name>?ml=<sig>` must return
+        // 200 OK.
+        let mp3_req = Request::builder()
+            .method(Method::GET)
+            .uri(format!(
+                "/s/{session_id}/playground/media/lobby-gathering-ef5979ae.mp3?ml={mp3_sig}"
+            ))
+            .header(header::HOST, "127.0.0.1:63309")
+            .body(Body::empty())
+            .unwrap();
+        let mp3_resp = call_router(app.clone(), mp3_req).await;
+        assert_eq!(mp3_resp.status(), StatusCode::OK);
+        let got_mp3 = axum::body::to_bytes(mp3_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(got_mp3.as_ref(), mp3_bytes);
+
+        // Nested fixture route (`/s/<sid>/playground/fixtures/<name>`) also uses `Path<String>`
+        // and must return 200 OK.
+        let fixture_req = Request::builder()
+            .method(Method::GET)
+            .uri(format!(
+                "/s/{session_id}/playground/fixtures/painters_day.json"
+            ))
+            .header(header::HOST, "127.0.0.1:63309")
+            .body(Body::empty())
+            .unwrap();
+        let fixture_resp = call_router(app, fixture_req).await;
+        assert_eq!(fixture_resp.status(), StatusCode::OK);
     }
 }

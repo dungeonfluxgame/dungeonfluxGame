@@ -1,21 +1,17 @@
 //! The composer: one instrumental from a prompt. The ElevenLabs adapter is the only one the host
 //! runs; the trait is there so the reuse-or-compose flow is tested over a fake that counts calls.
 
-#[cfg(feature = "dev-surfaces")]
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-#[cfg(feature = "dev-surfaces")]
 use df_campaign::table_link::descriptor::ProviderCapability;
-#[cfg(feature = "dev-surfaces")]
 use df_playground::voice_wire::MissingSetting;
 use df_providers::MUSIC_MODEL;
 use df_providers::{
     ElevenMusicConfig, ElevenMusicError, NativeElevenMusicProvider, NativeHttpCause,
 };
 
-#[cfg(feature = "dev-surfaces")]
 use super::limits::COMPOSE_DEADLINE;
 use super::request::{MusicError, MusicProviderCause};
 
@@ -47,7 +43,6 @@ pub(super) struct ElevenLabsComposer {
 }
 
 impl ElevenLabsComposer {
-    #[cfg(feature = "dev-surfaces")]
     pub(super) fn from_environment() -> Self {
         let provider = match crate::credentials::key(ProviderCapability::Music) {
             None => Err(MusicError::NotConfigured {

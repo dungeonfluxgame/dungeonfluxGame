@@ -241,6 +241,7 @@ mod i18n_tests {
             csrf: "csrf".to_owned(),
             account: None,
             dev_sign_in: None,
+            live_session_available: false,
         });
         let screen = JoinScreen {
             preview: None,

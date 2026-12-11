@@ -71,6 +71,8 @@ mod net;
 mod page_log;
 #[cfg(target_arch = "wasm32")]
 mod view;
+#[cfg(target_arch = "wasm32")]
+mod wake_lock;
 
 #[cfg(test)]
 mod fixtures;

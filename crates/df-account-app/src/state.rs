@@ -122,6 +122,7 @@ pub enum Intent {
     /// Starts (or refreshes) an isolated live game session with session-scoped TV and player URLs.
     StartLiveSession {
         session_id: Option<String>,
+        adventure_id: Option<String>,
     },
     ResendVerification,
     ChooseAmount(u32),
@@ -224,9 +225,13 @@ impl std::fmt::Debug for Intent {
             }
             Self::OpenDevVerifyLink => formatter.write_str("OpenDevVerifyLink"),
             Self::EnterLivePlay => formatter.write_str("EnterLivePlay"),
-            Self::StartLiveSession { session_id } => formatter
+            Self::StartLiveSession {
+                session_id,
+                adventure_id,
+            } => formatter
                 .debug_struct("StartLiveSession")
                 .field("session_id", session_id)
+                .field("adventure_id", adventure_id)
                 .finish(),
             Self::ResendVerification => formatter.write_str("ResendVerification"),
             Self::ChooseAmount(cents) => {
@@ -708,6 +713,8 @@ pub enum FocusTarget {
     Notice,
     /// The heading of a confirm step that just opened (a console staff action).
     Dialog,
+    /// The ready live session controls (TV link, player handset link, copyable join link).
+    LiveSession,
 }
 
 /// A checkout attempt the browser keeps while its outcome is unknown: enough to resume the same
@@ -1039,6 +1046,14 @@ impl Model {
             .and_then(|session| session.account.as_ref())
     }
 
+    /// Whether this deployment launches standalone live sessions directly via
+    /// `POST /app/api/live-session` instead of placing tables on separate table hosts.
+    pub fn live_session_available(&self) -> bool {
+        self.session
+            .ready()
+            .is_some_and(|session| session.live_session_available)
+    }
+
     /// The CSRF token every mutating request carries; empty until the session has loaded.
     pub fn csrf(&self) -> &str {
         self.session
@@ -1162,7 +1177,10 @@ impl Model {
             }
             Intent::OpenDevVerifyLink => self.open_dev_verify_link(),
             Intent::EnterLivePlay => self.enter_live_play(),
-            Intent::StartLiveSession { session_id } => self.start_live_session(session_id),
+            Intent::StartLiveSession {
+                session_id,
+                adventure_id,
+            } => self.start_live_session(session_id, adventure_id),
             Intent::CopyText(text) => vec![Effect::CopyText(text)],
             Intent::Submit(form) => self.submit(form),
             Intent::ChooseLanguage(language) => {

@@ -427,6 +427,7 @@ async fn join(
                     claims.account_id,
                     claims.role,
                     claims.table_id.as_deref(),
+                    claims.account_balance_micro_usd,
                 )
                 .await
             }
@@ -543,10 +544,17 @@ fn is_host_grant_authorized(
     super::room::constant_time_eq(expected.as_bytes(), claimed.as_bytes())
 }
 
+/// Initial Shared Session Compute Authorization automatically transferred from a Host's seeded
+/// account credit balance when opening a session whose pool starts at zero (`$2.00`).
+const HOST_AUTO_OPEN_POOL_MICRO_USD: u64 = 2_000_000;
+
 /// An authenticated DungeonFlux account caller (Host or Player): binds `account_id` to their
-/// seat so all heroes saved under that account across devices are immediately visible, and
-/// automatically claims the host seat ONLY when `role == AccountRole::Host`, `token_table_id`
-/// matches this table's `DF_TABLE_ID`, and no host is seated yet.
+/// seat so all heroes saved under that account across devices are immediately visible, seeds
+/// their closed-loop account credit balance from the signed `DFACCT1:` grant (clamped strictly to
+/// the FinCEN pilot cap), automatically authorizes an initial Shared Session Compute Authorization
+/// for the Host when the session pool starts at zero, and claims the host seat ONLY when
+/// `role == AccountRole::Host`, `token_table_id` matches this table's `DF_TABLE_ID`, and no host
+/// is seated yet.
 async fn seat_account(
     state: &AppState,
     key: &KeyHash,
@@ -554,6 +562,7 @@ async fn seat_account(
     account_id: String,
     role: df_campaign::account_grant::AccountRole,
     token_table_id: Option<&str>,
+    account_balance_micro_usd: Option<u64>,
 ) -> Result<JoinStatus, SeatError> {
     let mut open = state.seats().open().await?;
     let engine = state.engine()?;
@@ -572,10 +581,52 @@ async fn seat_account(
     };
     let card = open
         .books()
-        .seat_with_account(key, seat, name, account_id, now_ms());
+        .seat_with_account(key, seat, name, account_id.clone(), now_ms());
     open.save(Book::Seats).await?;
     drop(open);
     record_seated(state, &card);
+    if let Some(balance_micro_usd) = account_balance_micro_usd {
+        let clamped = balance_micro_usd.min(crate::spend::MAX_SESSION_POOL_MICRO_USD);
+        let seeded = state
+            .spend()
+            .seed_account_balance_if_unset(&account_id, clamped);
+        if seeded {
+            let seat = card.seat;
+            state.record_line(format!(
+                "SEAT account_balance_seeded seat={seat} payer={account_id} \
+                 balance_micro_usd={clamped}"
+            ));
+        }
+        if role == df_campaign::account_grant::AccountRole::Host
+            && state.spend().pool_balance_micro_usd() == 0
+            && clamped > 0
+        {
+            let initial_cents = clamped.min(HOST_AUTO_OPEN_POOL_MICRO_USD)
+                / df_commerce::margin::MICRO_USD_PER_CENT;
+            if initial_cents > 0 {
+                let op_id = format!("auto-open-host-{account_id}");
+                match state
+                    .spend()
+                    .contribute_idempotent(&account_id, initial_cents, Some(&op_id))
+                {
+                    Ok(snapshot) => {
+                        state.record_line_and_echo(format!(
+                            "SEAT pool_auto_authorized seat={} payer={account_id} \
+                             amount_cents={initial_cents} pool_balance_micro_usd={}",
+                            card.seat, snapshot.pool_balance_micro_usd
+                        ));
+                    }
+                    Err(error) => {
+                        state.record_line(format!(
+                            "SEAT pool_auto_authorize_skipped seat={} payer={account_id} \
+                             reason={error:?}",
+                            card.seat
+                        ));
+                    }
+                }
+            }
+        }
+    }
     let host_authorized =
         is_host_grant_authorized(role, token_table_id, expected_table_id(state).as_deref());
     if host_authorized && state.seats().host_seat().is_none() {
@@ -1945,9 +1996,17 @@ async fn lobby_step(
         return leave(state, Some(holder), seat).await;
     }
     // Start is a host control: refused before anything of the start is claimed or changed, and it
-    // waits for the story of the adventure to be written.
+    // waits for live image generation (when required) and the story of the adventure.
     if action == LobbyStep::Start {
         require_host(state, "start", seat)?;
+        if state.imagegen_required() && !state.look().is_some_and(|look| look.generates()) {
+            state.record_line_and_echo(format!(
+                "SEAT start refused reason=imagegen_unavailable seat={seat}"
+            ));
+            return Ok(SeatIntentReply::Declined {
+                reason: crate::imagegen::IMAGEGEN_UNAVAILABLE_MESSAGE.to_owned(),
+            });
+        }
         super::adventure::require_opening_ready(state, seat)?;
         super::adventure::require_story(state, seat).await?;
     }
@@ -2894,7 +2953,7 @@ async fn seat_pool_contribute(
     headers: HeaderMap,
     bytes: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let mut conflict_message: Option<String> = None;
+    let mut conflict_error: Option<(&'static str, String)> = None;
     let result = async {
         let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
         check_seat_custody(&state, record.seat).await?;
@@ -2930,7 +2989,39 @@ async fn seat_pool_contribute(
                      amount_cents={amount_cents} reason={error:?}",
                     record.seat
                 ));
-                conflict_message = Some(error.to_string());
+                conflict_error = Some(("idempotency_conflict", error.to_string()));
+                return Err(SeatError::NotApplied);
+            }
+            Err(
+                error @ crate::spend::PoolContributeError::InsufficientAccountBalance {
+                    available_micro_usd,
+                    ..
+                },
+            ) => {
+                state.record_line(format!(
+                    "SEAT pool_contribute_refused seat={} payer={payer_id} \
+                     amount_cents={amount_cents} reason={error:?}",
+                    record.seat
+                ));
+                let cents = available_micro_usd / df_commerce::margin::MICRO_USD_PER_CENT;
+                let dollars = cents / 100;
+                let rem_cents = cents % 100;
+                conflict_error = Some((
+                    "insufficient_account_balance",
+                    format!(
+                        "Insufficient account credit (${dollars}.{rem_cents:02} available) — \
+                         add credit on your dashboard."
+                    ),
+                ));
+                return Err(SeatError::NotApplied);
+            }
+            Err(error @ crate::spend::PoolContributeError::BalanceCapExceeded { .. }) => {
+                state.record_line(format!(
+                    "SEAT pool_contribute_refused seat={} payer={payer_id} \
+                     amount_cents={amount_cents} reason={error:?}",
+                    record.seat
+                ));
+                conflict_error = Some(("balance_cap_exceeded", error.to_string()));
                 return Err(SeatError::NotApplied);
             }
             Err(error) => {
@@ -2950,15 +3041,16 @@ async fn seat_pool_contribute(
         Ok::<_, SeatError>(pool_view_for(&snapshot, &payer_id))
     }
     .await;
-    if let Some(message) = conflict_message {
+    if let Some((code, message)) = conflict_error {
         return axum::response::IntoResponse::into_response((
             axum::http::StatusCode::CONFLICT,
             axum::Json(serde_json::json!({
-                "ok": false,
+                "outcome": "rejected",
                 "error": {
-                    "error": "idempotency_conflict",
+                    "error": code,
                     "message": message,
-                }
+                },
+                "message": message,
             })),
         ));
     }
@@ -3126,6 +3218,7 @@ mod rate_limit_tests {
                 display_name: "Alice".to_owned(),
                 role: AccountRole::Player,
                 table_id: None,
+                account_balance_micro_usd: None,
                 issued_at_ms: 1_000,
                 expires_at_ms: 10_000,
             },
@@ -3699,5 +3792,194 @@ mod rate_limit_tests {
         )
         .await;
         assert_eq!(conflict.status(), axum::http::StatusCode::CONFLICT);
+    }
+
+    #[cfg(feature = "dev-surfaces")]
+    #[tokio::test]
+    async fn account_grant_seeds_balance_auto_funds_host_pool_and_respects_fincen_cap() {
+        use std::sync::Arc;
+
+        use axum::body::Bytes;
+        use axum::extract::State;
+        use axum::http::{HeaderMap, HeaderValue, StatusCode};
+        use df_campaign::account_grant::{AccountGrantClaims, AccountRole, mint};
+        use df_playground::path::{LINK_HEADER, SEAT_KEY_HEADER};
+        use df_playground::seat::wire::{JoinRequest, hex_digits};
+        use df_table::ports::Clock as _;
+        use serde_json::Value;
+
+        use crate::observe::WallClock;
+        use crate::test_support::{STARTER_FILES, start};
+
+        const SECRET: &[u8] = b"alpha-008-pool-funding-test-secret-01234";
+
+        let running = start(&STARTER_FILES).await;
+        let state = &running.state;
+        state.set_account_secret(SECRET.to_vec());
+        state.spend().set_enforced(true);
+
+        let now = WallClock.now_ms();
+        let host_grant = mint(
+            SECRET,
+            &AccountGrantClaims {
+                account_id: "acct_alpha_host".to_owned(),
+                display_name: "Alpha Dev".to_owned(),
+                role: AccountRole::Host,
+                table_id: None,
+                account_balance_micro_usd: Some(10_000_000),
+                issued_at_ms: now.saturating_sub(1_000),
+                expires_at_ms: now + 60_000,
+            },
+        )
+        .expect("mints host grant");
+
+        let phone = hex_digits(&[0x55; 32]);
+        let mut headers = HeaderMap::new();
+        headers.insert(SEAT_KEY_HEADER, HeaderValue::from_str(&phone).unwrap());
+        headers.insert(LINK_HEADER, HeaderValue::from_str(&host_grant).unwrap());
+
+        let join_body = serde_json::to_vec(&JoinRequest::Account {
+            code: state.seats().room_code(),
+            token: Some(host_grant.clone()),
+        })
+        .unwrap();
+        let join_resp = super::join(
+            State(Arc::clone(state)),
+            None,
+            headers.clone(),
+            Ok(Bytes::from(join_body.clone())),
+        )
+        .await;
+        assert_eq!(join_resp.status(), StatusCode::OK);
+        // Host auto-funds $2.00 (2_000_000 micro-USD) into pool, leaving $8.00 in account.
+        assert_eq!(state.spend().pool_balance_micro_usd(), 2_000_000);
+        assert_eq!(
+            state.spend().account_balance("acct_alpha_host"),
+            Some(8_000_000)
+        );
+
+        // Subsequent "Add $5 to session pool" (500 cents) -> 200 OK (pool $7.00, account $3.00).
+        let add5 = super::seat_pool_contribute(
+            State(Arc::clone(state)),
+            headers.clone(),
+            Ok(Bytes::from_static(br#"{"amount_cents":500}"#)),
+        )
+        .await;
+        assert_eq!(add5.status(), StatusCode::OK);
+        assert_eq!(state.spend().pool_balance_micro_usd(), 7_000_000);
+        assert_eq!(
+            state.spend().account_balance("acct_alpha_host"),
+            Some(3_000_000)
+        );
+
+        // Trying to add another $5 with only $3.00 left returns 409 with a clear credit message.
+        let over = super::seat_pool_contribute(
+            State(Arc::clone(state)),
+            headers.clone(),
+            Ok(Bytes::from_static(br#"{"amount_cents":500}"#)),
+        )
+        .await;
+        assert_eq!(over.status(), StatusCode::CONFLICT);
+        let over_bytes = axum::body::to_bytes(over.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let over_json: Value = serde_json::from_slice(&over_bytes).unwrap();
+        assert_eq!(
+            over_json["message"],
+            "Insufficient account credit ($3.00 available) — add credit on your dashboard.",
+            "{over_json}"
+        );
+
+        // Re-joining with the same grant preserves the debited $3.00 balance (no double-fund).
+        let rejoin_resp = super::join(
+            State(Arc::clone(state)),
+            None,
+            headers,
+            Ok(Bytes::from(join_body)),
+        )
+        .await;
+        assert_eq!(rejoin_resp.status(), StatusCode::OK);
+        assert_eq!(state.spend().pool_balance_micro_usd(), 7_000_000);
+        assert_eq!(
+            state.spend().account_balance("acct_alpha_host"),
+            Some(3_000_000)
+        );
+
+        // FinCEN closed-loop cap check: a grant claiming > $500 ($9,999) is strictly clamped to
+        // MAX_SESSION_POOL_MICRO_USD ($500.00, strictly below $2,000 FinCEN ceiling).
+        let cap_run = start(&STARTER_FILES).await;
+        let cap_state = &cap_run.state;
+        cap_state.set_account_secret(SECRET.to_vec());
+        cap_state.spend().set_enforced(true);
+        let whale_grant = mint(
+            SECRET,
+            &AccountGrantClaims {
+                account_id: "acct_whale".to_owned(),
+                display_name: "Whale".to_owned(),
+                role: AccountRole::Host,
+                table_id: None,
+                account_balance_micro_usd: Some(9_999_000_000),
+                issued_at_ms: now.saturating_sub(1_000),
+                expires_at_ms: now + 60_000,
+            },
+        )
+        .expect("mints whale grant");
+        let whale_phone = hex_digits(&[0x66; 32]);
+        let mut whale_headers = HeaderMap::new();
+        whale_headers.insert(
+            SEAT_KEY_HEADER,
+            HeaderValue::from_str(&whale_phone).unwrap(),
+        );
+        whale_headers.insert(LINK_HEADER, HeaderValue::from_str(&whale_grant).unwrap());
+        let whale_body = serde_json::to_vec(&JoinRequest::Account {
+            code: cap_state.seats().room_code(),
+            token: Some(whale_grant),
+        })
+        .unwrap();
+        let whale_resp = super::join(
+            State(Arc::clone(cap_state)),
+            None,
+            whale_headers,
+            Ok(Bytes::from(whale_body)),
+        )
+        .await;
+        assert_eq!(whale_resp.status(), StatusCode::OK);
+        assert_eq!(cap_state.spend().pool_balance_micro_usd(), 2_000_000);
+        assert_eq!(
+            cap_state.spend().account_balance("acct_whale"),
+            Some(crate::spend::MAX_SESSION_POOL_MICRO_USD - 2_000_000)
+        );
+    }
+
+    #[cfg(feature = "dev-surfaces")]
+    #[tokio::test]
+    async fn lobby_start_is_declined_fail_closed_when_imagegen_is_required_and_off() {
+        use df_playground::seat::wire::{LobbyStep, SeatIntentReply, hex_digits};
+
+        use crate::seat::book::{Book, Holder};
+        use crate::seat::key::KeyHash;
+        use crate::test_support::{STARTER_FILES, start};
+
+        let running = start(&STARTER_FILES).await;
+        let state = &running.state;
+        state.set_require_imagegen(true);
+        let phone = hex_digits(&[0x77; 32]);
+        let key_hash = KeyHash::of(&phone);
+        {
+            let mut open = state.seats().open().await.expect("opens books");
+            open.books().seat(&key_hash, 1, Holder::Guest, "Host", 1);
+            open.save(Book::Seats).await.expect("saves seats");
+        }
+        let _ = state.seats().take_host(1);
+
+        let reply = super::lobby_step(state, &key_hash, 1, 1, LobbyStep::Start)
+            .await
+            .expect("declined reply, not server error");
+        assert_eq!(
+            reply,
+            SeatIntentReply::Declined {
+                reason: crate::imagegen::IMAGEGEN_UNAVAILABLE_MESSAGE.to_owned(),
+            }
+        );
     }
 }

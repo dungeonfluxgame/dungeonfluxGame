@@ -532,14 +532,19 @@ pub(crate) fn player_router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-/// Starts the host's one look studio over the text surface and the picture generator this
-/// process's environment asks for, and keeps it on `app` for the player listener: the production
-/// host's way to it, which has no services routes to start it (`router_with`). A picture that
-/// cannot be made leaves the hero to be made on text.
+/// Starts the host's core media/AI services (text runtime, look studio, speech TTS/STT, and tempo
+/// music director) from this process's environment and keeps them on `app` for the player
+/// listener: used by the production host and by each isolated `/s/<session_id>/...` session.
 pub(crate) fn start_studio(app: &Arc<AppState>) {
     let text = crate::locate::text_runtime(app);
+    app.set_text(Arc::clone(&text));
     let generator = Arc::new(ImageGenerator::from_environment(app));
-    app.set_look(Arc::new(LookStudio::new(generator, text)));
+    app.set_look(Arc::new(LookStudio::new(generator, Arc::clone(&text))));
+    let speech = crate::speech::Speech::from_environment(Arc::clone(app)).with_text(text);
+    app.set_speech(speech);
+    let music = crate::music::MusicService::from_environment();
+    let tempo = crate::tempo::TempoDirector::new(Arc::clone(app), music);
+    app.set_tempo(tempo);
 }
 
 /// The look studio's dev routes, and the phone's on the loopback listener, over one studio made
@@ -641,5 +646,34 @@ mod tests {
                 "paid look route {path} must fail before execution: {payload}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn lock_is_blocked_fail_closed_when_imagegen_is_required_and_off() {
+        let running = start(&STARTER_FILES).await;
+        running.state.set_require_imagegen(true);
+        let phone = hex_digits(&[213_u8; 32]);
+        let join = serde_json::json!({
+            "kind": "guest",
+            "name": "Bram",
+            "code": running.state.seats().room_code(),
+        })
+        .to_string();
+        let (status, joined) = post_as(running.port, PLAY_JOIN, &phone, &join).await;
+        assert_eq!(status, "200", "{joined}");
+        let start_body =
+            serde_json::json!({ "name": "Bram", "species": "human", "class": "fighter" })
+                .to_string();
+        let (status, started) = post_as(running.port, PLAY_LOOK_START, &phone, &start_body).await;
+        assert_eq!(status, "200", "{started}");
+
+        let (status, payload) =
+            post_as(running.port, PLAY_LOOK_LOCK, &phone, r#"{"draft":{}}"#).await;
+        assert_eq!(status, "503", "{payload}");
+        assert_eq!(
+            payload["message"],
+            crate::imagegen::IMAGEGEN_UNAVAILABLE_MESSAGE,
+            "{payload}"
+        );
     }
 }

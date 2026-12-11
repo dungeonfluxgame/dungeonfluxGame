@@ -560,6 +560,7 @@ impl Model {
 
     fn lobby_reply(&mut self, reply: Reply) -> Vec<Effect> {
         let generation = self.generation;
+        let live_available = self.live_session_available();
         let Screen::Lobby(screen) = &mut self.screen else {
             return Vec::new();
         };
@@ -585,6 +586,17 @@ impl Model {
                         }
                         let poll_ms = lobby.poll_seconds.saturating_mul(1_000).max(1_000);
                         let is_open = !lobby.has_started;
+                        let can_launch_live = live_available
+                            && self.starting_live_session == Submit::Idle
+                            && lobby.can_manage
+                            && is_open
+                            && !lobby
+                                .start_blockers
+                                .contains(&crate::wire_campaign::StartBlocker::SessionNotInLobby)
+                            && self
+                                .live_session
+                                .as_ref()
+                                .is_none_or(|live| live.session_id != screen.session_id);
                         let session_id = screen.session_id.clone();
                         screen.lobby = Remote::Ready(lobby);
                         if was_blocked && !is_blocked {
@@ -597,6 +609,9 @@ impl Model {
                                 generation,
                                 delay_ms: poll_ms,
                             });
+                        }
+                        if can_launch_live {
+                            effects.extend(self.start_live_session(Some(session_id), None));
                         }
                     }
                     Err(error) if was_action => return self.refused_and_reissue(error),

@@ -71,6 +71,42 @@ impl StoredSettings {
         }
     }
 
+    /// Release defaults for a production host: sound is always on; TTS, STT, and Music default
+    /// ON whenever their provider credentials are configured, and remain off cleanly when no
+    /// speech/music credentials are installed (such as headless CI tests).
+    #[cfg(any(test, not(feature = "dev-surfaces")))]
+    pub(super) fn release_defaults_for(
+        voice_configured: bool,
+        stt_configured: bool,
+        music_configured: bool,
+    ) -> Self {
+        let audio = AudioPrefs {
+            sound_on: true,
+            music_on: music_configured,
+            ..AudioPrefs::default()
+        };
+        Self {
+            tts_on: voice_configured,
+            stt_on: stt_configured,
+            audio,
+            ..Self::default()
+        }
+    }
+
+    /// Release defaults resolved from the host's installed provider credentials (or standalone
+    /// environment credentials when `DF_TABLE_ENV_CREDENTIALS=true`).
+    #[cfg(not(feature = "dev-surfaces"))]
+    pub(super) fn release_defaults() -> Self {
+        use df_campaign::table_link::descriptor::ProviderCapability;
+
+        let env_speech_key = crate::credentials::env_credentials_enabled()
+            && crate::environment::first_text(&crate::speech::limits::KEY_VARIABLES).is_some();
+        let voice = crate::credentials::key(ProviderCapability::Voice).is_some() || env_speech_key;
+        let stt = crate::credentials::key(ProviderCapability::Speech).is_some() || env_speech_key;
+        let music = crate::credentials::key(ProviderCapability::Music).is_some() || env_speech_key;
+        Self::release_defaults_for(voice, stt, music)
+    }
+
     /// The switches as the audit line of a start or a save names them.
     fn pairs(&self) -> Vec<(&'static str, String)> {
         vec![
@@ -148,7 +184,7 @@ impl Restore {
             #[cfg(feature = "dev-surfaces")]
             Self::Defaults | Self::Unusable(_) => StoredSettings::default(),
             #[cfg(not(feature = "dev-surfaces"))]
-            Self::Release => StoredSettings::default(),
+            Self::Release => StoredSettings::release_defaults(),
         }
     }
 
@@ -243,3 +279,26 @@ mod settings_tests;
 
 #[cfg(all(test, not(feature = "dev-surfaces")))]
 mod release_tests;
+
+#[cfg(test)]
+mod release_default_tests {
+    use df_playground::controls::Controls;
+
+    use super::StoredSettings;
+
+    #[test]
+    fn release_defaults_enable_tts_stt_and_music_when_provider_keys_are_configured() {
+        let configured = StoredSettings::release_defaults_for(true, true, true);
+        let controls = configured.applied_to(Controls::default());
+        assert!(controls.audio.sound_on);
+        assert!(controls.audio.music_on);
+        assert!(controls.tts_on);
+        assert!(controls.stt_on);
+
+        let unconfigured = StoredSettings::release_defaults_for(false, false, false);
+        assert_eq!(
+            unconfigured.applied_to(Controls::default()),
+            Controls::default()
+        );
+    }
+}

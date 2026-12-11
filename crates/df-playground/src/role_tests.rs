@@ -46,6 +46,9 @@ fn a_phone_draws_only_the_phone_and_a_tv_draws_only_the_tv() {
     assert!(!PageRole::Phone.reads_canvas());
     assert!(PageRole::Tv.reads_canvas());
     assert!(PageRole::Playground.reads_canvas());
+    assert!(PageRole::Tv.keeps_screen_awake());
+    assert!(PageRole::Phone.keeps_screen_awake());
+    assert!(!PageRole::Playground.keeps_screen_awake());
     assert_eq!(PageRole::Tv.frame_path(), crate::path::DISPLAY_FRAME);
     assert_eq!(PageRole::Phone.frame_path(), crate::path::FRAME);
     assert_eq!(PageRole::Playground.frame_path(), crate::path::FRAME);

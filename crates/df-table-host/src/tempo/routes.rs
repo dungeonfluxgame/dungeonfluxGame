@@ -835,7 +835,6 @@ pub struct TempoDirector {
 impl TempoDirector {
     /// Creates a new tempo director over `app` and `music`, initialized with the startup
     /// `creation_paused` flag (`DF_TEMPO_PAUSE_CREATION` or [`PAUSE_MUSIC_CREATION_DEFAULT`]).
-    #[cfg(feature = "dev-surfaces")]
     pub fn new(app: Arc<AppState>, music: MusicService) -> Arc<Self> {
         Arc::new(Self {
             core: Arc::new(Core {

@@ -601,6 +601,27 @@ impl SessionSpendLedger {
         self.schedule_persist(revision, snapshot);
     }
 
+    /// Seeds a player/account's available balance in micro-dollars ONLY when `payer_id` does not
+    /// already have a tracked balance in this session (clamped to the closed-loop pilot cap
+    /// [`MAX_SESSION_POOL_MICRO_USD`]). Never overwrites an already-active/debited balance in the
+    /// same session. Returns `true` when newly seeded, `false` when an existing balance was kept.
+    pub fn seed_account_balance_if_unset(&self, payer_id: &str, balance_micro_usd: u64) -> bool {
+        let capped = balance_micro_usd.min(MAX_SESSION_POOL_MICRO_USD);
+        let (revision, snapshot) = {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if guard.snapshot.account_balances.contains_key(payer_id) {
+                return false;
+            }
+            guard
+                .snapshot
+                .account_balances
+                .insert(payer_id.to_owned(), capped);
+            guard.next_snapshot()
+        };
+        self.schedule_persist(revision, snapshot);
+        true
+    }
+
     /// Returns a player/account's tracked balance in micro-dollars, if tracked.
     pub fn account_balance(&self, payer_id: &str) -> Option<u64> {
         self.state

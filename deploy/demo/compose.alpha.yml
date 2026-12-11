@@ -43,6 +43,8 @@ services:
       DF_TABLE_ENV_CREDENTIALS: "true"
       DF_TABLE_STANDALONE_SESSIONS: "true"
       DF_MAX_SESSIONS: "16"
+      DF_IMAGERY_MODE: live
+      DF_IMAGERY_BACKEND: openai
     secrets:
       - db_password
     volumes:

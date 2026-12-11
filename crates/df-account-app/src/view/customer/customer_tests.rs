@@ -37,6 +37,7 @@ fn model_with(screen: Screen, is_verified: bool) -> Model {
             operator: None,
         }),
         dev_sign_in: None,
+        live_session_available: false,
     });
     model.screen = screen;
     model
@@ -969,6 +970,7 @@ fn dashboard_offers_play_now_only_when_the_account_is_verified() {
         csrf: "csrf".to_owned(),
         google_enabled: false,
         dev_sign_in: None,
+        live_session_available: false,
     });
     // An unverified account sees Play now as an unavailable link that goes nowhere.
     let play = play_now(&view(&model));

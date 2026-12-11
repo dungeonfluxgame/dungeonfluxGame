@@ -680,11 +680,56 @@ mod screens {
         let mut machine = at_who_are_you();
         assert!(screen_of(&machine).is_some_and(|screen| screen.heading.is_some()));
         machine.apply(SeatEvent::ChoseGuest);
-        assert!(screen_of(&machine).is_some_and(|screen| screen.name_field));
+        let guest = screen_of(&machine).expect("the guest name screen");
+        assert!(guest.name_field);
+        assert!(!guest.field_multiline);
+        assert_eq!(guest.field_placeholder, None);
         machine.apply(SeatEvent::Back);
         machine.apply(SeatEvent::ChoseFriend);
         let friends = screen_of(&machine).expect("the friends screen");
         assert_eq!(friends.cards[0].tap, SeatTap::PickFriend(1));
+    }
+
+    #[test]
+    fn hero_picker_uses_single_line_input_and_hero_placeholder_while_custom_story_keeps_textarea() {
+        let mut hero_machine = SeatMachine::default();
+        hero_machine.apply(SeatEvent::HelloAnswered(HelloReply::Seated {
+            seat: card(1, PlayerKind::Guest),
+        }));
+        hero_machine.apply(SeatEvent::HeroesLoaded(Vec::new()));
+        let hero_screen = screen_of(&hero_machine).expect("the hero picker screen");
+        assert_eq!(hero_screen.heading.as_deref(), Some("Your hero"));
+        assert!(hero_screen.name_field);
+        assert!(!hero_screen.field_multiline);
+        let hero_placeholder = hero_screen
+            .field_placeholder
+            .as_deref()
+            .expect("hero picker sets its own placeholder");
+        assert!(hero_placeholder.contains("hero"), "{hero_placeholder}");
+        assert!(
+            !hero_placeholder.to_lowercase().contains("premise"),
+            "hero picker must not show story-premise placeholder: {hero_placeholder}"
+        );
+
+        let mut story_machine = SeatMachine::default();
+        story_machine.apply(SeatEvent::HelloAnswered(HelloReply::Seated {
+            seat: card(1, PlayerKind::Guest),
+        }));
+        let mut view = lobby_view(false);
+        view.host_step = crate::seat::wire::HostStep::Story;
+        view.story_offers = Some(Box::new(crate::seat::wire::StoryOffers {
+            sampler_title: "The Bell Before Dusk".to_owned(),
+            sampler_hook: "A quiet bell rings across the estuary.".to_owned(),
+            rolls: vec!["A vanished lantern".to_owned(), "A sealed vault".to_owned()],
+        }));
+        story_machine.apply(SeatEvent::ViewLoaded(Box::new(view)));
+        let story_screen = screen_of(&story_machine).expect("the custom story chooser screen");
+        assert!(story_screen.name_field);
+        assert!(story_screen.field_multiline);
+        assert_eq!(
+            story_screen.field_placeholder.as_deref(),
+            Some("Enter your premise and plot points (one per line)...")
+        );
     }
 }
 

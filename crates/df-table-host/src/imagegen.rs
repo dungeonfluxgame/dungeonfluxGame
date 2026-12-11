@@ -37,8 +37,10 @@ pub mod routes;
 pub(crate) mod routes;
 pub mod service;
 
+pub(crate) use self::backend::imagegen_required;
 pub use self::backend::{
-    BackendError, BackendLimits, CodexBackend, CodexSettings, ImageBackend, OpenAiImageBackend,
+    ALLOW_NO_IMAGEGEN_VARIABLE, BackendError, BackendLimits, CodexBackend, CodexSettings,
+    IMAGEGEN_UNAVAILABLE_MESSAGE, ImageBackend, OpenAiImageBackend, REQUIRE_IMAGEGEN_VARIABLE,
     SwitchedOff, backend_for, backend_from_environment, backend_of,
 };
 #[cfg(feature = "dev-surfaces")]

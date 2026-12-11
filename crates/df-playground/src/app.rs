@@ -253,6 +253,9 @@ pub fn start() -> Result<(), JsValue> {
         spawn_local(assets::refresh_assets());
         return Ok(());
     }
+    if role.keeps_screen_awake() {
+        crate::wake_lock::enable();
+    }
 
     // Listeners on the root serve every control, and they live as long as the page, so they are
     // leaked on purpose: nothing ever removes them.

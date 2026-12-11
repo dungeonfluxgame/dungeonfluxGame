@@ -556,3 +556,31 @@ fn the_clues_page_lists_each_note_of_the_board_as_a_card_that_opens_it() {
     let none = panels(CLUES_PAGE, &input(None)).expect("a live page");
     assert!(none.empty.is_some(), "no board says so");
 }
+
+#[test]
+fn credits_page_contains_verbatim_srd_5_2_1_attribution_under_more() {
+    let pages = SeatPages::default();
+    let ui = PagesUi::default();
+    let input = PagesInput {
+        pages: &pages,
+        hero: "Rylan",
+        lines: &[],
+        faces: &[],
+        ways: &[],
+        looks: &[],
+        talk_waiting: 0,
+        mic: TalkMic::default(),
+        called: None,
+        clues: None,
+        on_table: None,
+        ui: &ui,
+    };
+    assert_eq!(tab_of(super::screens::CREDITS_PAGE), None);
+    let drawn = panels(super::screens::CREDITS_PAGE, &input).expect("credits is a live page");
+    assert!(drawn.blocks.iter().any(|block| {
+        matches!(
+            block,
+            Block::Paragraph { text } if text == crate::copy::SRD_5_2_1_ATTRIBUTION
+        )
+    }));
+}

@@ -55,6 +55,7 @@ fn operator_model(capabilities: &[OperatorCapability], screen: AdminScreen) -> M
             }),
         }),
         dev_sign_in: None,
+        live_session_available: false,
     });
     model.screen = Screen::Admin(screen);
     model.now_ms = NOW_MS;
@@ -556,6 +557,7 @@ fn a_signed_in_person_without_operator_access_gets_the_not_permitted_page() {
             operator: None,
         }),
         dev_sign_in: None,
+        live_session_available: false,
     });
     let page = view(&model);
     assert!(

@@ -155,6 +155,7 @@ const INTRO_PARAMETER: &str = "intro";
 /// Starts the page once the module is loaded.
 #[wasm_bindgen(start)]
 pub fn start() {
+    crate::wake_lock::enable();
     spawn_local(async {
         let Some(document) = web_sys::window().and_then(|window| window.document()) else {
             return;

@@ -198,7 +198,7 @@ fn roll_call(
     Ok(card)
 }
 
-fn name_field(document: &Document, field_label: Option<&str>) -> Result<Element, JsValue> {
+fn name_field(document: &Document, screen: &JoinScreen) -> Result<Element, JsValue> {
     let label = element(document, "label", "ph-join-field")?;
     append(
         &label,
@@ -206,25 +206,27 @@ fn name_field(document: &Document, field_label: Option<&str>) -> Result<Element,
             document,
             "span",
             "ph-join-field-label",
-            field_label.unwrap_or("Name"),
+            screen.field_label.as_deref().unwrap_or("Name"),
         )?,
     )?;
-    let input = if field_label.is_some() {
+    let placeholder = screen.field_placeholder.as_deref().unwrap_or("Your name");
+    let input = if screen.field_multiline {
         let area = element(document, "textarea", "ph-join-name")?;
         area.set_attribute("id", NAME_FIELD_ID)?;
         area.set_attribute("rows", "5")?;
-        area.set_attribute(
-            "placeholder",
-            "Enter your premise and plot points (one per line)...",
-        )?;
+        area.set_attribute("placeholder", placeholder)?;
         area
     } else {
         let field = element(document, "input", "ph-join-name")?;
         field.set_attribute("id", NAME_FIELD_ID)?;
         field.set_attribute("type", "text")?;
-        field.set_attribute("autocomplete", "nickname")?;
-        field.set_attribute("enterkeyhint", "go")?;
-        field.set_attribute("placeholder", "Your name")?;
+        if screen.field_label.is_none() {
+            field.set_attribute("autocomplete", "nickname")?;
+            field.set_attribute("enterkeyhint", "go")?;
+        } else {
+            field.set_attribute("autocomplete", "off")?;
+        }
+        field.set_attribute("placeholder", placeholder)?;
         field
     };
     append(&label, &input)?;
@@ -377,7 +379,7 @@ fn body(document: &Document, screen: &JoinScreen) -> Result<Element, JsValue> {
         append(&body, &kit_shell::status(document, notice)?)?;
     }
     if screen.name_field {
-        append(&body, &name_field(document, screen.field_label.as_deref())?)?;
+        append(&body, &name_field(document, screen)?)?;
     }
     if !screen.cards.is_empty() {
         let cards = element(document, "div", "ph-cards ph-join-cards")?;

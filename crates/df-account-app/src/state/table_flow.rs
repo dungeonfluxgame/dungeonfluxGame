@@ -450,7 +450,28 @@ impl Model {
                 screen.poll_due_ms = Some(now_ms.saturating_add(backoff));
             }
         }
-        self.arm_timer()
+        let auto_live_session = if self.live_session_available()
+            && self.starting_live_session == super::Submit::Idle
+            && let Screen::Play(screen) = &self.screen
+            && let Some(view) = screen.view()
+            && view.table == PlacementView::NotOpened
+            && view.can_manage
+            && !view.change_in_progress
+            && view.offered_action != Some(PlacementAction::OpenTable)
+            && self
+                .live_session
+                .as_ref()
+                .is_none_or(|live| live.session_id != screen.session_id)
+        {
+            Some(screen.session_id.clone())
+        } else {
+            None
+        };
+        let mut effects = self.arm_timer();
+        if let Some(session_id) = auto_live_session {
+            effects.extend(self.start_live_session(Some(session_id), None));
+        }
+        effects
     }
 
     fn action_answered(&mut self, result: Result<GameLaunchView, ApiError>) -> Vec<Effect> {

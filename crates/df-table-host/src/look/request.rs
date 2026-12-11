@@ -459,6 +459,13 @@ impl fmt::Display for LookError {
                 formatter.write_str("this hero's look is locked in; make a new hero for another")
             }
             Self::LockBusy => formatter.write_str("your hero is being locked in; wait a moment"),
+            Self::Generate {
+                cause:
+                    GenerateError::Backend {
+                        backend: crate::imagegen::BackendError::NotSwitchedOn,
+                        ..
+                    },
+            } => formatter.write_str(crate::imagegen::IMAGEGEN_UNAVAILABLE_MESSAGE),
             Self::Generate { .. } => {
                 formatter.write_str("the picture could not be made just now; try again")
             }

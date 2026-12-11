@@ -153,6 +153,9 @@ fn table_clues() -> (Option<ClueBoard>, Option<String>) {
 /// The panels of the live page `page` from the last answer and the seat's view, or `None` when it
 /// is not a live page or nothing has come yet.
 pub fn live_panels(page: &str) -> Option<PhonePanels> {
+    if page == crate::pages::screens::CREDITS_PAGE {
+        return Some(crate::pages::screens::credits_page());
+    }
     let view: SeatView = seat_view()?;
     let story = view.story.as_ref()?;
     let mic = super::voice::talk_mic(seat_stt());

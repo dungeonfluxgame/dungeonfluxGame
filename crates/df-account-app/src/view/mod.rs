@@ -127,7 +127,7 @@ fn screen(model: &Model) -> Node {
         Screen::Assets(screen) => customer::assets(screen, model.offset_east_minutes, lang),
         Screen::Settings(screen) => customer::settings(screen, model, lang),
         Screen::Campaign(screen) => campaign::overview(screen, model.offset_east_minutes, lang),
-        Screen::Lobby(screen) => campaign::lobby(screen, model.offset_east_minutes, lang),
+        Screen::Lobby(screen) => campaign::lobby(screen, model, lang),
         Screen::Play(screen) => campaign::play(screen, model, lang),
         Screen::LauncherNew(screen) => campaign::launcher_new(screen, model, lang),
         Screen::Join(screen) => campaign::join(screen, model, lang),
@@ -390,9 +390,11 @@ pub(crate) fn new_tab_link(label: &str, href: &str, class: &str) -> Element {
         .text(label)
 }
 
-/// Play now, or an adventure's Play: the game launcher's Play now tab with this page's key, which
-/// the click keeps on the device for that tab (`Intent::LauncherOpened`). Until the key is here,
-/// and for an account that is not verified, it is drawn as an unavailable link.
+/// Play now, or an adventure's Play: in standalone live-session mode launches a live session
+/// directly (`POST /app/api/live-session`); otherwise opens the game launcher's Play now tab with
+/// this page's key, which the click keeps on the device for that tab (`Intent::LauncherOpened`).
+/// Until the key is here (in placed-host mode), and for an account that is not verified, it is
+/// drawn as an unavailable control.
 pub(crate) fn launcher_link(
     label: &str,
     accessible_name: &str,
@@ -401,6 +403,23 @@ pub(crate) fn launcher_link(
     class: &str,
 ) -> Node {
     let is_verified = model.account().is_some_and(|account| account.is_verified);
+    if model.live_session_available() {
+        let kind = if class.contains("btn-gilt") {
+            ButtonKind::Primary
+        } else {
+            ButtonKind::Secondary
+        };
+        return button_named(
+            label,
+            accessible_name,
+            Some(Intent::StartLiveSession {
+                session_id: None,
+                adventure_id: adventure,
+            }),
+            kind,
+            !is_verified || model.starting_live_session.is_sending(),
+        );
+    }
     match model.play_operation.ready().filter(|_| is_verified) {
         Some(operation) => new_tab_link(
             label,

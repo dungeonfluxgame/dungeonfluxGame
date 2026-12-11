@@ -8,16 +8,12 @@ use crate::{
     copy, money,
     node::{Element, Node, el},
     route::Route,
-    state::{Field, Form, Intent, LobbyScreen, Remote},
+    state::{Field, Form, Intent, LobbyScreen, Model, Remote},
     view::{ButtonKind, button, checkbox, error_summary, failed, link, loading, page_wide},
     wire_campaign::{FundingNote, LobbyMember, LobbyView, StartBlocker},
 };
 
-pub(in crate::view) fn lobby(
-    screen: &LobbyScreen,
-    _offset_east_minutes: i32,
-    lang: copy::Lang,
-) -> Node {
+pub(in crate::view) fn lobby(screen: &LobbyScreen, model: &Model, lang: copy::Lang) -> Node {
     let lobby = match &screen.lobby {
         Remote::Loading => {
             return page_wide(copy::campaign::SESSION.get(lang), None)
@@ -32,13 +28,15 @@ pub(in crate::view) fn lobby(
         Remote::Ready(lobby) => lobby,
     };
     let busy = is_busy(screen.action, &screen.operation);
+    let standalone_live = model.live_session_available() && lobby.can_manage && is_open(lobby);
     let mut sections = el("div").class("stack");
     sections = sections.child(members_panel(lobby, lang));
-    // The pre-start cost wording ("No charge until ...") is wrong once the session runs.
-    if is_open(lobby) {
+    // The pre-start cost wording ("No charge until ...") is wrong once the session runs, and
+    // standalone live sessions fund inside the table lobby without sponsor pre-approval.
+    if is_open(lobby) && !standalone_live {
         sections = sections.child(funding_panel(lobby.funding_note, screen, busy, lang));
     }
-    sections = sections.child(table_panel(lobby, &screen.session_id, busy, lang));
+    sections = sections.child(table_panel(lobby, &screen.session_id, model, busy, lang));
     page_wide(&lobby.campaign_name, None)
         .child(error_summary(screen.action.error()))
         .child(
@@ -52,17 +50,64 @@ pub(in crate::view) fn lobby(
 
 /// The way on to the table page, open to everyone and never held back by a blocker (a table that
 /// cannot open says why there); the host may also cancel a lobby that has not started.
-fn table_panel(lobby: &LobbyView, session_id: &str, busy: bool, lang: copy::Lang) -> Element {
+fn table_panel(
+    lobby: &LobbyView,
+    session_id: &str,
+    model: &Model,
+    busy: bool,
+    lang: copy::Lang,
+) -> Element {
+    let standalone_live = model.live_session_available() && lobby.can_manage && is_open(lobby);
     let mut table = lit_panel(copy::campaign::THE_TABLE.get(lang));
-    if lobby.can_manage && is_open(lobby) && !lobby.start_blockers.is_empty() {
-        table = table.child(blockers_list(&lobby.start_blockers, lang));
+    if lobby.can_manage && is_open(lobby) {
+        let blockers: Vec<StartBlocker> = lobby
+            .start_blockers
+            .iter()
+            .copied()
+            .filter(|blocker| !(standalone_live && *blocker == StartBlocker::FundingNotReady))
+            .collect();
+        if !blockers.is_empty() {
+            table = table.child(blockers_list(&blockers, lang));
+        }
+    }
+    if standalone_live {
+        if let Some(session) = model
+            .live_session
+            .as_ref()
+            .filter(|live| live.session_id == session_id)
+        {
+            table = table.child(crate::view::customer::live_session_links(
+                session, model, lang,
+            ));
+        } else {
+            let starting = model.starting_live_session.is_sending();
+            table = table
+                .child(error_summary(model.starting_live_session.error()))
+                .child(actions(vec![button(
+                    if starting {
+                        copy::dashboard::STARTING_LIVE_SESSION.get(lang)
+                    } else {
+                        copy::dashboard::START_LIVE_SESSION.get(lang)
+                    },
+                    Some(Intent::StartLiveSession {
+                        session_id: Some(session_id.to_owned()),
+                        adventure_id: None,
+                    }),
+                    ButtonKind::Primary,
+                    starting,
+                )]));
+        }
     }
     let mut buttons = vec![link(
         copy::campaign::GO_TO_TABLE.get(lang),
         Route::Play {
             session_id: session_id.to_owned(),
         },
-        "btn btn-gilt",
+        if standalone_live {
+            "btn btn-outline"
+        } else {
+            "btn btn-gilt"
+        },
     )];
     if can_cancel(lobby) {
         buttons.push(button(

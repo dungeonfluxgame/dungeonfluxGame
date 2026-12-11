@@ -34,6 +34,7 @@ pub(super) fn action_of(event: &Event) -> Option<(Element, String)> {
 /// A click or a key press is what lets the browser play sound. Redraws the toolbar when it is the
 /// first one, so the sound button says so, and tells the host.
 pub fn note_gesture() {
+    crate::wake_lock::on_user_gesture();
     if audio::unlock() {
         render();
         #[cfg(feature = "studio")]
@@ -57,6 +58,7 @@ pub fn on_input(event: &Event) {
 
 /// The page was hidden or shown. Shown again, it asks the host at once (`frames::wake`).
 pub fn on_visibility_change() {
+    crate::wake_lock::on_visibility_change();
     voice::on_visibility_change();
     #[cfg(feature = "studio")]
     super::toolbar::refresh_plate();

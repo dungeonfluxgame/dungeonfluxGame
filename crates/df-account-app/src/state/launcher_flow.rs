@@ -166,11 +166,19 @@ impl Model {
 
     /// Play now, an adventure's Play or a replacement, pressed on the launcher tab: the address is
     /// updated to the press's key (and the table it closes): a reload repeats exactly this press.
+    /// When standalone live sessions are active, launches directly via `POST /app/api/live-session`
+    /// instead of stalling on multi-host placement/funding approval.
     pub(super) fn press_play_now(
         &mut self,
         adventure: Option<String>,
         replace_open_table: bool,
     ) -> Vec<Effect> {
+        if self.live_session_available() {
+            if !self.account().is_some_and(|account| account.is_verified) {
+                return Vec::new();
+            }
+            return self.start_live_session(None, adventure);
+        }
         let mut effects = self.play_now_intent(adventure, replace_open_table);
         // Only a press that was sent now: a second press while one is out sends nothing.
         let was_sent = effects.iter().any(|effect| {

@@ -228,7 +228,7 @@ fn not_opened(
             lang,
         );
     }
-    if view.can_manage && view.funding_needed {
+    if view.can_manage && view.funding_needed && !model.live_session_available() {
         return lit_panel(words::SET_UP_FUNDING_FIRST.get(lang)).child(actions(vec![link(
             words::SET_UP_FUNDING.get(lang),
             Route::Lobby {
@@ -236,6 +236,17 @@ fn not_opened(
             },
             "btn btn-gilt",
         )]));
+    }
+    if view.can_manage
+        && !view.change_in_progress
+        && let Some(session) = model
+            .live_session
+            .as_ref()
+            .filter(|live| live.session_id == screen.session_id)
+    {
+        return lit_panel(words::TABLE_IS_READY.get(lang)).child(
+            crate::view::customer::live_session_links(session, model, lang),
+        );
     }
     let sentence = if !view.can_manage {
         words::HOST_OPENS_TABLE.get(lang)
@@ -247,31 +258,22 @@ fn not_opened(
     let mut panel =
         lit_panel(words::TABLE_NOT_OPEN_YET.get(lang)).child(el("p").class("hint").text(sentence));
     if view.can_manage && !view.change_in_progress {
-        if let Some(session) = model
-            .live_session
-            .as_ref()
-            .filter(|live| live.session_id == screen.session_id)
-        {
-            panel = panel.child(crate::view::customer::live_session_links(
-                session, model, lang,
-            ));
-        } else {
-            let starting = model.starting_live_session.is_sending();
-            panel = panel
-                .child(error_summary(model.starting_live_session.error()))
-                .child(actions(vec![button(
-                    if starting {
-                        copy::dashboard::STARTING_LIVE_SESSION.get(lang)
-                    } else {
-                        copy::dashboard::START_LIVE_SESSION.get(lang)
-                    },
-                    Some(Intent::StartLiveSession {
-                        session_id: Some(screen.session_id.clone()),
-                    }),
-                    ButtonKind::Primary,
-                    starting,
-                )]));
-        }
+        let starting = model.starting_live_session.is_sending();
+        panel = panel
+            .child(error_summary(model.starting_live_session.error()))
+            .child(actions(vec![button(
+                if starting {
+                    copy::dashboard::STARTING_LIVE_SESSION.get(lang)
+                } else {
+                    copy::dashboard::START_LIVE_SESSION.get(lang)
+                },
+                Some(Intent::StartLiveSession {
+                    session_id: Some(screen.session_id.clone()),
+                    adventure_id: None,
+                }),
+                ButtonKind::Primary,
+                starting,
+            )]));
     }
     panel
 }

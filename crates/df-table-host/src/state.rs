@@ -412,6 +412,8 @@ pub struct AppState {
     account_secret: Mutex<Option<Vec<u8>>>,
     /// Whether bare `/tv` and `/tv/frame` are refused on this host's player listener.
     refuse_bare_tv: AtomicBool,
+    /// Whether live play requires an active image generator before hero lock-in or game start.
+    require_imagegen: AtomicBool,
     /// Whether the player listener serves an HTTPS public table audience (`Audience::Table`).
     audience_https: AtomicBool,
     /// Bounded live concurrency semaphore for `/playground/grpc` WebSocket tunnels.
@@ -480,6 +482,9 @@ impl AppState {
             state.set_account_secret(secret);
         }
         state.set_audience_https(base.audience_is_https());
+        state
+            .require_imagegen
+            .store(base.imagegen_required(), Ordering::Relaxed);
         state
     }
 
@@ -576,6 +581,7 @@ impl AppState {
             public_origin: Mutex::new(None),
             account_secret: Mutex::new(None),
             refuse_bare_tv: AtomicBool::new(false),
+            require_imagegen: AtomicBool::new(crate::imagegen::imagegen_required()),
             audience_https: AtomicBool::new(false),
             grpc_live_permits,
             grpc_unauth_permits,
@@ -689,9 +695,20 @@ impl AppState {
     }
 
     /// Remembers the shared tempo music director once mounted. A second call keeps the first.
-    #[cfg(feature = "dev-surfaces")]
     pub(crate) fn set_tempo(&self, tempo: Arc<crate::tempo::TempoDirector>) {
         let _ = self.tempo.set(tempo);
+    }
+
+    /// Whether live play on this table requires an active image generator.
+    pub(crate) fn imagegen_required(&self) -> bool {
+        self.require_imagegen.load(Ordering::Relaxed)
+    }
+
+    /// Overrides the live image-generation requirement for focused tests without mutating process
+    /// environment variables.
+    #[cfg(test)]
+    pub(crate) fn set_require_imagegen(&self, required: bool) {
+        self.require_imagegen.store(required, Ordering::Relaxed);
     }
 
     /// The shared tempo music director, once mounted.

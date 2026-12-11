@@ -558,11 +558,18 @@ fn start_live_session_mints_session_scoped_tv_and_player_links_without_bare_tv()
         "dashboard must never expose a bare /tv link: {before_links:?}"
     );
 
-    let effects = click(&mut model, Intent::StartLiveSession { session_id: None });
+    let effects = click(
+        &mut model,
+        Intent::StartLiveSession {
+            session_id: None,
+            adventure_id: None,
+        },
+    );
     assert_eq!(
         first_call(&effects),
         Some(&ApiCall::LiveSession(LiveSessionRequest {
             session_id: None,
+            adventure_id: None,
         }))
     );
 
@@ -596,6 +603,200 @@ fn start_live_session_mints_session_scoped_tv_and_player_links_without_bare_tv()
         !after_links.iter().any(|href| href == "/tv"),
         "dashboard must never link to bare /tv: {after_links:?}"
     );
+}
+
+#[test]
+fn standalone_live_session_mode_launches_directly_from_adventures_launcher_lobby_and_play() {
+    use crate::view::view;
+    use crate::wire::{LiveSessionRequest, LiveSessionView};
+    use crate::wire_campaign::{
+        AdventureOption, ContentRating, DashboardView, FundingNote, GameLaunchView, LobbyView,
+        PlacementView, StartBlocker, StartView,
+    };
+
+    let mut session = signed_in(true);
+    session.live_session_available = true;
+
+    let live_view = |sid: &str| LiveSessionView {
+        session_id: sid.to_owned(),
+        play_url: format!("/s/{sid}/play#account_token=DFACCT1:acct-tok"),
+        tv_url: format!("/s/{sid}/tv#display_token=DFDISP1:disp-tok"),
+        join_url: format!("https://dungeonflux.test/s/{sid}/play"),
+        expires_at_ms: 9_999_999,
+    };
+
+    // 1. Dashboard adventure card Play launches POST /app/api/live-session directly.
+    let mut dashboard = booted(Route::Dashboard, session.clone());
+    deliver(
+        &mut dashboard,
+        Reply::Dashboard(Ok(DashboardView {
+            adventures: vec![AdventureOption {
+                adventure_id: "charter-beneath-the-hill".to_owned(),
+                name: "The Charter Beneath the Hill".to_owned(),
+                summary: "Explore below the hill.".to_owned(),
+                picture_url: "/assets/charter.webp".to_owned(),
+                is_default: false,
+                ratings: vec![ContentRating::Teen],
+                rules_text: String::new(),
+                min_seats: 1,
+                max_seats: 4,
+            }],
+            campaigns: Vec::new(),
+            can_create: true,
+        })),
+    );
+    let tree = view(&dashboard);
+    let play_btn = tree
+        .elements()
+        .into_iter()
+        .find(|el| {
+            el.tag == "button"
+                && el.on_click
+                    == Some(Intent::StartLiveSession {
+                        session_id: None,
+                        adventure_id: Some("charter-beneath-the-hill".to_owned()),
+                    })
+        })
+        .expect("adventure card renders direct live-session Play button");
+    let effects = click(&mut dashboard, play_btn.on_click.clone().unwrap());
+    assert_eq!(
+        first_call(&effects),
+        Some(&ApiCall::LiveSession(LiveSessionRequest {
+            session_id: None,
+            adventure_id: Some("charter-beneath-the-hill".to_owned()),
+        }))
+    );
+    let payload = live_view("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let effects = deliver(&mut dashboard, Reply::LiveSession(Ok(payload.clone())));
+    assert!(has_effect(
+        &effects,
+        &Effect::Focus(FocusTarget::LiveSession)
+    ));
+    let after = view(&dashboard);
+    let after_links = collect_hrefs(&after);
+    assert!(after_links.contains(&payload.tv_url));
+    assert!(after_links.contains(&payload.play_url));
+    assert!(!after_links.iter().any(|href| href == "/tv"));
+    assert!(after.text_content().contains("Copy player link"));
+
+    // 2. Direct /app/launcher/new?adventure=... launches live session on Start.
+    let mut launcher = booted(
+        Route::launcher_new(Some("town-to-tomb".to_owned()), None, None),
+        session.clone(),
+    );
+    let launcher_tree = view(&launcher);
+    let start_btn = launcher_tree
+        .elements()
+        .into_iter()
+        .find(|el| {
+            el.tag == "button"
+                && el.on_click
+                    == Some(Intent::StartLiveSession {
+                        session_id: None,
+                        adventure_id: Some("town-to-tomb".to_owned()),
+                    })
+        })
+        .expect("launcher Start button triggers live session directly");
+    let effects = click(&mut launcher, start_btn.on_click.clone().unwrap());
+    assert_eq!(
+        first_call(&effects),
+        Some(&ApiCall::LiveSession(LiveSessionRequest {
+            session_id: None,
+            adventure_id: Some("town-to-tomb".to_owned()),
+        }))
+    );
+    let _ = deliver(&mut launcher, Reply::LiveSession(Ok(payload.clone())));
+    let launcher_ready = view(&launcher);
+    let launcher_links = collect_hrefs(&launcher_ready);
+    assert!(launcher_links.contains(&payload.tv_url));
+    assert!(launcher_links.contains(&payload.play_url));
+    assert!(!launcher_links.iter().any(|href| href == "/tv"));
+
+    // 3. /app/sessions/<id>/lobby auto-launches live session without funding-approval stall.
+    let sid = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let mut lobby = booted(
+        Route::Lobby {
+            session_id: sid.to_owned(),
+        },
+        session.clone(),
+    );
+    let effects = deliver(
+        &mut lobby,
+        Reply::Lobby(Ok(LobbyView {
+            session_id: sid.to_owned(),
+            campaign_id: "camp-1".to_owned(),
+            campaign_name: "The Charter Beneath the Hill".to_owned(),
+            can_manage: true,
+            start_blockers: vec![StartBlocker::FundingNotReady],
+            members: Vec::new(),
+            funding_note: FundingNote::WaitingForSponsor,
+            has_started: false,
+            poll_seconds: 3,
+        })),
+    );
+    assert!(
+        calls(&effects).contains(&&ApiCall::LiveSession(LiveSessionRequest {
+            session_id: Some(sid.to_owned()),
+            adventure_id: None,
+        }))
+    );
+    let lobby_live = live_view(sid);
+    let _ = deliver(&mut lobby, Reply::LiveSession(Ok(lobby_live.clone())));
+    let lobby_tree = view(&lobby);
+    let lobby_text = lobby_tree.text_content();
+    assert!(!lobby_text.contains("Waiting for the sponsor"));
+    assert!(!lobby_text.contains("Set up funding"));
+    let lobby_links = collect_hrefs(&lobby_tree);
+    assert!(lobby_links.contains(&lobby_live.tv_url));
+    assert!(lobby_links.contains(&lobby_live.play_url));
+    assert!(!lobby_links.iter().any(|href| href == "/tv"));
+
+    // 4. /app/sessions/<id>/play with NotOpened + funding_needed auto-launches live session.
+    let sid2 = "cccccccccccccccccccccccccccccccc";
+    let mut play = booted(
+        Route::Play {
+            session_id: sid2.to_owned(),
+        },
+        session,
+    );
+    let effects = deliver(
+        &mut play,
+        Reply::GameLaunch(Ok(GameLaunchView {
+            session_id: sid2.to_owned(),
+            campaign_id: "camp-2".to_owned(),
+            campaign_name: "Town to Tomb".to_owned(),
+            has_started: false,
+            can_manage: true,
+            poll_seconds: 2,
+            revision: 1,
+            table: PlacementView::NotOpened,
+            start: StartView::NotRequested,
+            offered_action: None,
+            change_in_progress: false,
+            funding_needed: true,
+            is_simulated: false,
+            reports_seen: false,
+            display_url: None,
+            join_url: None,
+            join_qr: None,
+            room_code: None,
+        })),
+    );
+    assert!(
+        calls(&effects).contains(&&ApiCall::LiveSession(LiveSessionRequest {
+            session_id: Some(sid2.to_owned()),
+            adventure_id: None,
+        }))
+    );
+    let play_live = live_view(sid2);
+    let _ = deliver(&mut play, Reply::LiveSession(Ok(play_live.clone())));
+    let play_tree = view(&play);
+    let play_text = play_tree.text_content();
+    assert!(!play_text.contains("Set up funding first"));
+    let play_links = collect_hrefs(&play_tree);
+    assert!(play_links.contains(&play_live.tv_url));
+    assert!(play_links.contains(&play_live.play_url));
+    assert!(!play_links.iter().any(|href| href == "/tv"));
 }
 
 fn collect_hrefs(node: &crate::node::Node) -> Vec<String> {

@@ -1,7 +1,9 @@
 //! Play history and generated assets.
 
 use super::inline_problem;
-use crate::view::{ButtonKind, button, launcher_link, page_wide, remote, safe_href, toggle_button};
+use crate::view::{
+    ButtonKind, button, error_summary, launcher_link, page_wide, remote, safe_href, toggle_button,
+};
 use crate::{
     copy, money,
     node::{Node, el},
@@ -36,17 +38,21 @@ fn sessions_content(
     lang: copy::Lang,
 ) -> Node {
     if rows.is_empty() {
-        return el("div")
+        let mut empty = el("div")
             .class("empty")
             .child(el("p").text(copy::history::NOT_PLAYED_YET.get(lang)))
+            .child(error_summary(model.starting_live_session.error()))
             .child(launcher_link(
                 copy::shell::PLAY_NOW.get(lang),
                 copy::shell::PLAY_NOW_ARIA.get(lang),
                 None,
                 model,
                 "btn btn-gilt",
-            ))
-            .into();
+            ));
+        if let Some(session) = &model.live_session {
+            empty = empty.child(super::live_session_links(session, model, lang));
+        }
+        return empty.into();
     }
     let list = el("ul")
         .class("rows history-rows")
