@@ -2,7 +2,7 @@ use super::screens::{
     CLUES_PAGE, LookCard, MAP_PAGE, NotesFilter, PageTap, PagesInput, PagesUi, TalkMic, WayCard,
     clue_viewer, panels, tab_of,
 };
-use super::wire::{KeptKind, MapPlace, SeatPages, Thing};
+use super::wire::{KeptKind, MapEdge, MapPlace, SeatPages, Thing};
 use crate::clues::{ClueBoard, ClueNote};
 use crate::phone_kit::page::{Block, NodeState};
 use crate::phone_kit::shell::TabKey;
@@ -23,6 +23,8 @@ fn every_tap_reads_back_from_its_action() {
         PageTap::Snap,
         PageTap::Keep(41),
         PageTap::Refused("plate_7".to_owned()),
+        PageTap::SelectPlace("wayfarers_rest".to_owned()),
+        PageTap::Travel("wayfarers_rest".to_owned()),
         PageTap::Trade("garrick".to_owned()),
         PageTap::Mic,
         PageTap::Speaking(true),
@@ -55,6 +57,7 @@ fn the_map_marks_where_the_party_is_and_offers_the_asked_ways() {
                 here: false,
                 refused: Some("No way back".to_owned()),
                 card: None,
+                ..MapPlace::default()
             },
             MapPlace {
                 id: "square".to_owned(),
@@ -63,6 +66,7 @@ fn the_map_marks_where_the_party_is_and_offers_the_asked_ways() {
                 here: true,
                 refused: None,
                 card: None,
+                ..MapPlace::default()
             },
         ],
         ..SeatPages::default()
@@ -225,6 +229,7 @@ fn a_place_a_card_goes_back_to_sends_that_card_and_is_not_drawn_twice() {
                 here: false,
                 refused: None,
                 card: Some(0),
+                ..MapPlace::default()
             },
             MapPlace {
                 id: "roam-04".to_owned(),
@@ -233,6 +238,7 @@ fn a_place_a_card_goes_back_to_sends_that_card_and_is_not_drawn_twice() {
                 here: true,
                 refused: None,
                 card: None,
+                ..MapPlace::default()
             },
         ],
         ..SeatPages::default()
@@ -684,4 +690,184 @@ fn roll_refusal_words_surfaces_check_route_error_messages_cleanly() {
         message: "   ".to_owned(),
     };
     assert_eq!(roll_refusal_words(&empty), SEAT_TROUBLE_WORDS);
+}
+
+#[test]
+fn travel_seat_action_and_outcome_round_trip_with_canonical_keys() {
+    use crate::seat::wire::{SeatAction, SeatOutcome};
+
+    let action = SeatAction::Travel {
+        said: 42,
+        place_id: "wayfarers_rest".to_owned(),
+    };
+    assert_eq!(action.key(), "travel");
+    assert_eq!(action.said(), 42);
+    assert_eq!(action.with_said(99).said(), 99);
+    assert!(!action.spends());
+
+    let encoded = serde_json::to_value(&action).expect("serialize travel action");
+    assert_eq!(encoded["action"], "travel");
+    assert_eq!(encoded["place_id"], "wayfarers_rest");
+    assert_eq!(
+        serde_json::from_value::<SeatAction>(encoded).expect("deserialize travel action"),
+        action
+    );
+
+    let outcome = SeatOutcome::Traveled {
+        place_id: "wayfarers_rest".to_owned(),
+    };
+    let encoded = serde_json::to_value(&outcome).expect("serialize traveled outcome");
+    assert_eq!(encoded["done"], "traveled");
+    assert_eq!(encoded["place_id"], "wayfarers_rest");
+    assert_eq!(
+        serde_json::from_value::<SeatOutcome>(encoded).expect("deserialize traveled outcome"),
+        outcome
+    );
+}
+
+#[test]
+fn living_atlas_map_renders_server_coordinates_edges_detail_card_and_travel_button() {
+    let pages = SeatPages {
+        place: Some("Lantern Crossroads".to_owned()),
+        places: vec![
+            MapPlace {
+                id: "lantern_crossroads".to_owned(),
+                name: "Lantern Crossroads".to_owned(),
+                plate: Some("plate-crossroads.png".to_owned()),
+                here: true,
+                x: Some(50),
+                y: Some(56),
+                visibility: Some("visited".to_owned()),
+                summary: Some("A cobbled square lit by brass oil lanterns.".to_owned()),
+                npcs: vec!["Bram".to_owned(), "Wren".to_owned()],
+                open_hooks: vec!["Investigate the torn charter".to_owned()],
+                reachable: true,
+                ..MapPlace::default()
+            },
+            MapPlace {
+                id: "wayfarers_rest".to_owned(),
+                name: "Wayfarer's Rest".to_owned(),
+                here: false,
+                x: Some(26),
+                y: Some(42),
+                visibility: Some("seen".to_owned()),
+                summary: Some("Warm tavern glowing through leaded glass.".to_owned()),
+                reachable: true,
+                ..MapPlace::default()
+            },
+            MapPlace {
+                id: "sunken_cellar".to_owned(),
+                name: "Sunken Cellar".to_owned(),
+                here: false,
+                x: Some(74),
+                y: Some(28),
+                visibility: Some("rumored".to_owned()),
+                rumor_note: Some("Whispers say smugglers meet below the mill.".to_owned()),
+                reachable: false,
+                refused: Some("The iron grate is padlocked.".to_owned()),
+                ..MapPlace::default()
+            },
+        ],
+        edges: vec![
+            MapEdge {
+                id: "edge_crossroads_rest".to_owned(),
+                from: "lantern_crossroads".to_owned(),
+                to: "wayfarers_rest".to_owned(),
+                label: "Oak door".to_owned(),
+                state: "open".to_owned(),
+                lock_reason: None,
+            },
+            MapEdge {
+                id: "edge_crossroads_cellar".to_owned(),
+                from: "lantern_crossroads".to_owned(),
+                to: "sunken_cellar".to_owned(),
+                label: "Iron grate".to_owned(),
+                state: "locked".to_owned(),
+                lock_reason: Some("The iron grate is padlocked.".to_owned()),
+            },
+        ],
+        ..SeatPages::default()
+    };
+
+    // Default selection is `here` (Lantern Crossroads): shows NPCs & open leads, no "Go here".
+    let default_ui = PagesUi::default();
+    let default_input = PagesInput {
+        pages: &pages,
+        hero: "Aria",
+        lines: &[],
+        faces: &[],
+        ways: &[],
+        looks: &[],
+        talk_waiting: 0,
+        mic: TalkMic::default(),
+        called: None,
+        clues: None,
+        on_table: None,
+        ui: &default_ui,
+    };
+    let drawn = panels(MAP_PAGE, &default_input).expect("map page renders");
+    let Some(Block::Map { nodes, ways }) = drawn
+        .blocks
+        .iter()
+        .find(|block| matches!(block, Block::Map { .. }))
+    else {
+        panic!("expected Block::Map");
+    };
+    assert_eq!(nodes.len(), 3);
+    assert_eq!(nodes[0].id.as_deref(), Some("lantern_crossroads"));
+    assert_eq!((nodes[0].x, nodes[0].y), (50, 56));
+    assert!(nodes[0].selected);
+    assert_eq!(
+        nodes[1].action,
+        Some(PageTap::SelectPlace("wayfarers_rest".to_owned()).action())
+    );
+    assert_eq!((nodes[1].x, nodes[1].y), (26, 42));
+    assert_eq!(ways.len(), 2);
+    assert_eq!(ways[0].from, "lantern_crossroads");
+    assert_eq!(ways[0].to, "wayfarers_rest");
+    assert!(!ways[0].blocked && !ways[0].dashed);
+    assert!(ways[1].blocked);
+    assert_eq!(ways[0].ends(nodes), Some(([50, 56], [26, 42])));
+
+    let rendered_default = format!("{drawn:?}");
+    assert!(rendered_default.contains("People last seen here"));
+    assert!(rendered_default.contains("Bram, Wren"));
+    assert!(rendered_default.contains("Open leads"));
+    assert!(rendered_default.contains("Investigate the torn charter"));
+    assert!(!rendered_default.contains("Go here"));
+
+    // Selecting a reachable non-here place renders "Go here" wired to PageTap::Travel.
+    let select_tavern = PagesUi {
+        selected_place: Some("wayfarers_rest".to_owned()),
+        ..PagesUi::default()
+    };
+    let tavern_input = PagesInput {
+        ui: &select_tavern,
+        ..default_input
+    };
+    let tavern_drawn = panels(MAP_PAGE, &tavern_input).expect("map page with tavern selected");
+    let has_travel_button = tavern_drawn.blocks.iter().any(|block| match block {
+        Block::Buttons { buttons } => buttons.iter().any(|button| {
+            button.label == "Go here"
+                && button.action == Some(PageTap::Travel("wayfarers_rest".to_owned()).action())
+        }),
+        _ => false,
+    });
+    assert!(has_travel_button, "{tavern_drawn:?}");
+
+    // Selecting a rumored unreachable place renders rumor note + lock reason and omits "Go here".
+    let select_cellar = PagesUi {
+        selected_place: Some("sunken_cellar".to_owned()),
+        ..PagesUi::default()
+    };
+    let cellar_input = PagesInput {
+        ui: &select_cellar,
+        ..default_input
+    };
+    let cellar_drawn = panels(MAP_PAGE, &cellar_input).expect("map page with cellar selected");
+    let rendered_cellar = format!("{cellar_drawn:?}");
+    assert!(rendered_cellar.contains("Rumored"));
+    assert!(rendered_cellar.contains("smugglers meet below the mill"));
+    assert!(rendered_cellar.contains("The iron grate is padlocked."));
+    assert!(!rendered_cellar.contains("Go here"));
 }

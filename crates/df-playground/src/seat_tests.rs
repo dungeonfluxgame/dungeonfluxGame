@@ -5,7 +5,7 @@ use crate::seat::wire::{
     FriendCard, HelloReply, HeroCard, JoinStatus, PlayerKind, RoomReply, RoomState, SeatCard,
     SeatErrorKind, SeatIntentReply,
 };
-use crate::seat::{RefusedReason, SeatEvent, SeatMachine, SeatPoll, SeatState};
+use crate::seat::{HeroPickerPanel, RefusedReason, SeatEvent, SeatMachine, SeatPoll, SeatState};
 
 fn card(seat: u64, kind: PlayerKind) -> SeatCard {
     SeatCard {
@@ -434,6 +434,9 @@ mod screens {
             SeatTap::ChronicleKeepAll,
             SeatTap::ChronicleKeepStory,
             SeatTap::ChronicleDiscard,
+            SeatTap::OpenHeroManage(4),
+            SeatTap::OpenHeroImport,
+            SeatTap::CloseHeroPanel,
             SeatTap::ImportHero,
             SeatTap::ExportHero(4),
             SeatTap::RenameHero(4),
@@ -700,19 +703,54 @@ mod screens {
         hero_machine.apply(SeatEvent::HelloAnswered(HelloReply::Seated {
             seat: card(1, PlayerKind::Guest),
         }));
-        hero_machine.apply(SeatEvent::HeroesLoaded(Vec::new()));
+        let sample_hero = HeroCard {
+            id: 4,
+            name: "Vix".to_owned(),
+            species: "elf".to_owned(),
+            class: "fighter".to_owned(),
+            portrait: None,
+            pack: HeroPack::default(),
+            last_played_ms: None,
+            chronicle: Vec::new(),
+            carry_over: Default::default(),
+            account_id: None,
+            fears_and_scars: Vec::new(),
+        };
+        hero_machine.apply(SeatEvent::HeroesLoaded(vec![sample_hero]));
         let hero_screen = screen_of(&hero_machine).expect("the hero picker screen");
         assert_eq!(hero_screen.heading.as_deref(), Some("Your hero"));
-        assert!(hero_screen.name_field);
-        assert!(!hero_screen.field_multiline);
-        let hero_placeholder = hero_screen
+        assert!(
+            !hero_screen.name_field,
+            "browsing saved heroes hides the text input until import or manage is opened"
+        );
+
+        assert!(hero_machine.apply(SeatEvent::OpenHeroImport));
+        let import_screen = screen_of(&hero_machine).expect("the hero import screen");
+        assert!(import_screen.name_field);
+        assert!(!import_screen.field_multiline);
+        let import_placeholder = import_screen
             .field_placeholder
             .as_deref()
-            .expect("hero picker sets its own placeholder");
-        assert!(hero_placeholder.contains("hero"), "{hero_placeholder}");
+            .expect("hero import sets its own placeholder");
+        assert!(import_placeholder.contains("hero"), "{import_placeholder}");
         assert!(
-            !hero_placeholder.to_lowercase().contains("premise"),
-            "hero picker must not show story-premise placeholder: {hero_placeholder}"
+            !import_placeholder.to_lowercase().contains("premise"),
+            "hero import must not show story-premise placeholder: {import_placeholder}"
+        );
+
+        assert!(hero_machine.apply(SeatEvent::CloseHeroPanel));
+        assert!(hero_machine.apply(SeatEvent::OpenHeroManage(4)));
+        let manage_screen = screen_of(&hero_machine).expect("the hero manage screen");
+        assert!(manage_screen.name_field);
+        assert!(!manage_screen.field_multiline);
+        let manage_placeholder = manage_screen
+            .field_placeholder
+            .as_deref()
+            .expect("hero manage sets its own placeholder");
+        assert!(manage_placeholder.contains("hero"), "{manage_placeholder}");
+        assert!(
+            !manage_placeholder.to_lowercase().contains("premise"),
+            "hero manage must not show story-premise placeholder: {manage_placeholder}"
         );
 
         let mut story_machine = SeatMachine::default();
@@ -734,6 +772,160 @@ mod screens {
             story_screen.field_placeholder.as_deref(),
             Some("Enter your premise and plot points (one per line)...")
         );
+    }
+
+    #[test]
+    fn hero_picker_keeps_footer_compact_with_many_heroes_and_manages_one_at_a_time() {
+        let make_hero = |id: u64, name: &str, species: &str, class: &str| HeroCard {
+            id,
+            name: name.to_owned(),
+            species: species.to_owned(),
+            class: class.to_owned(),
+            portrait: None,
+            pack: HeroPack::default(),
+            last_played_ms: None,
+            chronicle: Vec::new(),
+            carry_over: Default::default(),
+            account_id: None,
+            fears_and_scars: Vec::new(),
+        };
+        let heroes = vec![
+            make_hero(1, "Vix", "elf", "fighter"),
+            make_hero(2, "Bram", "dwarf", "cleric"),
+            make_hero(3, "Lyra", "human", "wizard"),
+        ];
+
+        let mut machine = SeatMachine::default();
+        machine.apply(SeatEvent::HelloAnswered(HelloReply::Seated {
+            seat: card(1, PlayerKind::Guest),
+        }));
+        machine.apply(SeatEvent::HeroesLoaded(heroes.clone()));
+
+        let browse = screen_of(&machine).expect("browse hero picker");
+        assert_eq!(browse.heading.as_deref(), Some("Your hero"));
+        assert!(!browse.name_field);
+        assert!(browse.body_buttons.is_empty());
+        assert_eq!(browse.cards.len(), 3);
+        assert_eq!(
+            browse.cards.iter().map(|c| c.tap).collect::<Vec<_>>(),
+            vec![
+                SeatTap::PlayHero(1),
+                SeatTap::PlayHero(2),
+                SeatTap::PlayHero(3)
+            ]
+        );
+        assert_eq!(
+            browse
+                .card_actions
+                .iter()
+                .map(|b| b.tap)
+                .collect::<Vec<_>>(),
+            vec![
+                SeatTap::OpenHeroManage(1),
+                SeatTap::OpenHeroManage(2),
+                SeatTap::OpenHeroManage(3),
+            ]
+        );
+        assert!(
+            browse.buttons.len() <= 3,
+            "sticky footer must stay compact (<= 3 actions), got {}",
+            browse.buttons.len()
+        );
+        assert!(
+            browse.buttons.iter().all(|b| !matches!(
+                b.tap,
+                SeatTap::ExportHero(_)
+                    | SeatTap::RenameHero(_)
+                    | SeatTap::LinkHeroAccount(_)
+                    | SeatTap::DeleteHero(_)
+            )),
+            "default Your hero footer must never contain per-hero management buttons: {:?}",
+            browse.buttons
+        );
+        assert_eq!(
+            browse.buttons.iter().map(|b| b.tap).collect::<Vec<_>>(),
+            vec![SeatTap::MakeHero, SeatTap::OpenHeroImport]
+        );
+
+        // Host viewing Your hero also stays within <= 3 footer actions (adds Back to home screen).
+        let mut host_machine = machine.clone();
+        let mut host_view = lobby_view(false);
+        host_view.is_host = true;
+        host_view.tv_screen = crate::seat::wire::TvScreen::Lobby;
+        host_machine.apply(SeatEvent::ViewLoaded(Box::new(host_view)));
+        let host_browse = screen_of(&host_machine).expect("host browse hero picker");
+        assert!(host_browse.buttons.len() <= 3);
+        assert_eq!(
+            host_browse
+                .buttons
+                .iter()
+                .map(|b| b.tap)
+                .collect::<Vec<_>>(),
+            vec![
+                SeatTap::MakeHero,
+                SeatTap::OpenHeroImport,
+                SeatTap::Host(crate::seat::wire::HostChoice::Home),
+            ]
+        );
+
+        // Opening management for a missing hero id is ignored.
+        assert!(!machine.apply(SeatEvent::OpenHeroManage(999)));
+        assert_eq!(machine.hero_panel(), HeroPickerPanel::Browse);
+
+        // Opening management for ONE hero exposes all 4 actions cleanly for that hero alone.
+        assert!(machine.apply(SeatEvent::OpenHeroManage(2)));
+        assert_eq!(machine.hero_panel(), HeroPickerPanel::Manage(2));
+        let manage = screen_of(&machine).expect("manage single hero");
+        assert_eq!(manage.heading.as_deref(), Some("Manage Bram"));
+        assert!(manage.name_field);
+        assert!(!manage.field_multiline);
+        assert_eq!(manage.cards.len(), 1);
+        assert_eq!(manage.cards[0].tap, SeatTap::PlayHero(2));
+        assert!(manage.card_actions.is_empty());
+        assert_eq!(
+            manage
+                .body_buttons
+                .iter()
+                .map(|b| b.tap)
+                .collect::<Vec<_>>(),
+            vec![
+                SeatTap::RenameHero(2),
+                SeatTap::ExportHero(2),
+                SeatTap::LinkHeroAccount(2),
+                SeatTap::DeleteHero(2),
+            ]
+        );
+        assert_eq!(
+            manage.buttons.iter().map(|b| b.tap).collect::<Vec<_>>(),
+            vec![SeatTap::CloseHeroPanel]
+        );
+
+        // Closing management returns to the full hero list.
+        assert!(machine.apply(SeatEvent::CloseHeroPanel));
+        assert_eq!(machine.hero_panel(), HeroPickerPanel::Browse);
+        assert_eq!(screen_of(&machine).expect("browse again").cards.len(), 3);
+
+        // Deleting the currently managed hero automatically closes its management panel.
+        assert!(machine.apply(SeatEvent::OpenHeroManage(2)));
+        let remaining: Vec<HeroCard> = heroes.into_iter().filter(|h| h.id != 2).collect();
+        assert!(machine.apply(SeatEvent::HeroesLoaded(remaining)));
+        assert_eq!(machine.hero_panel(), HeroPickerPanel::Browse);
+        assert_eq!(screen_of(&machine).expect("after delete").cards.len(), 2);
+
+        // Opening Import shows only the passport input + Import + Cancel.
+        assert!(machine.apply(SeatEvent::OpenHeroImport));
+        assert_eq!(machine.hero_panel(), HeroPickerPanel::Import);
+        let import = screen_of(&machine).expect("import hero");
+        assert_eq!(import.heading.as_deref(), Some("Import hero code"));
+        assert!(import.name_field);
+        assert!(!import.field_multiline);
+        assert!(import.cards.is_empty());
+        assert_eq!(
+            import.buttons.iter().map(|b| b.tap).collect::<Vec<_>>(),
+            vec![SeatTap::ImportHero, SeatTap::CloseHeroPanel]
+        );
+        assert!(machine.apply(SeatEvent::Back));
+        assert_eq!(machine.hero_panel(), HeroPickerPanel::Browse);
     }
 
     #[test]

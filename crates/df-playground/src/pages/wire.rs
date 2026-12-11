@@ -221,8 +221,8 @@ pub struct Kept {
     pub picture: Option<String>,
 }
 
-/// A place on the map: one the character has been to, by its plate.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A place on the map: a visible Living Atlas node or a previously visited scene plate.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct MapPlace {
     pub id: String,
     pub name: String,
@@ -237,6 +237,46 @@ pub struct MapPlace {
     /// tap sends it, as a tap on the card does.
     #[serde(default)]
     pub card: Option<usize>,
+    /// Server-assigned horizontal coordinate on the 0..=100 map canvas.
+    #[serde(default)]
+    pub x: Option<u8>,
+    /// Server-assigned vertical coordinate on the 0..=100 map canvas.
+    #[serde(default)]
+    pub y: Option<u8>,
+    /// Server-enforced visibility (`"rumored" | "seen" | "visited" | "cleared"`).
+    #[serde(default)]
+    pub visibility: Option<String>,
+    /// Short description of the place (redacted for rumored nodes).
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// Rumor hint when the place has not been visited yet.
+    #[serde(default)]
+    pub rumor_note: Option<String>,
+    /// People last seen here (redacted until visited).
+    #[serde(default)]
+    pub npcs: Vec<String>,
+    /// Open leads or hooks recorded here (redacted until visited).
+    #[serde(default)]
+    pub open_hooks: Vec<String>,
+    /// Canonical parent place id when nested inside another visible place.
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    /// Whether the party can currently travel here along open routes.
+    #[serde(default)]
+    pub reachable: bool,
+}
+
+/// A visible route connecting two places on the Living Atlas map, keyed by canonical place ids.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MapEdge {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub label: String,
+    /// Traversal state (`"open" | "locked" | "blocked"`).
+    pub state: String,
+    #[serde(default)]
+    pub lock_reason: Option<String>,
 }
 
 /// A thing in sight at the place, worth a close look.
@@ -278,8 +318,11 @@ pub struct SeatPages {
     pub people: Vec<Person>,
     /// What the character keeps, newest first.
     pub kept: Vec<Kept>,
-    /// The places the character has been to, oldest first.
+    /// The places visible on the map (Living Atlas nodes or legacy visited places).
     pub places: Vec<MapPlace>,
+    /// The visible routes connecting places on the Living Atlas map, keyed by canonical place id.
+    #[serde(default)]
+    pub edges: Vec<MapEdge>,
     /// The things in sight here.
     pub things: Vec<Thing>,
     /// The close look the main screen cuts to now, when one is up.

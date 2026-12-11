@@ -1159,6 +1159,7 @@ mod tests {
                 }],
                 active_ask_prompt: Some("Where do you go next?".to_owned()),
                 active_ask_note: None,
+                world_atlas: None,
             },
         );
         drop(registry_1);

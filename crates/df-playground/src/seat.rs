@@ -101,6 +101,18 @@ pub enum RefusedReason {
     GameStarted,
 }
 
+/// Which sub-panel is currently open inside the `Your hero` picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HeroPickerPanel {
+    /// Browsing saved heroes.
+    #[default]
+    Browse,
+    /// Managing one saved hero by id (rename, export, link account, delete).
+    Manage(u64),
+    /// Importing a hero from a `DFHERO1:...` passport code.
+    Import,
+}
+
 /// Where the phone stands on its way to a seat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeatState {
@@ -187,6 +199,12 @@ pub enum SeatEvent {
     IntentAnswered(SeatIntentReply),
     /// The host's Settings choice was taken: its settings show on the host menu, or hide again.
     ShowSettings(bool),
+    /// Open the management panel for one saved hero inside `ChooseHero`.
+    OpenHeroManage(u64),
+    /// Open the hero passport import panel inside `ChooseHero`.
+    OpenHeroImport,
+    /// Return from the hero management or import panel to browsing saved heroes.
+    CloseHeroPanel,
 }
 
 /// What the page asks the host for in the current state.
@@ -219,6 +237,8 @@ pub struct SeatMachine {
     /// Player intentionally navigated back to the hero picker while keeping their seat, so lobby
     /// polls carrying the previous hero do not bounce them out of `ChooseHero`.
     switching_hero: bool,
+    /// Active sub-panel inside `ChooseHero` (browse list, single-hero manage, or passport import).
+    hero_panel: HeroPickerPanel,
 }
 
 impl Default for SeatMachine {
@@ -234,6 +254,7 @@ impl Default for SeatMachine {
             settings: false,
             is_host: false,
             switching_hero: false,
+            hero_panel: HeroPickerPanel::Browse,
         }
     }
 }
@@ -284,6 +305,11 @@ impl SeatMachine {
         self.settings
     }
 
+    /// The active sub-panel inside the `Your hero` picker.
+    pub fn hero_panel(&self) -> HeroPickerPanel {
+        self.hero_panel
+    }
+
     /// What the page asks the host for now, if anything.
     pub fn poll(&self) -> Option<SeatPoll> {
         match self.state() {
@@ -299,6 +325,9 @@ impl SeatMachine {
     fn go(&mut self, state: SeatState) -> bool {
         self.problem = None;
         self.table = None;
+        if !matches!(state, SeatState::ChooseHero { .. }) {
+            self.hero_panel = HeroPickerPanel::Browse;
+        }
         self.state = state;
         true
     }
@@ -333,12 +362,42 @@ impl SeatMachine {
                 self.switching_hero = true;
                 self.go(SeatState::ChooseHero { seat, heroes: None })
             }
+            (SeatState::ChooseHero { .. }, SeatEvent::Back)
+                if self.hero_panel != HeroPickerPanel::Browse =>
+            {
+                self.problem = None;
+                self.hero_panel = HeroPickerPanel::Browse;
+                true
+            }
             (SeatState::ChooseHero { seat, .. }, SeatEvent::Back)
                 if seat.hero.is_some() && (seat.hero_locked || seat.plays.is_some()) =>
             {
                 self.switching_hero = false;
                 let view = self.table.take();
                 self.go(SeatState::Seated { seat, view })
+            }
+            (
+                SeatState::ChooseHero {
+                    heroes: Some(heroes),
+                    ..
+                },
+                SeatEvent::OpenHeroManage(hero_id),
+            ) if heroes.iter().any(|hero| hero.id == hero_id) => {
+                self.problem = None;
+                self.hero_panel = HeroPickerPanel::Manage(hero_id);
+                true
+            }
+            (SeatState::ChooseHero { .. }, SeatEvent::OpenHeroImport) => {
+                self.problem = None;
+                self.hero_panel = HeroPickerPanel::Import;
+                true
+            }
+            (SeatState::ChooseHero { .. }, SeatEvent::CloseHeroPanel)
+                if self.hero_panel != HeroPickerPanel::Browse =>
+            {
+                self.problem = None;
+                self.hero_panel = HeroPickerPanel::Browse;
+                true
             }
             (SeatState::Seated { seat, view }, SeatEvent::SwitchHero)
                 if view.as_deref().is_none_or(|view| {
@@ -351,6 +410,11 @@ impl SeatMachine {
             (state, SeatEvent::JoinAnswered(status)) => self.joined(&state, status),
             (state, SeatEvent::Refused { kind, message }) => self.refused(&state, kind, message),
             (SeatState::ChooseHero { seat, .. }, SeatEvent::HeroesLoaded(heroes)) => {
+                if let HeroPickerPanel::Manage(hero_id) = self.hero_panel
+                    && !heroes.iter().any(|hero| hero.id == hero_id)
+                {
+                    self.hero_panel = HeroPickerPanel::Browse;
+                }
                 self.go(SeatState::ChooseHero {
                     seat,
                     heroes: Some(heroes),
@@ -380,6 +444,7 @@ impl SeatMachine {
                 let started = view.story.is_some() || view.stage == wire::TableStage::Playing;
                 if started || (!self.switching_hero && own_hero.is_some()) {
                     self.switching_hero = false;
+                    self.hero_panel = HeroPickerPanel::Browse;
                     seat.hero_locked = true;
                     self.returning = Some(seat.clone());
                     self.table = None;

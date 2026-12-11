@@ -31,8 +31,8 @@ use serde::{Deserialize, Serialize};
 use df_playground::fixture::{ImageRef, PlateKind};
 use df_playground::overlay::Edit;
 use df_playground::pages::wire::{
-    BagAct, BagDone, BagItem, BagLoad, ContainerShown, Kept, KeptKind, MapPlace, NoteAsk, NoteKept,
-    PagesErrorKind, Person, SeatPages, ShopShown, Shown, StockShown, Thing, Ware,
+    BagAct, BagDone, BagItem, BagLoad, ContainerShown, Kept, KeptKind, MapEdge, MapPlace, NoteAsk,
+    NoteKept, PagesErrorKind, Person, SeatPages, ShopShown, Shown, StockShown, Thing, Ware,
 };
 use df_playground::path::PLAY_SEAT_PAGES;
 use df_playground::seat::wire::SeatAsk;
@@ -341,6 +341,7 @@ pub(crate) fn places_of(
                 here: false,
                 refused: Some(NO_WAY_BACK.to_owned()),
                 card: None,
+                ..MapPlace::default()
             }),
         }
     }
@@ -598,6 +599,74 @@ fn wares_of(world: &WorldDocument, keepers: &[String]) -> Vec<Ware> {
         .collect()
 }
 
+/// Projects the active [`crate::world::atlas::WorldAtlas`] through strict server-side fog-of-war
+/// (`WorldAtlas::project_for_player`) into phone map nodes and canonical edges.
+pub(crate) fn atlas_places_and_edges(
+    atlas: &crate::world::atlas::WorldAtlas,
+    shown_backdrop: Option<&str>,
+) -> (Vec<MapPlace>, Vec<MapEdge>, Option<String>) {
+    let view = atlas.project_for_player();
+    let edges: Vec<MapEdge> = view
+        .edges
+        .iter()
+        .map(|edge| MapEdge {
+            id: edge.id.clone(),
+            from: edge.from.clone(),
+            to: edge.to.clone(),
+            label: edge.label.clone(),
+            state: edge.state.key().to_owned(),
+            lock_reason: edge.lock_reason.clone(),
+        })
+        .collect();
+    let mut here_name = None;
+    let places: Vec<MapPlace> = view
+        .places
+        .into_iter()
+        .map(|place| {
+            if place.here {
+                here_name = Some(place.name.clone());
+            }
+            let refused = if place.here || place.reachable {
+                None
+            } else {
+                edges
+                    .iter()
+                    .find(|edge| {
+                        (edge.from == place.id || edge.to == place.id)
+                            && edge.state != "open"
+                            && edge.lock_reason.is_some()
+                    })
+                    .and_then(|edge| edge.lock_reason.clone())
+                    .or_else(|| Some("No open route leads there right now.".to_owned()))
+            };
+            let plate = place.plate.or_else(|| {
+                place
+                    .here
+                    .then(|| shown_backdrop.map(str::to_owned))
+                    .flatten()
+            });
+            MapPlace {
+                id: place.id,
+                name: place.name,
+                plate,
+                here: place.here,
+                refused,
+                card: None,
+                x: Some(place.x),
+                y: Some(place.y),
+                visibility: Some(place.visibility.key().to_owned()),
+                summary: (!place.summary.is_empty()).then_some(place.summary),
+                rumor_note: place.rumor_note,
+                npcs: place.npcs,
+                open_hooks: place.open_hooks,
+                parent_id: place.parent_id,
+                reachable: place.reachable,
+            }
+        })
+        .collect();
+    (places, edges, here_name)
+}
+
 /// `GET PLAY_SEAT_PAGES`.
 async fn pages(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let result = async {
@@ -661,33 +730,37 @@ async fn pages(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respon
             }
         };
         let shown = backdrop(&state);
-        let mut places = places_of(
-            &kept,
-            in_region.as_deref(),
-            shown
-                .as_ref()
-                .filter(|image| image.plate != PlateKind::CloseUp)
-                .map(|image| image.media.as_str()),
-            ask.as_ref(),
-        );
-        if places.is_empty()
-            && let Some(backdrop) = shown
-                .as_ref()
-                .filter(|image| image.plate != PlateKind::CloseUp)
-        {
-            let name = place
-                .clone()
-                .or_else(|| backdrop.caption.clone())
-                .unwrap_or_else(|| "Current scene".to_owned());
-            places.push(MapPlace {
-                id: "current".to_owned(),
-                name,
-                plate: Some(backdrop.media.clone()),
-                here: true,
-                refused: None,
-                card: None,
-            });
-        }
+        let shown_scene_media = shown
+            .as_ref()
+            .filter(|image| image.plate != PlateKind::CloseUp)
+            .map(|image| image.media.as_str());
+        let (place, places, edges) = if let Some(atlas) = state.narrative().atlas_snapshot() {
+            let (places, edges, atlas_place) = atlas_places_and_edges(&atlas, shown_scene_media);
+            (atlas_place.or(place), places, edges)
+        } else {
+            let mut places =
+                places_of(&kept, in_region.as_deref(), shown_scene_media, ask.as_ref());
+            if places.is_empty()
+                && let Some(backdrop) = shown
+                    .as_ref()
+                    .filter(|image| image.plate != PlateKind::CloseUp)
+            {
+                let name = place
+                    .clone()
+                    .or_else(|| backdrop.caption.clone())
+                    .unwrap_or_else(|| "Current scene".to_owned());
+                places.push(MapPlace {
+                    id: "current".to_owned(),
+                    name,
+                    plate: Some(backdrop.media.clone()),
+                    here: true,
+                    refused: None,
+                    card: None,
+                    ..MapPlace::default()
+                });
+            }
+            (place, places, Vec::new())
+        };
         let things = offered
             .into_iter()
             .map(|item| Thing {
@@ -709,6 +782,7 @@ async fn pages(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respon
             people,
             kept,
             places,
+            edges,
             things,
             insert: shown
                 .as_ref()

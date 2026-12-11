@@ -69,6 +69,8 @@ pub(crate) struct LiveSessionCheckpoint {
     pub(crate) active_ask_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) active_ask_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) world_atlas: Option<crate::world::atlas::WorldAtlas>,
 }
 
 /// Path to `<players_dir>/live-state.json` for `state`.
@@ -125,6 +127,7 @@ pub(crate) fn snapshot_from_state(state: &AppState, adventure_mode: &str) -> Liv
         heard,
         active_ask_prompt,
         active_ask_note,
+        world_atlas: state.narrative().atlas_snapshot(),
     }
 }
 
@@ -484,6 +487,7 @@ mod tests {
             ],
             active_ask_prompt: Some("Bram leans across the counter. What do you say?".to_owned()),
             active_ask_note: Some("He glances toward the cellar door.".to_owned()),
+            world_atlas: Some(crate::world::atlas::WorldAtlas::seed_free_roam()),
         };
 
         save_checkpoint(&state, &checkpoint);
@@ -568,6 +572,7 @@ mod tests {
             }],
             active_ask_prompt: Some("What do you do next?".to_owned()),
             active_ask_note: Some("Bram awaits your reply.".to_owned()),
+            world_atlas: None,
         };
 
         assert!(restore_live_session(&restarted, &checkpoint).await);

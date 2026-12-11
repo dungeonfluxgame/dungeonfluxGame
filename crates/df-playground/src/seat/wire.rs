@@ -1045,6 +1045,8 @@ pub enum SeatAction {
         #[serde(default)]
         source: Option<String>,
     },
+    /// Travel to a visible, reachable place on the Living Atlas map (`place_id`).
+    Travel { said: u64, place_id: String },
 }
 
 impl SeatAction {
@@ -1078,7 +1080,8 @@ impl SeatAction {
             | Self::ShowClue { said, .. }
             | Self::CloseClue { said }
             | Self::Buy { said, .. }
-            | Self::Cast { said, .. } => *said,
+            | Self::Cast { said, .. }
+            | Self::Travel { said, .. } => *said,
         }
     }
 
@@ -1099,7 +1102,8 @@ impl SeatAction {
             | Self::ShowClue { said, .. }
             | Self::CloseClue { said }
             | Self::Buy { said, .. }
-            | Self::Cast { said, .. } => *said = id,
+            | Self::Cast { said, .. }
+            | Self::Travel { said, .. } => *said = id,
         }
         action
     }
@@ -1120,6 +1124,7 @@ impl SeatAction {
             Self::CloseClue { .. } => "close_clue",
             Self::Buy { .. } => "buy",
             Self::Cast { .. } => "cast",
+            Self::Travel { .. } => "travel",
         }
     }
 }
@@ -1152,6 +1157,8 @@ pub enum SeatOutcome {
     Cast { cast: CastDone },
     /// The purchase was made: coins and goods moved together.
     Bought { buy: crate::pages::wire::BuyDone },
+    /// A map travel request was submitted to the turn loop for `place_id`.
+    Traveled { place_id: String },
 }
 
 /// A spell the seat's hero cast, as the phone shows it.

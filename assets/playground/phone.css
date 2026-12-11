@@ -593,10 +593,34 @@
 .ph-join-face-mark { flex-basis: 52px; height: 52px; }
 .ph-join-face { width: 52px; height: 52px; border-radius: 50%; object-fit: cover; object-position: top; }
 .ph-join-cards .ph-pill { flex: 0 0 auto; margin-left: auto; }
+.ph-hero-row { display: flex; align-items: stretch; gap: 8px; }
+.ph-hero-row .ph-card {
+  --ph-cut: 14px; flex: 1 1 auto; min-width: 0;
+  display: grid; grid-template-columns: 48px minmax(0, 1fr); align-items: center; gap: 4px 12px;
+  padding: 10px 16px 10px 14px;
+}
+.ph-hero-row .ph-card-mark { grid-row: 1 / span 2; flex: none; width: 48px; height: 48px; }
+.ph-hero-row .ph-join-face { width: 48px; height: 48px; }
+.ph-hero-row .ph-pill {
+  grid-column: 2; justify-self: start; margin-left: 0; min-height: 24px; padding: 2px 10px; font-size: 13px;
+}
+.ph-hero-manage {
+  --ph-cut: 10px; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 68px; min-height: 44px; padding: 8px 12px; border: 0; color: var(--ui-muted-warm);
+  font: 600 13px/1.2 var(--ui-font-sans); letter-spacing: .04em; text-transform: uppercase; cursor: pointer;
+  transition: transform .12s ease-out, color .12s;
+}
+.ph-hero-manage:active { transform: scale(.97); color: var(--ui-brass-hi); }
+.ph-join-body-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.ph-join-body-actions .ph-btn { --ph-cut: 12px; min-height: 46px; padding: 8px 14px; font-size: 15px; }
 .ph-join-dock { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px 16px max(12px, env(safe-area-inset-bottom)); }
 .ph-join-dock > * { grid-column: 1 / -1; }
 .ph-join-dock:has(> :nth-child(3):last-child) > :nth-child(2),
 .ph-join-dock:has(> :nth-child(3):last-child) > :nth-child(3) { grid-column: span 1; }
+.ph-join-dock:has(> :nth-child(3):last-child) > :nth-child(2) .ph-btn,
+.ph-join-dock:has(> :nth-child(3):last-child) > :nth-child(3) .ph-btn {
+  --ph-cut: 12px; padding: 10px 14px; font-size: 15px;
+}
 .ph-join-dock:empty { display: none; }
 /* A seat that plays a character: what the table asks it, above its suggested lines. */
 .ph-seat-ask { display: flex; flex-direction: column; gap: 10px; }

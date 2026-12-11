@@ -62,7 +62,7 @@ use crate::seat::wire::{
     SAID_TIME_SHIFT, SEAT_TROUBLE_WORDS, SayKind, SeatAction, SeatActionErrorKind, SeatErrorKind,
     SeatOutcome, SeatView, hex_digits, is_seat_key,
 };
-use crate::seat::{SeatEvent, SeatMachine, SeatPoll, SeatState, Unsettled};
+use crate::seat::{HeroPickerPanel, SeatEvent, SeatMachine, SeatPoll, SeatState, Unsettled};
 use crate::timeline::ErrorSource;
 use crate::view::seat::{NAME_FIELD_ID, build};
 
@@ -329,8 +329,18 @@ fn on_key(event: &Event) {
     let field = target.map(|target| target.id());
     match field.as_deref() {
         Some(NAME_FIELD_ID) => {
-            if with_seat(|page| matches!(page.machine.state(), SeatState::Guest)).unwrap_or(false) {
-                spawn_local(on_tap(SeatTap::JoinGuest));
+            let enter_tap = with_seat(|page| match page.machine.state() {
+                SeatState::Guest => Some(SeatTap::JoinGuest),
+                SeatState::ChooseHero { .. }
+                    if page.machine.hero_panel() == HeroPickerPanel::Import =>
+                {
+                    Some(SeatTap::ImportHero)
+                }
+                _ => None,
+            })
+            .flatten();
+            if let Some(tap) = enter_tap {
+                spawn_local(on_tap(tap));
             }
         }
         Some(CODE_FIELD_ID) => spawn_local(on_tap(SeatTap::EnterCode)),
@@ -1639,27 +1649,45 @@ async fn on_tap(tap: SeatTap) {
             }
             poll_once().await;
         }
+        SeatTap::OpenHeroManage(hero) => {
+            with_seat(|page| page.name = None);
+            apply(SeatEvent::OpenHeroManage(hero));
+        }
+        SeatTap::OpenHeroImport => {
+            with_seat(|page| page.name = None);
+            apply(SeatEvent::OpenHeroImport);
+        }
+        SeatTap::CloseHeroPanel => {
+            with_seat(|page| page.name = None);
+            apply(SeatEvent::CloseHeroPanel);
+        }
         SeatTap::ImportHero => {
             let code = typed_name().unwrap_or_default();
             if code.trim().is_empty() {
-                log_error(
-                    ErrorSource::Net,
-                    "paste a DFHERO1:... passport code in the field first",
-                );
+                let message = "Paste a DFHERO1:... passport code in the field first.";
+                log_error(ErrorSource::Net, message);
+                apply(SeatEvent::Refused {
+                    kind: None,
+                    message: message.to_owned(),
+                });
                 return;
             }
             let body = crate::seat::wire::HeroImportRequest { code };
             match post::<_, crate::seat::wire::HeroCard>(PLAY_HERO_IMPORT, &body).await {
                 Ok(_) => {
+                    with_seat(|page| page.name = None);
                     if let Ok(reply) = get::<HeroesReply>(PLAY_HEROES).await {
                         apply(SeatEvent::HeroesLoaded(reply.heroes));
                     }
+                    apply(SeatEvent::CloseHeroPanel);
                 }
                 Err(error) => {
-                    log_error(
-                        ErrorSource::Net,
-                        &format!("could not import hero: {}", player_words(&error)),
-                    );
+                    let message = format!("Could not import hero: {}", player_words(&error));
+                    log_error(ErrorSource::Net, &message);
+                    apply(SeatEvent::Refused {
+                        kind: None,
+                        message,
+                    });
                 }
             }
         }
@@ -1667,54 +1695,62 @@ async fn on_tap(tap: SeatTap) {
             let body = crate::seat::wire::HeroExportRequest { hero };
             match post::<_, crate::seat::wire::HeroPassportReply>(PLAY_HERO_EXPORT, &body).await {
                 Ok(reply) => {
-                    if let Some(doc) = web_sys::window().and_then(|w| w.document())
-                        && let Some(el) = doc.get_element_by_id(NAME_FIELD_ID)
-                        && let Ok(input) = el.dyn_into::<HtmlInputElement>()
-                    {
-                        input.set_value(&reply.code);
-                    }
+                    with_seat(|page| page.name = Some(reply.code.clone()));
+                    set_field_value_by_id(NAME_FIELD_ID, &reply.code);
                 }
                 Err(error) => {
-                    log_error(
-                        ErrorSource::Net,
-                        &format!("could not export hero: {}", player_words(&error)),
-                    );
+                    let message = format!("Could not export hero: {}", player_words(&error));
+                    log_error(ErrorSource::Net, &message);
+                    apply(SeatEvent::Refused {
+                        kind: None,
+                        message,
+                    });
                 }
             }
         }
         SeatTap::RenameHero(hero) => {
             let name = typed_name().unwrap_or_default();
             if name.trim().is_empty() {
-                log_error(
-                    ErrorSource::Net,
-                    "type the new hero name in the field first",
-                );
+                let message = "Type the new hero name in the field first.";
+                log_error(ErrorSource::Net, message);
+                apply(SeatEvent::Refused {
+                    kind: None,
+                    message: message.to_owned(),
+                });
                 return;
             }
             let body = crate::seat::wire::HeroRenameRequest { hero, name };
             match post::<_, crate::seat::wire::HeroCard>(PLAY_HERO_RENAME, &body).await {
                 Ok(_) => {
+                    with_seat(|page| page.name = None);
                     if let Ok(reply) = get::<HeroesReply>(PLAY_HEROES).await {
                         apply(SeatEvent::HeroesLoaded(reply.heroes));
                     }
                 }
                 Err(error) => {
-                    log_error(
-                        ErrorSource::Net,
-                        &format!("could not rename hero: {}", player_words(&error)),
-                    );
+                    let message = format!("Could not rename hero: {}", player_words(&error));
+                    log_error(ErrorSource::Net, &message);
+                    apply(SeatEvent::Refused {
+                        kind: None,
+                        message,
+                    });
                 }
             }
         }
         SeatTap::DeleteHero(hero) => {
             let body = crate::seat::wire::HeroDeleteRequest { hero };
             match post::<_, HeroesReply>(PLAY_HERO_DELETE, &body).await {
-                Ok(reply) => apply(SeatEvent::HeroesLoaded(reply.heroes)),
+                Ok(reply) => {
+                    with_seat(|page| page.name = None);
+                    apply(SeatEvent::HeroesLoaded(reply.heroes));
+                }
                 Err(error) => {
-                    log_error(
-                        ErrorSource::Net,
-                        &format!("could not delete hero: {}", player_words(&error)),
-                    );
+                    let message = format!("Could not delete hero: {}", player_words(&error));
+                    log_error(ErrorSource::Net, &message);
+                    apply(SeatEvent::Refused {
+                        kind: None,
+                        message,
+                    });
                 }
             }
         }
@@ -1723,15 +1759,18 @@ async fn on_tap(tap: SeatTap) {
             let body = crate::seat::wire::HeroAccountLinkRequest { hero, account_id };
             match post::<_, crate::seat::wire::HeroCard>(PLAY_HERO_ACCOUNT, &body).await {
                 Ok(_) => {
+                    with_seat(|page| page.name = None);
                     if let Ok(reply) = get::<HeroesReply>(PLAY_HEROES).await {
                         apply(SeatEvent::HeroesLoaded(reply.heroes));
                     }
                 }
                 Err(error) => {
-                    log_error(
-                        ErrorSource::Net,
-                        &format!("could not link hero account: {}", player_words(&error)),
-                    );
+                    let message = format!("Could not link hero account: {}", player_words(&error));
+                    log_error(ErrorSource::Net, &message);
+                    apply(SeatEvent::Refused {
+                        kind: None,
+                        message,
+                    });
                 }
             }
         }

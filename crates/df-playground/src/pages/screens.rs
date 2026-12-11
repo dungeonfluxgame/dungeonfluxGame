@@ -4,7 +4,7 @@
 //! A tap carries a `PageTap` as its `data-action`; moving between pages is the kit's navigation
 //! (`phone_kit::nav::page_action`). A page that is not one of these is left to the kit's samples.
 
-use super::wire::{BagItem, BagLoad, Kept, KeptKind, Person, SeatPages};
+use super::wire::{BagItem, BagLoad, Kept, KeptKind, MapEdge, MapPlace, Person, SeatPages};
 use crate::clues::ClueBoard;
 use crate::lobby::model::BubbleTone;
 use crate::look::studio::{LookViewer, ViewItem};
@@ -196,6 +196,10 @@ pub enum PageTap {
     Keep(u64),
     /// A place on the map that cannot be gone to now: `id`.
     Refused(String),
+    /// Select a place node on the Living Atlas map to inspect its detail card: `id`.
+    SelectPlace(String),
+    /// Travel to a reachable place on the Living Atlas map: `id`.
+    Travel(String),
     /// Trade with the keeper `id`: Talk opens with them addressed and a line ready.
     Trade(String),
     /// Use one of the item `id`.
@@ -250,6 +254,8 @@ impl PageTap {
             Self::Snap => "snap".to_owned(),
             Self::Keep(line) => format!("keep-{line}"),
             Self::Refused(id) => format!("refused-{id}"),
+            Self::SelectPlace(id) => format!("place-{id}"),
+            Self::Travel(id) => format!("travel-{id}"),
             Self::Trade(id) => format!("trade-{id}"),
             Self::Use(id) => format!("use-{id}"),
             Self::Drop(id) => format!("drop-{id}"),
@@ -312,6 +318,8 @@ impl PageTap {
                 })
                 .or_else(|| id("to-").map(|id| Self::Address(Some(id))))
                 .or_else(|| id("refused-").map(Self::Refused))
+                .or_else(|| id("place-").map(Self::SelectPlace))
+                .or_else(|| id("travel-").map(Self::Travel))
                 .or_else(|| id("trade-").map(Self::Trade))
                 .or_else(|| id("use-").map(Self::Use))
                 .or_else(|| id("drop-").map(Self::Drop))
@@ -359,6 +367,8 @@ pub struct PagesUi {
     pub filter: NotesFilter,
     /// Why the last map tap could not be gone to.
     pub refused: Option<String>,
+    /// The place selected on the Living Atlas map for the inline detail card, by canonical id.
+    pub selected_place: Option<String>,
     /// The host's sentence for the last thing it would not take.
     pub problem: Option<String>,
     /// The last roll asked for from the Roll page.
@@ -1187,8 +1197,183 @@ fn unique_name(nodes: &[MapNode], name: &str) -> String {
         .unwrap_or_else(|| name.to_owned())
 }
 
+fn visibility_badge(place: &MapPlace) -> (&'static str, PillTone) {
+    if place.here {
+        return ("Here", PillTone::Accent);
+    }
+    match place.visibility.as_deref() {
+        Some("cleared") => ("Cleared", PillTone::Good),
+        Some("visited") => ("Visited", PillTone::Good),
+        Some("seen") => ("Seen", PillTone::Neutral),
+        Some("rumored") => ("Rumored", PillTone::Warn),
+        _ => ("Visited", PillTone::Neutral),
+    }
+}
+
+fn atlas_detail_card(place: &MapPlace, edges: &[MapEdge]) -> Vec<Block> {
+    let (badge_text, badge_tone) = visibility_badge(place);
+    let primary_text = place.summary.clone().or_else(|| place.rumor_note.clone());
+    let secondary_note = place
+        .summary
+        .as_ref()
+        .and(place.rumor_note.as_ref())
+        .cloned();
+    let mut rows = vec![Row {
+        label: place.name.clone(),
+        value: primary_text,
+        because: secondary_note,
+        change: None,
+        mark: Some(Mark {
+            text: badge_text.to_owned(),
+            tone: badge_tone,
+        }),
+        picture: place.plate.clone(),
+        action: None,
+    }];
+    if !place.npcs.is_empty() {
+        rows.push(Row {
+            label: "People last seen here".to_owned(),
+            value: Some(place.npcs.join(", ")),
+            because: None,
+            change: None,
+            mark: None,
+            picture: None,
+            action: None,
+        });
+    }
+    if !place.open_hooks.is_empty() {
+        rows.push(Row {
+            label: "Open leads".to_owned(),
+            value: Some(place.open_hooks.join("\n")),
+            because: None,
+            change: None,
+            mark: None,
+            picture: None,
+            action: None,
+        });
+    }
+    let mut card = vec![Block::Rows { rows }];
+    if place.reachable && !place.here {
+        card.push(Block::Buttons {
+            buttons: vec![button(
+                "Go here",
+                ButtonKind::Primary,
+                PageTap::Travel(place.id.clone()).action(),
+            )],
+        });
+    } else if !place.here {
+        let blocked_reason = edges
+            .iter()
+            .find(|edge| {
+                (edge.from == place.id || edge.to == place.id)
+                    && (edge.state == "locked" || edge.state == "blocked")
+                    && edge.lock_reason.is_some()
+            })
+            .and_then(|edge| edge.lock_reason.as_deref())
+            .or(place.refused.as_deref());
+        if let Some(reason) = blocked_reason {
+            card.push(notice(PillTone::Warn, reason));
+        }
+    }
+    card
+}
+
+fn atlas_map(input: &PagesInput<'_>) -> PhonePanels {
+    let pages = input.pages;
+    let selected = input
+        .ui
+        .selected_place
+        .as_deref()
+        .and_then(|id| pages.places.iter().find(|place| place.id == id))
+        .or_else(|| pages.places.iter().find(|place| place.here))
+        .or_else(|| pages.places.first());
+    let nodes: Vec<MapNode> = pages
+        .places
+        .iter()
+        .map(|place| {
+            let state = if place.here {
+                NodeState::Here
+            } else if matches!(place.visibility.as_deref(), Some("visited" | "cleared")) {
+                NodeState::Visited
+            } else {
+                NodeState::Unvisited
+            };
+            let note = if place.here {
+                Some("Here".to_owned())
+            } else {
+                match place.visibility.as_deref() {
+                    Some("cleared") => Some("Cleared".to_owned()),
+                    Some("seen") => Some("Seen".to_owned()),
+                    Some("rumored") => Some("Rumored".to_owned()),
+                    _ => None,
+                }
+            };
+            MapNode {
+                id: Some(place.id.clone()),
+                name: place.name.clone(),
+                x: place.x.unwrap_or(50),
+                y: place.y.unwrap_or(50),
+                plate: place.plate.clone(),
+                state,
+                note,
+                selected: selected.is_some_and(|sel| sel.id == place.id),
+                action: Some(PageTap::SelectPlace(place.id.clone()).action()),
+            }
+        })
+        .collect();
+    let is_rumored = |id: &str| {
+        pages
+            .places
+            .iter()
+            .find(|place| place.id == id)
+            .is_some_and(|place| place.visibility.as_deref() == Some("rumored"))
+    };
+    let ways: Vec<MapWay> = pages
+        .edges
+        .iter()
+        .map(|edge| {
+            let blocked = edge.state == "locked" || edge.state == "blocked";
+            let dashed = !blocked && (is_rumored(&edge.from) || is_rumored(&edge.to));
+            MapWay {
+                from: edge.from.clone(),
+                to: edge.to.clone(),
+                blocked,
+                dashed,
+            }
+        })
+        .collect();
+    let here_name = pages.place.as_deref().or_else(|| {
+        pages
+            .places
+            .iter()
+            .find(|place| place.here)
+            .map(|place| place.name.as_str())
+    });
+    let mut page = vec![
+        heading(
+            "Map",
+            here_name.map(|place| format!("You are here: {place}")),
+        ),
+        Block::Map { nodes, ways },
+    ];
+    if let Some(place) = selected {
+        page.extend(atlas_detail_card(place, &pages.edges));
+    }
+    page.extend(problem(input));
+    blocks(page)
+}
+
 fn map(input: &PagesInput<'_>) -> PhonePanels {
     let pages = input.pages;
+    let use_atlas_graph = !pages.places.is_empty()
+        && pages
+            .places
+            .iter()
+            .all(|place| place.x.is_some() && place.y.is_some())
+        && (!pages.edges.is_empty() || pages.places.iter().any(|place| place.visibility.is_some()));
+    if use_atlas_graph {
+        return atlas_map(input);
+    }
     let mut nodes: Vec<MapNode> = Vec::new();
     let mut ways: Vec<MapWay> = Vec::new();
     let mut here: Option<String> = None;
@@ -1200,12 +1385,14 @@ fn map(input: &PagesInput<'_>) -> PhonePanels {
                 from: before.name.clone(),
                 to: name.clone(),
                 blocked: false,
+                dashed: false,
             });
         }
         if place.here {
             here = Some(name.clone());
         }
         nodes.push(MapNode {
+            id: None,
             name,
             x,
             y,
@@ -1215,6 +1402,8 @@ fn map(input: &PagesInput<'_>) -> PhonePanels {
             } else {
                 NodeState::Visited
             },
+            note: None,
+            selected: false,
             // A place a card goes back to sends that card; any other is told why it cannot.
             action: (!place.here).then(|| match place.card {
                 Some(card) => PageTap::Say(card).action(),
@@ -1237,15 +1426,19 @@ fn map(input: &PagesInput<'_>) -> PhonePanels {
                 from: from.clone(),
                 to: name.clone(),
                 blocked: false,
+                dashed: false,
             });
         }
         let x = u8::try_from((index + 1) * 100 / (count + 1)).unwrap_or(50);
         nodes.push(MapNode {
+            id: None,
             name,
             x,
             y: 12,
             plate: None,
             state: NodeState::Unvisited,
+            note: None,
+            selected: false,
             action: Some(PageTap::Say(way.index).action()),
         });
     }

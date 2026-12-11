@@ -514,25 +514,35 @@ fn map_line(
     from: [u8; 2],
     to: [u8; 2],
     blocked: bool,
+    dashed: bool,
 ) -> Result<Element, JsValue> {
     let line = document.create_element_ns(Some(SVG_NAMESPACE), "line")?;
+    let class = if blocked {
+        "ph-way ph-way-blocked"
+    } else if dashed {
+        "ph-way ph-way-dashed"
+    } else {
+        "ph-way"
+    };
     for (name, value) in [
         ("x1", from[0].to_string()),
         ("y1", from[1].to_string()),
         ("x2", to[0].to_string()),
         ("y2", to[1].to_string()),
         ("vector-effect", "non-scaling-stroke".to_owned()),
-        (
-            "class",
-            if blocked {
-                "ph-way ph-way-blocked"
-            } else {
-                "ph-way"
-            }
-            .to_owned(),
-        ),
+        ("class", class.to_owned()),
     ] {
         line.set_attribute(name, &value)?;
+    }
+    if !blocked {
+        set_style(
+            &line,
+            if dashed {
+                "stroke-dasharray:4 4"
+            } else {
+                "stroke-dasharray:none"
+            },
+        )?;
     }
     Ok(line)
 }
@@ -546,17 +556,23 @@ fn map(document: &Document, nodes: &[MapNode], ways: &[MapWay]) -> Result<Elemen
     lines.set_attribute("aria-hidden", "true")?;
     for way in ways {
         if let Some((from, to)) = way.ends(nodes) {
-            append(&lines, &map_line(document, from, to, way.blocked)?)?;
+            append(
+                &lines,
+                &map_line(document, from, to, way.blocked, way.dashed)?,
+            )?;
         }
     }
     append(&wrap, &lines)?;
     for place in nodes {
-        let node = element(
-            document,
-            "button",
-            &format!("ph-node ph-node-{}", place.state.key()),
-        )?;
+        let mut class = format!("ph-node ph-node-{}", place.state.key());
+        if place.selected {
+            class.push_str(" ph-lit");
+        }
+        let node = element(document, "button", &class)?;
         node.set_attribute("type", "button")?;
+        if let Some(id) = &place.id {
+            node.set_attribute("data-place-id", id)?;
+        }
         if let Some(action) = &place.action {
             set_action(&node, action)?;
         }
@@ -578,16 +594,25 @@ fn map(document: &Document, nodes: &[MapNode], ways: &[MapWay]) -> Result<Elemen
             &node,
             &text_element(document, "span", "ph-node-name", &place.name)?,
         )?;
-        match place.state {
-            NodeState::Here => append(
-                &node,
-                &text_element(document, "span", "ph-node-note", "You are here")?,
-            )?,
-            NodeState::Unvisited => append(
-                &node,
-                &text_element(document, "span", "ph-node-note", "Not visited")?,
-            )?,
-            NodeState::Visited => {}
+        if let Some(note) = &place.note {
+            if !note.is_empty() {
+                append(
+                    &node,
+                    &text_element(document, "span", "ph-node-note", note)?,
+                )?;
+            }
+        } else {
+            match place.state {
+                NodeState::Here => append(
+                    &node,
+                    &text_element(document, "span", "ph-node-note", "You are here")?,
+                )?,
+                NodeState::Unvisited => append(
+                    &node,
+                    &text_element(document, "span", "ph-node-note", "Not visited")?,
+                )?,
+                NodeState::Visited => {}
+            }
         }
         append(&wrap, &node)?;
     }

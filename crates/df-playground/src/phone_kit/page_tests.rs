@@ -58,19 +58,25 @@ fn a_ragged_or_unknown_grid_says_what_is_wrong() {
 fn a_way_needs_both_its_places() {
     let nodes = vec![
         MapNode {
+            id: None,
             name: "Quay".to_owned(),
             x: 10,
             y: 20,
             plate: None,
             state: NodeState::Here,
+            note: None,
+            selected: false,
             action: None,
         },
         MapNode {
+            id: None,
             name: "Keep".to_owned(),
             x: 80,
             y: 70,
             plate: None,
             state: NodeState::Unvisited,
+            note: None,
+            selected: false,
             action: None,
         },
     ];
@@ -78,9 +84,45 @@ fn a_way_needs_both_its_places() {
         from: from.to_owned(),
         to: to.to_owned(),
         blocked: false,
+        dashed: false,
     };
     assert_eq!(way("Quay", "Keep").ends(&nodes), Some(([10, 20], [80, 70])));
     assert_eq!(way("Quay", "Nowhere").ends(&nodes), None);
+}
+
+#[test]
+fn a_way_matches_canonical_place_ids_before_display_names() {
+    let nodes = vec![
+        MapNode {
+            id: Some("north_gate".to_owned()),
+            name: "Gate".to_owned(),
+            x: 20,
+            y: 15,
+            plate: None,
+            state: NodeState::Here,
+            note: None,
+            selected: false,
+            action: None,
+        },
+        MapNode {
+            id: Some("south_gate".to_owned()),
+            name: "Gate".to_owned(),
+            x: 75,
+            y: 82,
+            plate: None,
+            state: NodeState::Visited,
+            note: None,
+            selected: false,
+            action: None,
+        },
+    ];
+    let way = MapWay {
+        from: "north_gate".to_owned(),
+        to: "south_gate".to_owned(),
+        blocked: false,
+        dashed: true,
+    };
+    assert_eq!(way.ends(&nodes), Some(([20, 15], [75, 82])));
 }
 
 #[test]

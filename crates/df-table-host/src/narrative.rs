@@ -22,8 +22,8 @@ use df_playground::scene::{ImageSlot, SceneChange};
 use df_playground::seat::wire::{AskKind, StoryDraft, SuggestedLine};
 
 use self::scene_plate::{
-    PAINTING_SCENE_TITLE, PlateRenderSpec, build_opening_plate_prompt, collect_seated_hero_visuals,
-    spawn_scene_plate_render,
+    PAINTING_SCENE_TITLE, PlateRenderSpec, build_opening_plate_prompt, build_room_plate_prompt,
+    collect_seated_hero_visuals, spawn_scene_plate_render,
 };
 use self::turn_loop::{DmSessionHandle, DmSessionSeed, spawn_dm_loop};
 use crate::persona::story::{Story, StoryRequest, StoryScene};
@@ -33,6 +33,10 @@ use crate::seat::talk::Asking;
 use crate::state::AppState;
 use crate::tempo::request::ImpulseRequest;
 use crate::tempo::{TempoDirector, TempoSignal};
+use crate::world::atlas::{
+    EdgeKind, EdgeState, MAXIMUM_ATLAS_ID_LEN, PlaceKind, PlaceScale, SeedLink, SeedPlace,
+    WorldAtlas, is_valid_atlas_id,
+};
 
 /// Live status of the background narrative plotter.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -288,24 +292,37 @@ async fn prepare_adventure_tracks(
     tempo: &Arc<TempoDirector>,
     _table_bytes: &[u8],
 ) {
+    let paused = tempo.creation_paused();
     match tempo.prepare().await {
         Ok(report) => {
+            let reason = if report.failed == 0 {
+                "none"
+            } else if paused {
+                "paused"
+            } else {
+                "compose_failed"
+            };
             app.record_line_and_echo(format!(
-                "NARRATIVE tempo_prepared composed={} reused={} failed={}",
+                "NARRATIVE tempo_prepared composed={} reused={} failed={} paused={paused} \
+                 reason={reason}",
                 report.composed, report.reused, report.failed
             ));
-            if report.composed + report.reused > 0
-                && let Err(error) = tempo.tick().await
-            {
-                app.record_line(format!(
-                    "NARRATIVE tempo_warning action=tick error={}",
-                    error.key()
-                ));
+            if report.composed + report.reused > 0 {
+                let _ =
+                    app.playground()
+                        .change_all(vec![ControlsChange::Music(true)], &[], 0, |_| {});
+                if let Err(error) = tempo.tick().await {
+                    app.record_line(format!(
+                        "NARRATIVE tempo_warning action=tick error={}",
+                        error.key()
+                    ));
+                }
+                emit_tempo_signal(app, NarrativeSignal::OpeningScene).await;
             }
         }
         Err(error) => {
             app.record_line_and_echo(format!(
-                "NARRATIVE tempo_warning action=prepare error={}",
+                "NARRATIVE tempo_warning action=prepare paused={paused} error={}",
                 error.key()
             ));
         }
@@ -341,12 +358,14 @@ async fn prepare_adventure_tracks(
     let mut composed = 0_usize;
     let mut reused = 0_usize;
     let mut failed = 0_usize;
+    let mut first_reason: Option<&'static str> = None;
     for (index, profile) in table.profiles.iter().enumerate() {
         let request = profile.music_request(&table.director);
         if paused
             && ready.get(index).and_then(Option::as_ref).is_none()
             && !crate::music::cache::has_cached(app, &profile.prompt, profile.length_seconds)
         {
+            first_reason.get_or_insert("paused");
             failed += 1;
             continue;
         }
@@ -355,13 +374,21 @@ async fn prepare_adventure_tracks(
                 (crate::music::MusicSource::Composed, Some(_)) => composed += 1,
                 _ => reused += 1,
             },
-            Err(_) => failed += 1,
+            Err(error) => {
+                first_reason.get_or_insert(error.key());
+                failed += 1;
+            }
         }
     }
+    let reason = first_reason.unwrap_or("none");
     app.record_line_and_echo(format!(
-        "NARRATIVE tempo_prepared composed={composed} reused={reused} failed={failed}"
+        "NARRATIVE tempo_prepared composed={composed} reused={reused} failed={failed} \
+         paused={paused} reason={reason}"
     ));
     if composed + reused > 0 {
+        let _ = app
+            .playground()
+            .change_all(vec![ControlsChange::Music(true)], &[], 0, |_| {});
         emit_tempo_signal(app, NarrativeSignal::OpeningScene).await;
     }
 }
@@ -405,6 +432,7 @@ struct DirectorState {
     active_scene_index: usize,
     dm_session: Option<DmSessionHandle>,
     music_prepare_task: Option<JoinHandle<()>>,
+    world_atlas: Option<crate::world::atlas::WorldAtlas>,
 }
 
 /// Single shared Narrative Engine facade owned by [`AppState`].
@@ -420,6 +448,38 @@ impl NarrativeDirector {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, DirectorState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Returns a cloned snapshot of this session's canonical [`crate::world::atlas::WorldAtlas`],
+    /// if initialized for active play.
+    pub(crate) fn atlas_snapshot(&self) -> Option<crate::world::atlas::WorldAtlas> {
+        self.lock().world_atlas.clone()
+    }
+
+    /// Replaces this session's canonical [`crate::world::atlas::WorldAtlas`].
+    pub(crate) fn set_atlas(&self, atlas: crate::world::atlas::WorldAtlas) {
+        self.lock().world_atlas = Some(atlas);
+    }
+
+    /// Runs `mutate` against this session's [`crate::world::atlas::WorldAtlas`], seeding the
+    /// default Free Roam atlas if none has been installed yet.
+    pub(crate) fn with_atlas_mut<R>(
+        &self,
+        mutate: impl FnOnce(&mut crate::world::atlas::WorldAtlas) -> R,
+    ) -> R {
+        let mut guard = self.lock();
+        let atlas = guard
+            .world_atlas
+            .get_or_insert_with(crate::world::atlas::WorldAtlas::seed_free_roam);
+        mutate(atlas)
+    }
+
+    /// Returns the active TV plate rendering banner label (`"Painting the scene..."` or
+    /// `"Updating the scene..."`) while a live scene-plate render is in flight (`ALPHA-066`).
+    pub(crate) fn active_plate_indicator(&self) -> Option<&'static str> {
+        let guard = self.lock();
+        let handle = guard.dm_session.as_ref()?;
+        handle.plate_slot().active_indicator()
     }
 
     /// Current plotting status (`Idle`, `Plotting`, `Ready`, or `Failed`).
@@ -715,13 +775,21 @@ impl NarrativeDirector {
         self.stop_dm_session();
 
         let (seat_ids, hero_names) = bind_seated_personas(app).await;
-        let opening = match &mode {
-            AdventureMode::FreeRoam => free_roam_opening(&hero_names),
+        let (opening, atlas) = match &mode {
+            AdventureMode::FreeRoam => {
+                (free_roam_opening(&hero_names), WorldAtlas::seed_free_roam())
+            }
             AdventureMode::Story | AdventureMode::Resume(_) => {
-                story_mode_opening(self.load_story(app))
+                let story = self.load_story(app);
+                let atlas = story
+                    .as_ref()
+                    .map(atlas_from_story)
+                    .unwrap_or_else(WorldAtlas::seed_free_roam);
+                (story_mode_opening(story), atlas)
             }
         };
 
+        self.set_atlas(atlas.clone());
         self.lock().active_scene_index = 0;
 
         // Synthesize ONE Storyteller TTS clip before swapping the fixture and TV scene.
@@ -837,15 +905,30 @@ impl NarrativeDirector {
         initial_checkpoint.current_location = clean_phrase(&opening.place);
         crate::seat::live_state::save_checkpoint(app, &initial_checkpoint);
 
+        let opening_place_id = atlas.party_location.clone();
         let heroes = collect_seated_hero_visuals(app).await;
-        let plate_prompt =
-            build_opening_plate_prompt(&opening.place, &opening.plate_atmosphere, &heroes);
+        let plate_prompt = match atlas
+            .current_node()
+            .and_then(|node| node.room_blueprint.as_ref().zip(node.room_state.as_ref()))
+        {
+            Some((blueprint, room_state)) => build_room_plate_prompt(
+                &opening.place,
+                blueprint,
+                room_state,
+                &opening.plate_atmosphere,
+                &heroes,
+                false,
+            ),
+            None => build_opening_plate_prompt(&opening.place, &opening.plate_atmosphere, &heroes),
+        };
         spawn_scene_plate_render(
             Arc::clone(app),
             plate_slot,
             PlateRenderSpec {
                 kind: "opening",
                 title_indicator: PAINTING_SCENE_TITLE,
+                place_id: opening_place_id,
+                turn_number: 0,
                 location: clean_phrase(&opening.place),
                 prompt: plate_prompt,
                 heroes,
@@ -877,6 +960,17 @@ impl NarrativeDirector {
             "story" => AdventureMode::Story,
             _ => AdventureMode::FreeRoam,
         };
+        let restored_atlas = checkpoint.world_atlas.clone().unwrap_or_else(|| {
+            if matches!(mode, AdventureMode::Story) {
+                self.load_story(app)
+                    .as_ref()
+                    .map(atlas_from_story)
+                    .unwrap_or_else(WorldAtlas::seed_free_roam)
+            } else {
+                WorldAtlas::seed_free_roam()
+            }
+        });
+        self.set_atlas(restored_atlas);
         let title = if checkpoint.adventure_title.trim().is_empty() {
             "Free Roam".to_owned()
         } else {
@@ -953,6 +1047,127 @@ struct OpeningBeat {
     narration: String,
     plate_atmosphere: String,
     asking: Asking,
+}
+
+fn sanitize_atlas_id(raw: &str, fallback: &str) -> String {
+    let mut out = String::new();
+    let mut prev_sep = false;
+    for ch in raw.trim().chars() {
+        if out.len() >= MAXIMUM_ATLAS_ID_LEN {
+            break;
+        }
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() || lower == '-' {
+            out.push(lower);
+            prev_sep = false;
+        } else if !prev_sep && !out.is_empty() {
+            out.push('_');
+            prev_sep = true;
+        }
+    }
+    let trimmed = out.trim_matches('_').to_owned();
+    if is_valid_atlas_id(&trimmed) {
+        trimmed
+    } else {
+        fallback.to_owned()
+    }
+}
+
+fn atlas_from_story(story: &Story) -> WorldAtlas {
+    if story.scenes.is_empty() {
+        return WorldAtlas::seed_free_roam();
+    }
+    let region_title = if story.title.trim().is_empty() {
+        "Adventure".to_owned()
+    } else {
+        story.title.trim().to_owned()
+    };
+    let region_id = sanitize_atlas_id(&region_title, "story_region");
+
+    let mut scene_ids = Vec::with_capacity(story.scenes.len());
+    let mut scene_names = Vec::with_capacity(story.scenes.len());
+    for (index, scene) in story.scenes.iter().enumerate() {
+        let fallback_id = format!("scene_{}", index + 1);
+        let base_id = sanitize_atlas_id(&scene.id, &fallback_id);
+        let id = if scene_ids.contains(&base_id) {
+            format!("{}_{}", &base_id[..base_id.len().min(54)], index + 1)
+        } else {
+            base_id
+        };
+        let name = {
+            let cleaned = clean_phrase(&scene.place);
+            if cleaned.is_empty() {
+                format!("Scene {}", index + 1)
+            } else {
+                cleaned
+            }
+        };
+        scene_ids.push(id);
+        scene_names.push(name);
+    }
+
+    let id_for_raw = |raw: &str| -> Option<(String, String)> {
+        story
+            .scenes
+            .iter()
+            .enumerate()
+            .find(|(_, scene)| scene.id == raw)
+            .map(|(idx, _)| (scene_ids[idx].clone(), scene_names[idx].clone()))
+    };
+
+    let mut places = Vec::with_capacity(story.scenes.len());
+    for (index, scene) in story.scenes.iter().enumerate() {
+        let mut links = Vec::new();
+        for way in &story.ways {
+            if way.from == scene.id
+                && let Some((to_id, to_name)) = id_for_raw(&way.to)
+                && to_id != scene_ids[index]
+            {
+                links.push(SeedLink {
+                    to: to_id,
+                    label: format!("Route to {to_name}"),
+                    kind: EdgeKind::Road,
+                    compass: None,
+                    bidirectional: true,
+                    state: EdgeState::Open,
+                    lock_reason: None,
+                    travel_minutes: 5,
+                });
+            }
+        }
+        if links.is_empty() && index + 1 < story.scenes.len() {
+            links.push(SeedLink {
+                to: scene_ids[index + 1].clone(),
+                label: format!("Route to {}", scene_names[index + 1]),
+                kind: EdgeKind::Road,
+                compass: None,
+                bidirectional: true,
+                state: EdgeState::Open,
+                lock_reason: None,
+                travel_minutes: 5,
+            });
+        }
+        places.push(SeedPlace {
+            id: scene_ids[index].clone(),
+            name: scene_names[index].clone(),
+            kind: PlaceKind::Landmark,
+            scale: PlaceScale::Site,
+            summary: scene.dressing.join(", "),
+            parent_id: None,
+            visibility: None,
+            links,
+            battle_level: None,
+        });
+    }
+
+    WorldAtlas::seed_from_named_places(
+        region_id,
+        region_title,
+        scene_ids[0].clone(),
+        scene_names[0].clone(),
+        &places,
+    )
+    .unwrap_or_else(|_| WorldAtlas::seed_free_roam())
 }
 
 async fn bind_seated_personas(app: &AppState) -> (Vec<u64>, Vec<String>) {

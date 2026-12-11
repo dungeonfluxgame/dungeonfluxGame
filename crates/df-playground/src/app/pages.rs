@@ -331,6 +331,21 @@ async fn send_buy(shop: String, item: String, qty: u32) {
     repaint();
 }
 
+/// Submits a Living Atlas travel request to `place_id` (`SeatAction::Travel`).
+async fn send_travel(place_id: String) {
+    let action = SeatAction::Travel { said: 0, place_id };
+    let problem = problem_of(act(action, None).await);
+    with_pages(|state| {
+        if problem.is_none() {
+            state.ui.selected_place = None;
+            state.ui.refused = None;
+        }
+        state.ui.problem = problem;
+    });
+    poll().await;
+    repaint();
+}
+
 /// What the table waits on from the seat, as its view last said: for the tab bar's dots and the
 /// line on the other pages.
 pub fn table_waits() -> TableWaits {
@@ -631,6 +646,15 @@ async fn on_tap(tap: PageTap) {
             with_pages(|state| state.ui.refused = reason);
             repaint();
         }
+        PageTap::SelectPlace(place_id) => {
+            with_pages(|state| {
+                state.ui.selected_place = Some(place_id);
+                state.ui.refused = None;
+                state.ui.problem = None;
+            });
+            repaint();
+        }
+        PageTap::Travel(place_id) => send_travel(place_id).await,
         PageTap::Trade(keeper) => {
             with_pages(|state| {
                 state.ui.addressing = Some(keeper);

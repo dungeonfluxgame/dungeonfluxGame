@@ -36,6 +36,7 @@ use crate::media_library::media_directory;
 use crate::movement::brief::BriefStyle;
 use crate::speech::Speech;
 use crate::state::AppState;
+use crate::world::atlas::{MAXIMUM_ZONES_PER_ROOM, PartyStaging, RoomBlueprint, RoomState};
 
 /// TV banner shown while the opening scene plate is rendering.
 pub(super) const PAINTING_SCENE_TITLE: &str = "Painting the scene...";
@@ -45,6 +46,9 @@ pub(super) const UPDATING_SCENE_TITLE: &str = "Updating the scene...";
 pub(super) const SCENE_PLATE_TIMEOUT: Duration = Duration::from_secs(180);
 /// Safe prompt length cap well below backend text limits (4,000 chars) after direction suffix.
 const MAXIMUM_SCENE_PROMPT_CHARS: usize = 2_400;
+/// Character cap on per-turn `visual_beat` inside [`build_room_plate_prompt`] so locked room
+/// blueprint details and house closing rules are never crowded out.
+const MAXIMUM_VISUAL_BEAT_CHARS: usize = 320;
 /// Native OpenAI/Codex landscape dimensions (`1536x1024` = `3:2`) so delivered plates match
 /// requested framing without reshaping or distortion.
 const NATIVE_LANDSCAPE_WIDTH_PX: u32 = 1_536;
@@ -57,6 +61,10 @@ pub(super) const DEFAULT_SCENE_PLATE_CADENCE_TURNS: u64 = 3;
 /// Default minimum elapsed seconds before an automatic same-location plate refresh triggers
 /// (`DF_SCENE_PLATE_INTERVAL_SECS`; `0` disables time-based periodic refreshes; `ALPHA-059`).
 pub(super) const DEFAULT_SCENE_PLATE_INTERVAL_SECS: u64 = 60;
+/// Default idle-table cutoff in seconds after which wall-clock scene-plate refreshes pause so
+/// abandoned tables never burn image credits (`DF_SCENE_PLATE_IDLE_CUTOFF_SECS`; `0` disables;
+/// `ALPHA-067`).
+pub(super) const DEFAULT_SCENE_PLATE_IDLE_CUTOFF_SECS: u64 = 300;
 /// Environment variable overriding same-location scene-plate cooldown turns (default `1`).
 pub(super) const SCENE_PLATE_COOLDOWN_TURNS_ENV: &str = "DF_SCENE_PLATE_COOLDOWN_TURNS";
 /// Environment variable overriding periodic scene-plate refresh cadence turns (default `3`).
@@ -64,6 +72,9 @@ pub(super) const SCENE_PLATE_CADENCE_TURNS_ENV: &str = "DF_SCENE_PLATE_CADENCE_T
 /// Environment variable overriding time-based scene-plate refresh interval in seconds
 /// (default `60`, `0` disables).
 pub(super) const SCENE_PLATE_INTERVAL_SECS_ENV: &str = "DF_SCENE_PLATE_INTERVAL_SECS";
+/// Environment variable overriding the idle-table cutoff for wall-clock plate refreshes in
+/// seconds (default `300`, `0` disables; `ALPHA-067`).
+pub(super) const SCENE_PLATE_IDLE_CUTOFF_SECS_ENV: &str = "DF_SCENE_PLATE_IDLE_CUTOFF_SECS";
 /// Environment variable toggling background SAM3 plate scanning (default `true`).
 pub(super) const SCENE_SAM3_ENABLED_ENV: &str = "DF_SCENE_SAM3_ENABLED";
 
@@ -78,13 +89,15 @@ pub(super) struct ActivePlate {
 }
 
 /// Shared lifecycle cell for one session's in-flight scene-plate render, background SAM3 scan,
-/// monotonic generation counter, completion timestamp, and latest completed plate metadata.
+/// monotonic generation counter, completion timestamp, active TV banner label, and latest
+/// completed plate metadata.
 #[derive(Debug, Default)]
 pub(super) struct PlateSlot {
     render_task: Mutex<Option<JoinHandle<()>>>,
     scan_task: Mutex<Option<JoinHandle<()>>>,
     generation: AtomicU64,
     last_plate_completed_at: Mutex<Option<Instant>>,
+    active_indicator: Mutex<Option<&'static str>>,
     active: Mutex<Option<ActivePlate>>,
 }
 
@@ -113,6 +126,10 @@ impl PlateSlot {
             handle.abort();
         }
         *self
+            .active_indicator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        *self
             .last_plate_completed_at
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
@@ -130,6 +147,34 @@ impl PlateSlot {
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
             .is_some_and(|handle| !handle.is_finished())
+    }
+
+    /// Returns the active TV banner label (`"Painting the scene..."` or `"Updating the scene..."`)
+    /// while a plate render is in flight (`ALPHA-066`).
+    pub(super) fn active_indicator(&self) -> Option<&'static str> {
+        if !self.is_render_in_flight() {
+            return None;
+        }
+        *self
+            .active_indicator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_indicator(&self, indicator: &'static str) {
+        *self
+            .active_indicator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(indicator);
+    }
+
+    fn clear_indicator_if_generation(&self, generation: u64) {
+        if self.generation.load(Ordering::SeqCst) == generation {
+            *self
+                .active_indicator
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+        }
     }
 
     /// Elapsed duration since the most recent completed scene plate, if any (`ALPHA-059`).
@@ -334,6 +379,7 @@ pub(super) struct ScenePlatePolicy {
     pub(super) cooldown_turns: u64,
     pub(super) cadence_turns: u64,
     pub(super) interval_secs: u64,
+    pub(super) idle_cutoff_secs: u64,
     pub(super) sam3_enabled: bool,
 }
 
@@ -343,6 +389,7 @@ impl Default for ScenePlatePolicy {
             cooldown_turns: DEFAULT_SCENE_PLATE_COOLDOWN_TURNS,
             cadence_turns: DEFAULT_SCENE_PLATE_CADENCE_TURNS,
             interval_secs: DEFAULT_SCENE_PLATE_INTERVAL_SECS,
+            idle_cutoff_secs: DEFAULT_SCENE_PLATE_IDLE_CUTOFF_SECS,
             sam3_enabled: true,
         }
     }
@@ -359,6 +406,9 @@ impl ScenePlatePolicy {
         let interval_secs = crate::environment::text(SCENE_PLATE_INTERVAL_SECS_ENV)
             .and_then(|raw| raw.parse::<u64>().ok())
             .unwrap_or(DEFAULT_SCENE_PLATE_INTERVAL_SECS);
+        let idle_cutoff_secs = crate::environment::text(SCENE_PLATE_IDLE_CUTOFF_SECS_ENV)
+            .and_then(|raw| raw.parse::<u64>().ok())
+            .unwrap_or(DEFAULT_SCENE_PLATE_IDLE_CUTOFF_SECS);
         let sam3_enabled = parse_bool_env(
             crate::environment::text(SCENE_SAM3_ENABLED_ENV).as_deref(),
             true,
@@ -367,9 +417,33 @@ impl ScenePlatePolicy {
             cooldown_turns,
             cadence_turns,
             interval_secs,
+            idle_cutoff_secs,
             sam3_enabled,
         }
     }
+}
+
+/// Pure decision helper for the real wall-clock scene-plate refresh timer (`ALPHA-067`):
+/// triggers when `interval_secs > 0`, no plate render is currently in flight, at least one player
+/// is seated, table activity is within `idle_cutoff_secs` (unless `idle_cutoff_secs == 0`), and
+/// `elapsed_since_last_plate >= interval_secs`.
+pub(super) fn should_render_clock_plate(
+    policy: ScenePlatePolicy,
+    elapsed_since_last_plate: Option<Duration>,
+    idle_since_last_activity: Duration,
+    render_in_flight: bool,
+    has_seated_players: bool,
+) -> bool {
+    if policy.interval_secs == 0 || render_in_flight || !has_seated_players {
+        return false;
+    }
+    if policy.idle_cutoff_secs > 0
+        && idle_since_last_activity >= Duration::from_secs(policy.idle_cutoff_secs)
+    {
+        return false;
+    }
+    elapsed_since_last_plate
+        .is_some_and(|elapsed| elapsed >= Duration::from_secs(policy.interval_secs))
 }
 
 pub(super) fn parse_bool_env(raw: Option<&str>, default: bool) -> bool {
@@ -595,8 +669,162 @@ pub(super) fn build_turn_plate_prompt(
         format!("{} {place}. {detail}", style.direction)
     };
     append_party_visuals(&mut prompt, heroes);
-    append_house_closing(&mut prompt, &style);
-    truncate_chars(&prompt, MAXIMUM_SCENE_PROMPT_CHARS)
+    append_house_closing_preserving_tail(&prompt, &style)
+}
+
+/// Deterministically builds a scene-plate prompt grounded in a place's locked [`RoomBlueprint`]
+/// and persistent [`RoomState`] (`ALPHA-062`, `ALPHA-063`):
+/// - Emits house style header (fresh or continuity edit), locked architecture/lighting/palette,
+///   fixed spatial zones, server-tracked [`PartyStaging`], anchored occupants (by visual look
+///   without proper names), persistent `state_changes`, bounded `visual_beat`, seated heroes, and
+///   house closing rules (always preserved before truncation).
+pub(super) fn build_room_plate_prompt(
+    place_name: &str,
+    blueprint: &RoomBlueprint,
+    room_state: &RoomState,
+    visual_beat: &str,
+    heroes: &[SeatedHeroVisual],
+    editing_base: bool,
+) -> String {
+    let style = BriefStyle::default();
+    let place = place_name.trim();
+    let mut body = if editing_base {
+        format!(
+            "Edit this picture of {place} to show the next beat while preserving the exact room \
+             architecture, exits, lighting, furniture zones, and people: {} {place}.",
+            style.direction
+        )
+    } else {
+        format!("{} {place}.", style.direction)
+    };
+
+    if !blueprint.architecture.trim().is_empty() {
+        body.push_str(" Architecture: ");
+        body.push_str(blueprint.architecture.trim());
+        body.push('.');
+    }
+    if !blueprint.lighting.trim().is_empty() {
+        body.push_str(" Lighting: ");
+        body.push_str(blueprint.lighting.trim());
+        body.push('.');
+    }
+    if !blueprint.palette.trim().is_empty() {
+        body.push_str(" Palette: ");
+        body.push_str(blueprint.palette.trim());
+        body.push('.');
+    }
+    if !blueprint.entry_threshold.trim().is_empty() {
+        body.push_str(" Entry threshold: ");
+        body.push_str(blueprint.entry_threshold.trim());
+        body.push('.');
+    }
+    if !blueprint.zones.is_empty() {
+        let zones: Vec<String> = blueprint
+            .zones
+            .iter()
+            .take(MAXIMUM_ZONES_PER_ROOM)
+            .map(|zone| {
+                let desc = zone.description.trim();
+                if desc.is_empty() {
+                    format!("{} ({})", zone.name.trim(), zone.screen_position.key())
+                } else {
+                    format!(
+                        "{} ({}): {desc}",
+                        zone.name.trim(),
+                        zone.screen_position.key()
+                    )
+                }
+            })
+            .collect();
+        body.push_str(" Layout zones: ");
+        body.push_str(&zones.join("; "));
+        body.push('.');
+    }
+
+    let zone_label = |zone_id: &str| -> String {
+        blueprint
+            .zones
+            .iter()
+            .find(|zone| zone.id == zone_id)
+            .map_or_else(
+                || zone_id.to_owned(),
+                |zone| format!("{} ({})", zone.name.trim(), zone.screen_position.key()),
+            )
+    };
+
+    match &room_state.party_staging {
+        PartyStaging::Threshold { entrance } => {
+            body.push_str(" Party staging: standing together at the entrance threshold (");
+            body.push_str(entrance.trim());
+            body.push_str("), observing the room before moving inward.");
+        }
+        PartyStaging::InZone { zone_id, posture } => {
+            body.push_str(" Party staging: at ");
+            body.push_str(&zone_label(zone_id));
+            if !posture.trim().is_empty() {
+                body.push_str(" (");
+                body.push_str(posture.trim());
+                body.push(')');
+            }
+            body.push('.');
+        }
+        PartyStaging::ForcedEvent { description } => {
+            body.push_str(" Party staging: ");
+            body.push_str(description.trim());
+            body.push('.');
+        }
+    }
+
+    if !room_state.occupants.is_empty() {
+        let figures: Vec<String> = room_state
+            .occupants
+            .iter()
+            .map(|occ| {
+                let look = if occ.look.trim().is_empty() {
+                    "a figure"
+                } else {
+                    occ.look.trim()
+                };
+                let anchor = zone_label(&occ.zone_id);
+                let activity = occ.activity.trim();
+                if activity.is_empty() {
+                    format!("{look} at {anchor}")
+                } else {
+                    format!("{look} at {anchor} ({activity})")
+                }
+            })
+            .collect();
+        body.push_str(" Room occupants: ");
+        body.push_str(&figures.join("; "));
+        body.push('.');
+    }
+
+    if !room_state.state_changes.is_empty() {
+        body.push_str(" Persistent room changes: ");
+        body.push_str(&room_state.state_changes.join("; "));
+        body.push('.');
+    }
+
+    let beat = truncate_chars(visual_beat.trim(), MAXIMUM_VISUAL_BEAT_CHARS);
+    if !beat.is_empty() {
+        body.push_str(" Visual beat: ");
+        body.push_str(&beat);
+        if !beat.ends_with('.') {
+            body.push('.');
+        }
+    }
+
+    append_party_visuals(&mut body, heroes);
+    append_house_closing_preserving_tail(&body, &style)
+}
+
+fn append_house_closing_preserving_tail(body: &str, style: &BriefStyle) -> String {
+    let mut closing = String::new();
+    append_house_closing(&mut closing, style);
+    let budget = MAXIMUM_SCENE_PROMPT_CHARS.saturating_sub(closing.chars().count());
+    let mut prompt = truncate_chars(body, budget);
+    prompt.push_str(&closing);
+    prompt
 }
 
 fn append_party_visuals(prompt: &mut String, heroes: &[SeatedHeroVisual]) {
@@ -658,11 +886,71 @@ fn next_plate_media_name(app: &AppState, kind: &str) -> String {
 pub(super) struct PlateRenderSpec {
     pub(super) kind: &'static str,
     pub(super) title_indicator: &'static str,
+    pub(super) place_id: String,
+    pub(super) turn_number: u64,
     pub(super) location: String,
     pub(super) prompt: String,
     pub(super) heroes: Vec<SeatedHeroVisual>,
     pub(super) scene_npcs: Vec<SceneNpc>,
     pub(super) continuity_base: Option<String>,
+}
+
+/// Immediately restores a clean cached scene plate and its stored SAM3 `<media>.layout.json` on
+/// backtrack (`<100ms`, `$0`, Living Atlas Phase 1B). Returns `false` if the cached PNG is not on
+/// disk or cannot be applied so the caller can fall back to rendering.
+pub(super) async fn restore_cached_plate(
+    app: &Arc<AppState>,
+    plate_slot: &Arc<PlateSlot>,
+    place_id: &str,
+    location: &str,
+    media: &str,
+) -> bool {
+    let files = app.playground().files();
+    let media_dir = media_directory(files);
+    if !is_existing_media_picture(&media_dir, media) {
+        return false;
+    }
+
+    // Abort any prior location's in-flight render or SAM3 scan so it cannot overwrite the restore.
+    plate_slot.stop();
+    let layouts_dir = files.assets().join(LAYOUT_DIRECTORY);
+    let media_for_task = media.to_owned();
+    let layout = tokio::task::spawn_blocking(move || {
+        crate::seat::live_state::load_plate_layout(&media_dir, &layouts_dir, &media_for_task)
+    })
+    .await
+    .ok()
+    .flatten();
+    let has_layout = layout.is_some();
+
+    let change = SceneChange::Image {
+        slot: ImageSlot::TvBackdrop,
+        media: media.to_owned(),
+        caption: None,
+        rotation_degrees: 0,
+        slide: None,
+        layout: layout.clone(),
+        plate: PlateKind::Room,
+    };
+    if crate::playground::apply_scene_changes(app, vec![change])
+        .await
+        .is_err()
+    {
+        return false;
+    }
+
+    plate_slot.seed_restored(location.to_owned(), media.to_owned(), layout);
+    clear_plate_indicator_if_matching(app, PAINTING_SCENE_TITLE).await;
+    clear_plate_indicator_if_matching(app, UPDATING_SCENE_TITLE).await;
+    if has_layout && !place_id.is_empty() {
+        let _ = app
+            .narrative()
+            .with_atlas_mut(|atlas| atlas.set_plate_has_layout(place_id, true));
+    }
+    app.record_line_and_echo(format!(
+        "NARRATIVE scene_plate_restored place_id={place_id} media={media} layout={has_layout}"
+    ));
+    true
 }
 
 /// Spawns a bounded, session-owned task that renders `spec` at native `1536x1024` (3:2) landscape
@@ -712,10 +1000,13 @@ pub(super) fn spawn_scene_plate_render(
     let media_name = next_plate_media_name(&app, spec.kind);
     let kind = spec.kind;
     let title_indicator = spec.title_indicator;
+    let place_id = spec.place_id;
+    let turn_number = spec.turn_number;
     let location = spec.location;
     let prompt = spec.prompt;
     let heroes = spec.heroes;
     let scene_npcs = spec.scene_npcs;
+    plate_slot.set_indicator(title_indicator);
 
     app.record_line(format!(
         "NARRATIVE scene_plate_request kind={kind} media={media_name} base={} count={} \
@@ -750,6 +1041,7 @@ pub(super) fn spawn_scene_plate_render(
                     "NARRATIVE scene_plate_failed kind={kind} reason={}",
                     error.key()
                 ));
+                task_slot.clear_indicator_if_generation(my_generation);
                 clear_plate_indicator_if_matching(&task_app, title_indicator).await;
                 return;
             }
@@ -762,6 +1054,7 @@ pub(super) fn spawn_scene_plate_render(
                     "NARRATIVE scene_plate_failed kind={kind} reason={}",
                     error.key()
                 ));
+                task_slot.clear_indicator_if_generation(my_generation);
                 clear_plate_indicator_if_matching(&task_app, title_indicator).await;
                 return;
             }
@@ -777,6 +1070,7 @@ pub(super) fn spawn_scene_plate_render(
                         "NARRATIVE plate_discarded kind={kind} media={} generation={my_generation}",
                         provenance.media_file
                     ));
+                    task_slot.clear_indicator_if_generation(my_generation);
                     clear_plate_indicator_if_matching(&task_app, title_indicator).await;
                     return;
                 }
@@ -802,11 +1096,22 @@ pub(super) fn spawn_scene_plate_render(
                                 provenance.media_file
                             ));
                         } else {
+                            if !place_id.is_empty() {
+                                let _ = task_app.narrative().with_atlas_mut(|atlas| {
+                                    atlas.record_plate(
+                                        &place_id,
+                                        &provenance.media_file,
+                                        false,
+                                        turn_number,
+                                    )
+                                });
+                            }
                             if let Some(mut checkpoint) =
                                 crate::seat::live_state::load_checkpoint(&task_app)
                                 && checkpoint.in_play
                             {
                                 checkpoint.active_plate_media = Some(provenance.media_file.clone());
+                                checkpoint.world_atlas = task_app.narrative().atlas_snapshot();
                                 crate::seat::live_state::save_checkpoint(&task_app, &checkpoint);
                             }
                             task_app.record_line_and_echo(format!(
@@ -818,6 +1123,7 @@ pub(super) fn spawn_scene_plate_render(
                                 Arc::clone(&task_app),
                                 Arc::clone(&task_slot),
                                 my_generation,
+                                place_id,
                                 provenance.media_file,
                                 heroes,
                                 scene_npcs,
@@ -862,6 +1168,7 @@ pub(super) fn spawn_scene_plate_render(
                 ));
             }
         }
+        task_slot.clear_indicator_if_generation(my_generation);
         clear_plate_indicator_if_matching(&task_app, title_indicator).await;
     });
 
@@ -899,6 +1206,7 @@ fn spawn_sam3_background_scan(
     app: Arc<AppState>,
     plate_slot: Arc<PlateSlot>,
     generation: u64,
+    place_id: String,
     media_file: String,
     heroes: Vec<SeatedHeroVisual>,
     scene_npcs: Vec<SceneNpc>,
@@ -962,6 +1270,17 @@ fn spawn_sam3_background_scan(
                 "NARRATIVE sam_scan_discarded media={media_file} generation={generation}"
             ));
             return;
+        }
+        if !place_id.is_empty() {
+            let _ = task_app
+                .narrative()
+                .with_atlas_mut(|atlas| atlas.set_plate_has_layout(&place_id, true));
+            if let Some(mut checkpoint) = crate::seat::live_state::load_checkpoint(&task_app)
+                && checkpoint.in_play
+            {
+                checkpoint.world_atlas = task_app.narrative().atlas_snapshot();
+                crate::seat::live_state::save_checkpoint(&task_app, &checkpoint);
+            }
         }
 
         let named_ids = layout.names().join(",");

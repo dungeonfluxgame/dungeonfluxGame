@@ -15,7 +15,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,8 +31,9 @@ use df_rules::roll::{Ability, DiceExpression, Skill};
 use df_scene_layout::{CharacterCue, CueKind};
 
 use super::scene_plate::{
-    PlateRenderSpec, PlateSlot, UPDATING_SCENE_TITLE, build_turn_plate_prompt,
-    collect_seated_hero_visuals, should_render_turn_plate_for_slot, spawn_scene_plate_render,
+    PlateRenderSpec, PlateSlot, ScenePlatePolicy, UPDATING_SCENE_TITLE, build_room_plate_prompt,
+    build_turn_plate_prompt, collect_seated_hero_visuals, restore_cached_plate,
+    should_render_clock_plate, should_render_turn_plate_for_slot, spawn_scene_plate_render,
 };
 use super::{MusicMood, NarrativeSignal, SessionZeroConstraints, clean_phrase, emit_tempo_signal};
 use crate::persona::check::CheckRoutes;
@@ -45,6 +46,10 @@ use crate::speech::Speech;
 pub(super) use crate::speech::VoiceGender;
 use crate::state::AppState;
 use crate::text::{ServiceReason, TEXT_DEADLINE, TextAskError, TextRuntime};
+use crate::world::atlas::{
+    CompassDir, EdgeKind, OccupantDelta, PartyStaging, PlaceDiscovery, PlaceKind, PlaceMutation,
+    PlaceScale, RoomBlueprint, RoomState, RoomStateDelta, ScreenPosition, SpatialUpdate,
+};
 
 /// Maximum recent transcript entries forwarded to the Storyteller on each turn.
 const MAXIMUM_TRANSCRIPT_TURNS: usize = 16;
@@ -81,17 +86,35 @@ pub(super) const STORYTELLER_TURN_INSTRUCTION: &str = concat!(
     "rules. Never refer to yourself as Dungeon Master; use Storyteller. ",
     "Respond to the incoming player action or dialogue in 2 to 4 vivid, concrete sentences suited ",
     "for spoken narration on a shared living-room television. ",
-    "NEVER puppeteer any player's character: never invent dialogue, decisions, thoughts, or ",
-    "unrequested conversations on a player character's behalf. Describe only the world's ",
-    "response to what the player explicitly declared. ",
-    "Distinct location-arrival beat: whenever the player moves to a new location (location ",
-    "differs from adventure.location), write an arrival beat describing the new place and ",
-    "what or who is visible in the room, list every notable visible NPC in scene_npcs, set ",
-    "render_scene_plate to true with a rich grounded scene_visual_prompt showing the new ",
-    "location and visible NPCs, and set npc_speech to null and speaker_kind to \"storyteller\" ",
-    "unless the player explicitly addressed a specific NPC in their action — hand control ",
-    "straight back to the player via prompt_for_party so they choose who to approach and talk to ",
-    "directly. ",
+    "World Authority vs. Player Agency: you have 100% creative authority over the world, NPCs, ",
+    "surprises, hazards, and involuntary story events (ambushes, door interceptions, abductions, ",
+    "teleports, or sudden twists into any location — set arrival_mode to \"forced\" and ",
+    "room_state_delta.party_staging to {\"kind\": \"forced_event\", \"description\": \"...\"}). ",
+    "NEVER puppeteer any player's character: never invent voluntary dialogue, decisions, ",
+    "thoughts, auto-seating for coffee or drinks, walking across a room, or unrequested ",
+    "conversations on a player character's behalf. Describe only the world's response to what the ",
+    "player explicitly declared. ",
+    "Distinct location-arrival beat: whenever the party moves voluntarily to a new place via ",
+    "spatial_update (move_to_known or discover_and_move), set arrival_mode to \"voluntary\" and ",
+    "room_state_delta.party_staging to {\"kind\": \"threshold\", \"entrance\": \"...\"} so ",
+    "heroes stand at the opening observing the room before choosing their next move; list every ",
+    "notable visible NPC in scene_npcs and occupant_updates, set render_scene_plate to true with ",
+    "a rich grounded scene_visual_prompt, and set npc_speech to null and speaker_kind to ",
+    "\"storyteller\" unless the player explicitly addressed a specific NPC or arrival_mode is ",
+    "\"forced\" — hand control straight back via prompt_for_party. When staying in the same ",
+    "place, set arrival_mode to \"none\" (or \"forced\" if a sudden involuntary event erupts). ",
+    "Living Atlas spatial updates: read atlas_context in facts and use canonical place_id and ",
+    "edge_id values. Emit spatial_update (\"stay\", \"move_to_known\", \"discover_and_move\", ",
+    "or \"travel_blocked\"), record newly heard rumors or visible exits without moving in ",
+    "discoveries, and record unlocked/locked edges, cleared places, hooks, or visual disruptions ",
+    "in place_mutations. ",
+    "Canonical Room Blueprint & persistent room state: read current_room in facts. Whenever ",
+    "entering a place that lacks a blueprint (current_room.needs_blueprint is true or moving into ",
+    "an unblueprinted place), emit room_blueprint ONCE with fixed architecture, lighting, ",
+    "palette, entry_threshold, and 2 to 6 fixed spatial zones (screen_position in ",
+    "left/center/right/foreground/midground/background). On every later turn in a blueprinted ",
+    "room, set room_blueprint to null and emit only room_state_delta (party_staging, ",
+    "occupant_updates, state_changes_added, plate_dirty) referencing declared zone_id values. ",
     "Always write narration in 3rd-person from the Storyteller's perspective. Whenever an NPC ",
     "speaks aloud, put ONLY their direct 1st-person dialogue in npc_speech (with speaker set to ",
     "that NPC's name, line in 1st-person without quotation marks, and voice_gender set to ",
@@ -240,6 +263,17 @@ pub(super) struct TurnRollRequest {
     pub(super) damage_dice: Option<String>,
 }
 
+/// Whether this turn represents no arrival, a voluntary arrival, or a Storyteller-forced world
+/// event (`ALPHA-062`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ArrivalMode {
+    #[default]
+    None,
+    Voluntary,
+    Forced,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StorytellerTurn {
@@ -254,6 +288,12 @@ pub(super) struct StorytellerTurn {
     pub(super) render_scene_plate: bool,
     pub(super) scene_visual_prompt: String,
     pub(super) roll_request: Option<TurnRollRequest>,
+    pub(super) spatial_update: SpatialUpdate,
+    pub(super) discoveries: Vec<PlaceDiscovery>,
+    pub(super) place_mutations: Vec<PlaceMutation>,
+    pub(super) arrival_mode: ArrivalMode,
+    pub(super) room_blueprint: Option<RoomBlueprint>,
+    pub(super) room_state_delta: Option<RoomStateDelta>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,7 +347,13 @@ pub(super) fn storyteller_turn_schema() -> Value {
             "music_mood",
             "render_scene_plate",
             "scene_visual_prompt",
-            "roll_request"
+            "roll_request",
+            "spatial_update",
+            "discoveries",
+            "place_mutations",
+            "arrival_mode",
+            "room_blueprint",
+            "room_state_delta"
         ],
         "properties": {
             "narration": { "type": "string" },
@@ -395,7 +441,293 @@ pub(super) fn storyteller_turn_schema() -> Value {
                         }
                     }
                 ]
+            },
+            "spatial_update": spatial_update_schema(),
+            "discoveries": {
+                "type": "array",
+                "items": place_discovery_schema()
+            },
+            "place_mutations": {
+                "type": "array",
+                "items": place_mutation_schema()
+            },
+            "arrival_mode": {
+                "type": "string",
+                "enum": ["none", "voluntary", "forced"]
+            },
+            "room_blueprint": {
+                "anyOf": [{ "type": "null" }, room_blueprint_schema()]
+            },
+            "room_state_delta": {
+                "anyOf": [{ "type": "null" }, room_state_delta_schema()]
             }
+        }
+    })
+}
+
+fn spatial_update_schema() -> Value {
+    let place_kinds: Vec<&str> = PlaceKind::ALL.iter().map(|kind| kind.key()).collect();
+    let place_scales: Vec<&str> = PlaceScale::ALL.iter().map(|scale| scale.key()).collect();
+    let edge_kinds: Vec<&str> = EdgeKind::ALL.iter().map(|kind| kind.key()).collect();
+    let compass_dirs: Vec<&str> = CompassDir::ALL.iter().map(|dir| dir.key()).collect();
+    json!({
+        "anyOf": [
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["stay"] }
+                }
+            },
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action", "place_id", "edge_id"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["move_to_known"] },
+                    "place_id": { "type": "string" },
+                    "edge_id": { "anyOf": [{ "type": "null" }, { "type": "string" }] }
+                }
+            },
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                    "action",
+                    "id",
+                    "name",
+                    "kind",
+                    "scale",
+                    "parent_id",
+                    "edge_label",
+                    "edge_kind",
+                    "compass",
+                    "summary"
+                ],
+                "properties": {
+                    "action": { "type": "string", "enum": ["discover_and_move"] },
+                    "id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "kind": { "type": "string", "enum": place_kinds },
+                    "scale": { "type": "string", "enum": place_scales },
+                    "parent_id": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
+                    "edge_label": { "type": "string" },
+                    "edge_kind": { "type": "string", "enum": edge_kinds },
+                    "compass": {
+                        "anyOf": [
+                            { "type": "null" },
+                            { "type": "string", "enum": compass_dirs }
+                        ]
+                    },
+                    "summary": { "type": "string" }
+                }
+            },
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action", "target_place_id", "edge_id", "reason"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["travel_blocked"] },
+                    "target_place_id": { "type": "string" },
+                    "edge_id": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
+                    "reason": { "type": "string" }
+                }
+            }
+        ]
+    })
+}
+
+fn place_discovery_schema() -> Value {
+    let place_kinds: Vec<&str> = PlaceKind::ALL.iter().map(|kind| kind.key()).collect();
+    let place_scales: Vec<&str> = PlaceScale::ALL.iter().map(|scale| scale.key()).collect();
+    let edge_kinds: Vec<&str> = EdgeKind::ALL.iter().map(|kind| kind.key()).collect();
+    let compass_dirs: Vec<&str> = CompassDir::ALL.iter().map(|dir| dir.key()).collect();
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+            "id",
+            "name",
+            "kind",
+            "scale",
+            "parent_id",
+            "from_place_id",
+            "edge_label",
+            "edge_kind",
+            "compass",
+            "visibility",
+            "rumor_note"
+        ],
+        "properties": {
+            "id": { "type": "string" },
+            "name": { "type": "string" },
+            "kind": { "type": "string", "enum": place_kinds },
+            "scale": { "type": "string", "enum": place_scales },
+            "parent_id": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
+            "from_place_id": { "type": "string" },
+            "edge_label": { "type": "string" },
+            "edge_kind": { "type": "string", "enum": edge_kinds },
+            "compass": {
+                "anyOf": [
+                    { "type": "null" },
+                    { "type": "string", "enum": compass_dirs }
+                ]
+            },
+            "visibility": { "type": "string", "enum": ["rumored", "seen"] },
+            "rumor_note": { "anyOf": [{ "type": "null" }, { "type": "string" }] }
+        }
+    })
+}
+
+fn place_mutation_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+            "place_id",
+            "mark_cleared",
+            "plate_dirty",
+            "add_hook",
+            "remove_hook",
+            "unlock_edge_id",
+            "lock_edge_id",
+            "lock_reason"
+        ],
+        "properties": {
+            "place_id": { "type": "string" },
+            "mark_cleared": { "type": "boolean" },
+            "plate_dirty": { "type": "boolean" },
+            "add_hook": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
+            "remove_hook": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
+            "unlock_edge_id": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
+            "lock_edge_id": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
+            "lock_reason": { "anyOf": [{ "type": "null" }, { "type": "string" }] }
+        }
+    })
+}
+
+fn room_blueprint_schema() -> Value {
+    let positions: Vec<&str> = ScreenPosition::ALL.iter().map(|pos| pos.key()).collect();
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+            "architecture",
+            "lighting",
+            "palette",
+            "entry_threshold",
+            "zones"
+        ],
+        "properties": {
+            "architecture": { "type": "string" },
+            "lighting": { "type": "string" },
+            "palette": { "type": "string" },
+            "entry_threshold": { "type": "string" },
+            "zones": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["id", "name", "screen_position", "description"],
+                    "properties": {
+                        "id": { "type": "string" },
+                        "name": { "type": "string" },
+                        "screen_position": { "type": "string", "enum": positions },
+                        "description": { "type": "string" }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn room_state_delta_schema() -> Value {
+    let genders = ["female", "male", "neutral"];
+    let party_staging = json!({
+        "anyOf": [
+            { "type": "null" },
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "entrance"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["threshold"] },
+                    "entrance": { "type": "string" }
+                }
+            },
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "zone_id", "posture"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["in_zone"] },
+                    "zone_id": { "type": "string" },
+                    "posture": { "type": "string" }
+                }
+            },
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "description"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["forced_event"] },
+                    "description": { "type": "string" }
+                }
+            }
+        ]
+    });
+    let occupant_delta = json!({
+        "anyOf": [
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action", "name", "look", "voice_gender", "zone_id", "activity"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["upsert"] },
+                    "name": { "type": "string" },
+                    "look": { "type": "string" },
+                    "voice_gender": {
+                        "anyOf": [
+                            { "type": "null" },
+                            { "type": "string", "enum": genders }
+                        ]
+                    },
+                    "zone_id": { "type": "string" },
+                    "activity": { "type": "string" }
+                }
+            },
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action", "name"],
+                "properties": {
+                    "action": { "type": "string", "enum": ["remove"] },
+                    "name": { "type": "string" }
+                }
+            }
+        ]
+    });
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+            "party_staging",
+            "occupant_updates",
+            "state_changes_added",
+            "plate_dirty"
+        ],
+        "properties": {
+            "party_staging": party_staging,
+            "occupant_updates": {
+                "type": "array",
+                "items": occupant_delta
+            },
+            "state_changes_added": {
+                "type": "array",
+                "items": { "type": "string" }
+            },
+            "plate_dirty": { "type": "boolean" }
         }
     })
 }
@@ -512,6 +844,8 @@ struct DmLoopState {
     recent_rolls: Vec<String>,
     scene_npcs: Vec<SceneNpc>,
     last_npc_speaker: Option<String>,
+    last_activity_at: Instant,
+    last_clock_refresh_at: Option<Instant>,
 }
 
 struct PartyHeroSnapshot {
@@ -551,6 +885,8 @@ async fn run_dm_loop(
         recent_rolls: seed.recent_rolls,
         scene_npcs: seed.scene_npcs,
         last_npc_speaker: None,
+        last_activity_at: Instant::now(),
+        last_clock_refresh_at: None,
     };
     app.record_line_and_echo(format!(
         "NARRATIVE dm_loop_started mode={} location={:?}",
@@ -575,6 +911,27 @@ async fn run_dm_loop(
             entry = app.seats().next_line(&seat_ids, INBOX_POLL_INTERVAL) => entry,
         };
         let Some((seat, entry)) = next else {
+            let policy = ScenePlatePolicy::from_environment();
+            let effective_elapsed = match (
+                plate_slot.elapsed_since_last_plate(),
+                state.last_clock_refresh_at,
+            ) {
+                (Some(plate_elapsed), Some(clock_at)) => {
+                    Some(plate_elapsed.min(clock_at.elapsed()))
+                }
+                (Some(plate_elapsed), None) => Some(plate_elapsed),
+                (None, _) => None,
+            };
+            if should_render_clock_plate(
+                policy,
+                effective_elapsed,
+                state.last_activity_at.elapsed(),
+                plate_slot.is_render_in_flight(),
+                !seat_ids.is_empty(),
+            ) && app.image_generator().generates()
+            {
+                trigger_clock_plate_refresh(&app, &mut state, &plate_slot).await;
+            }
             continue;
         };
         if *cancel_rx.borrow() {
@@ -583,6 +940,7 @@ async fn run_dm_loop(
 
         match entry {
             InboxEntry::Line(line) => {
+                state.last_activity_at = Instant::now();
                 let action = IncomingAction {
                     seat,
                     kind: match line.kind {
@@ -595,6 +953,7 @@ async fn run_dm_loop(
                 process_player_turn(&app, &mut state, action, &plate_slot, &npc_followup).await;
             }
             InboxEntry::Cast { note, .. } => {
+                state.last_activity_at = Instant::now();
                 let text = format!(
                     "Casts {} (level {}{}): {}",
                     note.name,
@@ -611,12 +970,89 @@ async fn run_dm_loop(
                 process_player_turn(&app, &mut state, action, &plate_slot, &npc_followup).await;
             }
             InboxEntry::Left { .. } => {
+                state.last_activity_at = Instant::now();
                 handle_seat_left(&app, &state, seat).await;
             }
         }
     }
 
     app.record_line_and_echo("NARRATIVE dm_loop_stopped".to_owned());
+}
+
+async fn trigger_clock_plate_refresh(
+    app: &Arc<AppState>,
+    state: &mut DmLoopState,
+    plate_slot: &Arc<PlateSlot>,
+) {
+    let elapsed_secs = plate_slot
+        .elapsed_since_last_plate()
+        .map_or(0, |elapsed| elapsed.as_secs());
+    state.last_clock_refresh_at = Some(Instant::now());
+
+    let (place_id, place_name, blueprint, room_state, cached_plate) =
+        match app.narrative().atlas_snapshot() {
+            Some(atlas) => {
+                let id = atlas.party_location.clone();
+                let node = atlas.current_node();
+                (
+                    id,
+                    node.map_or_else(|| state.current_location.clone(), |n| n.name.clone()),
+                    node.and_then(|n| n.room_blueprint.clone()),
+                    node.and_then(|n| n.room_state.clone()),
+                    node.and_then(|n| n.cached_plate.clone()),
+                )
+            }
+            None => (
+                String::new(),
+                state.current_location.clone(),
+                None,
+                None,
+                None,
+            ),
+        };
+
+    let continuity_base = plate_slot
+        .continuity_base_for(&place_name)
+        .or_else(|| cached_plate.map(|plate| plate.media));
+    let heroes = collect_seated_hero_visuals(app).await;
+    let ambient_beat =
+        "Subtle ambient continuation of the current scene preserving all room details and people.";
+    let prompt = match (&blueprint, &room_state) {
+        (Some(bp), Some(rs)) => build_room_plate_prompt(
+            &place_name,
+            bp,
+            rs,
+            ambient_beat,
+            &heroes,
+            continuity_base.is_some(),
+        ),
+        _ => build_turn_plate_prompt(
+            &place_name,
+            ambient_beat,
+            &heroes,
+            continuity_base.is_some(),
+        ),
+    };
+    spawn_scene_plate_render(
+        Arc::clone(app),
+        Arc::clone(plate_slot),
+        PlateRenderSpec {
+            kind: "clock",
+            title_indicator: UPDATING_SCENE_TITLE,
+            place_id,
+            turn_number: state.turn_number,
+            location: place_name,
+            prompt,
+            heroes,
+            scene_npcs: state.scene_npcs.clone(),
+            continuity_base,
+        },
+    );
+    state.turns_since_last_plate = 0;
+    app.record_line_and_echo(format!(
+        "NARRATIVE clock_plate_refresh location={:?} elapsed_secs={elapsed_secs}",
+        state.current_location
+    ));
 }
 
 async fn active_seat_ids(app: &AppState) -> Vec<u64> {
@@ -716,14 +1152,26 @@ async fn collect_party_snapshot(app: &AppState) -> Vec<PartyHeroSnapshot> {
     party
 }
 
-fn build_turn_facts(
-    state: &DmLoopState,
-    constraints: &SessionZeroConstraints,
-    party: &[PartyHeroSnapshot],
-    transcript: &[SavedLine],
-    action: &IncomingAction,
-    actor_name: &str,
-) -> Value {
+struct TurnFactsContext<'a> {
+    constraints: &'a SessionZeroConstraints,
+    party: &'a [PartyHeroSnapshot],
+    transcript: &'a [SavedLine],
+    action: &'a IncomingAction,
+    actor_name: &'a str,
+    atlas_context: &'a str,
+    current_room: Value,
+}
+
+fn build_turn_facts(state: &DmLoopState, context: TurnFactsContext<'_>) -> Value {
+    let TurnFactsContext {
+        constraints,
+        party,
+        transcript,
+        action,
+        actor_name,
+        atlas_context,
+        current_room,
+    } = context;
     let start = transcript.len().saturating_sub(MAXIMUM_TRANSCRIPT_TURNS);
     let recent: Vec<Value> = transcript[start..]
         .iter()
@@ -768,6 +1216,8 @@ fn build_turn_facts(
             "location": state.current_location,
             "turn_number": state.turn_number,
         },
+        "atlas_context": atlas_context,
+        "current_room": current_room,
         "session_zero": {
             "humour": constraints.humour,
             "violence": constraints.violence,
@@ -826,16 +1276,68 @@ pub(super) fn resolve_thinking_region(
     None
 }
 
-/// Returns `true` when an unrequested NPC speech arrived on a pure location transition whose new
-/// room plate is about to render and whose speaker is not anchored on the current plate yet
-/// (`ALPHA-055`).
+/// Deterministically enforces the World Authority vs. Player Agency staging contract
+/// (`ALPHA-062`, zero keyword matching):
+/// - `ArrivalMode::Forced` preserves [`PartyStaging::ForcedEvent`] verbatim (so ambushes,
+///   interceptions, and abductions/teleports stay 100% under Storyteller world authority).
+/// - Moving into a place without `ArrivalMode::Forced` clamps staging to
+///   [`PartyStaging::Threshold`] so heroes spawn at the opening rather than auto-seated.
+/// - Staying in-room with `ArrivalMode::None` / `Voluntary` preserves the requested staging.
+pub(super) fn enforce_arrival_staging(
+    moved: bool,
+    arrival_mode: ArrivalMode,
+    requested: Option<PartyStaging>,
+    entrance: &str,
+) -> Option<PartyStaging> {
+    let default_entrance = {
+        let trimmed = entrance.trim();
+        if trimmed.is_empty() {
+            "the entrance".to_owned()
+        } else {
+            trimmed.to_owned()
+        }
+    };
+    match arrival_mode {
+        ArrivalMode::Forced => match requested {
+            Some(staging @ PartyStaging::ForcedEvent { .. }) => Some(staging),
+            _ => Some(PartyStaging::ForcedEvent {
+                description: format!("Caught in a sudden involuntary event at {default_entrance}"),
+            }),
+        },
+        ArrivalMode::Voluntary | ArrivalMode::None => {
+            if moved {
+                match requested {
+                    Some(PartyStaging::Threshold { entrance: req }) if !req.trim().is_empty() => {
+                        Some(PartyStaging::Threshold {
+                            entrance: req.trim().to_owned(),
+                        })
+                    }
+                    _ => Some(PartyStaging::Threshold {
+                        entrance: default_entrance,
+                    }),
+                }
+            } else {
+                requested
+            }
+        }
+    }
+}
+
+/// Returns `true` when an unrequested NPC speech arrived on a voluntary location transition whose
+/// new room plate is about to render and whose speaker is not anchored on the current plate yet
+/// (`ALPHA-055`, `ALPHA-062`). Always returns `false` when `arrival_mode == ArrivalMode::Forced`
+/// so ambushes, door interceptions, and sudden twists speak immediately.
 pub(super) fn should_defer_arrival_npc(
     location_changed: bool,
+    arrival_mode: ArrivalMode,
     plate_will_render: bool,
     action_target: Option<&str>,
     npc_speech: Option<&NpcSpeech>,
     plate_slot: &PlateSlot,
 ) -> bool {
+    if arrival_mode == ArrivalMode::Forced {
+        return false;
+    }
     if !location_changed || !plate_will_render {
         return false;
     }
@@ -919,13 +1421,24 @@ async fn process_player_turn(
     app.seats().hear(Some(&actor_speaker), &action.text);
     let transcript = app.seats().talk().snapshot_heard();
     let constraints = app.narrative().constraints();
+    let (atlas_context, current_room) = match app.narrative().atlas_snapshot() {
+        Some(atlas) => (
+            atlas.render_storyteller_context(),
+            atlas.render_room_context_json(),
+        ),
+        None => (String::new(), Value::Null),
+    };
     let facts = build_turn_facts(
         state,
-        &constraints,
-        &party,
-        &transcript,
-        &action,
-        actor_name,
+        TurnFactsContext {
+            constraints: &constraints,
+            party: &party,
+            transcript: &transcript,
+            action: &action,
+            actor_name,
+            atlas_context: &atlas_context,
+            current_room,
+        },
     );
 
     let thinking_region = resolve_thinking_region(
@@ -1045,24 +1558,204 @@ async fn apply_storyteller_turn(
         earlier.abort();
     }
 
-    let location_changed =
-        !clean_phrase(&turn.location).eq_ignore_ascii_case(&clean_phrase(&state.current_location));
-    state.current_location = clean_phrase(&turn.location);
+    // Apply structured Living Atlas spatial updates, write-once room blueprint, and room state
+    // deltas atomically (`ALPHA-062`, `ALPHA-063`, Living Atlas Phase 1B).
+    let atlas_step = app.narrative().with_atlas_mut(|atlas| {
+        let spatial_outcome = atlas.apply_spatial_update(
+            turn.spatial_update.clone(),
+            &turn.discoveries,
+            &turn.place_mutations,
+        );
+        let (location_changed, spatial_error) = match spatial_outcome {
+            Ok(outcome) => (outcome.moved, None),
+            Err(error) => (false, Some(error)),
+        };
+
+        let active_place_id = atlas.party_location.clone();
+        let place_name = atlas
+            .node(&active_place_id)
+            .map_or_else(|| clean_phrase(&turn.location), |node| node.name.clone());
+
+        let entrance_hint = turn
+            .room_blueprint
+            .as_ref()
+            .map(|bp| bp.entry_threshold.clone())
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| {
+                atlas
+                    .node(&active_place_id)
+                    .and_then(|node| node.room_blueprint.as_ref())
+                    .map(|bp| bp.entry_threshold.clone())
+            })
+            .unwrap_or_else(|| "the entrance".to_owned());
+
+        let enforced_staging = enforce_arrival_staging(
+            location_changed,
+            turn.arrival_mode,
+            turn.room_state_delta
+                .as_ref()
+                .and_then(|delta| delta.party_staging.clone()),
+            &entrance_hint,
+        );
+
+        let mut blueprint_error = None;
+        if atlas.needs_room_blueprint(&active_place_id)
+            && let Some(blueprint) = turn.room_blueprint.clone()
+        {
+            let initial_state = RoomState {
+                party_staging: enforced_staging.clone().unwrap_or_else(|| {
+                    PartyStaging::Threshold {
+                        entrance: blueprint.entry_threshold.clone(),
+                    }
+                }),
+                occupants: Vec::new(),
+                state_changes: Vec::new(),
+            };
+            if let Err(error) =
+                atlas.install_room_blueprint(&active_place_id, blueprint, initial_state)
+            {
+                blueprint_error = Some(error);
+            }
+        }
+
+        let mut delta_error = None;
+        let has_delta = turn.room_state_delta.is_some()
+            || enforced_staging.is_some()
+            || (location_changed && !turn.scene_npcs.is_empty());
+        if has_delta {
+            let mut effective_delta = turn.room_state_delta.clone().unwrap_or_default();
+            if let Some(staging) = enforced_staging.clone() {
+                effective_delta.party_staging = Some(staging);
+            }
+            if effective_delta.occupant_updates.is_empty()
+                && location_changed
+                && !turn.scene_npcs.is_empty()
+                && let Some(first_zone_id) = atlas
+                    .node(&active_place_id)
+                    .and_then(|node| node.room_blueprint.as_ref())
+                    .and_then(|bp| bp.zones.first())
+                    .map(|zone| zone.id.clone())
+            {
+                let room_has_occupants = atlas
+                    .node(&active_place_id)
+                    .and_then(|node| node.room_state.as_ref())
+                    .is_some_and(|rs| !rs.occupants.is_empty());
+                if !room_has_occupants {
+                    effective_delta.occupant_updates = turn
+                        .scene_npcs
+                        .iter()
+                        .map(|npc| OccupantDelta::Upsert {
+                            name: npc.name.clone(),
+                            look: npc.look.clone(),
+                            voice_gender: Some(npc.voice_gender.key().to_owned()),
+                            zone_id: first_zone_id.clone(),
+                            activity: "present in the room".to_owned(),
+                        })
+                        .collect();
+                }
+            }
+            if let Err(error) = atlas.apply_room_state_delta(&active_place_id, &effective_delta) {
+                delta_error = Some(error);
+                if let Some(staging) = enforced_staging {
+                    let staging_only = RoomStateDelta {
+                        party_staging: Some(staging),
+                        ..RoomStateDelta::default()
+                    };
+                    let _ = atlas.apply_room_state_delta(&active_place_id, &staging_only);
+                }
+            }
+        }
+
+        let node = atlas.node(&active_place_id);
+        let cached_plate = node.and_then(|n| n.cached_plate.clone());
+        let room_blueprint = node.and_then(|n| n.room_blueprint.clone());
+        let room_state = node.and_then(|n| n.room_state.clone());
+
+        (
+            location_changed,
+            active_place_id,
+            place_name,
+            cached_plate,
+            room_blueprint,
+            room_state,
+            spatial_error,
+            blueprint_error,
+            delta_error,
+        )
+    });
+
+    let (
+        location_changed,
+        active_place_id,
+        canonical_place_name,
+        cached_plate,
+        room_blueprint,
+        room_state,
+        spatial_error,
+        blueprint_error,
+        delta_error,
+    ) = atlas_step;
+
+    if let Some(error) = spatial_error {
+        app.record_line_and_echo(format!(
+            "NARRATIVE atlas_update_refused error={} detail={error}",
+            error.key()
+        ));
+    }
+    if let Some(error) = blueprint_error {
+        app.record_line_and_echo(format!(
+            "NARRATIVE room_blueprint_refused place_id={active_place_id} error={}",
+            error.key()
+        ));
+    }
+    if let Some(error) = delta_error {
+        app.record_line_and_echo(format!(
+            "NARRATIVE room_state_refused place_id={active_place_id} error={}",
+            error.key()
+        ));
+    }
+
+    state.current_location = canonical_place_name;
+
+    // Clean backtrack (`<100ms`, `$0`): when moving back to a Visited place with an undamaged
+    // cached plate present on disk, restore it + its SAM3 layout immediately instead of rendering.
+    let restored_backtrack = if location_changed
+        && let Some(plate) = cached_plate.as_ref().filter(|plate| !plate.dirty)
+    {
+        restore_cached_plate(
+            app,
+            plate_slot,
+            &active_place_id,
+            &state.current_location,
+            &plate.media,
+        )
+        .await
+    } else {
+        false
+    };
 
     // Decide plate refresh early so arrival enforcement knows whether a new plate is rendering.
     state.turns_since_last_plate = state.turns_since_last_plate.saturating_add(1);
-    let render_plate = should_render_turn_plate_for_slot(
-        plate_slot,
-        location_changed,
-        turn.render_scene_plate,
-        state.turns_since_last_plate,
-    );
+    let room_plate_dirty = cached_plate.as_ref().is_some_and(|plate| plate.dirty);
+    let render_plate = if restored_backtrack {
+        state.turns_since_last_plate = 0;
+        false
+    } else {
+        should_render_turn_plate_for_slot(
+            plate_slot,
+            location_changed,
+            turn.render_scene_plate || room_plate_dirty,
+            state.turns_since_last_plate,
+        )
+    };
     let plate_will_render = render_plate && app.image_generator().generates();
 
-    // Enforce distinct location-arrival beat (ALPHA-055): never dump an unrequested NPC monologue
-    // over the previous location's backdrop while the new room plate is still rendering.
+    // Enforce distinct location-arrival beat (ALPHA-055, ALPHA-062): never dump an unrequested NPC
+    // monologue over the previous location's backdrop during a voluntary move while the new room
+    // plate is rendering, while allowing forced world events (ambushes/interceptions) immediately.
     let effective_npc_speech = if should_defer_arrival_npc(
         location_changed,
+        turn.arrival_mode,
         plate_will_render,
         action_target,
         turn.npc_speech.as_ref(),
@@ -1081,10 +1774,31 @@ async fn apply_storyteller_turn(
         turn.npc_speech.clone()
     };
 
+    // Sync `state.scene_npcs` from canonical `room_state.occupants` (falling back to
+    // `turn.scene_npcs` when no occupants are tracked in `room_state`).
+    let synced_npcs: Vec<SceneNpc> = room_state
+        .as_ref()
+        .filter(|rs| !rs.occupants.is_empty())
+        .map(|rs| {
+            rs.occupants
+                .iter()
+                .map(|occ| SceneNpc {
+                    name: occ.name.clone(),
+                    look: occ.look.clone(),
+                    voice_gender: occ
+                        .voice_gender
+                        .as_deref()
+                        .and_then(VoiceGender::from_key)
+                        .unwrap_or_default(),
+                })
+                .collect()
+        })
+        .unwrap_or_else(|| turn.scene_npcs.clone());
+
     update_scene_npcs(
         state,
         location_changed,
-        &turn.scene_npcs,
+        &synced_npcs,
         effective_npc_speech.as_ref(),
     );
 
@@ -1259,13 +1973,17 @@ async fn apply_storyteller_turn(
     emit_tempo_signal(app, NarrativeSignal::Mood(turn.music_mood)).await;
 
     // 6. Scene-plate update schedule with 1-turn same-location cooldown, 60s refresh interval,
-    //    hero refs, Free Roam NPCs for SAM3, continuity, and superseded-job cancellation
-    //    (ALPHA-036, ALPHA-043, ALPHA-045, ALPHA-057, ALPHA-059).
+    //    room blueprint consistency, hero refs, Free Roam NPCs for SAM3, continuity, and
+    //    superseded-job cancellation (ALPHA-036, ALPHA-043, ALPHA-045, ALPHA-057, ALPHA-059,
+    //    ALPHA-062, ALPHA-063).
     if render_plate {
         let continuity_base = if location_changed {
-            None
+            // Dirty revisit edits from the room's cached anchor plate; first arrival renders fresh.
+            cached_plate.as_ref().map(|plate| plate.media.clone())
         } else {
-            plate_slot.continuity_base_for(&state.current_location)
+            plate_slot
+                .continuity_base_for(&state.current_location)
+                .or_else(|| cached_plate.as_ref().map(|plate| plate.media.clone()))
         };
         let visual_detail = if turn.scene_visual_prompt.is_empty() {
             turn.narration.clone()
@@ -1273,18 +1991,30 @@ async fn apply_storyteller_turn(
             turn.scene_visual_prompt.clone()
         };
         let heroes = collect_seated_hero_visuals(app).await;
-        let prompt = build_turn_plate_prompt(
-            &state.current_location,
-            &visual_detail,
-            &heroes,
-            continuity_base.is_some(),
-        );
+        let prompt = match (&room_blueprint, &room_state) {
+            (Some(bp), Some(rs)) => build_room_plate_prompt(
+                &state.current_location,
+                bp,
+                rs,
+                &visual_detail,
+                &heroes,
+                continuity_base.is_some(),
+            ),
+            _ => build_turn_plate_prompt(
+                &state.current_location,
+                &visual_detail,
+                &heroes,
+                continuity_base.is_some(),
+            ),
+        };
         spawn_scene_plate_render(
             Arc::clone(app),
             Arc::clone(plate_slot),
             PlateRenderSpec {
                 kind: "turn",
                 title_indicator: UPDATING_SCENE_TITLE,
+                place_id: active_place_id.clone(),
+                turn_number: state.turn_number,
                 location: state.current_location.clone(),
                 prompt,
                 heroes,

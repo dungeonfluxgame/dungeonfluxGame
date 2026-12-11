@@ -1433,38 +1433,47 @@ async fn say_line(
     Ok(ask)
 }
 
-/// Shows or clears the on-screen player action indicator on `/tv` (reusing the existing gold
-/// `Roleplay` header banner). Showing a player turn or action cue always takes precedence so a
-/// background `"Updating the scene..."` frame spinner never swallows whose turn it is; clearing
-/// leaves an active `"Updating the scene..."` spinner untouched.
-pub(crate) async fn show_player_action_indicator(
-    state: &AppState,
+/// Resolves the `RoleplayEdit` for `show_player_action_indicator`: a live player turn/action
+/// indicator always takes precedence, while clearing restores any in-flight scene-plate banner
+/// (`"Painting the scene..."` / `"Updating the scene..."`, `ALPHA-066`) instead of wiping it.
+pub(crate) fn roleplay_indicator_edit(
     indicator: Option<(String, df_playground::overlay::Glyph)>,
-) {
-    if indicator.is_none() {
-        let scene_updating = matches!(
-            state.playground().snapshot().scene.roleplay,
-            Edit::Set(ref card)
-                if card
-                    .title
-                    .as_ref()
-                    .is_some_and(|t| t.text == "Updating the scene...")
-        );
-        if scene_updating {
-            return;
-        }
-    }
-    let roleplay = match indicator {
+    active_plate: Option<&'static str>,
+) -> df_playground::lobby::change::RoleplayEdit {
+    match indicator {
         Some((title, glyph)) => df_playground::lobby::change::RoleplayEdit {
             title: Some(title),
             icon: Some(glyph),
             ..df_playground::lobby::change::RoleplayEdit::default()
         },
-        None => df_playground::lobby::change::RoleplayEdit {
-            title_remove: true,
-            ..df_playground::lobby::change::RoleplayEdit::default()
+        None => match active_plate {
+            Some(plate_banner) => df_playground::lobby::change::RoleplayEdit {
+                title: Some(plate_banner.to_owned()),
+                icon: Some(df_playground::overlay::Glyph::Spinner),
+                ..df_playground::lobby::change::RoleplayEdit::default()
+            },
+            None => df_playground::lobby::change::RoleplayEdit {
+                title_remove: true,
+                ..df_playground::lobby::change::RoleplayEdit::default()
+            },
         },
-    };
+    }
+}
+
+/// Shows or clears the on-screen player action indicator on `/tv` (reusing the existing gold
+/// `Roleplay` header banner). Showing a player turn or action cue always takes precedence so a
+/// background `"Painting/Updating the scene..."` frame spinner never swallows whose turn it is;
+/// clearing restores the active plate-render banner when a scene plate is still rendering
+/// (`ALPHA-066`) and clears `roleplay.title` only when no plate render is in flight.
+pub(crate) async fn show_player_action_indicator(
+    state: &AppState,
+    indicator: Option<(String, df_playground::overlay::Glyph)>,
+) {
+    let active_plate = indicator
+        .is_none()
+        .then(|| state.narrative().active_plate_indicator())
+        .flatten();
+    let roleplay = roleplay_indicator_edit(indicator, active_plate);
     let change = SceneChange::Screen {
         edit: df_playground::lobby::change::ScreenEdit::RoleplaySet { roleplay },
     };
@@ -1768,7 +1777,57 @@ async fn act(
         } => SeatOutcome::Cast {
             cast: cast(state, caller, (&spell, level, as_ritual), source.as_deref()).await?,
         },
+        SeatAction::Travel { place_id, .. } => SeatOutcome::Traveled {
+            place_id: travel_to_place(state, caller, &place_id).await?,
+        },
     })
+}
+
+/// `SeatAction::Travel`: validates `place_id` against the server-side fog-of-war view of the
+/// active [`crate::world::atlas::WorldAtlas`] and submits a structured travel line through
+/// `say_line` so the Storyteller narrates the arrival and executes canonical `move_to_known`.
+async fn travel_to_place(
+    state: &Arc<AppState>,
+    caller: &SeatCaller,
+    place_id: &str,
+) -> Result<String, SeatError> {
+    caller.character()?;
+    let atlas = state
+        .narrative()
+        .atlas_snapshot()
+        .ok_or_else(|| SeatError::NotReady {
+            action: "travel".to_owned(),
+        })?;
+    let view = atlas.project_for_player();
+    let place = view
+        .places
+        .iter()
+        .find(|place| place.id == place_id)
+        .ok_or_else(|| SeatError::UnknownThing {
+            thing: place_id.to_owned(),
+        })?;
+    if place.here || !place.reachable {
+        return Err(SeatError::NotApplied);
+    }
+    let open_ask = state.seats().talk().ask_of(caller.seat()).map(|ask| ask.id);
+    let line = Line {
+        text: format!("Travel to {} [place_id={}]", place.name, place.id),
+        to: None,
+        kind: if open_ask.is_some() {
+            SayKind::Answer
+        } else {
+            SayKind::Talk
+        },
+        thing: None,
+        ask: open_ask,
+    };
+    say_line(state, caller, line).await?;
+    state.record_line(format!(
+        "SEAT travel seat={} place_id={}",
+        caller.seat(),
+        place.id
+    ));
+    Ok(place.id.clone())
 }
 
 /// `SeatAction::Buy`: the seat's character buys `qty` of `item` from the shop `shop` (its keeper's

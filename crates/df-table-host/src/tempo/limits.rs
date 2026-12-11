@@ -39,9 +39,10 @@ pub const FADE_STEPS: u32 = 4;
 pub const ORDER_QUEUE_CAPACITY: usize = 16;
 
 /// Single default switch pausing paid/new music composition in `TempoDirector::prepare`.
-/// Existing library tracks are still reused and played; flip this constant, set
-/// `DF_TEMPO_PAUSE_CREATION=false`, or call `POST /dev/tempo/creation` to resume composition.
-pub const PAUSE_MUSIC_CREATION_DEFAULT: bool = true;
+/// Defaults to `false` so live adventure soundtracks compose and cache automatically (`ALPHA-065`);
+/// set `DF_TEMPO_PAUSE_CREATION=true` or call `POST /dev/tempo/creation` to pause new composition
+/// while continuing to reuse and play existing library tracks.
+pub const PAUSE_MUSIC_CREATION_DEFAULT: bool = false;
 
 /// Environment variable overriding [`PAUSE_MUSIC_CREATION_DEFAULT`] at startup (`true`/`1` or
 /// `false`/`0`).

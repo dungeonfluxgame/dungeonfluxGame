@@ -378,15 +378,37 @@ fn body(document: &Document, screen: &JoinScreen) -> Result<Element, JsValue> {
     if let Some(notice) = &screen.notice {
         append(&body, &kit_shell::status(document, notice)?)?;
     }
+    if !screen.cards.is_empty() {
+        let cards = element(document, "div", "ph-cards ph-join-cards")?;
+        for (index, item) in screen.cards.iter().enumerate() {
+            if let Some(action) = screen.card_actions.get(index) {
+                let row = element(document, "div", "ph-hero-row")?;
+                append(&row, &card(document, item)?)?;
+                let manage =
+                    text_element(document, "button", "ph-glass ph-hero-manage", &action.label)?;
+                manage.set_attribute("type", "button")?;
+                manage.set_attribute(
+                    "aria-label",
+                    &format!("{} {}", action.label, item.card.label),
+                )?;
+                set_action(&manage, &action.tap.action())?;
+                append(&row, &manage)?;
+                append(&cards, &row)?;
+            } else {
+                append(&cards, &card(document, item)?)?;
+            }
+        }
+        append(&body, &cards)?;
+    }
     if screen.name_field {
         append(&body, &name_field(document, screen)?)?;
     }
-    if !screen.cards.is_empty() {
-        let cards = element(document, "div", "ph-cards ph-join-cards")?;
-        for item in &screen.cards {
-            append(&cards, &card(document, item)?)?;
+    if !screen.body_buttons.is_empty() {
+        let actions = element(document, "div", "ph-join-body-actions")?;
+        for spec in &screen.body_buttons {
+            append(&actions, &button(document, spec)?)?;
         }
-        append(&body, &cards)?;
+        append(&body, &actions)?;
     }
     if !screen.table.is_empty() {
         append(&body, &table(document, &screen.table)?)?;

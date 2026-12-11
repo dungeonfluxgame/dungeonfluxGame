@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::{self, Display, Formatter, Write as _};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 /// Maximum ASCII byte length of a canonical atlas node, region, or edge identifier.
 pub const MAXIMUM_ATLAS_ID_LEN: usize = 64;
@@ -29,6 +30,12 @@ pub const MAXIMUM_EDGES_PER_REGION: usize = 512;
 pub const MAXIMUM_NPCS_PER_PLACE: usize = 16;
 /// Maximum open hooks recorded at a single place node.
 pub const MAXIMUM_HOOKS_PER_PLACE: usize = 16;
+/// Maximum fixed spatial zones recorded inside one room blueprint (`ALPHA-063`).
+pub const MAXIMUM_ZONES_PER_ROOM: usize = 8;
+/// Maximum tracked occupants inside one room's persistent state (`ALPHA-063`).
+pub const MAXIMUM_OCCUPANTS_PER_ROOM: usize = 12;
+/// Maximum persistent visual state changes retained inside one room (`ALPHA-063`).
+pub const MAXIMUM_ROOM_STATE_CHANGES: usize = 12;
 /// Canonical region id for the Free Roam starting seed.
 pub const FREE_ROAM_REGION_ID: &str = "lantern_crossroads_region";
 /// Canonical starting place id for the Free Roam starting seed.
@@ -354,6 +361,120 @@ pub struct AtlasNpc {
     pub voice_gender: Option<String>,
 }
 
+/// Closed screen-space anchor used by [`RoomZone`] so scene plates keep furniture and exits
+/// visually anchored across turns and revisits (`ALPHA-063`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenPosition {
+    Left,
+    Center,
+    Right,
+    Foreground,
+    Midground,
+    Background,
+}
+
+impl_closed_keys!(
+    ScreenPosition,
+    6,
+    [
+        (Left, "left"),
+        (Center, "center"),
+        (Right, "right"),
+        (Foreground, "foreground"),
+        (Midground, "midground"),
+        (Background, "background"),
+    ]
+);
+
+/// Fixed spatial zone or affordance inside a room blueprint (counter, hearth, doorway, stairs).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomZone {
+    pub id: String,
+    pub name: String,
+    pub screen_position: ScreenPosition,
+    pub description: String,
+}
+
+/// Canonical write-once room layout designed by the Storyteller on first visit (`ALPHA-063`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomBlueprint {
+    pub architecture: String,
+    pub lighting: String,
+    pub palette: String,
+    pub entry_threshold: String,
+    #[serde(default)]
+    pub zones: Vec<RoomZone>,
+}
+
+/// Anchored NPC currently occupying a zone inside a room (`ALPHA-063`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomOccupant {
+    pub name: String,
+    pub look: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_gender: Option<String>,
+    pub zone_id: String,
+    pub activity: String,
+}
+
+/// Server-tracked party staging posture inside a room (`ALPHA-062`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PartyStaging {
+    /// Default for voluntary arrivals: standing at the room's opening to observe and choose.
+    Threshold { entrance: String },
+    /// Voluntary in-room positioning chosen by the players.
+    InZone { zone_id: String, posture: String },
+    /// Storyteller-authored involuntary world event (ambush, interception, teleport/abduction).
+    ForcedEvent { description: String },
+}
+
+/// Persistent mutable state of a room paired with its locked [`RoomBlueprint`] (`ALPHA-063`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomState {
+    pub party_staging: PartyStaging,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub occupants: Vec<RoomOccupant>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub state_changes: Vec<String>,
+}
+
+/// Single occupant upsert or removal inside a [`RoomStateDelta`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OccupantDelta {
+    Upsert {
+        name: String,
+        look: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        voice_gender: Option<String>,
+        zone_id: String,
+        activity: String,
+    },
+    Remove {
+        name: String,
+    },
+}
+
+/// Compact per-turn delta applied to a place's [`RoomState`] (`ALPHA-063`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoomStateDelta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub party_staging: Option<PartyStaging>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub occupant_updates: Vec<OccupantDelta>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub state_changes_added: Vec<String>,
+    #[serde(default)]
+    pub plate_dirty: bool,
+}
+
 /// Cached scene plate metadata attached to a visited place node for instant backtracking.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CachedPlate {
@@ -380,6 +501,10 @@ pub struct PlaceNode {
     pub rumor_note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_plate: Option<CachedPlate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_blueprint: Option<RoomBlueprint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_state: Option<RoomState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub npcs: Vec<AtlasNpc>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -413,6 +538,8 @@ impl PlaceNode {
             summary,
             rumor_note: None,
             cached_plate: None,
+            room_blueprint: None,
+            room_state: None,
             npcs: Vec::new(),
             clue_ids: Vec::new(),
             open_hooks: Vec::new(),
@@ -728,6 +855,10 @@ pub enum AtlasError {
     RegionFull { maximum_places: usize },
     /// Region reached [`MAXIMUM_EDGES_PER_REGION`].
     EdgesFull { maximum_edges: usize },
+    /// Room blueprint lacked required architecture, entry threshold, or fixed zones.
+    EmptyRoomBlueprint,
+    /// Room state or occupant update referenced a zone id not declared in the room blueprint.
+    UnknownZone { place_id: String, zone_id: String },
 }
 
 impl AtlasError {
@@ -752,6 +883,8 @@ impl AtlasError {
             Self::ConflictingEdgeMutation { .. } => "conflicting_edge_mutation",
             Self::RegionFull { .. } => "region_full",
             Self::EdgesFull { .. } => "edges_full",
+            Self::EmptyRoomBlueprint => "empty_room_blueprint",
+            Self::UnknownZone { .. } => "unknown_zone",
         }
     }
 }
@@ -827,6 +960,13 @@ impl Display for AtlasError {
             Self::EdgesFull { maximum_edges } => {
                 write!(formatter, "atlas region reached {maximum_edges} edges")
             }
+            Self::EmptyRoomBlueprint => formatter.write_str(
+                "room blueprint requires non-empty architecture, entry_threshold, and zones",
+            ),
+            Self::UnknownZone { place_id, zone_id } => write!(
+                formatter,
+                "room zone '{zone_id}' does not exist in blueprint for '{place_id}'"
+            ),
         }
     }
 }
@@ -846,21 +986,78 @@ pub fn is_valid_atlas_id(id: &str) -> bool {
 
 impl WorldAtlas {
     /// Seeds the default Free Roam starting hub (`Lantern Crossroads`) with three visible adjacent
-    /// landmarks connected by open bidirectional streets.
+    /// landmarks connected by open bidirectional streets and a canonical starting room blueprint.
     #[must_use]
     pub fn seed_free_roam() -> Self {
+        let mut start = PlaceNode::empty(
+            FREE_ROAM_START_ID.to_owned(),
+            "Lantern Crossroads".to_owned(),
+            PlaceScale::Site,
+            PlaceKind::Landmark,
+            DiscoveryState::Visited,
+            DEFAULT_START_POS,
+            "A cobbled town square lit by iron pole lanterns where three lively lanes meet."
+                .to_owned(),
+        );
+        let entrance =
+            "South cobblestone approach entering Lantern Crossroads facing the open square."
+                .to_owned();
+        start.room_blueprint = Some(RoomBlueprint {
+            architecture: "Open cobbled town square framed by weathered timber-and-stone eaves, \
+                a stone tavern facade to the northwest, an arched market entrance to the north, \
+                and iron street-lantern posts along the perimeter."
+                .to_owned(),
+            lighting: "Cool misty dawn daylight warmed by glowing amber iron street lanterns and \
+                golden light spilling from the tavern windows."
+                .to_owned(),
+            palette: "Wet slate-grey cobblestones, warm honey timber, tarnished iron, soft dawn \
+                mist, and amber lantern glow."
+                .to_owned(),
+            entry_threshold: entrance.clone(),
+            zones: vec![
+                RoomZone {
+                    id: "tavern_front".to_owned(),
+                    name: "Wayfarer's Rest Doorway".to_owned(),
+                    screen_position: ScreenPosition::Left,
+                    description: "Heavy oak tavern door beneath a hanging iron lantern and \
+                        glowing leaded amber windows."
+                        .to_owned(),
+                },
+                RoomZone {
+                    id: "central_cobbles".to_owned(),
+                    name: "Central Crossroads".to_owned(),
+                    screen_position: ScreenPosition::Center,
+                    description: "Wet cobbled square around a tall wrought-iron lantern post \
+                        where three lively lanes converge."
+                        .to_owned(),
+                },
+                RoomZone {
+                    id: "charter_post".to_owned(),
+                    name: "Charter Board Shelter".to_owned(),
+                    screen_position: ScreenPosition::Right,
+                    description: "Timber-roofed oak notice board pinned with wax-sealed bounties, \
+                        road warnings, and courier postings."
+                        .to_owned(),
+                },
+                RoomZone {
+                    id: "market_arch".to_owned(),
+                    name: "Market Lane Archway".to_owned(),
+                    screen_position: ScreenPosition::Background,
+                    description: "Weathered stone archway opening north into canvas-canopied \
+                        merchant stalls strung with copper lamps."
+                        .to_owned(),
+                },
+            ],
+        });
+        start.room_state = Some(RoomState {
+            party_staging: PartyStaging::Threshold { entrance },
+            occupants: Vec::new(),
+            state_changes: Vec::new(),
+        });
+
         let mut nodes = BTreeMap::new();
         for node in [
-            PlaceNode::empty(
-                FREE_ROAM_START_ID.to_owned(),
-                "Lantern Crossroads".to_owned(),
-                PlaceScale::Site,
-                PlaceKind::Landmark,
-                DiscoveryState::Visited,
-                DEFAULT_START_POS,
-                "A cobbled town square lit by iron pole lanterns where three lively lanes meet."
-                    .to_owned(),
-            ),
+            start,
             PlaceNode::empty(
                 "wayfarers_rest".to_owned(),
                 "The Wayfarer's Rest".to_owned(),
@@ -1079,6 +1276,208 @@ impl WorldAtlas {
         Ok(())
     }
 
+    /// Updates `has_layout` on `place_id`'s cached scene plate after background SAM3 scanning.
+    pub fn set_plate_has_layout(
+        &mut self,
+        place_id: &str,
+        has_layout: bool,
+    ) -> Result<(), AtlasError> {
+        let node = self.require_node_mut(place_id)?;
+        if let Some(plate) = node.cached_plate.as_mut() {
+            plate.has_layout = has_layout;
+        }
+        Ok(())
+    }
+
+    /// Returns `true` when `place_id` exists in the active region and does not yet have a locked
+    /// [`RoomBlueprint`].
+    #[must_use]
+    pub fn needs_room_blueprint(&self, place_id: &str) -> bool {
+        self.node(place_id)
+            .is_some_and(|node| node.room_blueprint.is_none())
+    }
+
+    /// Installs a canonical write-once [`RoomBlueprint`] and initial [`RoomState`] on `place_id`,
+    /// mirroring initial occupants into `node.npcs`.
+    ///
+    /// Returns `Ok(true)` when newly installed, or `Ok(false)` without mutating when `place_id`
+    /// already holds a locked blueprint.
+    pub fn install_room_blueprint(
+        &mut self,
+        place_id: &str,
+        blueprint: RoomBlueprint,
+        initial_state: RoomState,
+    ) -> Result<bool, AtlasError> {
+        let node = self.require_node_mut(place_id)?;
+        if node.room_blueprint.is_some() {
+            return Ok(false);
+        }
+
+        let clean_blueprint = sanitize_room_blueprint(blueprint)?;
+        let valid_zones: BTreeSet<&str> = clean_blueprint
+            .zones
+            .iter()
+            .map(|zone| zone.id.as_str())
+            .collect();
+        let clean_state = sanitize_room_state(place_id, initial_state, &valid_zones)?;
+        let mirrored_npcs = mirror_occupants_to_npcs(&clean_state.occupants);
+
+        node.room_blueprint = Some(clean_blueprint);
+        node.room_state = Some(clean_state);
+        if !mirrored_npcs.is_empty() {
+            node.npcs = mirrored_npcs;
+        }
+        Ok(true)
+    }
+
+    /// Atomically applies a [`RoomStateDelta`] to `place_id`, validating `zone_id` references
+    /// against any installed [`RoomBlueprint`], mirroring updated occupants into `node.npcs`, and
+    /// marking `cached_plate.dirty = true` when `delta.plate_dirty` or non-empty
+    /// `state_changes_added` are present.
+    pub fn apply_room_state_delta(
+        &mut self,
+        place_id: &str,
+        delta: &RoomStateDelta,
+    ) -> Result<(), AtlasError> {
+        let node = self.require_node_mut(place_id)?;
+        let valid_zones: Option<BTreeSet<String>> = node.room_blueprint.as_ref().map(|bp| {
+            bp.zones
+                .iter()
+                .map(|zone| zone.id.clone())
+                .collect::<BTreeSet<_>>()
+        });
+
+        if let Some(PartyStaging::InZone { zone_id, .. }) = &delta.party_staging {
+            validate_zone_ref(place_id, zone_id, valid_zones.as_ref())?;
+        }
+        for update in &delta.occupant_updates {
+            if let OccupantDelta::Upsert { zone_id, .. } = update {
+                validate_zone_ref(place_id, zone_id, valid_zones.as_ref())?;
+            }
+        }
+
+        let default_entrance = node
+            .room_blueprint
+            .as_ref()
+            .map_or("the entrance", |bp| bp.entry_threshold.as_str())
+            .to_owned();
+        let mut staged = node.room_state.clone().unwrap_or(RoomState {
+            party_staging: PartyStaging::Threshold {
+                entrance: default_entrance,
+            },
+            occupants: Vec::new(),
+            state_changes: Vec::new(),
+        });
+
+        if let Some(staging) = &delta.party_staging {
+            staged.party_staging = trim_party_staging(staging.clone());
+        }
+
+        let mut occupants_changed = false;
+        for update in &delta.occupant_updates {
+            match update {
+                OccupantDelta::Remove { name } => {
+                    let trimmed = name.trim();
+                    if !trimmed.is_empty() {
+                        let before = staged.occupants.len();
+                        staged
+                            .occupants
+                            .retain(|occ| !occ.name.eq_ignore_ascii_case(trimmed));
+                        if staged.occupants.len() != before {
+                            occupants_changed = true;
+                        }
+                    }
+                }
+                OccupantDelta::Upsert {
+                    name,
+                    look,
+                    voice_gender,
+                    zone_id,
+                    activity,
+                } => {
+                    let clean_name = name.trim();
+                    if clean_name.is_empty() {
+                        continue;
+                    }
+                    let clean_look = look.trim();
+                    let clean_zone = zone_id.trim();
+                    let clean_activity = activity.trim();
+                    let clean_gender = normalize_optional_text(voice_gender.as_deref());
+                    if let Some(existing) = staged
+                        .occupants
+                        .iter_mut()
+                        .find(|occ| occ.name.eq_ignore_ascii_case(clean_name))
+                    {
+                        if !clean_look.is_empty() {
+                            existing.look = clean_look.to_owned();
+                        }
+                        if clean_gender.is_some() {
+                            existing.voice_gender = clean_gender;
+                        }
+                        existing.zone_id = clean_zone.to_owned();
+                        existing.activity = clean_activity.to_owned();
+                        occupants_changed = true;
+                    } else if staged.occupants.len() < MAXIMUM_OCCUPANTS_PER_ROOM {
+                        staged.occupants.push(RoomOccupant {
+                            name: clean_name.to_owned(),
+                            look: clean_look.to_owned(),
+                            voice_gender: clean_gender,
+                            zone_id: clean_zone.to_owned(),
+                            activity: clean_activity.to_owned(),
+                        });
+                        occupants_changed = true;
+                    }
+                }
+            }
+        }
+
+        let mut added_state_change = false;
+        for change in &delta.state_changes_added {
+            let trimmed = change.trim();
+            if trimmed.is_empty()
+                || staged
+                    .state_changes
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+            {
+                continue;
+            }
+            staged.state_changes.push(trimmed.to_owned());
+            added_state_change = true;
+        }
+        if staged.state_changes.len() > MAXIMUM_ROOM_STATE_CHANGES {
+            let excess = staged.state_changes.len() - MAXIMUM_ROOM_STATE_CHANGES;
+            staged.state_changes.drain(..excess);
+        }
+
+        if occupants_changed {
+            node.npcs = mirror_occupants_to_npcs(&staged.occupants);
+        }
+        if (delta.plate_dirty || added_state_change)
+            && let Some(plate) = node.cached_plate.as_mut()
+        {
+            plate.dirty = true;
+        }
+        node.room_state = Some(staged);
+        Ok(())
+    }
+
+    /// Renders structured JSON describing the current place's locked [`RoomBlueprint`] and
+    /// [`RoomState`] (plus `needs_blueprint`) for Storyteller turn-fact injection (`ALPHA-063`).
+    #[must_use]
+    pub fn render_room_context_json(&self) -> Value {
+        let Some(current) = self.current_node() else {
+            return Value::Null;
+        };
+        json!({
+            "place_id": current.id,
+            "place_name": current.name,
+            "needs_blueprint": current.room_blueprint.is_none(),
+            "room_blueprint": current.room_blueprint,
+            "room_state": current.room_state,
+        })
+    }
+
     /// Returns all non-`Hidden` place ids reachable from `party_location` by traversing only
     /// [`EdgeState::Open`] edges.
     #[must_use]
@@ -1262,6 +1661,156 @@ fn normalize_optional_text(text: Option<&str>) -> Option<String> {
     text.map(str::trim)
         .filter(|trimmed| !trimmed.is_empty())
         .map(str::to_owned)
+}
+
+fn sanitize_room_blueprint(blueprint: RoomBlueprint) -> Result<RoomBlueprint, AtlasError> {
+    let architecture = blueprint.architecture.trim().to_owned();
+    let lighting = blueprint.lighting.trim().to_owned();
+    let palette = blueprint.palette.trim().to_owned();
+    let entry_threshold = blueprint.entry_threshold.trim().to_owned();
+    if architecture.is_empty() || entry_threshold.is_empty() {
+        return Err(AtlasError::EmptyRoomBlueprint);
+    }
+
+    let mut seen_ids = BTreeSet::new();
+    let mut zones = Vec::new();
+    for zone in blueprint.zones {
+        if zones.len() >= MAXIMUM_ZONES_PER_ROOM {
+            break;
+        }
+        let id = zone.id.trim().to_owned();
+        validate_id(&id)?;
+        let name = zone.name.trim().to_owned();
+        let description = zone.description.trim().to_owned();
+        if name.is_empty() || !seen_ids.insert(id.clone()) {
+            continue;
+        }
+        zones.push(RoomZone {
+            id,
+            name,
+            screen_position: zone.screen_position,
+            description,
+        });
+    }
+    if zones.is_empty() {
+        return Err(AtlasError::EmptyRoomBlueprint);
+    }
+
+    Ok(RoomBlueprint {
+        architecture,
+        lighting,
+        palette,
+        entry_threshold,
+        zones,
+    })
+}
+
+fn sanitize_room_state(
+    place_id: &str,
+    state: RoomState,
+    valid_zones: &BTreeSet<&str>,
+) -> Result<RoomState, AtlasError> {
+    let party_staging = trim_party_staging(state.party_staging);
+    if let PartyStaging::InZone { zone_id, .. } = &party_staging
+        && !valid_zones.contains(zone_id.as_str())
+    {
+        return Err(AtlasError::UnknownZone {
+            place_id: place_id.to_owned(),
+            zone_id: zone_id.clone(),
+        });
+    }
+
+    let mut occupants = Vec::new();
+    for occupant in state.occupants {
+        if occupants.len() >= MAXIMUM_OCCUPANTS_PER_ROOM {
+            break;
+        }
+        let name = occupant.name.trim().to_owned();
+        if name.is_empty() {
+            continue;
+        }
+        let zone_id = occupant.zone_id.trim().to_owned();
+        if !valid_zones.contains(zone_id.as_str()) {
+            return Err(AtlasError::UnknownZone {
+                place_id: place_id.to_owned(),
+                zone_id,
+            });
+        }
+        occupants.push(RoomOccupant {
+            name,
+            look: occupant.look.trim().to_owned(),
+            voice_gender: normalize_optional_text(occupant.voice_gender.as_deref()),
+            zone_id,
+            activity: occupant.activity.trim().to_owned(),
+        });
+    }
+
+    let mut state_changes = Vec::new();
+    for change in state.state_changes {
+        let trimmed = change.trim();
+        if trimmed.is_empty()
+            || state_changes
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
+        {
+            continue;
+        }
+        state_changes.push(trimmed.to_owned());
+        if state_changes.len() >= MAXIMUM_ROOM_STATE_CHANGES {
+            break;
+        }
+    }
+
+    Ok(RoomState {
+        party_staging,
+        occupants,
+        state_changes,
+    })
+}
+
+fn validate_zone_ref(
+    place_id: &str,
+    zone_id: &str,
+    valid_zones: Option<&BTreeSet<String>>,
+) -> Result<(), AtlasError> {
+    let trimmed = zone_id.trim();
+    validate_id(trimmed)?;
+    if let Some(zones) = valid_zones
+        && !zones.contains(trimmed)
+    {
+        return Err(AtlasError::UnknownZone {
+            place_id: place_id.to_owned(),
+            zone_id: trimmed.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn trim_party_staging(staging: PartyStaging) -> PartyStaging {
+    match staging {
+        PartyStaging::Threshold { entrance } => PartyStaging::Threshold {
+            entrance: entrance.trim().to_owned(),
+        },
+        PartyStaging::InZone { zone_id, posture } => PartyStaging::InZone {
+            zone_id: zone_id.trim().to_owned(),
+            posture: posture.trim().to_owned(),
+        },
+        PartyStaging::ForcedEvent { description } => PartyStaging::ForcedEvent {
+            description: description.trim().to_owned(),
+        },
+    }
+}
+
+fn mirror_occupants_to_npcs(occupants: &[RoomOccupant]) -> Vec<AtlasNpc> {
+    occupants
+        .iter()
+        .take(MAXIMUM_NPCS_PER_PLACE)
+        .map(|occ| AtlasNpc {
+            name: occ.name.clone(),
+            look: occ.look.clone(),
+            voice_gender: occ.voice_gender.clone(),
+        })
+        .collect()
 }
 
 fn index_seed_places(places: &[SeedPlace]) -> Result<BTreeMap<&str, &SeedPlace>, AtlasError> {
@@ -2957,5 +3506,227 @@ mod tests {
 
         let unknown = r#"{"action":"move_to_known","place_id":"market_lane","bogus":true}"#;
         assert!(serde_json::from_str::<SpatialUpdate>(unknown).is_err());
+    }
+
+    fn sample_tavern_blueprint() -> RoomBlueprint {
+        RoomBlueprint {
+            architecture: "Low timber ceiling with stone hearth on the left and oak bar ahead."
+                .to_owned(),
+            lighting: "Warm hearth embers and tallow candles in iron sconces.".to_owned(),
+            palette: "Smoked oak, brick red, brass, and amber firelight.".to_owned(),
+            entry_threshold: "Heavy plank front door opening off Lantern Crossroads.".to_owned(),
+            zones: vec![
+                RoomZone {
+                    id: "oak_bar".to_owned(),
+                    name: "Oak Counter".to_owned(),
+                    screen_position: ScreenPosition::Right,
+                    description: "Polished oak bar stocked with pewter tankards and casks."
+                        .to_owned(),
+                },
+                RoomZone {
+                    id: "stone_hearth".to_owned(),
+                    name: "Stone Hearth".to_owned(),
+                    screen_position: ScreenPosition::Left,
+                    description: "Crackling stone fireplace flanked by wooden benches.".to_owned(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn screen_position_keys_and_seeded_lantern_crossroads_blueprint_work() {
+        assert_enum_keys_match_serde(&ScreenPosition::ALL, ScreenPosition::key);
+
+        let atlas = WorldAtlas::seed_free_roam();
+        assert!(!atlas.needs_room_blueprint(FREE_ROAM_START_ID));
+        assert!(atlas.needs_room_blueprint("wayfarers_rest"));
+
+        let start = atlas.current_node().unwrap();
+        let bp = start.room_blueprint.as_ref().expect("seeded blueprint");
+        assert_eq!(bp.zones.len(), 4);
+        let state = start.room_state.as_ref().expect("seeded room state");
+        assert!(matches!(
+            state.party_staging,
+            PartyStaging::Threshold { .. }
+        ));
+
+        let room_ctx = atlas.render_room_context_json();
+        assert_eq!(room_ctx["place_id"], "lantern_crossroads");
+        assert_eq!(room_ctx["needs_blueprint"], false);
+        assert!(room_ctx["room_blueprint"].is_object());
+        assert_eq!(room_ctx["room_state"]["party_staging"]["kind"], "threshold");
+    }
+
+    #[test]
+    fn room_blueprint_is_write_once_and_mirrors_initial_occupants() {
+        let mut atlas = WorldAtlas::seed_free_roam();
+        assert!(atlas.needs_room_blueprint("wayfarers_rest"));
+
+        let initial_state = RoomState {
+            party_staging: PartyStaging::Threshold {
+                entrance: "Heavy plank front door.".to_owned(),
+            },
+            occupants: vec![RoomOccupant {
+                name: "Bram".to_owned(),
+                look: "weathered innkeeper in a wool apron".to_owned(),
+                voice_gender: Some("male".to_owned()),
+                zone_id: "oak_bar".to_owned(),
+                activity: "wiping tankards behind the counter".to_owned(),
+            }],
+            state_changes: Vec::new(),
+        };
+        let installed = atlas
+            .install_room_blueprint("wayfarers_rest", sample_tavern_blueprint(), initial_state)
+            .expect("installs blueprint once");
+        assert!(installed);
+        assert!(!atlas.needs_room_blueprint("wayfarers_rest"));
+
+        let tavern = atlas.node("wayfarers_rest").unwrap();
+        assert_eq!(tavern.npcs.len(), 1);
+        assert_eq!(tavern.npcs[0].name, "Bram");
+
+        // Second attempt must return Ok(false) and preserve the original locked blueprint.
+        let replacement = RoomBlueprint {
+            architecture: "Completely different marble palace.".to_owned(),
+            lighting: "Bright noon sun.".to_owned(),
+            palette: "White marble.".to_owned(),
+            entry_threshold: "Golden gates.".to_owned(),
+            zones: vec![RoomZone {
+                id: "throne".to_owned(),
+                name: "Throne".to_owned(),
+                screen_position: ScreenPosition::Center,
+                description: "A golden throne.".to_owned(),
+            }],
+        };
+        let second = atlas
+            .install_room_blueprint(
+                "wayfarers_rest",
+                replacement,
+                RoomState {
+                    party_staging: PartyStaging::Threshold {
+                        entrance: "Golden gates.".to_owned(),
+                    },
+                    occupants: Vec::new(),
+                    state_changes: Vec::new(),
+                },
+            )
+            .expect("write-once lock returns Ok(false)");
+        assert!(!second);
+        assert!(
+            atlas
+                .node("wayfarers_rest")
+                .unwrap()
+                .room_blueprint
+                .as_ref()
+                .unwrap()
+                .architecture
+                .contains("Low timber ceiling")
+        );
+    }
+
+    #[test]
+    fn room_state_delta_validates_zones_updates_occupants_and_marks_plate_dirty() {
+        let mut atlas = WorldAtlas::seed_free_roam();
+        atlas
+            .install_room_blueprint(
+                "wayfarers_rest",
+                sample_tavern_blueprint(),
+                RoomState {
+                    party_staging: PartyStaging::Threshold {
+                        entrance: "Front door.".to_owned(),
+                    },
+                    occupants: Vec::new(),
+                    state_changes: Vec::new(),
+                },
+            )
+            .unwrap();
+        atlas
+            .record_plate("wayfarers_rest", "plate-tavern-1.png", false, 2)
+            .unwrap();
+        atlas.set_plate_has_layout("wayfarers_rest", true).unwrap();
+        assert!(
+            atlas
+                .node("wayfarers_rest")
+                .unwrap()
+                .cached_plate
+                .as_ref()
+                .unwrap()
+                .has_layout
+        );
+
+        // Invalid zone_id must be refused without mutating room state or plate dirty flag.
+        let bad = atlas
+            .apply_room_state_delta(
+                "wayfarers_rest",
+                &RoomStateDelta {
+                    party_staging: Some(PartyStaging::InZone {
+                        zone_id: "nonexistent_balcony".to_owned(),
+                        posture: "leaning over railing".to_owned(),
+                    }),
+                    occupant_updates: Vec::new(),
+                    state_changes_added: vec!["Chandelier shattered".to_owned()],
+                    plate_dirty: true,
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(bad, AtlasError::UnknownZone { .. }));
+        assert!(
+            !atlas
+                .node("wayfarers_rest")
+                .unwrap()
+                .cached_plate
+                .as_ref()
+                .unwrap()
+                .dirty
+        );
+
+        // Valid delta updates staging, upserts occupant (mirroring into node.npcs), adds state
+        // change, and marks cached_plate.dirty = true.
+        atlas
+            .apply_room_state_delta(
+                "wayfarers_rest",
+                &RoomStateDelta {
+                    party_staging: Some(PartyStaging::InZone {
+                        zone_id: "oak_bar".to_owned(),
+                        posture: "standing beside the counter".to_owned(),
+                    }),
+                    occupant_updates: vec![OccupantDelta::Upsert {
+                        name: "Nella".to_owned(),
+                        look: "warm tavern keeper in a linen apron".to_owned(),
+                        voice_gender: Some("female".to_owned()),
+                        zone_id: "oak_bar".to_owned(),
+                        activity: "pouring spiced cider".to_owned(),
+                    }],
+                    state_changes_added: vec!["Lantern hung above the oak bar".to_owned()],
+                    plate_dirty: false,
+                },
+            )
+            .unwrap();
+
+        let tavern = atlas.node("wayfarers_rest").unwrap();
+        assert!(tavern.cached_plate.as_ref().unwrap().dirty);
+        assert_eq!(tavern.npcs.len(), 1);
+        assert_eq!(tavern.npcs[0].name, "Nella");
+        let room_state = tavern.room_state.as_ref().unwrap();
+        assert_eq!(room_state.occupants.len(), 1);
+        assert_eq!(room_state.state_changes.len(), 1);
+
+        // Removing the occupant clears both room_state.occupants and node.npcs.
+        atlas
+            .apply_room_state_delta(
+                "wayfarers_rest",
+                &RoomStateDelta {
+                    party_staging: None,
+                    occupant_updates: vec![OccupantDelta::Remove {
+                        name: "nella".to_owned(),
+                    }],
+                    state_changes_added: Vec::new(),
+                    plate_dirty: false,
+                },
+            )
+            .unwrap();
+        let tavern = atlas.node("wayfarers_rest").unwrap();
+        assert!(tavern.room_state.as_ref().unwrap().occupants.is_empty());
+        assert!(tavern.npcs.is_empty());
     }
 }

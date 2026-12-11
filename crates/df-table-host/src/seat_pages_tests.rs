@@ -5,7 +5,9 @@ use df_playground::pages::wire::{BagItem, Kept, KeptKind};
 use df_rules::coins::{Denomination, Price};
 use df_rules::srd_equipment_prices::Weight;
 
-use crate::seat_pages::{load_of, places_of, price_words, shop_shown, weigh_items};
+use crate::seat_pages::{
+    atlas_places_and_edges, load_of, places_of, price_words, shop_shown, weigh_items,
+};
 use crate::world::inventory::{BagLine, BagView, ContainerLoad, ShareLoad, ShopView, StockLine};
 
 fn pounds(pounds: u64) -> Weight {
@@ -181,4 +183,141 @@ fn after_a_crossing_the_map_shows_only_the_places_of_the_new_region() {
     assert!(after[0].here);
     // A region with nothing kept in it yet shows an empty map.
     assert!(places_of(&kept, Some(&[]), None, None).is_empty());
+}
+
+#[test]
+fn atlas_projection_strips_hidden_nodes_and_edges_and_maps_visible_metadata() {
+    use crate::world::atlas::{
+        CompassDir, DiscoveryState, EdgeKind, EdgeState, FREE_ROAM_START_ID, PlaceDiscovery,
+        PlaceKind, PlaceMutation, PlaceScale, SeedLink, SeedPlace, SpatialUpdate, WorldAtlas,
+    };
+
+    let mut atlas = WorldAtlas::seed_from_named_places(
+        "test_region",
+        "Test Region",
+        FREE_ROAM_START_ID,
+        "Lantern Crossroads",
+        &[
+            SeedPlace {
+                id: FREE_ROAM_START_ID.to_owned(),
+                name: "Lantern Crossroads".to_owned(),
+                parent_id: None,
+                scale: PlaceScale::Site,
+                kind: PlaceKind::Street,
+                visibility: Some(DiscoveryState::Visited),
+                summary: "Cobbled square beneath brass lamps.".to_owned(),
+                links: vec![
+                    SeedLink {
+                        to: "wayfarers_rest".to_owned(),
+                        label: "Tavern door".to_owned(),
+                        kind: EdgeKind::Door,
+                        compass: Some(CompassDir::W),
+                        state: EdgeState::Open,
+                        lock_reason: None,
+                        travel_minutes: 1,
+                        bidirectional: true,
+                    },
+                    SeedLink {
+                        to: "secret_vault".to_owned(),
+                        label: "Hidden trapdoor".to_owned(),
+                        kind: EdgeKind::Secret,
+                        compass: Some(CompassDir::Down),
+                        state: EdgeState::Hidden,
+                        lock_reason: None,
+                        travel_minutes: 1,
+                        bidirectional: true,
+                    },
+                ],
+                battle_level: None,
+            },
+            SeedPlace {
+                id: "wayfarers_rest".to_owned(),
+                name: "Wayfarer's Rest".to_owned(),
+                parent_id: None,
+                scale: PlaceScale::Site,
+                kind: PlaceKind::Tavern,
+                visibility: Some(DiscoveryState::Seen),
+                summary: "Warm tavern.".to_owned(),
+                links: Vec::new(),
+                battle_level: None,
+            },
+            SeedPlace {
+                id: "secret_vault".to_owned(),
+                name: "Secret Vault".to_owned(),
+                parent_id: None,
+                scale: PlaceScale::Room,
+                kind: PlaceKind::Dungeon,
+                visibility: Some(DiscoveryState::Hidden),
+                summary: "Spoiler room.".to_owned(),
+                links: Vec::new(),
+                battle_level: None,
+            },
+        ],
+    )
+    .expect("seed atlas");
+
+    atlas
+        .record_plate(FREE_ROAM_START_ID, "plate-crossroads.png", false, 1)
+        .expect("record plate");
+    atlas
+        .apply_spatial_update(
+            SpatialUpdate::Stay,
+            &[PlaceDiscovery {
+                id: "old_mill".to_owned(),
+                name: "Old Mill".to_owned(),
+                kind: PlaceKind::Landmark,
+                scale: PlaceScale::Site,
+                parent_id: None,
+                visibility: DiscoveryState::Rumored,
+                from_place_id: FREE_ROAM_START_ID.to_owned(),
+                edge_label: "Mill road".to_owned(),
+                edge_kind: EdgeKind::Road,
+                compass: Some(CompassDir::N),
+                rumor_note: Some("Rumored to shelter smugglers.".to_owned()),
+            }],
+            &[PlaceMutation {
+                place_id: FREE_ROAM_START_ID.to_owned(),
+                add_hook: Some("Ask about the broken lantern".to_owned()),
+                ..PlaceMutation::default()
+            }],
+        )
+        .expect("apply rumor and hook");
+
+    let (places, edges, here_name) = atlas_places_and_edges(&atlas, Some("fallback.png"));
+    assert_eq!(here_name.as_deref(), Some("Lantern Crossroads"));
+    assert!(
+        places.iter().all(|place| place.id != "secret_vault"),
+        "hidden place must never leak: {places:?}"
+    );
+    assert!(
+        edges
+            .iter()
+            .all(|edge| edge.from != "secret_vault" && edge.to != "secret_vault"),
+        "hidden edge must never leak: {edges:?}"
+    );
+
+    let crossroads = places
+        .iter()
+        .find(|place| place.id == FREE_ROAM_START_ID)
+        .expect("crossroads visible");
+    assert!(crossroads.here);
+    assert_eq!(crossroads.plate.as_deref(), Some("plate-crossroads.png"));
+    assert_eq!(crossroads.visibility.as_deref(), Some("visited"));
+    assert!(crossroads.x.is_some() && crossroads.y.is_some());
+    assert_eq!(
+        crossroads.open_hooks,
+        vec!["Ask about the broken lantern".to_owned()]
+    );
+
+    let rumored = places
+        .iter()
+        .find(|place| place.id == "old_mill")
+        .expect("rumored mill visible");
+    assert_eq!(rumored.visibility.as_deref(), Some("rumored"));
+    assert_eq!(rumored.plate, None);
+    assert_eq!(rumored.summary, None);
+    assert_eq!(
+        rumored.rumor_note.as_deref(),
+        Some("Rumored to shelter smugglers.")
+    );
 }

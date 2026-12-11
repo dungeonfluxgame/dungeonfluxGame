@@ -21,6 +21,7 @@
 #     DF_IMAGERY_CODEX_ARGS=<optional extra whitespace-separated codex CLI flags>
 #     DF_LOOK_PACK_PARALLEL=2
 #     DF_SCENE_PLATE_INTERVAL_SECS=60
+#     DF_SCENE_PLATE_IDLE_CUTOFF_SECS=300
 #     DF_IMAGEGEN_DEADLINE_SECS=240
 #     DF_REQUIRE_IMAGEGEN=true|false
 #     DF_ALLOW_NO_IMAGEGEN=true|false
@@ -28,6 +29,7 @@
 #   Voice / STT, music, sessions & billing:
 #     DF_TTS_SPEED=1.2
 #     DF_ADVENTURE_MUSIC_PREPARE=true|false
+#     DF_TEMPO_PAUSE_CREATION=false|true
 #     DF_ELEVENLABS_ZRM=true|false
 #     DF_MAX_SESSIONS=16
 #     DF_SPEND_ENFORCED=true|false

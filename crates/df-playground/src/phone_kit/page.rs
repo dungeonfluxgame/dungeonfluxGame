@@ -164,6 +164,9 @@ impl NodeState {
 /// A place on the map, by the name the party knows. `x` and `y` are shares of the map's size.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MapNode {
+    /// Canonical place id when backed by the Living Atlas; ways match `id` first, then `name`.
+    #[serde(default)]
+    pub id: Option<String>,
     pub name: String,
     pub x: u8,
     pub y: u8,
@@ -171,24 +174,38 @@ pub struct MapNode {
     pub plate: Option<String>,
     #[serde(default)]
     pub state: NodeState,
+    /// Optional short label under the place name (`"Here"`, `"Rumored"`, `"Cleared"`).
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Whether this node is currently selected for the inline detail card below the map.
+    #[serde(default)]
+    pub selected: bool,
     #[serde(default)]
     pub action: Option<String>,
 }
 
-/// A way between two places, named by their names.
+/// A way between two places, keyed by canonical place id (or display name for legacy maps).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MapWay {
     pub from: String,
     pub to: String,
-    /// A way that cannot be taken now.
+    /// A way that cannot be taken now (locked or blocked).
     #[serde(default)]
     pub blocked: bool,
+    /// A rumored or uncertain route drawn with a dashed stroke.
+    #[serde(default)]
+    pub dashed: bool,
 }
 
 impl MapWay {
-    /// The two ends of the way as shares of the map, or `None` when a name is not a place.
+    /// The two ends of the way as shares of the map, or `None` when an endpoint is not a place.
     pub fn ends(&self, nodes: &[MapNode]) -> Option<([u8; 2], [u8; 2])> {
-        let find = |name: &str| nodes.iter().find(|node| node.name == name);
+        let find = |key: &str| {
+            nodes
+                .iter()
+                .find(|node| node.id.as_deref() == Some(key))
+                .or_else(|| nodes.iter().find(|node| node.name == key))
+        };
         let (from, to) = (find(&self.from)?, find(&self.to)?);
         Some(([from.x, from.y], [to.x, to.y]))
     }

@@ -14,9 +14,9 @@ use df_table::canvas::Canvas;
 use df_table::kind::KindRegistry;
 
 use super::turn_loop::{
-    INSUFFICIENT_POOL_NOTICE, NpcSpeech, STORYTELLER_TURN_INSTRUCTION, SceneNpc, VoiceGender,
-    parse_turn_response, present_npc_speech, resolve_thinking_region, should_defer_arrival_npc,
-    storyteller_turn_schema,
+    ArrivalMode, INSUFFICIENT_POOL_NOTICE, NpcSpeech, STORYTELLER_TURN_INSTRUCTION, SceneNpc,
+    VoiceGender, enforce_arrival_staging, parse_turn_response, present_npc_speech,
+    resolve_thinking_region, should_defer_arrival_npc, storyteller_turn_schema,
 };
 use super::*;
 use crate::event_log::EventLog;
@@ -415,6 +415,44 @@ async fn autonomous_dm_loop_handles_multiple_turns_and_renders_scene_plates() {
                     "target_name": null,
                     "weapon_name": null,
                     "damage_dice": null
+                },
+                "spatial_update": {
+                    "action": "discover_and_move",
+                    "id": "old_lantern_alley",
+                    "name": "Old Lantern Alley",
+                    "kind": "street",
+                    "scale": "site",
+                    "parent_id": null,
+                    "edge_label": "Narrow cobbled side alley",
+                    "edge_kind": "alley",
+                    "compass": "e",
+                    "summary": "A rain-slicked cobblestone alley lit by iron wall lanterns."
+                },
+                "discoveries": [],
+                "place_mutations": [],
+                "arrival_mode": "voluntary",
+                "room_blueprint": {
+                    "architecture": "Narrow cobblestone alley between damp brick tenements.",
+                    "lighting": "Dim amber iron wall lanterns reflecting off wet stone.",
+                    "palette": "Wet charcoal stone, mossy brick, and warm lantern amber.",
+                    "entry_threshold": "Mouth of the alley off Lantern Crossroads.",
+                    "zones": [
+                        {
+                            "id": "stone_step",
+                            "name": "Lantern Step",
+                            "screen_position": "foreground",
+                            "description": "Worn stone step beneath a flickering wall lamp."
+                        }
+                    ]
+                },
+                "room_state_delta": {
+                    "party_staging": {
+                        "kind": "threshold",
+                        "entrance": "Mouth of the alley off Lantern Crossroads."
+                    },
+                    "occupant_updates": [],
+                    "state_changes_added": [],
+                    "plate_dirty": false
                 }
             }))),
             TextReceipt::from(TextOutcome::Answered(json!({
@@ -429,7 +467,13 @@ async fn autonomous_dm_loop_handles_multiple_turns_and_renders_scene_plates() {
                 "music_mood": "exploration",
                 "render_scene_plate": false,
                 "scene_visual_prompt": "",
-                "roll_request": null
+                "roll_request": null,
+                "spatial_update": { "action": "stay" },
+                "discoveries": [],
+                "place_mutations": [],
+                "arrival_mode": "none",
+                "room_blueprint": null,
+                "room_state_delta": null
             }))),
         ],
         Arc::clone(&calls),
@@ -647,7 +691,13 @@ fn turn_schema_and_validator_enforce_closed_bounds() {
         "music_mood": "calm",
         "render_scene_plate": false,
         "scene_visual_prompt": "ignored when false",
-        "roll_request": null
+        "roll_request": null,
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
     });
     let parsed = parse_turn_response(&valid, &[1]).expect("valid turn");
     assert!(parsed.scene_visual_prompt.is_empty());
@@ -673,7 +723,13 @@ fn turn_schema_and_validator_enforce_closed_bounds() {
             "target_name": null,
             "weapon_name": null,
             "damage_dice": null
-        }
+        },
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
     });
     assert!(parse_turn_response(&bad_dc, &[1]).is_err());
 
@@ -698,7 +754,13 @@ fn turn_schema_and_validator_enforce_closed_bounds() {
             "target_name": null,
             "weapon_name": null,
             "damage_dice": null
-        }
+        },
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
     });
     assert!(parse_turn_response(&bad_seat, &[1]).is_err());
 
@@ -723,7 +785,13 @@ fn turn_schema_and_validator_enforce_closed_bounds() {
             "target_name": null,
             "weapon_name": null,
             "damage_dice": null
-        }
+        },
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
     });
     assert!(parse_turn_response(&missing_skill, &[1]).is_err());
 
@@ -748,7 +816,13 @@ fn turn_schema_and_validator_enforce_closed_bounds() {
             "target_name": "Bridge Brigand",
             "weapon_name": "Shortsword",
             "damage_dice": "1d6"
-        }
+        },
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
     });
     assert!(parse_turn_response(&valid_attack, &[1]).is_ok());
 }
@@ -816,6 +890,7 @@ async fn scene_plate_attaches_hero_refs_house_style_native_aspect_and_cancels_st
         cooldown_turns: 0,
         cadence_turns: 5,
         interval_secs: 60,
+        idle_cutoff_secs: 300,
         sam3_enabled: false,
     };
     assert!(scene_plate::should_render_turn_plate_with(
@@ -895,6 +970,8 @@ async fn scene_plate_attaches_hero_refs_house_style_native_aspect_and_cancels_st
         scene_plate::PlateRenderSpec {
             kind: "opening",
             title_indicator: scene_plate::PAINTING_SCENE_TITLE,
+            place_id: "lantern_crossroads".to_owned(),
+            turn_number: 0,
             location: "Lantern Crossroads".to_owned(),
             prompt: prompt_1,
             heroes: heroes.clone(),
@@ -915,6 +992,8 @@ async fn scene_plate_attaches_hero_refs_house_style_native_aspect_and_cancels_st
         scene_plate::PlateRenderSpec {
             kind: "turn",
             title_indicator: scene_plate::UPDATING_SCENE_TITLE,
+            place_id: "old_lantern_alley".to_owned(),
+            turn_number: 1,
             location: "Old Lantern Alley".to_owned(),
             prompt: prompt_2,
             heroes: heroes.clone(),
@@ -991,7 +1070,13 @@ async fn npc_speech_uses_distinct_non_narrator_voice_and_logs_voice_id() {
             "music_mood": "mystery",
             "render_scene_plate": false,
             "scene_visual_prompt": "",
-            "roll_request": null
+            "roll_request": null,
+            "spatial_update": { "action": "stay" },
+            "discoveries": [],
+            "place_mutations": [],
+            "arrival_mode": "none",
+            "room_blueprint": null,
+            "room_state_delta": null
         })))],
         Arc::clone(&calls),
     ));
@@ -1277,7 +1362,13 @@ fn turn_schema_parses_scene_npcs_and_voice_gender() {
         "music_mood": "calm",
         "render_scene_plate": false,
         "scene_visual_prompt": "",
-        "roll_request": null
+        "roll_request": null,
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
     });
     let parsed = parse_turn_response(&valid, &[1]).expect("valid turn with scene_npcs");
     assert_eq!(parsed.scene_npcs.len(), 1);
@@ -1301,7 +1392,13 @@ fn turn_schema_parses_scene_npcs_and_voice_gender() {
         "music_mood": "calm",
         "render_scene_plate": false,
         "scene_visual_prompt": "",
-        "roll_request": null
+        "roll_request": null,
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
     });
     assert!(parse_turn_response(&invalid_gender, &[1]).is_err());
 
@@ -1322,7 +1419,13 @@ fn turn_schema_parses_scene_npcs_and_voice_gender() {
         "music_mood": "mystery",
         "render_scene_plate": false,
         "scene_visual_prompt": "",
-        "roll_request": null
+        "roll_request": null,
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
     });
     assert!(parse_turn_response(&empty_npc_name, &[1]).is_err());
 }
@@ -1436,9 +1539,19 @@ fn arrival_beat_instructions_and_unrequested_arrival_npc_deferral() {
         voice_gender: VoiceGender::Female,
     };
 
-    // Unrequested NPC speech on location transition while new plate renders -> deferred.
+    // Unrequested NPC speech on voluntary location transition while new plate renders -> deferred.
     assert!(should_defer_arrival_npc(
         true,
+        ArrivalMode::Voluntary,
+        true,
+        None,
+        Some(&npc),
+        &slot
+    ));
+    // Forced arrival (ambush / interception / teleport) -> NEVER deferred.
+    assert!(!should_defer_arrival_npc(
+        true,
+        ArrivalMode::Forced,
         true,
         None,
         Some(&npc),
@@ -1447,6 +1560,7 @@ fn arrival_beat_instructions_and_unrequested_arrival_npc_deferral() {
     // Explicit target -> NOT deferred.
     assert!(!should_defer_arrival_npc(
         true,
+        ArrivalMode::Voluntary,
         true,
         Some("Nella"),
         Some(&npc),
@@ -1455,6 +1569,7 @@ fn arrival_beat_instructions_and_unrequested_arrival_npc_deferral() {
     // Same location -> NOT deferred.
     assert!(!should_defer_arrival_npc(
         false,
+        ArrivalMode::None,
         true,
         None,
         Some(&npc),
@@ -1463,6 +1578,7 @@ fn arrival_beat_instructions_and_unrequested_arrival_npc_deferral() {
     // No plate rendering (e.g. imagegen disabled) -> NOT deferred.
     assert!(!should_defer_arrival_npc(
         true,
+        ArrivalMode::Voluntary,
         false,
         None,
         Some(&npc),
@@ -1578,4 +1694,433 @@ async fn adventure_music_prepare_flag_defaults_true_and_hydrates_cached_tracks()
         prepared_line.contains("reused=1"),
         "expected cached base track to be reused: {prepared_line}"
     );
+    assert!(
+        prepared_line.contains("paused=") && prepared_line.contains("reason="),
+        "tempo_prepared log must explicitly expose paused= and reason=: {prepared_line}"
+    );
+    const {
+        assert!(
+            !crate::tempo::limits::PAUSE_MUSIC_CREATION_DEFAULT,
+            "ALPHA-065: adventure music creation must default unpaused"
+        );
+    }
+}
+
+#[test]
+fn enforce_arrival_staging_clamps_voluntary_and_preserves_forced_events() {
+    use crate::world::atlas::PartyStaging;
+
+    // Voluntary move that tried to pre-seat heroes at a table is clamped to Threshold.
+    let clamped = enforce_arrival_staging(
+        true,
+        ArrivalMode::Voluntary,
+        Some(PartyStaging::InZone {
+            zone_id: "corner_table".to_owned(),
+            posture: "seated with mugs of ale".to_owned(),
+        }),
+        "Heavy oak tavern door",
+    );
+    assert_eq!(
+        clamped,
+        Some(PartyStaging::Threshold {
+            entrance: "Heavy oak tavern door".to_owned(),
+        })
+    );
+
+    // Forced world event preserves ForcedEvent 100% verbatim.
+    let forced = enforce_arrival_staging(
+        true,
+        ArrivalMode::Forced,
+        Some(PartyStaging::ForcedEvent {
+            description: "Ambushers kick open the cellar trapdoor and surround the party."
+                .to_owned(),
+        }),
+        "Cellar stairs",
+    );
+    assert_eq!(
+        forced,
+        Some(PartyStaging::ForcedEvent {
+            description: "Ambushers kick open the cellar trapdoor and surround the party."
+                .to_owned(),
+        })
+    );
+
+    // In-room voluntary move to a zone is preserved when !moved.
+    let in_room = enforce_arrival_staging(
+        false,
+        ArrivalMode::None,
+        Some(PartyStaging::InZone {
+            zone_id: "oak_bar".to_owned(),
+            posture: "leaning against the counter".to_owned(),
+        }),
+        "Front door",
+    );
+    assert_eq!(
+        in_room,
+        Some(PartyStaging::InZone {
+            zone_id: "oak_bar".to_owned(),
+            posture: "leaning against the counter".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn build_room_plate_prompt_is_deterministic_and_preserves_house_closing() {
+    use crate::world::atlas::{
+        PartyStaging, RoomBlueprint, RoomOccupant, RoomState, RoomZone, ScreenPosition,
+    };
+
+    let blueprint = RoomBlueprint {
+        architecture: "Timber-framed common room with low oak beams and stone floor.".to_owned(),
+        lighting: "Amber hearth glow and tallow candles.".to_owned(),
+        palette: "Smoked oak, warm brass, charcoal slate.".to_owned(),
+        entry_threshold: "Heavy plank doorway facing the square.".to_owned(),
+        zones: vec![RoomZone {
+            id: "oak_bar".to_owned(),
+            name: "Oak Counter".to_owned(),
+            screen_position: ScreenPosition::Right,
+            description: "Long polished bar stocked with casks and pewter mugs.".to_owned(),
+        }],
+    };
+    let state = RoomState {
+        party_staging: PartyStaging::Threshold {
+            entrance: "Heavy plank doorway facing the square.".to_owned(),
+        },
+        occupants: vec![RoomOccupant {
+            name: "Nella".to_owned(),
+            look: "warm tavern keeper in a linen apron".to_owned(),
+            voice_gender: Some("female".to_owned()),
+            zone_id: "oak_bar".to_owned(),
+            activity: "wiping pewter tankards".to_owned(),
+        }],
+        state_changes: vec!["Chalk notice tacked beside the bar".to_owned()],
+    };
+    let heroes = vec![scene_plate::SeatedHeroVisual {
+        persona_id: "hero-1".to_owned(),
+        display_name: "Aria".to_owned(),
+        species: "elf".to_owned(),
+        class: "ranger".to_owned(),
+        description: "slender elf ranger in a mossy green cloak".to_owned(),
+        reference_picture: None,
+    }];
+
+    let first = scene_plate::build_room_plate_prompt(
+        "The Wayfarer's Rest",
+        &blueprint,
+        &state,
+        "Steam curls from the kettle behind the counter.",
+        &heroes,
+        false,
+    );
+    let second = scene_plate::build_room_plate_prompt(
+        "The Wayfarer's Rest",
+        &blueprint,
+        &state,
+        "Steam curls from the kettle behind the counter.",
+        &heroes,
+        false,
+    );
+    assert_eq!(first, second, "room plate prompt must be deterministic");
+    assert!(first.contains("Architecture: Timber-framed common room"));
+    assert!(first.contains("Oak Counter (right)"));
+    assert!(first.contains("entrance threshold"));
+    assert!(first.contains("Chalk notice tacked beside the bar"));
+    assert!(!first.contains("Aria"), "hero proper names must stay out");
+    assert!(
+        first.contains("Strictly family-safe fantasy adventure"),
+        "house closing must always be present"
+    );
+
+    // Even with a huge visual beat and long blueprint text, house closing is never truncated away.
+    let huge_beat = "A".repeat(4_000);
+    let edited = scene_plate::build_room_plate_prompt(
+        "The Wayfarer's Rest",
+        &blueprint,
+        &state,
+        &huge_beat,
+        &heroes,
+        true,
+    );
+    assert!(edited.starts_with("Edit this picture of The Wayfarer's Rest"));
+    assert!(
+        edited.ends_with("Strictly family-safe fantasy adventure with no explicit content."),
+        "house closing must be preserved before truncation: {edited}"
+    );
+}
+
+#[tokio::test]
+async fn clean_backtrack_restores_cached_plate_without_imagegen_and_dirty_revisit_edits_base() {
+    let (dir, app) = build_test_app();
+    seat_test_hero(&app, 1, "Aria").await;
+
+    let media_dir = dir.path().join("assets").join("media");
+    let layouts_dir = dir
+        .path()
+        .join("assets")
+        .join(crate::locate::LAYOUT_DIRECTORY);
+    std::fs::create_dir_all(&layouts_dir).unwrap();
+    let png = valid_3x2_png();
+    std::fs::write(media_dir.join("cached-crossroads.png"), &png).unwrap();
+    let digest = df_imagery::oneshot_segment::picture_sha256(&png);
+    let layout = df_scene_layout::SceneLayout::new(
+        df_scene_layout::PictureBinding {
+            name: "cached-crossroads.png".to_owned(),
+            sha256: digest,
+            width_px: 15,
+            height_px: 10,
+        },
+        "sam-3.1",
+        "person",
+        Vec::new(),
+    );
+    crate::locate::write_layout(&layouts_dir, "cached-crossroads.png", &layout).unwrap();
+
+    let mut atlas = crate::world::atlas::WorldAtlas::seed_free_roam();
+    atlas
+        .record_plate("lantern_crossroads", "cached-crossroads.png", false, 1)
+        .unwrap();
+    app.narrative().set_atlas(atlas);
+
+    let backend = RecordingImageBackend::new();
+    app.set_image_generator(Arc::new(ImageGenerator::new(
+        Arc::clone(&backend) as Arc<dyn ImageBackend>
+    )));
+
+    let slot = scene_plate::PlateSlot::new();
+    let restored = scene_plate::restore_cached_plate(
+        &app,
+        &slot,
+        "lantern_crossroads",
+        "Lantern Crossroads",
+        "cached-crossroads.png",
+    )
+    .await;
+    assert!(restored);
+    assert_eq!(
+        backend.calls().len(),
+        0,
+        "clean backtrack must cost $0 (zero imagegen calls)"
+    );
+    assert_eq!(
+        slot.active_media().as_deref(),
+        Some("cached-crossroads.png")
+    );
+    let Edit::Set(backdrop) = app.playground().scene_backdrop() else {
+        panic!("restored backdrop must be set on TV");
+    };
+    assert_eq!(backdrop.media, "cached-crossroads.png");
+    assert!(
+        backdrop.layout.is_some(),
+        "restored backdrop must attach stored SAM3 layout"
+    );
+    assert!(
+        app.narrative()
+            .atlas_snapshot()
+            .unwrap()
+            .node("lantern_crossroads")
+            .unwrap()
+            .cached_plate
+            .as_ref()
+            .unwrap()
+            .has_layout
+    );
+
+    // Dirty revisit edits from the cached plate as continuity base.
+    app.narrative()
+        .with_atlas_mut(|atlas| atlas.mark_plate_dirty("lantern_crossroads").unwrap());
+    let dirty_base = app
+        .narrative()
+        .atlas_snapshot()
+        .unwrap()
+        .node("lantern_crossroads")
+        .unwrap()
+        .cached_plate
+        .as_ref()
+        .filter(|plate| plate.dirty)
+        .map(|plate| plate.media.clone());
+    assert_eq!(dirty_base.as_deref(), Some("cached-crossroads.png"));
+
+    scene_plate::spawn_scene_plate_render(
+        Arc::clone(&app),
+        Arc::clone(&slot),
+        scene_plate::PlateRenderSpec {
+            kind: "turn",
+            title_indicator: scene_plate::UPDATING_SCENE_TITLE,
+            place_id: "lantern_crossroads".to_owned(),
+            turn_number: 5,
+            location: "Lantern Crossroads".to_owned(),
+            prompt: "Edit the crossroads with overturned market carts.".to_owned(),
+            heroes: Vec::new(),
+            scene_npcs: Vec::new(),
+            continuity_base: dirty_base,
+        },
+    );
+    let _ = wait_for_backdrop(&app, "plate-turn-").await;
+    let calls = backend.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].has_base,
+        "dirty revisit must edit from cached plate base"
+    );
+}
+
+#[tokio::test]
+async fn plate_slot_active_indicator_tracks_painting_vs_updating_and_clears_on_finish_or_stop() {
+    let (_dir, app) = build_test_app();
+    let backend = RecordingImageBackend::with_delay(Duration::from_millis(120));
+    app.set_image_generator(Arc::new(ImageGenerator::new(
+        Arc::clone(&backend) as Arc<dyn ImageBackend>
+    )));
+
+    let slot = scene_plate::PlateSlot::new();
+    assert_eq!(slot.active_indicator(), None);
+
+    scene_plate::spawn_scene_plate_render(
+        Arc::clone(&app),
+        Arc::clone(&slot),
+        scene_plate::PlateRenderSpec {
+            kind: "opening",
+            title_indicator: scene_plate::PAINTING_SCENE_TITLE,
+            place_id: "lantern_crossroads".to_owned(),
+            turn_number: 0,
+            location: "Lantern Crossroads".to_owned(),
+            prompt: "Opening square.".to_owned(),
+            heroes: Vec::new(),
+            scene_npcs: Vec::new(),
+            continuity_base: None,
+        },
+    );
+    assert_eq!(
+        slot.active_indicator(),
+        Some(scene_plate::PAINTING_SCENE_TITLE)
+    );
+
+    // Supersede with a turn render -> indicator switches to UPDATING_SCENE_TITLE.
+    scene_plate::spawn_scene_plate_render(
+        Arc::clone(&app),
+        Arc::clone(&slot),
+        scene_plate::PlateRenderSpec {
+            kind: "turn",
+            title_indicator: scene_plate::UPDATING_SCENE_TITLE,
+            place_id: "lantern_crossroads".to_owned(),
+            turn_number: 1,
+            location: "Lantern Crossroads".to_owned(),
+            prompt: "Updated square.".to_owned(),
+            heroes: Vec::new(),
+            scene_npcs: Vec::new(),
+            continuity_base: None,
+        },
+    );
+    assert_eq!(
+        slot.active_indicator(),
+        Some(scene_plate::UPDATING_SCENE_TITLE)
+    );
+
+    // Wait for completion -> indicator clears automatically.
+    let _ = wait_for_backdrop(&app, "plate-turn-").await;
+    wait_until(Duration::from_secs(2), || slot.active_indicator().is_none()).await;
+    assert_eq!(slot.active_indicator(), None);
+
+    // Stop mid-flight -> indicator clears immediately.
+    scene_plate::spawn_scene_plate_render(
+        Arc::clone(&app),
+        Arc::clone(&slot),
+        scene_plate::PlateRenderSpec {
+            kind: "clock",
+            title_indicator: scene_plate::UPDATING_SCENE_TITLE,
+            place_id: "lantern_crossroads".to_owned(),
+            turn_number: 1,
+            location: "Lantern Crossroads".to_owned(),
+            prompt: "Clock refresh.".to_owned(),
+            heroes: Vec::new(),
+            scene_npcs: Vec::new(),
+            continuity_base: None,
+        },
+    );
+    assert_eq!(
+        slot.active_indicator(),
+        Some(scene_plate::UPDATING_SCENE_TITLE)
+    );
+    slot.stop();
+    assert_eq!(slot.active_indicator(), None);
+}
+
+#[test]
+fn clock_plate_refresh_respects_interval_in_flight_idle_cutoff_and_seated_players() {
+    let policy = scene_plate::ScenePlatePolicy::default();
+    assert_eq!(policy.interval_secs, 60);
+    assert_eq!(policy.idle_cutoff_secs, 300);
+
+    // Before 60s -> false.
+    assert!(!scene_plate::should_render_clock_plate(
+        policy,
+        Some(Duration::from_secs(59)),
+        Duration::from_secs(30),
+        false,
+        true,
+    ));
+    // At 60s with active table and nothing in flight -> true.
+    assert!(scene_plate::should_render_clock_plate(
+        policy,
+        Some(Duration::from_secs(60)),
+        Duration::from_secs(60),
+        false,
+        true,
+    ));
+    // Render in flight -> false.
+    assert!(!scene_plate::should_render_clock_plate(
+        policy,
+        Some(Duration::from_secs(90)),
+        Duration::from_secs(60),
+        true,
+        true,
+    ));
+    // Past idle cutoff (300s) -> false so abandoned tables never burn credits.
+    assert!(!scene_plate::should_render_clock_plate(
+        policy,
+        Some(Duration::from_secs(90)),
+        Duration::from_secs(300),
+        false,
+        true,
+    ));
+    // No seated players -> false.
+    assert!(!scene_plate::should_render_clock_plate(
+        policy,
+        Some(Duration::from_secs(90)),
+        Duration::from_secs(10),
+        false,
+        false,
+    ));
+    // No completed plate yet -> false.
+    assert!(!scene_plate::should_render_clock_plate(
+        policy,
+        None,
+        Duration::from_secs(10),
+        false,
+        true,
+    ));
+    // idle_cutoff_secs = 0 disables idle cutoff.
+    let no_cutoff = scene_plate::ScenePlatePolicy {
+        idle_cutoff_secs: 0,
+        ..policy
+    };
+    assert!(scene_plate::should_render_clock_plate(
+        no_cutoff,
+        Some(Duration::from_secs(60)),
+        Duration::from_secs(10_000),
+        false,
+        true,
+    ));
+    // interval_secs = 0 disables clock refresh.
+    let no_interval = scene_plate::ScenePlatePolicy {
+        interval_secs: 0,
+        ..policy
+    };
+    assert!(!scene_plate::should_render_clock_plate(
+        no_interval,
+        Some(Duration::from_secs(600)),
+        Duration::from_secs(10),
+        false,
+        true,
+    ));
 }

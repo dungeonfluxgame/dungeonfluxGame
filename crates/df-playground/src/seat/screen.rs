@@ -11,7 +11,7 @@ use crate::seat::wire::{
     DayEnd, HeroCard, HostChoice, HostStep, LobbyStep, RoomState, SeatCard, SeatView, StoryState,
     TableHero, TablePlayer, TableStage, TvScreen,
 };
-use crate::seat::{RefusedReason, SeatMachine, SeatState};
+use crate::seat::{HeroPickerPanel, RefusedReason, SeatMachine, SeatState};
 
 /// A tap on a join screen, carried by its element as `data-action`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +59,12 @@ pub enum SeatTap {
     ChronicleKeepStory,
     /// Discard end-of-run story memory ("It never happened") (`PLAY_HERO_CHRONICLE`).
     ChronicleDiscard,
+    /// Open the per-hero management panel for one saved hero inside `Your hero`.
+    OpenHeroManage(u64),
+    /// Open the hero passport import panel inside `Your hero`.
+    OpenHeroImport,
+    /// Return from the hero management or import panel back to the `Your hero` list.
+    CloseHeroPanel,
     /// Import a portable `DFHERO1:...` hero passport (`PLAY_HERO_IMPORT`).
     ImportHero,
     /// Export a hero as a portable `DFHERO1:...` passport (`PLAY_HERO_EXPORT`).
@@ -107,6 +113,9 @@ impl SeatTap {
             Self::ChronicleKeepAll => "chronicle-keep-all".to_owned(),
             Self::ChronicleKeepStory => "chronicle-keep-story".to_owned(),
             Self::ChronicleDiscard => "chronicle-discard".to_owned(),
+            Self::OpenHeroManage(id) => format!("hero-manage-{id}"),
+            Self::OpenHeroImport => "hero-import-open".to_owned(),
+            Self::CloseHeroPanel => "hero-panel-close".to_owned(),
             Self::ImportHero => "hero-import".to_owned(),
             Self::ExportHero(id) => format!("hero-export-{id}"),
             Self::RenameHero(id) => format!("hero-rename-{id}"),
@@ -140,9 +149,12 @@ impl SeatTap {
             "chronicle-keep-all" => Some(Self::ChronicleKeepAll),
             "chronicle-keep-story" => Some(Self::ChronicleKeepStory),
             "chronicle-discard" => Some(Self::ChronicleDiscard),
+            "hero-import-open" => Some(Self::OpenHeroImport),
+            "hero-panel-close" => Some(Self::CloseHeroPanel),
             "hero-import" => Some(Self::ImportHero),
             _ => numbered("friend-pick-")
                 .map(Self::PickFriend)
+                .or_else(|| numbered("hero-manage-").map(Self::OpenHeroManage))
                 .or_else(|| numbered("hero-export-").map(Self::ExportHero))
                 .or_else(|| numbered("hero-rename-").map(Self::RenameHero))
                 .or_else(|| numbered("hero-delete-").map(Self::DeleteHero))
@@ -216,6 +228,8 @@ pub struct JoinScreen {
     pub heading: Option<String>,
     pub lead: Option<String>,
     pub cards: Vec<JoinCard>,
+    /// Compact secondary buttons paired by index with `cards` (for example, per-hero `Manage`).
+    pub card_actions: Vec<JoinButton>,
     /// Who is at the table, as pills that wrap.
     pub roster: Vec<Pill>,
     /// Whether a text field is shown (guest name, hero picker/passport input, or custom story).
@@ -228,6 +242,8 @@ pub struct JoinScreen {
     /// Whether the text field is a multi-line textarea (used for custom story premise & plot
     /// points); `false` renders a single-line text input.
     pub field_multiline: bool,
+    /// Compact action buttons rendered inside the scrolling body (keeping the sticky dock slim).
+    pub body_buttons: Vec<JoinButton>,
     pub empty: Option<EmptyState>,
     pub loading: Option<LoadingState>,
     /// The host's sentence for a refusal of this screen.
@@ -892,19 +908,33 @@ fn choose_hero(machine: &SeatMachine, seat: &SeatCard, heroes: Option<&[HeroCard
             return home_screen(machine, seat, view);
         }
     }
+    match machine.hero_panel() {
+        HeroPickerPanel::Manage(hero_id) => {
+            if let Some(hero) = heroes.and_then(|list| list.iter().find(|h| h.id == hero_id)) {
+                return manage_hero_screen(machine, seat, hero);
+            }
+        }
+        HeroPickerPanel::Import => return import_hero_screen(machine, seat),
+        HeroPickerPanel::Browse => {}
+    }
+    browse_heroes_screen(machine, seat, heroes)
+}
+
+fn browse_heroes_screen(
+    machine: &SeatMachine,
+    seat: &SeatCard,
+    heroes: Option<&[HeroCard]>,
+) -> JoinScreen {
     let mut screen = JoinScreen {
         header: Some(seat_header(machine, seat)),
         heading: Some("Your hero".to_owned()),
-        name_field: true,
-        field_label: Some("Passport code, new hero name, or account ID".to_owned()),
-        field_placeholder: Some("Enter hero name, passport code, or account ID...".to_owned()),
-        field_multiline: false,
+        notice: problem(machine),
         buttons: vec![
             button("Make a new hero", ButtonKind::Primary, SeatTap::MakeHero),
             button(
                 "Import hero code",
                 ButtonKind::Secondary,
-                SeatTap::ImportHero,
+                SeatTap::OpenHeroImport,
             ),
         ],
         ..JoinScreen::default()
@@ -920,40 +950,26 @@ fn choose_hero(machine: &SeatMachine, seat: &SeatCard, heroes: Option<&[HeroCard
         }
         Some(heroes) => {
             screen.cards = heroes.iter().map(hero_card).collect();
-            for hero in heroes {
-                screen.buttons.push(button(
-                    &format!("Export {}", hero.name),
-                    ButtonKind::Secondary,
-                    SeatTap::ExportHero(hero.id),
-                ));
-                screen.buttons.push(button(
-                    &format!("Rename {}", hero.name),
-                    ButtonKind::Secondary,
-                    SeatTap::RenameHero(hero.id),
-                ));
-                screen.buttons.push(button(
-                    &format!("Link account: {}", hero.name),
-                    ButtonKind::Secondary,
-                    SeatTap::LinkHeroAccount(hero.id),
-                ));
-                screen.buttons.push(button(
-                    &format!("Delete {}", hero.name),
-                    ButtonKind::Danger,
-                    SeatTap::DeleteHero(hero.id),
-                ));
-            }
+            screen.card_actions = heroes
+                .iter()
+                .map(|hero| {
+                    button(
+                        "Manage",
+                        ButtonKind::Secondary,
+                        SeatTap::OpenHeroManage(hero.id),
+                    )
+                })
+                .collect();
         }
     }
-    // A seated player browsing heroes can return straight to the lobby with their current hero.
+    // Keep the sticky footer to at most 3 actions so hero cards stay prominent above it.
     if seat.hero.is_some() && (seat.hero_locked || seat.plays.is_some()) {
         screen.buttons.push(button(
             "Back to lobby",
             ButtonKind::Secondary,
             SeatTap::Back,
         ));
-    }
-    // The host may put the TV back on its home screen before a hero is chosen.
-    if machine.table().is_some_and(|view| view.is_host) {
+    } else if machine.table().is_some_and(|view| view.is_host) {
         screen.buttons.push(button(
             HostChoice::Home.label(),
             ButtonKind::Secondary,
@@ -961,6 +977,72 @@ fn choose_hero(machine: &SeatMachine, seat: &SeatCard, heroes: Option<&[HeroCard
         ));
     }
     screen
+}
+
+fn manage_hero_screen(machine: &SeatMachine, seat: &SeatCard, hero: &HeroCard) -> JoinScreen {
+    let lead = match hero.account_id.as_deref() {
+        Some(account_id) => format!(
+            "Linked account: {account_id}. Rename, export a passport code, or update the link \
+             below."
+        ),
+        None => {
+            "Rename this hero, export a passport code, link an account ID, or delete this hero."
+                .to_owned()
+        }
+    };
+    JoinScreen {
+        header: Some(seat_header(machine, seat)),
+        heading: Some(format!("Manage {}", hero.name)),
+        lead: Some(lead),
+        cards: vec![hero_card(hero)],
+        notice: problem(machine),
+        name_field: true,
+        field_label: Some("New name, account ID, or exported code".to_owned()),
+        field_placeholder: Some("Enter a new hero name or account ID...".to_owned()),
+        field_multiline: false,
+        body_buttons: vec![
+            button(
+                "Rename",
+                ButtonKind::Secondary,
+                SeatTap::RenameHero(hero.id),
+            ),
+            button(
+                "Export code",
+                ButtonKind::Secondary,
+                SeatTap::ExportHero(hero.id),
+            ),
+            button(
+                "Link account",
+                ButtonKind::Secondary,
+                SeatTap::LinkHeroAccount(hero.id),
+            ),
+            button("Delete", ButtonKind::Danger, SeatTap::DeleteHero(hero.id)),
+        ],
+        buttons: vec![button(
+            "Back to heroes",
+            ButtonKind::Secondary,
+            SeatTap::CloseHeroPanel,
+        )],
+        ..JoinScreen::default()
+    }
+}
+
+fn import_hero_screen(machine: &SeatMachine, seat: &SeatCard) -> JoinScreen {
+    JoinScreen {
+        header: Some(seat_header(machine, seat)),
+        heading: Some("Import hero code".to_owned()),
+        lead: Some("Paste a DFHERO1:... passport code from another table or device.".to_owned()),
+        notice: problem(machine),
+        name_field: true,
+        field_label: Some("Hero passport code".to_owned()),
+        field_placeholder: Some("Paste hero passport code (DFHERO1:...)...".to_owned()),
+        field_multiline: false,
+        buttons: vec![
+            button("Import", ButtonKind::Primary, SeatTap::ImportHero),
+            button("Cancel", ButtonKind::Secondary, SeatTap::CloseHeroPanel),
+        ],
+        ..JoinScreen::default()
+    }
 }
 
 /// A player of the roster: lit for this phone's own seat, marked ready, or marked away when they
