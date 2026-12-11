@@ -232,23 +232,10 @@ async fn run_bounded_requests(
     }
 }
 
-/// The player listener's bounds: at most `MAXIMUM_PLAYER_REQUESTS` requests are answered at once
-/// (one past them is a 503 at once), unauthenticated requests (including `GET /playground/frame`
-/// long-polls) are isolated in a bounded sub-pool (`MAX_UNAUTHENTICATED_PLAYER_REQUESTS`, and
-/// `MAX_UNAUTHENTICATED_REQUESTS_PER_IP` per client IP) so seated players and TV displays always
-/// retain reserved capacity, and a request not answered within its deadline (`deadline_of`) is a
-/// 504, its work dropped.
-pub(crate) async fn bounded_requests(
-    State((state, traffic)): State<(Arc<AppState>, Arc<PlayerTraffic>)>,
-    request: Request,
-    next: Next,
-) -> Response {
-    run_bounded_requests(&state, &traffic, request, next).await
-}
-
-/// Session-aware variant of [`bounded_requests`] that resolves `/s/<session_id>/...` requests
-/// against their isolated session [`AppState`] in [`SessionRegistry`] so seated phones and TV
-/// displays in multi-session rooms bypass the unauthenticated per-IP/sub-pool cap.
+/// Session-aware player listener bounds: resolves `/s/<session_id>/...` requests against their
+/// isolated session [`AppState`] in [`SessionRegistry`] so seated phones and TV displays in
+/// multi-session rooms bypass the unauthenticated per-IP/sub-pool cap while preserving the global
+/// concurrency (`MAXIMUM_PLAYER_REQUESTS`) and deadline (`deadline_of`) limits.
 pub(crate) async fn bounded_requests_for_session(
     State((state, registry, traffic)): State<(Arc<AppState>, SessionRegistry, Arc<PlayerTraffic>)>,
     request: Request,

@@ -274,7 +274,7 @@ fn attach_seat_key_cookie(state: &AppState, headers: &HeaderMap, response: &mut 
         Some(sid) => format!("/s/{sid}"),
         None => "/".to_owned(),
     };
-    let secure = if state.audience_https() {
+    let secure = if state.audience_is_https() {
         "; Secure"
     } else {
         ""
@@ -284,7 +284,9 @@ fn attach_seat_key_cookie(state: &AppState, headers: &HeaderMap, response: &mut 
         crate::state::SEAT_KEY_COOKIE
     );
     if let Ok(value) = HeaderValue::from_str(&cookie) {
-        response.headers_mut().append(header::SET_COOKIE, value);
+        response
+            .headers_mut()
+            .append(axum::http::header::SET_COOKIE, value);
     }
 }
 

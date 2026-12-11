@@ -276,12 +276,7 @@ impl SessionRegistry {
         headers: &HeaderMap,
     ) -> bool {
         if let Some(seat) = entry.state.seat_of_headers(headers).await
-            && let Ok(mut open) = entry.state.seats().open().await
-            && open
-                .books()
-                .records()
-                .iter()
-                .any(|record| record.seat == seat && record.holder.is_host())
+            && entry.state.seats().host_seat() == Some(seat)
         {
             return true;
         }
