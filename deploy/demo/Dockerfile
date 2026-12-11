@@ -28,7 +28,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     deploy/profiles/check-profile.sh demo deploy/profiles/demo.env /src/target/release/df-transport-fixture && \
     mkdir -p /opt/dungeonflux/bin && \
     cp /src/target/release/df-transport-fixture /opt/dungeonflux/bin/ && \
-    cargo build --locked --release --no-default-features -p df-table-host --bin df-table && \
+    cargo rustc --locked --release --no-default-features -p df-table-host --bin df-table -- -C link-arg=-lstdc++ && \
     cp /src/target/release/df-table /opt/dungeonflux/bin/ && \
     cargo build --locked --release -p df-tools --lib --target wasm32-unknown-unknown && \
     mkdir -p /opt/dungeonflux/web && \
