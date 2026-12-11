@@ -1212,3 +1212,45 @@ pub fn backend_for(
         _ => Box::new(SwitchedOff),
     }
 }
+
+#[cfg(test)]
+mod codex_alpha_tests {
+    use super::{CodexSettings, backend_for, should_default_openai_backend};
+
+    #[test]
+    fn codex_cli_live_mode_passes_preconditions_without_dev_surfaces_and_skips_openai_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = dir.path().join("codex");
+        std::fs::write(&exe, b"#!/bin/sh\n").expect("writes fake codex");
+        let home = dir.path().join("codex-home");
+        std::fs::create_dir_all(&home).expect("creates codex home");
+        std::fs::write(home.join("auth.json"), b"{}").expect("writes auth.json");
+        let work_root = dir.path().join("codex-img-work");
+
+        // Explicit `DF_IMAGERY_MODE=live` + `DF_IMAGERY_BACKEND=codex-cli` never defaults to OpenAI
+        // even when standalone env credentials and an OpenAI API key are present.
+        assert!(!should_default_openai_backend(
+            Some("live"),
+            Some("codex-cli"),
+            true,
+            true
+        ));
+
+        let backend = backend_for(
+            Some("live"),
+            Some("codex-cli"),
+            CodexSettings {
+                executable: Some(exe),
+                path_directories: Vec::new(),
+                codex_home: Some(home),
+                work_root: work_root.clone(),
+                agent_model: None,
+            },
+        );
+        assert_eq!(backend.name(), "codex-cli");
+        assert!(backend.generates());
+        assert!(backend.codex_home_set());
+        assert_eq!(backend.check(), Ok(()));
+        assert!(work_root.is_dir());
+    }
+}

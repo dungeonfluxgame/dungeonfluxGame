@@ -1,3 +1,34 @@
+# Alpha standalone deployment stack.
+#
+# IMPORTANT: Docker Compose `environment:` entries always override `env_file:`.
+# Only container-wiring paths, network bindings, and bootstrap flags live under `environment:`
+# below. Set all runtime feature toggles, AI backends, models, limits, and spend controls in
+# `/etc/dungeonflux/demo.env` so editing `demo.env` + `docker compose up -d` takes effect cleanly:
+#
+#   Text backend & models:
+#     DF_TEXT_BACKEND=codex|responses
+#     DF_TEXT_CODEX_MODEL=<optional explicit Codex model; unset uses ChatGPT default>
+#     DF_TEXT_IDENTITY_MODEL=<optional identity model override>
+#     DF_TEXT_PERSONA_MODEL=<optional persona model override>
+#     DF_TEXT_CODEX_PARALLEL=2
+#
+#   Image generation:
+#     DF_IMAGERY_MODE=live|off
+#     DF_IMAGERY_BACKEND=codex-cli|openai|forge
+#     DF_IMAGERY_OPENAI_MODEL=gpt-image-1
+#     DF_IMAGEGEN_AGENT_MODEL=<optional Codex image agent model>
+#     DF_IMAGEGEN_DEADLINE_SECS=240
+#     DF_REQUIRE_IMAGEGEN=true|false
+#     DF_ALLOW_NO_IMAGEGEN=true|false
+#
+#   Voice / STT, sessions & billing:
+#     DF_ELEVENLABS_ZRM=true|false
+#     DF_MAX_SESSIONS=16
+#     DF_SPEND_ENFORCED=true|false
+#     DF_PROFIT_MARGIN_BPS=2000
+#
+#   Provider credentials (also read from `/etc/dungeonflux/demo.env`):
+#     OPENAI_API_KEY / DF_OPENAI_API_KEY, ELEVENLABS_API_KEY, DEEPGRAM_API_KEY
 services:
   game:
     image: ghcr.io/dungeonfluxgame/dungeonflux-demo@${DEMO_DIGEST:?Set DEMO_DIGEST to a sha256 image digest}
@@ -26,29 +57,35 @@ services:
       - "127.0.0.1:63309:63309"
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    mem_limit: 512m
-    memswap_limit: 1024m
+    mem_limit: 1024m
+    memswap_limit: 2048m
     cpus: 1.5
     pids_limit: 192
     env_file:
       - /etc/dungeonflux/demo.env
     environment:
+      # Container wiring & bootstrap defaults only (never shadow runtime toggles from demo.env).
       DF_GAMEPLAY_LISTEN: 0.0.0.0:63309
       DF_GAMEPLAY_PUBLIC_URL: ${DF_ALPHA_PUBLIC_URL:-https://dungeonfluxdnd.com}
-      DF_GAMEPLAY_ALLOWED_ORIGINS: https://dungeonfluxdnd.com,https://www.dungeonfluxdnd.com,https://alpha.dungeonflux.com,https://dungeonflux.com,https://www.dungeonflux.com
-      DF_GAMEPLAY_DATABASE_HOST: 172.31.255.1
-      DF_GAMEPLAY_DATABASE_PORT: "5432"
+      DF_GAMEPLAY_ALLOWED_ORIGINS: ${DF_GAMEPLAY_ALLOWED_ORIGINS:-https://dungeonfluxdnd.com,https://www.dungeonfluxdnd.com,https://alpha.dungeonflux.com,https://dungeonflux.com,https://www.dungeonflux.com}
+      DF_GAMEPLAY_DATABASE_HOST: ${DF_GAMEPLAY_DATABASE_HOST:-172.31.255.1}
+      DF_GAMEPLAY_DATABASE_PORT: ${DF_GAMEPLAY_DATABASE_PORT:-5432}
       DF_GAMEPLAY_DATABASE_PASSWORD_FILE: /run/secrets/db_password
       DF_GAMEPLAY_LOAD_DOTENV: "off"
-      DF_TABLE_ENV_CREDENTIALS: "true"
-      DF_TABLE_STANDALONE_SESSIONS: "true"
-      DF_MAX_SESSIONS: "16"
-      DF_IMAGERY_MODE: live
-      DF_IMAGERY_BACKEND: openai
+      DF_TABLE_ENV_CREDENTIALS: ${DF_TABLE_ENV_CREDENTIALS:-true}
+      DF_TABLE_STANDALONE_SESSIONS: ${DF_TABLE_STANDALONE_SESSIONS:-true}
+      CODEX_HOME: ${CODEX_HOME:-/var/lib/dungeonflux-codex}
+      DF_TEXT_CODEX_EXECUTABLE: ${DF_TEXT_CODEX_EXECUTABLE:-/usr/local/bin/codex}
+      DF_IMAGERY_CODEX_EXECUTABLE: ${DF_IMAGERY_CODEX_EXECUTABLE:-/usr/local/bin/codex}
+      DF_TEXT_CODEX_WORKDIR: ${DF_TEXT_CODEX_WORKDIR:-/var/lib/dungeonflux-table/codex-text-work}
+      DF_IMAGERY_CODEX_WORKDIR: ${DF_IMAGERY_CODEX_WORKDIR:-/var/lib/dungeonflux-table/codex-img-work}
     secrets:
       - db_password
     volumes:
       - /var/lib/dungeonflux-table:/var/lib/dungeonflux-table
+      - /usr/local/bin/codex:/usr/local/bin/codex:ro
+      - /usr/local/bin/codex-code-mode-host:/usr/local/bin/codex-code-mode-host:ro
+      - /var/lib/dungeonflux-codex:/var/lib/dungeonflux-codex
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
     healthcheck:

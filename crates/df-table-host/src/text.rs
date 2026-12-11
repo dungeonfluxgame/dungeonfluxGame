@@ -61,9 +61,12 @@ pub const BACKEND_VARIABLE: &str = "DF_TEXT_BACKEND";
 pub const KEY_VARIABLES: [&str; 2] = ["DF_OPENAI_API_KEY", "OPENAI_API_KEY"];
 /// The environment variable that picks the model for character identity.
 pub const IDENTITY_MODEL_VARIABLE: &str = "DF_TEXT_IDENTITY_MODEL";
-/// The environment variable that picks the model for persona calls only; without it they use
-/// [`DEFAULT_IDENTITY_MODEL`] (GPT-6 Luna) on either backend. A request can still name its own
-/// model, such as a smarter one.
+/// The environment variable that picks an explicit model for Codex CLI runs; when unset, Codex
+/// uses its own signed-in ChatGPT default model.
+pub const CODEX_MODEL_VARIABLE: &str = "DF_TEXT_CODEX_MODEL";
+/// The environment variable that picks the model for persona calls only; without it, Responses
+/// uses [`DEFAULT_IDENTITY_MODEL`] (GPT-6 Luna) while Codex uses its own default model. A request
+/// can still name its own model, such as a smarter one.
 pub const PERSONA_MODEL_VARIABLE: &str = "DF_TEXT_PERSONA_MODEL";
 /// The cheap vision model the project prices (`content/pricing.json`): GPT-6 Luna. Responses uses
 /// it unless `IDENTITY_MODEL_VARIABLE` says otherwise; Codex uses its own default unless told.
@@ -328,39 +331,56 @@ pub enum BackendChoice {
 }
 
 impl BackendChoice {
-    /// The choice this process's environment gives (see the module documentation).
-    pub fn from_environment() -> Self {
-        let key = crate::credentials::key(ProviderCapability::Text);
-        let model = environment::text(IDENTITY_MODEL_VARIABLE);
-        #[cfg(feature = "dev-surfaces")]
-        let codex = || Self::Codex(CodexRoute::from_environment(model.clone()));
+    /// Pure backend selection policy used by [`Self::from_environment`].
+    fn select(
+        env_allowed: bool,
+        backend_var: Option<&str>,
+        key: Option<Zeroizing<String>>,
+        identity_model: Option<String>,
+        codex_model: Option<String>,
+        build_codex: impl FnOnce(Option<String>) -> Option<CodexRoute>,
+    ) -> Self {
         let responses = |key: Option<Zeroizing<String>>| {
             Self::Responses(key.map(|key| {
                 ResponsesRoute {
-                    model: model
+                    model: identity_model
                         .clone()
                         .unwrap_or_else(|| DEFAULT_IDENTITY_MODEL.to_owned()),
                     key: key.into(),
                 }
             }))
         };
+        if !env_allowed {
+            return responses(key);
+        }
+        let codex = || Self::Codex(build_codex(codex_model.or_else(|| identity_model.clone())));
+        match backend_var {
+            Some("codex") => codex(),
+            Some("responses") => responses(key),
+            _ if key.is_some() => responses(key),
+            _ => codex(),
+        }
+    }
+
+    /// The choice this process's environment gives (see the module documentation).
+    pub fn from_environment() -> Self {
         #[cfg(feature = "dev-surfaces")]
         if environment::text(BACKEND_VARIABLE).as_deref() == Some(crate::fixture_host::BACKEND_NAME)
             && let Some(host) = crate::fixture_host::installed()
         {
             return Self::Fixture(host);
         }
-        // The production host talks to the Responses API with the descriptor's key and never to a
-        // local Codex executable (5.1).
-        #[cfg(not(feature = "dev-surfaces"))]
-        return responses(key);
-        #[cfg(feature = "dev-surfaces")]
-        match environment::text(BACKEND_VARIABLE).as_deref() {
-            Some("codex") => codex(),
-            Some("responses") => responses(key),
-            _ if key.is_some() => responses(key),
-            _ => codex(),
-        }
+        // Placed production hosts talk strictly to the Responses API with the descriptor's key
+        // and never to a local Codex executable (5.1). Standalone hosts that explicitly opt into
+        // `DF_TABLE_ENV_CREDENTIALS=true` (e.g. alpha testing) may choose `DF_TEXT_BACKEND=codex`.
+        Self::select(
+            cfg!(feature = "dev-surfaces") || crate::credentials::env_credentials_enabled(),
+            environment::text(BACKEND_VARIABLE).as_deref(),
+            crate::credentials::key(ProviderCapability::Text),
+            environment::text(IDENTITY_MODEL_VARIABLE),
+            environment::text(CODEX_MODEL_VARIABLE),
+            CodexRoute::from_environment,
+        )
     }
 
     /// This choice over `model` instead of its own: the same backend, key and executable.
@@ -697,12 +717,20 @@ fn owner_token() -> AttemptOwner {
 }
 
 impl TextRuntime {
+    fn default_persona_model(choice: &BackendChoice, configured: Option<String>) -> Option<String> {
+        configured.or_else(|| {
+            matches!(choice, BackendChoice::Responses(_)).then(|| DEFAULT_IDENTITY_MODEL.to_owned())
+        })
+    }
+
     /// The text surface over the backend this process's environment chooses, with the persona
-    /// model this process's environment names, or GPT-6 Luna when it names none.
+    /// model this process's environment names (falling back to GPT-6 Luna on Responses, or
+    /// Codex's own default model on Codex).
     pub fn from_environment(record: Arc<dyn Fn(String) + Send + Sync>) -> Self {
-        let persona_model = environment::text(PERSONA_MODEL_VARIABLE)
-            .unwrap_or_else(|| DEFAULT_IDENTITY_MODEL.to_owned());
-        Self::new(BackendChoice::from_environment(), record).with_persona_model(Some(persona_model))
+        let choice = BackendChoice::from_environment();
+        let persona_model =
+            Self::default_persona_model(&choice, environment::text(PERSONA_MODEL_VARIABLE));
+        Self::new(choice, record).with_persona_model(persona_model)
     }
 
     /// The text surface over `choice`.
@@ -796,9 +824,17 @@ impl TextRuntime {
     }
 
     /// The route a persona call goes through: `requested` model if it names one, else the
-    /// persona model, else the default.
+    /// persona model, else the default. On the Codex CLI backend, requests naming the Responses
+    /// API default (`DEFAULT_IDENTITY_MODEL`) fall back to the persona model or Codex's own
+    /// default so Codex is never passed an API-only model name.
     pub fn persona_route(&self, requested: Option<&str>) -> Result<Arc<TextRoute>, ModelCause> {
-        match requested.or(self.persona_model.as_deref()) {
+        let effective = match (&self.choice, requested) {
+            (BackendChoice::Codex(_), Some(DEFAULT_IDENTITY_MODEL)) => {
+                self.persona_model.as_deref()
+            }
+            (_, requested) => requested.or(self.persona_model.as_deref()),
+        };
+        match effective {
             Some(model) => self.route_for_model(model),
             None => Ok(Arc::clone(&self.default_route)),
         }
@@ -1066,5 +1102,106 @@ mod billing_tests {
         assert!(replay.expect("replayed").replayed);
         assert!(!bill_replay.billable);
         assert_eq!(bill_replay.supplier_micro_usd, 0);
+    }
+
+    #[test]
+    fn codex_backend_selection_respects_env_credentials_and_avoids_responses_default_model() {
+        use std::path::PathBuf;
+
+        use zeroize::Zeroizing;
+
+        use super::codex_text::{CodexGate, CodexRoute};
+        use super::{BackendChoice, BackendKind, DEFAULT_IDENTITY_MODEL, TextRuntime};
+
+        let make_route = |model: Option<String>| {
+            Some(CodexRoute {
+                executable: PathBuf::from("/usr/local/bin/codex"),
+                work_root: PathBuf::from("/var/lib/dungeonflux-table/codex-text-work"),
+                model,
+                gate: CodexGate::new(2),
+            })
+        };
+
+        // Placed production host (`env_allowed = false`): locked strictly to Responses even if
+        // `DF_TEXT_BACKEND=codex` is set.
+        let placed = BackendChoice::select(
+            false,
+            Some("codex"),
+            Some(Zeroizing::new("sk-placed".to_owned())),
+            None,
+            None,
+            make_route,
+        );
+        assert_eq!(placed.kind(), BackendKind::Responses);
+        assert_eq!(placed.profile_label(), "responses:gpt-6-luna");
+
+        // Standalone alpha host (`env_allowed = true`): `DF_TEXT_BACKEND=codex` selects Codex with
+        // no forced model override unless `DF_TEXT_CODEX_MODEL` / `DF_TEXT_IDENTITY_MODEL` is set.
+        let alpha_codex = BackendChoice::select(
+            true,
+            Some("codex"),
+            Some(Zeroizing::new("sk-unused".to_owned())),
+            None,
+            None,
+            make_route,
+        );
+        assert_eq!(alpha_codex.kind(), BackendKind::Codex);
+        assert_eq!(alpha_codex.profile_label(), "codex");
+        assert_eq!(alpha_codex.identity_model(), None);
+
+        // `TextRuntime` over Codex leaves `persona_model = None` when unset, and maps both `None`
+        // and the Responses-only default `gpt-6-luna` onto Codex's own default route (`"codex"`).
+        let persona_model = TextRuntime::default_persona_model(&alpha_codex, None);
+        assert_eq!(persona_model, None);
+        let runtime =
+            TextRuntime::new(alpha_codex, Arc::new(|_| {})).with_persona_model(persona_model);
+        assert_eq!(
+            runtime.persona_route(None).unwrap().profile().as_str(),
+            "codex"
+        );
+        assert_eq!(
+            runtime
+                .persona_route(Some(DEFAULT_IDENTITY_MODEL))
+                .unwrap()
+                .profile()
+                .as_str(),
+            "codex"
+        );
+        assert_eq!(
+            runtime
+                .persona_route(Some("gpt-5.4"))
+                .unwrap()
+                .profile()
+                .as_str(),
+            "codex:gpt-5.4"
+        );
+
+        // Explicit `DF_TEXT_CODEX_MODEL` override flows cleanly into the Codex route.
+        let overridden = BackendChoice::select(
+            true,
+            Some("codex"),
+            None,
+            None,
+            Some("gpt-5.4".to_owned()),
+            make_route,
+        );
+        assert_eq!(overridden.kind(), BackendKind::Codex);
+        assert_eq!(overridden.profile_label(), "codex:gpt-5.4");
+        assert_eq!(overridden.identity_model().as_deref(), Some("gpt-5.4"));
+
+        // Explicit `DF_TEXT_BACKEND=responses` keeps Responses API + `gpt-6-luna` persona default.
+        let alpha_responses = BackendChoice::select(
+            true,
+            Some("responses"),
+            Some(Zeroizing::new("sk-live".to_owned())),
+            None,
+            None,
+            make_route,
+        );
+        assert_eq!(alpha_responses.kind(), BackendKind::Responses);
+        assert_eq!(
+            TextRuntime::default_persona_model(&alpha_responses, None).as_deref(),
+            Some(DEFAULT_IDENTITY_MODEL)
+        );
     }
 }

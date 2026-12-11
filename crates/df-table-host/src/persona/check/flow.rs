@@ -24,8 +24,8 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -199,15 +199,62 @@ async fn prepare_wording(
     rolled: &RollRequest,
 ) -> Result<Wording, CheckRouteError> {
     let persona = &routes.persona;
-    let own = load_persona(&persona.app, &request.judge.character)
-        .await
-        .map_err(failed)?;
+    let display_name = match load_persona(&persona.app, &request.judge.character).await {
+        Ok(own) => own.display_name().to_owned(),
+        Err(PersonaError::UnknownPersona { .. }) => {
+            match fallback_hero_display_name(
+                &persona.app,
+                &request.judge.character,
+                &request.judge.sheet,
+            )
+            .await
+            {
+                Some(name) => name,
+                None => {
+                    return Err(failed(PersonaError::UnknownPersona {
+                        id: request.judge.character.clone(),
+                    }));
+                }
+            }
+        }
+        Err(error) => return Err(failed(error)),
+    };
     let route = judge_route(&persona.text, request.judge.model.as_deref())?;
     Ok(Wording {
         route,
-        names: vec![own.display_name().to_owned()],
+        names: vec![display_name],
         called: call_facts(request, judged, call, rolled, LineMoment::Called, None),
     })
+}
+
+/// Resolves a created/seated player hero's display name when no `personas/<id>.persona.json` file
+/// exists (`ALPHA-044`). Returns `None` for non-hero characters so missing NPC personas still fail
+/// explicitly.
+pub(super) async fn fallback_hero_display_name(
+    app: &AppState,
+    character: &str,
+    sheet: &CheckSheet,
+) -> Option<String> {
+    if let Ok(Some((_, hero))) = crate::persona::hero_look::seated_hero(app, character).await {
+        let trimmed = hero.name.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+        return Some(sheet.id.clone());
+    }
+    if let Some(hero_id) = resolve_hero_id(app, character).await {
+        if let Some(derived) = load_hero_sheet(app, hero_id) {
+            let trimmed = derived.name.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+        return Some(sheet.id.clone());
+    }
+    if character.starts_with("hero-") {
+        return Some(sheet.id.clone());
+    }
+    None
 }
 
 /// The facts a line of `call`'s roll `rolled` is worded from, at `moment`, with how it went once
@@ -1241,4 +1288,465 @@ async fn show_damage<P: Pacer>(
         view,
         critical,
     })
+}
+
+impl CheckRoutes {
+    /// Mechanically resolves a Storyteller-requested check, saving throw, or attack roll for
+    /// `seat` using real CSPRNG dice through `df-rules`, the hero's derived sheet from
+    /// `creation::sheet_file`, and displays the resulting `RollView` dice card on TV (`ALPHA-042`,
+    /// `ALPHA-046`).
+    ///
+    /// On an `attack_roll` hit, also rolls weapon damage dice (doubling all damage dice on a
+    /// critical hit per SRD 5.2.1 p. 16). Returns `(roll_view, damage_view, critical, summary)`.
+    #[allow(clippy::too_many_arguments, reason = "typed narrative roll fields")]
+    pub(crate) async fn resolve_narrative_roll(
+        app: &Arc<AppState>,
+        seat: u64,
+        kind_key: &str,
+        ability: Ability,
+        skill: Option<Skill>,
+        dc_or_ac: u8,
+        label: &str,
+        target_name: Option<&str>,
+        weapon_name: Option<&str>,
+        damage_dice: Option<df_rules::roll::DiceExpression>,
+    ) -> Result<(RollView, Option<RollView>, bool, String), CheckRouteError> {
+        use df_rules::roll::{
+            AttackKind, D20Request, D20Test, DiceExpression, DiceRequest, DieRole, DieSize,
+            ModifierLabel, Proficiency,
+        };
+
+        let sheet = load_seat_or_baseline_sheet(app, seat).await;
+        let (live_ctx, _) = hydrate_live_context(app, &sheet.id).await;
+        let exhaustion = live_ctx.as_ref().map_or(0, |ctx| ctx.exhaustion);
+
+        let matched_attack = if kind_key == "attack_roll" {
+            weapon_name
+                .and_then(|wanted| {
+                    let clean = wanted.trim();
+                    sheet.attacks.iter().find(|attack| {
+                        attack.id.eq_ignore_ascii_case(clean)
+                            || attack.name.eq_ignore_ascii_case(clean)
+                    })
+                })
+                .or_else(|| {
+                    sheet
+                        .attacks
+                        .iter()
+                        .find(|attack| attack.id != super::sheet::UNARMED_STRIKE)
+                })
+                .or_else(|| sheet.attacks.first())
+        } else {
+            None
+        };
+
+        let (d20_request, attack_ability, attack_style) = match kind_key {
+            "skill_check" => {
+                let chosen = skill.ok_or_else(|| {
+                    failed(CheckError::MissingField {
+                        field: super::request::AnswerField::Skill,
+                    })
+                })?;
+                let eff_ability = chosen.ability();
+                let base_mod = sheet.modifier(eff_ability).unwrap_or(0);
+                let proficiency = if sheet.skill_expertise.contains(&chosen) {
+                    Proficiency::Expertise {
+                        bonus: sheet.proficiency_bonus,
+                    }
+                } else if sheet.skill_proficiencies.contains(&chosen) {
+                    Proficiency::Proficient {
+                        bonus: sheet.proficiency_bonus,
+                    }
+                } else {
+                    Proficiency::None
+                };
+                let ability_modifier = match sheet.skill_totals.get(&chosen) {
+                    Some(&total) => {
+                        let held = match proficiency {
+                            Proficiency::Expertise { bonus } => i16::from(bonus) * 2,
+                            Proficiency::Proficient { bonus } => i16::from(bonus),
+                            _ => 0,
+                        };
+                        let rest = i16::from(total) - i16::from(base_mod) - held;
+                        base_mod.saturating_add(i8::try_from(rest).unwrap_or(if rest < 0 {
+                            i8::MIN
+                        } else {
+                            i8::MAX
+                        }))
+                    }
+                    None => base_mod,
+                };
+                (
+                    RollRequest::D20(D20Request {
+                        test: D20Test::SkillCheck(chosen),
+                        mode: RollMode::Normal,
+                        ability_modifier,
+                        proficiency,
+                        target: Some(Target {
+                            label: TargetLabel::DifficultyClass,
+                            value: i16::from(dc_or_ac),
+                        }),
+                        heroic_inspiration: None,
+                    }),
+                    eff_ability,
+                    RollStyle::default(),
+                )
+            }
+            "saving_throw" => {
+                let proficiency = if sheet.saving_throw_proficiencies.contains(&ability) {
+                    Proficiency::Proficient {
+                        bonus: sheet.proficiency_bonus,
+                    }
+                } else {
+                    Proficiency::None
+                };
+                (
+                    RollRequest::D20(D20Request {
+                        test: D20Test::SavingThrow(ability),
+                        mode: RollMode::Normal,
+                        ability_modifier: sheet.modifier(ability).unwrap_or(0),
+                        proficiency,
+                        target: Some(Target {
+                            label: TargetLabel::DifficultyClass,
+                            value: i16::from(dc_or_ac),
+                        }),
+                        heroic_inspiration: None,
+                    }),
+                    ability,
+                    RollStyle::default(),
+                )
+            }
+            "attack_roll" => {
+                let eff_ability = matched_attack.map_or(ability, |attack| attack.ability);
+                let attack_kind = matched_attack.map_or(AttackKind::Melee, |attack| attack.kind);
+                let style = RollStyle::of(matched_attack.and_then(|attack| attack.style));
+                (
+                    RollRequest::D20(D20Request {
+                        test: D20Test::Attack {
+                            ability: eff_ability,
+                            kind: attack_kind,
+                            critical_from: sheet.critical_from,
+                        },
+                        mode: RollMode::Normal,
+                        ability_modifier: sheet.modifier(eff_ability).unwrap_or(0),
+                        proficiency: Proficiency::Proficient {
+                            bonus: sheet.proficiency_bonus,
+                        },
+                        target: Some(Target {
+                            label: TargetLabel::ArmorClass,
+                            value: i16::from(dc_or_ac),
+                        }),
+                        heroic_inspiration: None,
+                    }),
+                    eff_ability,
+                    style,
+                )
+            }
+            _ => (
+                RollRequest::D20(D20Request {
+                    test: D20Test::AbilityCheck(ability),
+                    mode: RollMode::Normal,
+                    ability_modifier: sheet.modifier(ability).unwrap_or(0),
+                    proficiency: Proficiency::None,
+                    target: Some(Target {
+                        label: TargetLabel::DifficultyClass,
+                        value: i16::from(dc_or_ac),
+                    }),
+                    heroic_inspiration: None,
+                }),
+                ability,
+                RollStyle::default(),
+            ),
+        };
+
+        let attack_part = RollStyle {
+            great_weapon_fighting: false,
+            ..attack_style
+        };
+        let fallback_kit;
+        let kit = match app.check_rolls() {
+            Some(routes) => &routes.kit,
+            None => {
+                let rules = Arc::new(crate::adapters::DfRulesOwner::new(
+                    crate::adapters::SeatRoster::default(),
+                    crate::adapters::ActionBook::default(),
+                ));
+                fallback_kit = crate::adapters::RulesCheckKit::new(
+                    rules,
+                    Arc::new(crate::adapters::RecordedDice::from_system_entropy()),
+                );
+                &fallback_kit
+            }
+        };
+
+        let report = if kind_key == "attack_roll" {
+            kit.roll_styled(&d20_request, attack_part)
+        } else {
+            kit.roll(&d20_request)
+        }
+        .map_err(failed)?;
+        let mut result = report.result;
+        if exhaustion > 0 {
+            apply_exhaustion_penalty(&mut result, exhaustion);
+        }
+
+        let serial = NEXT_ROLL.fetch_add(1, Ordering::Relaxed);
+        let roll_id = format!("narrative-seat{seat}-{serial}");
+        let view = roll_view(roll_id.clone(), &d20_request, &result, false).map_err(failed)?;
+
+        let critical = result.outcome == RollOutcome::CriticalHit;
+        let damage_view = if kind_key == "attack_roll"
+            && matches!(result.outcome, RollOutcome::Hit | RollOutcome::CriticalHit)
+        {
+            let atk_mod = i16::from(sheet.modifier(attack_ability).unwrap_or(0));
+            let expr = match damage_dice {
+                Some(mut custom) => {
+                    if custom.modifier == 0 && atk_mod != 0 {
+                        custom.modifier = atk_mod;
+                    }
+                    custom
+                }
+                None => matched_attack.map_or(
+                    DiceExpression {
+                        count: 1,
+                        die: DieSize::D4,
+                        modifier: atk_mod,
+                    },
+                    |attack| attack.damage,
+                ),
+            };
+            let damage_req = RollRequest::Dice(DiceRequest {
+                role: DieRole::Damage,
+                expression: expr,
+                modifier_label: ModifierLabel::ability(attack_ability),
+                critical,
+                heroic_inspiration: None,
+            });
+            let dmg_report = kit
+                .roll_styled(&damage_req, damage_part(attack_style))
+                .map_err(failed)?;
+            let dmg_id = format!("{roll_id}-damage");
+            Some(roll_view(dmg_id, &damage_req, &dmg_report.result, false).map_err(failed)?)
+        } else {
+            None
+        };
+
+        let _ = apply(
+            app,
+            SceneChange::Roll {
+                view: view.clone(),
+                min_hold_ms: MINIMUM_ROLL_HOLD_MS,
+            },
+        )
+        .await;
+        spawn_narrative_roll_card_lifecycle(app, roll_id, damage_view.clone());
+
+        let summary = format_narrative_roll_summary(
+            label,
+            target_name,
+            weapon_name.or_else(|| matched_attack.map(|attack| attack.name.as_str())),
+            &view,
+            damage_view.as_ref(),
+            critical,
+        );
+        Ok((view, damage_view, critical, summary))
+    }
+}
+
+async fn load_seat_or_baseline_sheet(app: &AppState, seat: u64) -> CheckSheet {
+    if let Ok(file) = crate::creation::sheet_file(app, seat).await
+        && let Ok(parsed) = super::sheet::read_sheet(&file.to_string())
+    {
+        return parsed;
+    }
+    let mut ability_modifiers = BTreeMap::new();
+    for ability in Ability::ALL {
+        ability_modifiers.insert(*ability, 0);
+    }
+    CheckSheet {
+        id: format!("seat-{seat}"),
+        proficiency_bonus: 2,
+        ability_modifiers,
+        saving_throw_proficiencies: Vec::new(),
+        skill_proficiencies: Vec::new(),
+        skill_expertise: Vec::new(),
+        skill_totals: BTreeMap::new(),
+        tool_proficiencies: Vec::new(),
+        stealth_disadvantage: None,
+        initiative_proficient: false,
+        critical_from: 20,
+        attacks: vec![super::sheet::unarmed_strike(0)],
+        healing: Vec::new(),
+        equipment: Vec::new(),
+        features: Vec::new(),
+        not_in_play: Vec::new(),
+    }
+}
+
+fn spawn_narrative_roll_card_lifecycle(
+    app: &Arc<AppState>,
+    roll_id: String,
+    damage_view: Option<RollView>,
+) {
+    let weak: Weak<AppState> = Arc::downgrade(app);
+    tokio::spawn(async move {
+        if let Some(damage) = damage_view {
+            tokio::time::sleep(Duration::from_millis(3_500)).await;
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let still_ours = app
+                .playground()
+                .snapshot()
+                .scene
+                .roll
+                .set_value()
+                .is_some_and(|shown| shown.view.id == roll_id);
+            if !still_ours {
+                return;
+            }
+            let damage_id = damage.id.clone();
+            let _ = apply(
+                &app,
+                SceneChange::Roll {
+                    view: damage,
+                    min_hold_ms: MINIMUM_ROLL_HOLD_MS,
+                },
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(MINIMUM_ROLL_HOLD_MS)).await;
+            if let Some(app) = weak.upgrade()
+                && app
+                    .playground()
+                    .snapshot()
+                    .scene
+                    .roll
+                    .set_value()
+                    .is_some_and(|shown| shown.view.id == damage_id)
+            {
+                let _ = apply(&app, SceneChange::ClearRoll {}).await;
+            }
+        } else {
+            tokio::time::sleep(Duration::from_millis(MINIMUM_ROLL_HOLD_MS)).await;
+            if let Some(app) = weak.upgrade()
+                && app
+                    .playground()
+                    .snapshot()
+                    .scene
+                    .roll
+                    .set_value()
+                    .is_some_and(|shown| shown.view.id == roll_id)
+            {
+                let _ = apply(&app, SceneChange::ClearRoll {}).await;
+            }
+        }
+    });
+}
+
+fn format_narrative_roll_summary(
+    label: &str,
+    target_name: Option<&str>,
+    weapon_name: Option<&str>,
+    view: &RollView,
+    damage: Option<&RollView>,
+    critical: bool,
+) -> String {
+    let d20 = view
+        .dice
+        .iter()
+        .find(|die| die.kept)
+        .map_or(0, |die| die.face);
+    let modifier: i32 = view.modifiers.iter().map(|entry| entry.value).sum();
+    let mod_text = if modifier >= 0 {
+        format!("+{modifier}")
+    } else {
+        format!("{modifier}")
+    };
+    let target_text = view.target.as_ref().map_or_else(String::new, |target| {
+        format!(" vs {} {}", target.label, target.value)
+    });
+    let outcome_text = view.outcome.map_or("Rolled", |outcome| match outcome {
+        df_playground::fixture::RollOutcome::Success => "Success",
+        df_playground::fixture::RollOutcome::Failure => "Failure",
+        df_playground::fixture::RollOutcome::Hit => "Hit",
+        df_playground::fixture::RollOutcome::Miss => "Miss",
+        df_playground::fixture::RollOutcome::CriticalHit => "Critical Hit",
+        df_playground::fixture::RollOutcome::Won => "Won",
+        df_playground::fixture::RollOutcome::Lost => "Lost",
+        df_playground::fixture::RollOutcome::Tied => "Tied",
+    });
+    let mut context = view.title.clone();
+    if let Some(weapon) = weapon_name.filter(|w| !w.trim().is_empty()) {
+        context.push_str(&format!(" ({})", weapon.trim()));
+    }
+    if let Some(target) = target_name.filter(|t| !t.trim().is_empty()) {
+        context.push_str(&format!(" against {}", target.trim()));
+    }
+    let mut text = format!(
+        "{context} — {label}: rolled d20({d20}) {mod_text} = {}{target_text} ({outcome_text})",
+        view.total
+    );
+    if let Some(dmg) = damage {
+        let faces: Vec<String> = dmg.dice.iter().map(|die| die.face.to_string()).collect();
+        let crit_note = if critical { " [CRITICAL]" } else { "" };
+        text.push_str(&format!(
+            ". Damage dealt: {} (dice [{}]){crit_note}",
+            dmg.total,
+            faces.join("+")
+        ));
+    }
+    text
+}
+
+#[cfg(test)]
+mod hero_fallback_tests {
+    use super::*;
+    use df_playground::seat::wire::hex_digits;
+    use df_table::canvas::Canvas;
+    use df_table::kind::KindRegistry;
+
+    use crate::event_log::EventLog;
+    use crate::observe::{HostEventSink, WallClock};
+    use crate::playground::PlaygroundFiles;
+    use crate::seat::book::{Book, Holder};
+    use crate::seat::key::KeyHash;
+
+    #[tokio::test]
+    async fn fallback_hero_display_name_resolves_created_hero_without_persona_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let assets = dir.path().join("assets");
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::create_dir_all(&pkg).unwrap();
+        let app = Arc::new(AppState::new(
+            Canvas::new(KindRegistry::default()),
+            HostEventSink::new(Arc::new(EventLog::default()), Arc::new(WallClock)),
+            None,
+            dir.path().join("kinds"),
+            PlaygroundFiles::new(assets, pkg),
+        ));
+
+        let key = KeyHash::of(&hex_digits(&[7_u8; 32]));
+        let hero_id = {
+            let mut open = app.seats().open().await.expect("open books");
+            open.books().seat(&key, 1, Holder::Guest, "Lyra", 1);
+            let hero = open
+                .books()
+                .add_hero(1, "Lyra", "human", "wizard")
+                .expect("add hero");
+            let _ = open.books().choose_hero(&key, hero.id);
+            open.save(Book::Seats).await.expect("save seats");
+            open.save(Book::Heroes).await.expect("save heroes");
+            hero.id
+        };
+        let char_id = format!("hero-{hero_id}");
+        let sheet = load_seat_or_baseline_sheet(&app, 1).await;
+
+        let resolved = fallback_hero_display_name(&app, &char_id, &sheet).await;
+        assert_eq!(resolved.as_deref(), Some("Lyra"));
+
+        // Non-hero unknown persona (no persona file, not seated, not hero-N) must remain None.
+        let non_hero = fallback_hero_display_name(&app, "gauntlet_warrior", &sheet).await;
+        assert_eq!(non_hero, None);
+    }
 }

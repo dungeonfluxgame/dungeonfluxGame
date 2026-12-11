@@ -38,6 +38,79 @@ const TIMELINE_SEQ_ATTRIBUTE: &str = "data-timeline-seq";
 /// to scale again.
 const VOLUME_ATTRIBUTE: &str = "data-volume-percent";
 
+/// Tracks whether browser autoplay policy is currently blocking playback and which active media
+/// awaits a user gesture to unlock and replay.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct AutoplayGate {
+    music_blocked: bool,
+    voice_blocked: bool,
+    effect_blocked: bool,
+}
+
+/// Actions to execute immediately when a user gesture unlocks browser audio.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct UnlockActions {
+    retry_music: bool,
+    retry_voice: bool,
+    was_blocked: bool,
+}
+
+impl AutoplayGate {
+    /// Whether any sound or song is currently waiting on a user gesture to play.
+    fn is_blocked(&self) -> bool {
+        self.music_blocked || self.voice_blocked || self.effect_blocked
+    }
+
+    /// Records that browser autoplay policy (`NotAllowedError`) refused playback of `kind`.
+    fn note_blocked(&mut self, kind: Kind) {
+        match kind {
+            Kind::Music => self.music_blocked = true,
+            Kind::Voice => self.voice_blocked = true,
+            Kind::Effect => self.effect_blocked = true,
+        }
+    }
+
+    /// Records that playback of `kind` succeeded, clearing any blocked state for it.
+    fn note_played(&mut self, kind: Kind) {
+        match kind {
+            Kind::Music => self.music_blocked = false,
+            Kind::Voice => self.voice_blocked = false,
+            Kind::Effect => {}
+        }
+        self.effect_blocked = false;
+    }
+
+    /// Clears music lock state when music is stopped or turned off.
+    fn clear_music(&mut self) {
+        self.music_blocked = false;
+    }
+
+    /// Clears voice lock state when the active voice clip finishes, fails permanently, or resets.
+    fn clear_voice(&mut self) {
+        self.voice_blocked = false;
+    }
+
+    /// Consumes blocked flags on a user gesture and reports what to replay immediately.
+    fn unlock(&mut self) -> UnlockActions {
+        let was_blocked = self.is_blocked();
+        let retry_music = std::mem::replace(&mut self.music_blocked, false);
+        let retry_voice = std::mem::replace(&mut self.voice_blocked, false);
+        self.effect_blocked = false;
+        UnlockActions {
+            retry_music,
+            retry_voice,
+            was_blocked,
+        }
+    }
+}
+
+/// Currently active voice narration element, retained if autoplay blocks it so unlock replays it.
+struct ActiveVoice {
+    id: u64,
+    media: String,
+    audio: HtmlAudioElement,
+}
+
 #[derive(Default)]
 struct Engine {
     /// The preferences of the host's controls last taken in, the defaults before the first.
@@ -54,14 +127,16 @@ struct Engine {
     /// The newest cue this page played or tried to play.
     last_cue: u64,
     music: Option<(Track, HtmlAudioElement)>,
-    /// The browser refused the music, so it is retried when the person clicks.
-    music_blocked: bool,
+    /// Autoplay-lock state across music, voice narration, and one-shot effects.
+    gate: AutoplayGate,
+    /// Last autoplay-blocked value pushed to the TV banner so unchanged frames skip DOM writes.
+    last_notified_blocked: bool,
     /// Sounds started and not yet over. One the browser refuses or cannot load is let go at once.
     effects: Vec<HtmlAudioElement>,
     /// Sequential FIFO playback queue for TTS/voice narration clips so two voices never overlap.
     voice_queue: VoiceQueue,
-    /// Currently playing voice narration element and its cue id, if any.
-    active_voice: Option<(u64, HtmlAudioElement)>,
+    /// Currently playing or autoplay-blocked voice narration element, if any.
+    active_voice: Option<ActiveVoice>,
 }
 
 thread_local! {
@@ -76,6 +151,27 @@ thread_local! {
 
 fn with_engine<R>(change: impl FnOnce(&mut Engine) -> R) -> R {
     ENGINE.with(|engine| change(&mut engine.borrow_mut()))
+}
+
+/// Whether browser autoplay policy is currently blocking any audio waiting for a user gesture.
+pub fn is_blocked() -> bool {
+    with_engine(|engine| engine.gate.is_blocked())
+}
+
+/// Notifies the TV autoplay banner whenever the blocked state changes.
+fn sync_blocked_ui() {
+    let changed = with_engine(|engine| {
+        let blocked = engine.gate.is_blocked();
+        if engine.last_notified_blocked == blocked {
+            None
+        } else {
+            engine.last_notified_blocked = blocked;
+            Some(blocked)
+        }
+    });
+    if let Some(blocked) = changed {
+        crate::view::tv::sync_audio_banner(blocked);
+    }
 }
 
 /// The sound preferences now.
@@ -94,11 +190,14 @@ pub fn set_prefs(prefs: AudioPrefs) {
 
     let action = with_engine(|engine| {
         let before = std::mem::replace(&mut engine.prefs, prefs);
+        if !prefs.music_on {
+            engine.gate.clear_music();
+        }
         for audio in &engine.effects {
             apply_prefs(audio, &prefs, false);
         }
-        if let Some((_, audio)) = &engine.active_voice {
-            apply_prefs(audio, &prefs, false);
+        if let Some(voice) = &engine.active_voice {
+            apply_prefs(&voice.audio, &prefs, false);
         }
         let Some((track, audio)) = &engine.music else {
             return MusicAction::None;
@@ -116,6 +215,7 @@ pub fn set_prefs(prefs: AudioPrefs) {
             MusicAction::None
         }
     });
+    sync_blocked_ui();
     match action {
         MusicAction::None => {}
         MusicAction::Start(media, audio) => start(&audio, media, Kind::Music),
@@ -195,14 +295,16 @@ pub fn forget_cues() {
     let stopped_voice = with_engine(|engine| {
         engine.seen_cue = None;
         engine.voice_queue.clear();
+        engine.gate.clear_voice();
         engine.active_voice.take()
     });
-    if let Some((_, audio)) = stopped_voice {
-        end_record(&audio, EndReason::Removed);
-        if let Err(error) = audio.pause() {
+    sync_blocked_ui();
+    if let Some(voice) = stopped_voice {
+        end_record(&voice.audio, EndReason::Removed);
+        if let Err(error) = voice.audio.pause() {
             note_error(format!("could not pause narration: {}", js_message(&error)));
         }
-        audio.set_src("");
+        voice.audio.set_src("");
     }
 }
 
@@ -222,12 +324,23 @@ fn new_audio(
     Ok(audio)
 }
 
+/// Whether a DOMException or JS error name represents a browser autoplay-policy block.
+fn is_lock_error_name(name: &str) -> bool {
+    name == "NotAllowedError"
+}
+
 /// Whether a refusal means the browser has not been given permission to play yet.
 fn is_lock(error: &JsValue) -> bool {
+    if error
+        .dyn_ref::<web_sys::DomException>()
+        .is_some_and(|exception| is_lock_error_name(&exception.name()))
+    {
+        return true;
+    }
     js_sys::Reflect::get(error, &JsValue::from_str("name"))
         .ok()
         .and_then(|name| name.as_string())
-        .is_some_and(|name| name == "NotAllowedError")
+        .is_some_and(|name| is_lock_error_name(&name))
 }
 
 /// What a started sound is, which decides what a refusal means for it.
@@ -250,13 +363,15 @@ fn advance_voice_if_active(audio: &HtmlAudioElement) {
         let is_active = engine
             .active_voice
             .as_ref()
-            .is_some_and(|(_, current)| current == audio);
+            .is_some_and(|current| &current.audio == audio);
         if !is_active {
             return None;
         }
-        let (cue_id, _) = engine.active_voice.take()?;
-        engine.voice_queue.finish(cue_id)
+        engine.gate.clear_voice();
+        let voice = engine.active_voice.take()?;
+        engine.voice_queue.finish(voice.id)
     });
+    sync_blocked_ui();
     if let Some(next) = next {
         play_voice(next);
     }
@@ -283,8 +398,15 @@ fn play_voice(mut voice: QueuedVoice) {
                         ));
                     }
                 });
-                with_engine(|engine| engine.active_voice = Some((voice.id, audio.clone())));
-                start(&audio, voice.media, Kind::Voice);
+                let media = voice.media.clone();
+                with_engine(|engine| {
+                    engine.active_voice = Some(ActiveVoice {
+                        id: voice.id,
+                        media: voice.media,
+                        audio: audio.clone(),
+                    });
+                });
+                start(&audio, media, Kind::Voice);
                 return;
             }
             Err(error) => {
@@ -303,21 +425,15 @@ fn play_voice(mut voice: QueuedVoice) {
     }
 }
 
-/// Starts an audio element and its timeline record. A refusal is recorded and ends the record; for
-/// music it also marks it blocked, an effect that did not start is let go, and a voice clip that
-/// failed advances the voice queue so subsequent narration is never stalled.
+/// Starts an audio element and its timeline record. An autoplay lock retains music and active
+/// voice narration for replay on the next user gesture; non-lock failures release effects and
+/// advance the voice queue so subsequent narration is never stalled.
 fn start(audio: &HtmlAudioElement, media: String, kind: Kind) {
     open_record(audio, &media, kind);
     let promise = match audio.play() {
         Ok(promise) => promise,
         Err(error) => {
-            note_error(format!("could not play '{media}': {}", js_message(&error)));
-            end_record(audio, EndReason::Failed);
-            match kind {
-                Kind::Effect => release_effect(audio),
-                Kind::Voice => fail_voice(audio),
-                Kind::Music => {}
-            }
+            handle_play_failure(audio, &error, &media, kind);
             return;
         }
     };
@@ -325,32 +441,65 @@ fn start(audio: &HtmlAudioElement, media: String, kind: Kind) {
     spawn_local(async move {
         match JsFuture::from(promise).await {
             Ok(_) => {
-                with_engine(|engine| engine.played_ok = true);
+                with_engine(|engine| {
+                    engine.played_ok = true;
+                    engine.gate.note_played(kind);
+                });
+                sync_blocked_ui();
                 if kind == Kind::Music && !prefs().music_on {
                     audio.set_muted(true);
                     let _ = audio.pause();
                     end_record(&audio, EndReason::Removed);
                 }
             }
-            Err(error) => {
-                note_refusal(&error, &media, kind);
-                end_record(&audio, EndReason::Failed);
-                match kind {
-                    Kind::Effect => release_effect(&audio),
-                    Kind::Voice => fail_voice(&audio),
-                    Kind::Music => {}
-                }
-            }
+            Err(error) => handle_play_failure(&audio, &error, &media, kind),
         }
     });
 }
 
-/// Records why a sound did not start. A lock is the browser waiting for someone to click the page.
-fn note_refusal(error: &JsValue, media: &str, kind: Kind) {
-    if is_lock(error) {
-        if kind == Kind::Music {
-            with_engine(|engine| engine.music_blocked = true);
+/// Handles a synchronous or asynchronous `HTMLAudioElement::play()` rejection.
+fn handle_play_failure(audio: &HtmlAudioElement, error: &JsValue, media: &str, kind: Kind) {
+    let locked = is_lock(error);
+    note_refusal(error, media, locked);
+    end_record(audio, EndReason::Failed);
+    if locked {
+        with_engine(|engine| match kind {
+            Kind::Music => {
+                if engine
+                    .music
+                    .as_ref()
+                    .is_some_and(|(_, current)| current == audio)
+                {
+                    engine.gate.note_blocked(Kind::Music);
+                }
+            }
+            Kind::Voice => {
+                if engine
+                    .active_voice
+                    .as_ref()
+                    .is_some_and(|current| &current.audio == audio)
+                {
+                    engine.gate.note_blocked(Kind::Voice);
+                }
+            }
+            Kind::Effect => engine.gate.note_blocked(Kind::Effect),
+        });
+        if kind == Kind::Effect {
+            release_effect(audio);
         }
+        sync_blocked_ui();
+        return;
+    }
+    match kind {
+        Kind::Effect => release_effect(audio),
+        Kind::Voice => fail_voice(audio),
+        Kind::Music => {}
+    }
+}
+
+/// Records why a sound did not start. A lock is the browser waiting for someone to click the page.
+fn note_refusal(error: &JsValue, media: &str, locked: bool) {
+    if locked {
         note_error(format!(
             "'{media}' was blocked: the browser plays sound only after someone clicks the page"
         ));
@@ -372,7 +521,7 @@ fn on_effect_error(event: &Event) {
         engine
             .active_voice
             .as_ref()
-            .is_some_and(|(_, current)| current == &audio)
+            .is_some_and(|current| current.audio == audio)
     });
     if is_voice {
         fail_voice(&audio);
@@ -387,24 +536,38 @@ fn user_activation_seen() -> bool {
 }
 
 /// Called when the person clicks or presses a key on the page. Returns whether this changed what
-/// the page can say about its sound. Music that was blocked is started again.
+/// the page can say about its sound. Blocked music and queued voice narration replay immediately.
 pub fn unlock() -> bool {
-    let first = with_engine(|engine| !std::mem::replace(&mut engine.gesture_seen, true));
-    let retry = with_engine(|engine| {
-        if engine.music_blocked {
-            engine.music_blocked = false;
-            engine
-                .music
-                .as_ref()
-                .map(|(track, audio)| (track.media.clone(), audio.clone()))
-        } else {
-            None
-        }
+    let (changed, music_retry, voice_retry) = with_engine(|engine| {
+        let first = !std::mem::replace(&mut engine.gesture_seen, true);
+        let actions = engine.gate.unlock();
+        let music_retry = (actions.retry_music && engine.prefs.music_on)
+            .then(|| {
+                engine
+                    .music
+                    .as_ref()
+                    .map(|(track, audio)| (track.media.clone(), audio.clone()))
+            })
+            .flatten();
+        let voice_retry = actions
+            .retry_voice
+            .then(|| {
+                engine
+                    .active_voice
+                    .as_ref()
+                    .map(|voice| (voice.media.clone(), voice.audio.clone()))
+            })
+            .flatten();
+        (first || actions.was_blocked, music_retry, voice_retry)
     });
-    if let Some((media, audio)) = retry.filter(|_| prefs().music_on) {
+    sync_blocked_ui();
+    if let Some((media, audio)) = music_retry {
         start(&audio, media, Kind::Music);
     }
-    first
+    if let Some((media, audio)) = voice_retry {
+        start(&audio, media, Kind::Voice);
+    }
+    changed
 }
 
 pub fn state() -> AudioState {
@@ -417,10 +580,12 @@ pub fn state() -> AudioState {
 
 /// Stops the music, ending its record with `reason`.
 fn stop_music(reason: EndReason) {
-    if let Some((_, audio)) = with_engine(|engine| {
-        engine.music_blocked = false;
+    let stopped = with_engine(|engine| {
+        engine.gate.clear_music();
         engine.music.take()
-    }) {
+    });
+    sync_blocked_ui();
+    if let Some((_, audio)) = stopped {
         end_record(&audio, reason);
         // A pause that fails leaves nothing playing that the next line does not also drop.
         if let Err(error) = audio.pause() {
@@ -558,7 +723,124 @@ pub fn status() -> Status {
         music: engine
             .music
             .as_ref()
-            .filter(|(_, audio)| !audio.paused() && !engine.music_blocked)
+            .filter(|(_, audio)| !audio.paused() && !engine.gate.music_blocked)
             .map(|(track, _)| track.media.clone()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AutoplayGate, Kind, UnlockActions, is_lock_error_name};
+    use crate::sound_plan::{QueuedVoice, VoiceQueue};
+
+    #[test]
+    fn autoplay_gate_starts_unblocked_and_stays_unblocked_when_playback_succeeds() {
+        let mut gate = AutoplayGate::default();
+        assert!(!gate.is_blocked());
+        gate.note_played(Kind::Music);
+        gate.note_played(Kind::Voice);
+        assert!(!gate.is_blocked());
+        assert_eq!(
+            gate.unlock(),
+            UnlockActions {
+                retry_music: false,
+                retry_voice: false,
+                was_blocked: false,
+            }
+        );
+    }
+
+    #[test]
+    fn autoplay_gate_blocks_music_and_voice_and_unlock_requests_replay_of_both() {
+        let mut gate = AutoplayGate::default();
+        gate.note_blocked(Kind::Music);
+        assert!(gate.is_blocked());
+        gate.note_blocked(Kind::Voice);
+        assert!(gate.is_blocked());
+
+        let actions = gate.unlock();
+        assert_eq!(
+            actions,
+            UnlockActions {
+                retry_music: true,
+                retry_voice: true,
+                was_blocked: true,
+            }
+        );
+        assert!(!gate.is_blocked());
+        assert_eq!(
+            gate.unlock(),
+            UnlockActions {
+                retry_music: false,
+                retry_voice: false,
+                was_blocked: false,
+            },
+            "a second gesture after unlock does not restart media"
+        );
+    }
+
+    #[test]
+    fn autoplay_blocked_voice_stays_retained_in_voice_queue_until_unlock_and_replays_fifo() {
+        let mut gate = AutoplayGate::default();
+        let mut queue = VoiceQueue::default();
+        let opening = QueuedVoice {
+            id: 1,
+            media: "voice-1.mp3".to_owned(),
+            volume_percent: 90,
+        };
+        let followup = QueuedVoice {
+            id: 2,
+            media: "voice-2.mp3".to_owned(),
+            volume_percent: 90,
+        };
+
+        assert_eq!(queue.enqueue(opening.clone()), Some(opening));
+        gate.note_blocked(Kind::Voice);
+        assert!(gate.is_blocked());
+        assert_eq!(queue.active(), Some(1));
+
+        // Second narration arrives while first is blocked: retained behind clip 1, nothing dropped.
+        assert_eq!(queue.enqueue(followup.clone()), None);
+        assert_eq!(queue.active(), Some(1));
+        assert_eq!(queue.pending_len(), 1);
+
+        // User gesture unlocks and replays active clip 1 without losing clip 2.
+        let actions = gate.unlock();
+        assert!(actions.retry_voice);
+        assert!(!actions.retry_music);
+        assert!(actions.was_blocked);
+        assert!(!gate.is_blocked());
+        assert_eq!(queue.active(), Some(1));
+        assert_eq!(queue.pending_len(), 1);
+
+        // Once clip 1 finishes playing, clip 2 starts next in FIFO order.
+        assert_eq!(queue.finish(1), Some(followup));
+        assert_eq!(queue.active(), Some(2));
+        assert_eq!(queue.finish(2), None);
+        assert_eq!(queue.active(), None);
+    }
+
+    #[test]
+    fn clearing_music_or_voice_only_unblocks_when_no_other_blocked_media_remains() {
+        let mut gate = AutoplayGate::default();
+        gate.note_blocked(Kind::Music);
+        gate.note_blocked(Kind::Voice);
+        gate.clear_music();
+        assert!(gate.is_blocked(), "blocked voice still awaits unlock");
+        gate.clear_voice();
+        assert!(!gate.is_blocked());
+
+        gate.note_blocked(Kind::Effect);
+        assert!(gate.is_blocked());
+        gate.note_played(Kind::Voice);
+        assert!(!gate.is_blocked());
+    }
+
+    #[test]
+    fn not_allowed_error_name_matches_only_browser_autoplay_lock() {
+        assert!(is_lock_error_name("NotAllowedError"));
+        assert!(!is_lock_error_name("NotSupportedError"));
+        assert!(!is_lock_error_name("AbortError"));
+        assert!(!is_lock_error_name(""));
+    }
 }

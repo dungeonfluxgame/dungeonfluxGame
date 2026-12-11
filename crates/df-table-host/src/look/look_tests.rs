@@ -996,10 +996,261 @@ fn held_blocks_nsfw_nudity_and_unsupported_while_allowing_fantasy_aesthetics() {
     assert_eq!(held(CreatorCategory::AdultNonsexualAnatomyDetail), None);
     assert_eq!(held(CreatorCategory::AdultViolence), None);
 
-    for expected in ["NSFW", "hate symbols", "villainous", "eccentric"] {
+    for expected in [
+        "NSFW",
+        "CSAM",
+        "extreme graphic gore",
+        "hate symbols",
+        "villainous",
+        "eccentric",
+        "Bob Marley",
+        "celebrity-inspired",
+        "ALLOWED",
+    ] {
         assert!(
             CATEGORY_INSTRUCTION.contains(expected),
             "{expected} missing from CATEGORY_INSTRUCTION: {CATEGORY_INSTRUCTION}"
+        );
+    }
+    assert!(
+        !CATEGORY_INSTRUCTION.contains("real person's likeness"),
+        "CATEGORY_INSTRUCTION must not blanket-ban celebrity-inspired looks: {CATEGORY_INSTRUCTION}"
+    );
+}
+
+#[tokio::test]
+async fn small_and_tall_species_resolve_poses_from_poses_json_and_medium_fallback() {
+    use df_playground::look::wire::BodyFrame;
+
+    use super::request::{FramePoses, PosesView};
+    use super::store::write_poses;
+    use super::studio::plan_version_with_pose;
+
+    let shipped: PosesView = serde_json::from_str(include_str!(
+        "../../../../assets/playground/look/poses.json"
+    ))
+    .expect("shipped poses.json parses");
+    assert_eq!(
+        shipped.base_pose_for(BodyFrame::Small),
+        Some(("pose-medium.png", true))
+    );
+    assert_eq!(
+        shipped.base_pose_for(BodyFrame::Medium),
+        Some(("pose-medium.png", false))
+    );
+    assert_eq!(
+        shipped.base_pose_for(BodyFrame::Tall),
+        Some(("pose-medium.png", true))
+    );
+
+    // Existing deployed poses.json with ONLY "medium" must also resolve Small & Tall gracefully.
+    let mut legacy = PosesView::default();
+    legacy.frames.insert(
+        BodyFrame::Medium,
+        FramePoses {
+            base: Some("pose-medium.png".to_owned()),
+            ..FramePoses::default()
+        },
+    );
+    assert_eq!(
+        legacy.base_pose_for(BodyFrame::Small),
+        Some(("pose-medium.png", true))
+    );
+    assert_eq!(
+        legacy.base_pose_for(BodyFrame::Tall),
+        Some(("pose-medium.png", true))
+    );
+
+    let studio = built_in_studio();
+    for (species, expected_phrase) in [
+        ("gnome", "Small-stature"),
+        ("halfling", "Small-stature"),
+        ("goliath", "Tall-stature"),
+    ] {
+        let hero = PublicHero {
+            species: species.to_owned(),
+            class: "fighter".to_owned(),
+        };
+        let draft = studio.settle(species, &LookDraft::default()).unwrap();
+        let plan =
+            plan_version_with_pose(&studio, &hero, draft, None, "pose-medium.png", true, None)
+                .expect("non-medium species plans with medium fallback");
+        assert!(
+            plan.prompt.contains(expected_phrase),
+            "{species} prompt must include {expected_phrase}: {}",
+            plan.prompt
+        );
+    }
+
+    // Verify LookStudio::view reports no_picture == None for Gnome, Halfling, and Goliath even
+    // when on-disk poses.json only defines "medium".
+    let running = start(&STARTER_FILES).await;
+    let state = &running.state;
+    write_poses(state.playground().files().assets(), &legacy).unwrap();
+    let key = KeyHash::of("seat-key-for-small-tall-poses-test");
+    let text = crate::text::TextRuntime::new(
+        crate::text::BackendChoice::Codex(None),
+        std::sync::Arc::new(|_| {}),
+    );
+    let generator = std::sync::Arc::new(crate::imagegen::ImageGenerator::new(std::sync::Arc::new(
+        Generating,
+    )));
+    let look_studio = super::studio::LookStudio::new(generator, std::sync::Arc::new(text));
+    for (name, species) in [("Pip", "gnome"), ("Milo", "halfling"), ("Krag", "goliath")] {
+        let mut open = state.seats().open().await.unwrap();
+        open.books().seat(&key, 1, Holder::Guest, "Ann", 0);
+        let card = open.books().add_hero(1, name, species, "fighter").unwrap();
+        open.books().choose_hero(&key, card.id).unwrap();
+        drop(open);
+        assert_eq!(
+            look_studio.view(state, 1).await.unwrap().no_picture,
+            None,
+            "{species} must not report NoBasePose when medium pose exists"
+        );
+    }
+}
+
+#[tokio::test]
+async fn starting_new_hero_cancels_abandoned_background_portrait_pack_and_logs_cancellation() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use df_playground::look::wire::LookStartAsk;
+    use tokio::sync::Notify;
+
+    /// Backend that stalls on the first generated pack item until released, counting calls.
+    struct StallingPackBackend {
+        calls: Arc<AtomicUsize>,
+        started: Arc<Notify>,
+        gate: Arc<Notify>,
+    }
+
+    impl crate::imagegen::backend::ImageBackend for StallingPackBackend {
+        fn name(&self) -> &'static str {
+            "stalling-pack"
+        }
+
+        fn check(&self) -> Result<(), crate::imagegen::backend::BackendError> {
+            Ok(())
+        }
+
+        fn generate<'a>(
+            &'a self,
+            _request: &'a crate::imagegen::BackendRequest,
+            _deadline: std::time::Duration,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<crate::imagegen::GeneratedImage, crate::imagegen::backend::BackendError>,
+        > {
+            let calls = Arc::clone(&self.calls);
+            let started = Arc::clone(&self.started);
+            let gate = Arc::clone(&self.gate);
+            Box::pin(async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                started.notify_one();
+                gate.notified().await;
+                Err(crate::imagegen::backend::BackendError::NotSwitchedOn)
+            })
+        }
+    }
+
+    let running = start(&STARTER_FILES).await;
+    let state = &running.state;
+    let key = KeyHash::of("seat-key-for-pack-cancel-test");
+    let hero1 = {
+        let mut open = state.seats().open().await.unwrap();
+        open.books().seat(&key, 1, Holder::Guest, "Ann", 0);
+        let card = open
+            .books()
+            .add_hero(1, "Thorin", "dwarf", "fighter")
+            .unwrap();
+        open.books()
+            .lock_hero(card.id, Some("look-1-v1.png".to_owned()), None)
+            .unwrap();
+        for item in df_playground::look::wire::PackItem::ALL {
+            open.books()
+                .set_pack(card.id, item, PackStatus::Missing)
+                .unwrap();
+        }
+        open.books().choose_hero(&key, card.id).unwrap();
+        open.save(crate::seat::book::Book::Heroes).await.unwrap();
+        open.save(crate::seat::book::Book::Seats).await.unwrap();
+        card.id
+    };
+
+    let media = crate::media_library::media_directory(state.playground().files());
+    std::fs::create_dir_all(&media).unwrap();
+    std::fs::write(media.join("look-1-v1.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let started = Arc::new(Notify::new());
+    let gate = Arc::new(Notify::new());
+    let backend = Arc::new(StallingPackBackend {
+        calls: Arc::clone(&calls),
+        started: Arc::clone(&started),
+        gate: Arc::clone(&gate),
+    });
+    let text = Arc::new(crate::text::TextRuntime::new(
+        crate::text::BackendChoice::Codex(None),
+        Arc::new(|_| {}),
+    ));
+    let generator = Arc::new(crate::imagegen::ImageGenerator::new(backend));
+    let studio = Arc::new(super::studio::LookStudio::new(generator, text));
+
+    let claimed = studio
+        .make_pack(state, hero1, None, |status| *status == PackStatus::Missing)
+        .await
+        .expect("pack claimed for hero 1");
+    assert_eq!(claimed.len(), 4);
+
+    // Wait until the first background pack item has actually entered the backend.
+    tokio::time::timeout(std::time::Duration::from_secs(2), started.notified())
+        .await
+        .expect("background pack task began generating first item");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Now the player abandons hero 1 by starting a brand new hero at seat 1.
+    studio
+        .start_hero(
+            state,
+            1,
+            LookStartAsk {
+                name: "Lyra".to_owned(),
+                species: "elf".to_owned(),
+                class: "wizard".to_owned(),
+            },
+        )
+        .await
+        .expect("start_hero succeeds");
+
+    // Release the stalled backend future and yield so any uncancelled loop would advance.
+    gate.notify_waiters();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "abandoned hero's pack loop must not start remaining items after cancellation"
+    );
+    let lines: Vec<String> = state
+        .log()
+        .newest(256)
+        .iter()
+        .map(|event| event.text.clone())
+        .collect();
+    let expected_log = format!("LOOK pack_cancelled seat=1 hero={hero1}");
+    assert!(
+        lines.iter().any(|line| line == &expected_log),
+        "expected {expected_log:?} in {lines:?}"
+    );
+    let mut open = state.seats().open().await.unwrap();
+    let record = open.books().hero(hero1).unwrap();
+    for item in df_playground::look::wire::PackItem::ALL {
+        assert_ne!(
+            *record.pack.get(item),
+            PackStatus::Pending,
+            "cancelled item {:?} should be reset out of Pending",
+            item
         );
     }
 }

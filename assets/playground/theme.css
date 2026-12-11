@@ -364,6 +364,7 @@ body {
 /* The screen sits beside the phone only when that leaves it at least 640px wide; a narrower
    stage puts the phone under a full-width screen. */
 .device-tv {
+  position: relative;
   flex: 1 1 640px;
   min-width: 0;
   max-inline-size: max(320px, calc((100dvh - var(--studio-chrome-h)) * 16 / 9));
@@ -3079,4 +3080,90 @@ body:has(.tv-role) {
   font-size: 13px;
   line-height: 1.4;
   color: var(--ui-muted-warm, #d8d0c2);
+}
+
+/* Floating TV autoplay unlock pill shown only when the browser blocks playback before a gesture. */
+.tv-audio-banner {
+  position: absolute;
+  top: 1.6cqw;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 980;
+  display: inline-flex;
+  align-items: center;
+  gap: clamp(8px, 0.75cqw, 14px);
+  max-width: min(92%, 72cqw);
+  padding: clamp(8px, 0.7cqw, 14px) clamp(16px, 1.5cqw, 28px);
+  border: 1.5px solid var(--ui-brass);
+  border-radius: var(--ui-r-chip);
+  background: var(--ui-panel-ink);
+  color: var(--ui-text-strong);
+  font: 600 clamp(13px, var(--ui-t-small), 22px)/1.25 var(--ui-font-sans);
+  letter-spacing: 0.015em;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  backdrop-filter: blur(10px);
+  box-shadow:
+    0 10px 28px rgba(0, 0, 0, 0.65),
+    0 0 18px rgba(232, 184, 102, 0.28),
+    inset 0 1px 0 rgba(241, 217, 160, 0.25);
+  transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+  animation:
+    tv-audio-banner-in 260ms ease-out both,
+    tv-audio-banner-pulse 2.4s ease-in-out 260ms infinite;
+}
+.tv-role .tv-audio-banner {
+  position: fixed;
+  top: clamp(14px, 2cqw, 28px);
+}
+.tv-audio-banner:hover {
+  border-color: var(--ui-brass-hi);
+  transform: translateX(-50%) translateY(-1px);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.72),
+    0 0 24px rgba(232, 184, 102, 0.45),
+    inset 0 1px 0 rgba(241, 217, 160, 0.4);
+}
+.tv-audio-banner:active {
+  transform: translateX(-50%) scale(0.98);
+}
+.tv-audio-banner[hidden],
+.leaving .tv-audio-banner {
+  display: none;
+}
+.tv-audio-banner-icon {
+  flex: 0 0 auto;
+  width: clamp(16px, 1.4cqw, 24px);
+  height: clamp(16px, 1.4cqw, 24px);
+  color: var(--ui-brass-hi);
+}
+.tv-audio-banner-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@keyframes tv-audio-banner-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -10px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+@keyframes tv-audio-banner-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 10px 28px rgba(0, 0, 0, 0.65),
+      0 0 18px rgba(232, 184, 102, 0.28),
+      inset 0 1px 0 rgba(241, 217, 160, 0.25);
+  }
+  50% {
+    box-shadow:
+      0 10px 28px rgba(0, 0, 0, 0.65),
+      0 0 28px rgba(232, 184, 102, 0.5),
+      inset 0 1px 0 rgba(241, 217, 160, 0.38);
+  }
 }

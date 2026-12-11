@@ -81,6 +81,12 @@ pub(super) struct VersionPlan {
     pub(super) things: Vec<ThingReference>,
 }
 
+/// Active background portrait pack tasks owned by a seat for one hero.
+struct ActivePack {
+    hero: u64,
+    tasks: Vec<JoinHandle<()>>,
+}
+
 /// The look studio of the host.
 pub struct LookStudio {
     generator: Arc<ImageGenerator>,
@@ -92,6 +98,9 @@ pub struct LookStudio {
     poses: tokio::sync::Mutex<()>,
     /// The tasks that wait for a picture and record it, owned until they end.
     followers: Mutex<Vec<JoinHandle<()>>>,
+    /// Active background portrait pack tasks per seat so abandoning or switching heroes cancels
+    /// remaining pack generation before it spends on discarded heroes.
+    active_packs: Mutex<BTreeMap<u64, ActivePack>>,
 }
 
 fn assets(app: &AppState) -> PathBuf {
@@ -274,12 +283,27 @@ const CUSTOM_EDIT_TAIL: &str = concat!(
 /// What a new version of `hero` with the settled `draft` is made from: a first render of the
 /// whole description on `base_pose`, or an edit of `parent` asking only for what changed (plus
 /// any custom refinement prompt), with the base pose shown as a reference.
+#[cfg_attr(not(test), allow(dead_code, reason = "used by look tests"))]
 pub(super) fn plan_version(
     studio: &Studio,
     hero: &PublicHero,
     draft: LookDraft,
     parent: Option<LookVersion>,
     base_pose: &str,
+    custom_prompt: Option<&str>,
+) -> Result<VersionPlan, LookError> {
+    plan_version_with_pose(studio, hero, draft, parent, base_pose, false, custom_prompt)
+}
+
+/// Like [`plan_version`], adding size-appropriate proportion guidance on initial renders when a
+/// `Small` or `Tall` species reuses the `Medium` base pose mannequin.
+pub(super) fn plan_version_with_pose(
+    studio: &Studio,
+    hero: &PublicHero,
+    draft: LookDraft,
+    parent: Option<LookVersion>,
+    base_pose: &str,
+    reused_medium: bool,
     custom_prompt: Option<&str>,
 ) -> Result<VersionPlan, LookError> {
     let custom = custom_prompt
@@ -294,7 +318,8 @@ pub(super) fn plan_version(
             ),
             None => base_description,
         };
-        let prompt = studio.first_prompt(&description);
+        let frame = studio.frame_of(&hero.species)?;
+        let prompt = studio.first_prompt_for_frame(&description, frame, reused_medium);
         return Ok(VersionPlan {
             parent: None,
             draft,
@@ -389,6 +414,7 @@ impl LookStudio {
             records: tokio::sync::Mutex::new(BTreeMap::new()),
             poses: tokio::sync::Mutex::new(()),
             followers: Mutex::new(Vec::new()),
+            active_packs: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -410,6 +436,82 @@ impl LookStudio {
             .unwrap_or_else(PoisonError::into_inner);
         followers.retain(|follower| !follower.is_finished());
         followers.push(task);
+    }
+
+    /// Tracks a background portrait pack task for `(seat, hero)`, pruning completed tasks.
+    fn track_pack(&self, seat: u64, hero: u64, task: JoinHandle<()>) {
+        let mut packs = self
+            .active_packs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let entry = packs.entry(seat).or_insert_with(|| ActivePack {
+            hero,
+            tasks: Vec::new(),
+        });
+        if entry.hero != hero {
+            for old in entry.tasks.drain(..) {
+                if !old.is_finished() {
+                    old.abort();
+                }
+            }
+            entry.hero = hero;
+        } else {
+            entry.tasks.retain(|existing| !existing.is_finished());
+        }
+        entry.tasks.push(task);
+    }
+
+    /// Aborts any still-running background portrait pack tasks for `seat` unless they belong to
+    /// `keep_hero`, logs `LOOK pack_cancelled seat=<seat> hero=<hero>`, and resets any unfinished
+    /// `Pending` pack items on the abandoned hero back to `Missing`.
+    pub(crate) async fn cancel_seat_pack(
+        &self,
+        app: &AppState,
+        seat: u64,
+        keep_hero: Option<u64>,
+    ) -> Option<u64> {
+        let cancelled_hero = {
+            let mut packs = self
+                .active_packs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let should_cancel = packs
+                .get(&seat)
+                .is_some_and(|pack| keep_hero != Some(pack.hero));
+            if !should_cancel {
+                return None;
+            }
+            let pack = packs.remove(&seat)?;
+            let mut aborted_any = false;
+            for task in pack.tasks {
+                if !task.is_finished() {
+                    task.abort();
+                    aborted_any = true;
+                }
+            }
+            aborted_any.then_some(pack.hero)
+        };
+        let hero = cancelled_hero?;
+        if let Ok(mut open) = app.seats().open().await {
+            let pending_items: Vec<PackItem> = open
+                .books()
+                .hero(hero)
+                .map(|record| {
+                    PackItem::ALL
+                        .into_iter()
+                        .filter(|item| *record.pack.get(*item) == PackStatus::Pending)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !pending_items.is_empty() {
+                for item in pending_items {
+                    let _ = open.books().set_pack(hero, item, PackStatus::Missing);
+                }
+                let _ = open.save(Book::Heroes).await;
+            }
+        }
+        app.record_line_and_echo(format!("LOOK pack_cancelled seat={seat} hero={hero}"));
+        Some(hero)
     }
 
     async fn studio(app: &AppState) -> Result<Studio, LookError> {
@@ -521,10 +623,7 @@ impl LookStudio {
             .frame_of(&hero.public.species)
             .ok()?;
         let poses = Self::poses_now(app).await.ok()?;
-        let base = poses
-            .frames
-            .get(&frame)
-            .and_then(|poses| poses.base.as_ref());
+        let base = poses.base_pose_for(frame);
         base.is_none().then_some(NoPicture::NoBasePose)
     }
 
@@ -645,11 +744,10 @@ impl LookStudio {
         )?;
         let draft = studio.settle(&hero.public.species, &draft)?;
         let frame = studio.frame_of(&hero.public.species)?;
-        let base_pose = Self::poses_now(app)
-            .await?
-            .frames
-            .get(&frame)
-            .and_then(|poses| poses.base.clone())
+        let poses = Self::poses_now(app).await?;
+        let (base_pose, reused_medium) = poses
+            .base_pose_for(frame)
+            .map(|(base, reused)| (base.to_owned(), reused))
             .ok_or(LookError::PoseNotChosen { frame })?;
         let parent = self
             .with_record(app, seat, |record| {
@@ -659,12 +757,13 @@ impl LookStudio {
                 parent_of(record, kept)
             })
             .await?;
-        let plan = plan_version(
+        let plan = plan_version_with_pose(
             &studio,
             &hero.public,
             draft,
             parent,
             &base_pose,
+            reused_medium,
             custom_prompt,
         )?;
         // Checked once before Jev is asked, so a request the image service cannot take costs no
@@ -874,6 +973,9 @@ impl LookStudio {
                 Ok((cleared, record.view.clone()))
             })
             .await?;
+        if cleared {
+            self.cancel_seat_pack(app, seat, None).await;
+        }
         app.record_line(format!(
             "LOOK again seat={seat} cleared={}",
             if cleared { "yes" } else { "no" }
@@ -929,13 +1031,15 @@ impl LookStudio {
                 Ok((kept, record.view.clone()))
             })
             .await?;
+        self.cancel_seat_pack(app, seat, Some(hero.hero)).await;
+        let hero_id = hero.hero;
         let studio = Arc::clone(self);
         let owner = Arc::clone(app);
         let task = tokio::spawn(async move {
             studio.lock_in(&owner, seat, &hero, &ask.draft, kept).await;
         });
         if !wait {
-            self.keep(task);
+            self.track_pack(seat, hero_id, task);
             return Ok(self.supplied(app, seat, view).await);
         }
         task.await.map_err(|_| LookError::Stopped)?;
@@ -1018,14 +1122,26 @@ impl LookStudio {
         item: Option<PackItem>,
         unmade: fn(&PackStatus) -> bool,
     ) -> Result<Vec<PackItem>, LookError> {
-        let items = {
+        let (seat, items) = {
             let mut open = app.seats().open().await?;
+            let seat = open
+                .books()
+                .records()
+                .iter()
+                .find(|record| record.hero == Some(hero))
+                .map(|record| record.seat);
             let items = open.books().claim_pack(hero, item, unmade)?;
             if !items.is_empty() {
                 open.save(Book::Heroes).await?;
             }
-            items
+            (seat, items)
         };
+        if let Some(seat) = seat {
+            self.cancel_seat_pack(app, seat, Some(hero)).await;
+        }
+        if items.is_empty() {
+            return Ok(items);
+        }
         let studio = Arc::clone(self);
         let owner = Arc::clone(app);
         let claimed = items.clone();
@@ -1034,7 +1150,10 @@ impl LookStudio {
                 studio.make_item(&owner, hero, item).await;
             }
         });
-        self.keep(task);
+        match seat {
+            Some(seat) => self.track_pack(seat, hero, task),
+            None => self.keep(task),
+        }
         Ok(items)
     }
 
@@ -1302,23 +1421,29 @@ impl LookStudio {
         if held(category).is_some() {
             return Err(PictureFailure::Held);
         }
-        let base = match studio.frame_of(&record.species) {
-            Ok(frame) => Self::poses_now(app).await.ok().and_then(|poses| {
+        let frame = studio.frame_of(&record.species).ok();
+        let pose = match frame {
+            Some(frame) => Self::poses_now(app).await.ok().and_then(|poses| {
                 poses
-                    .frames
-                    .get(&frame)
-                    .and_then(|poses| poses.base.clone())
+                    .base_pose_for(frame)
+                    .map(|(base, reused)| (base.to_owned(), reused))
             }),
-            Err(_) => None,
+            None => None,
+        };
+        let prompt = match (frame, &pose) {
+            (Some(frame), Some((_, reused_medium))) => {
+                studio.first_prompt_for_frame(&description, frame, *reused_medium)
+            }
+            _ => studio.first_prompt(&description),
         };
         let mut request = ImageRequest::new(
-            &studio.first_prompt(&description),
+            &prompt,
             &item_name(PackItem::Portrait, record.id),
             Some(Purpose::Figure),
             Some(studio.prompts.pose_aspect),
         )
         .map_err(|_| PictureFailure::Backend)?;
-        if let Some(base) = base {
+        if let Some((base, _)) = pose {
             request = request
                 .editing(&base)
                 .map_err(|_| PictureFailure::Backend)?;
@@ -1458,6 +1583,7 @@ impl LookStudio {
             open.books().unlock_hero(hero.hero)?;
             open.save(Book::Heroes).await?;
         }
+        self.cancel_seat_pack(app, seat, None).await;
         self.unlock(app, seat, hero.hero).await;
         crate::seat::lobby::show(app).await;
         app.record_line_and_echo(format!("LOOK reopened seat={seat} hero={}", hero.hero));
@@ -1786,6 +1912,7 @@ impl LookStudio {
             open.save(Book::Seats).await?;
             card.id
         };
+        self.cancel_seat_pack(app, seat, Some(hero)).await;
         let view = self
             .with_record(app, seat, |record| {
                 record.view = LookStudioView::default();
@@ -1813,6 +1940,12 @@ impl LookStudio {
             .clone();
         open.books().choose_hero(&key, bind.hero)?;
         open.save(Book::Seats).await?;
+        drop(open);
+        if let Some(studio) = app.look() {
+            studio
+                .cancel_seat_pack(app, bind.seat, Some(bind.hero))
+                .await;
+        }
         app.record_line(format!("LOOK hero seat={} hero={}", bind.seat, bind.hero));
         Ok(bind)
     }

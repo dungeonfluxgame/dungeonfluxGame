@@ -243,6 +243,7 @@ async fn post_seat_roll(
 ) -> Response {
     let mut rate_limited: Option<u64> = None;
     let mut withheld_refusal: Option<crate::seat::request::SeatError> = None;
+    let mut resolved_seat: Option<u64> = None;
     let result = async {
         let routes = app
             .check_rolls()
@@ -252,6 +253,7 @@ async fn post_seat_roll(
             .await
             .map_err(|error| refused(CheckError::Seat(error)))?
             .seat();
+        resolved_seat = Some(seat);
         if let Ok(engine) = app.engine()
             && let Err(error) = crate::seat::table::withheld_gate(engine, seat, false).await
         {
@@ -274,10 +276,12 @@ async fn post_seat_roll(
         .await
     }
     .await;
+    let seat_label = resolved_seat.map_or_else(|| "-".to_owned(), |seat| seat.to_string());
     if let Some(error) = withheld_refusal {
         app.record_line(format!(
-            "PERSONA refused verb=seat_roll error={}",
-            error.key()
+            "PERSONA refused verb=seat_roll seat={seat_label} error={} detail={:?}",
+            error.key(),
+            error.to_string()
         ));
         return reply::<SeatRolled, crate::seat::request::SeatError>(Err(error));
     }
@@ -297,8 +301,9 @@ async fn post_seat_roll(
     }
     if let Err(error) = &result {
         app.record_line(format!(
-            "PERSONA refused verb=seat_roll error={}",
-            error.key()
+            "PERSONA refused verb=seat_roll seat={seat_label} error={} detail={:?}",
+            error.key(),
+            error.to_string()
         ));
     }
     reply(result)

@@ -1,22 +1,39 @@
-//! Live 16:9 TV scene-plate rendering for opening scenes and Storyteller turns (`ALPHA-019`).
+//! Live TV scene-plate rendering, continuity, cancellation, and background SAM3 scanning for
+//! opening scenes and Storyteller turns (`ALPHA-019`, `ALPHA-036`, `ALPHA-040`, `ALPHA-043`,
+//! `ALPHA-045`).
 //!
-//! Builds SRD 5.2.1-safe, text-free fantasy scene prompts from the current location, atmosphere,
-//! and seated heroes, submits them through [`crate::imagegen::ImageGenerator`], and swaps
-//! `ImageSlot::TvBackdrop` as soon as the rendered PNG lands in the session media library.
-//! Never blocks player turns or clobbers an active `"<Hero> is acting..."` indicator.
+//! Uses DungeonFlux's house photography style (`BriefStyle::default()`), hero visual descriptions
+//! from `assets/playground/look/studio.json` (`LookStudio::locked_look`), seated hero reference
+//! sheets (`ref-*.png`, falling back to `portrait-*.png`), native OpenAI/Codex landscape framing
+//! (`1536x1024`, 3:2), edit-from-previous-plate continuity when staying in the same location,
+//! stale-job abort/discard on rapid scene shifts, and non-blocking SAM3 scanning on completion.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
+use df_campaign::table_link::descriptor::ProviderCapability;
 use df_playground::fixture::PlateKind;
 use df_playground::lobby::change::{RoleplayEdit, ScreenEdit};
 use df_playground::overlay::{Edit, Glyph};
 use df_playground::scene::{ImageSlot, SceneChange};
+use df_scene_layout::SceneLayout;
 
+use super::clean_phrase;
+use crate::imagegen::model::PictureSize;
 use crate::imagegen::{Aspect, ImageRequest, JobState, JobView, Purpose};
+use crate::locate::{
+    CharacterRequest, IdentifyRequest, LAYOUT_DIRECTORY, LocateRequest, SCAN_BACKEND_VARIABLE,
+    ask_identity, check_picture_name, identity_submission, prepare_identity, scan_picture,
+    store_identification,
+};
+use crate::look::LookStudio;
+use crate::media_library::media_directory;
+use crate::movement::brief::BriefStyle;
+use crate::speech::Speech;
 use crate::state::AppState;
 
 /// TV banner shown while the opening scene plate is rendering.
@@ -26,87 +43,402 @@ pub(super) const UPDATING_SCENE_TITLE: &str = "Updating the scene...";
 /// Maximum time waited for one live scene-plate render before releasing the waiter task.
 pub(super) const SCENE_PLATE_TIMEOUT: Duration = Duration::from_secs(180);
 /// Safe prompt length cap well below backend text limits (4,000 chars) after direction suffix.
-const MAXIMUM_SCENE_PROMPT_CHARS: usize = 1_600;
+const MAXIMUM_SCENE_PROMPT_CHARS: usize = 2_400;
+/// Native OpenAI/Codex landscape dimensions (`1536x1024` = `3:2`) so delivered plates match
+/// requested framing without reshaping or distortion.
+const NATIVE_LANDSCAPE_WIDTH_PX: u32 = 1_536;
+const NATIVE_LANDSCAPE_HEIGHT_PX: u32 = 1_024;
+/// Default cooldown turns when staying in the same location (`DF_SCENE_PLATE_COOLDOWN_TURNS`).
+pub(super) const DEFAULT_SCENE_PLATE_COOLDOWN_TURNS: u64 = 1;
+/// Default periodic refresh cadence in turns (`DF_SCENE_PLATE_CADENCE_TURNS`; `0` disables forced
+/// periodic refreshes while still rendering on location changes and explicit model requests).
+pub(super) const DEFAULT_SCENE_PLATE_CADENCE_TURNS: u64 = 3;
+/// Environment variable overriding same-location scene-plate cooldown turns (default `1`).
+pub(super) const SCENE_PLATE_COOLDOWN_TURNS_ENV: &str = "DF_SCENE_PLATE_COOLDOWN_TURNS";
+/// Environment variable overriding periodic scene-plate refresh cadence turns (default `3`).
+pub(super) const SCENE_PLATE_CADENCE_TURNS_ENV: &str = "DF_SCENE_PLATE_CADENCE_TURNS";
+/// Environment variable toggling background SAM3 plate scanning (default `true`).
+pub(super) const SCENE_SAM3_ENABLED_ENV: &str = "DF_SCENE_SAM3_ENABLED";
 
 static NEXT_PLATE_ORDINAL: AtomicU64 = AtomicU64::new(1);
 
-/// Visual-only summary of one seated hero included in a 16:9 scene-plate prompt.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct SeatedHeroVisual {
-    pub(super) species: String,
-    pub(super) class: String,
-    pub(super) details: Vec<String>,
+/// Active rendered plate metadata and optional SAM3 layout cached for the current session.
+#[derive(Debug, Clone)]
+pub(super) struct ActivePlate {
+    pub(super) location: String,
+    pub(super) media: String,
+    pub(super) layout: Option<SceneLayout>,
 }
 
-/// Collects visual summaries for all currently seated heroes from the session's seat books.
+/// Shared lifecycle cell for one session's in-flight scene-plate render, background SAM3 scan,
+/// monotonic generation counter, and latest completed plate metadata.
+#[derive(Debug, Default)]
+pub(super) struct PlateSlot {
+    render_task: Mutex<Option<JoinHandle<()>>>,
+    scan_task: Mutex<Option<JoinHandle<()>>>,
+    generation: AtomicU64,
+    active: Mutex<Option<ActivePlate>>,
+}
+
+impl PlateSlot {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Bumps the generation counter and aborts any in-flight plate render or SAM3 scan task.
+    pub(super) fn stop(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        if let Some(handle) = self
+            .render_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            handle.abort();
+        }
+        if let Some(handle) = self
+            .scan_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            handle.abort();
+        }
+    }
+
+    /// Current generation number.
+    pub(super) fn current_generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Returns the active plate media file if it belongs to `location` (for edit continuity).
+    pub(super) fn continuity_base_for(&self, location: &str) -> Option<String> {
+        let wanted = clean_phrase(location);
+        let guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.as_ref().and_then(|plate| {
+            clean_phrase(&plate.location)
+                .eq_ignore_ascii_case(&wanted)
+                .then(|| plate.media.clone())
+        })
+    }
+
+    /// Records the latest completed plate if `generation` is still current.
+    fn record_ready(&self, generation: u64, location: String, media: String) -> bool {
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return false;
+        }
+        let mut guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(ActivePlate {
+            location,
+            media,
+            layout: None,
+        });
+        true
+    }
+
+    /// Attaches a scanned SAM3 `SceneLayout` to the active plate if `generation` is still current.
+    pub(super) fn set_layout(&self, generation: u64, layout: SceneLayout) -> bool {
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return false;
+        }
+        let mut guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(plate) = guard.as_mut() {
+            plate.layout = Some(layout);
+            return true;
+        }
+        false
+    }
+
+    /// Replaces the tracked render handle, aborting any earlier in-flight task. Returns `true`
+    /// when an unfinished prior task was aborted.
+    fn replace_render_task(&self, handle: JoinHandle<()>) -> bool {
+        let earlier = self
+            .render_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(handle);
+        if let Some(earlier) = earlier {
+            let was_running = !earlier.is_finished();
+            earlier.abort();
+            return was_running;
+        }
+        false
+    }
+
+    /// Replaces the tracked SAM3 scan handle, aborting any earlier in-flight scan.
+    fn replace_scan_task(&self, handle: JoinHandle<()>) {
+        let earlier = self
+            .scan_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(handle);
+        if let Some(earlier) = earlier {
+            earlier.abort();
+        }
+    }
+
+    /// Looks up a matching character region in the active plate's cached SAM3 layout by exact id
+    /// slug or display name. Returns `(matched_label, other_labels, media_file)`.
+    pub(super) fn find_speaker_region(
+        &self,
+        speaker_name: &str,
+    ) -> Option<(String, Vec<String>, String)> {
+        let slug = Speech::npc_voice_slug(speaker_name);
+        let guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        let plate = guard.as_ref()?;
+        let layout = plate.layout.as_ref()?;
+        let matched = layout.regions().iter().find_map(|region| {
+            let label = region.label()?;
+            let slug_match = slug
+                .as_deref()
+                .is_some_and(|candidate| label.eq_ignore_ascii_case(candidate));
+            let display_match = region
+                .display_name()
+                .is_some_and(|display| display.eq_ignore_ascii_case(speaker_name.trim()));
+            (slug_match || display_match).then(|| label.to_owned())
+        })?;
+        let others: Vec<String> = layout
+            .names()
+            .into_iter()
+            .filter(|name| *name != matched)
+            .map(str::to_owned)
+            .collect();
+        Some((matched, others, plate.media.clone()))
+    }
+}
+
+/// Visual-only summary of one seated hero included in a scene-plate prompt and reference list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SeatedHeroVisual {
+    pub(super) persona_id: String,
+    pub(super) display_name: String,
+    pub(super) species: String,
+    pub(super) class: String,
+    pub(super) description: String,
+    pub(super) reference_picture: Option<String>,
+}
+
+/// Native OpenAI/Codex landscape aspect (`1536x1024` -> `3:2`) so delivered plates never distort.
+pub(super) fn native_plate_aspect() -> Aspect {
+    PictureSize::new(NATIVE_LANDSCAPE_WIDTH_PX, NATIVE_LANDSCAPE_HEIGHT_PX)
+        .ok()
+        .and_then(Aspect::of_size)
+        .unwrap_or(Aspect::WIDE)
+}
+
+/// Runtime scene-plate policy loaded from environment variables on each turn so restarting a
+/// container with updated env vars immediately changes cadence, cooldown, or SAM3 behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ScenePlatePolicy {
+    pub(super) cooldown_turns: u64,
+    pub(super) cadence_turns: u64,
+    pub(super) sam3_enabled: bool,
+}
+
+impl Default for ScenePlatePolicy {
+    fn default() -> Self {
+        Self {
+            cooldown_turns: DEFAULT_SCENE_PLATE_COOLDOWN_TURNS,
+            cadence_turns: DEFAULT_SCENE_PLATE_CADENCE_TURNS,
+            sam3_enabled: true,
+        }
+    }
+}
+
+impl ScenePlatePolicy {
+    pub(super) fn from_environment() -> Self {
+        let cooldown_turns = crate::environment::text(SCENE_PLATE_COOLDOWN_TURNS_ENV)
+            .and_then(|raw| raw.parse::<u64>().ok())
+            .unwrap_or(DEFAULT_SCENE_PLATE_COOLDOWN_TURNS);
+        let cadence_turns = crate::environment::text(SCENE_PLATE_CADENCE_TURNS_ENV)
+            .and_then(|raw| raw.parse::<u64>().ok())
+            .unwrap_or(DEFAULT_SCENE_PLATE_CADENCE_TURNS);
+        let sam3_enabled = parse_bool_env(
+            crate::environment::text(SCENE_SAM3_ENABLED_ENV).as_deref(),
+            true,
+        );
+        Self {
+            cooldown_turns,
+            cadence_turns,
+            sam3_enabled,
+        }
+    }
+}
+
+pub(super) fn parse_bool_env(raw: Option<&str>, default: bool) -> bool {
+    match raw.map(|text| text.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "true" | "yes" | "on") => true,
+        Some("0" | "false" | "no" | "off") => false,
+        _ => default,
+    }
+}
+
+/// Decides whether a gameplay turn should trigger a new scene plate (`ALPHA-043`, `ALPHA-045`)
+/// using the active runtime [`ScenePlatePolicy`] from environment variables:
+/// - Always renders when `location_changed` is true.
+/// - Enforces `cooldown_turns` when staying in the exact same location
+///   (`turns_since_last_plate <= cooldown_turns`) so consecutive same-location turns never burn.
+/// - Renders after cooldown when the Storyteller requests a visual shift (`model_requested`) or
+///   when `cadence_turns > 0 && turns_since_last_plate >= cadence_turns`.
+pub(super) fn should_render_turn_plate_with(
+    policy: ScenePlatePolicy,
+    location_changed: bool,
+    model_requested: bool,
+    turns_since_last_plate: u64,
+) -> bool {
+    if location_changed {
+        return true;
+    }
+    if turns_since_last_plate <= policy.cooldown_turns {
+        return false;
+    }
+    model_requested || (policy.cadence_turns > 0 && turns_since_last_plate >= policy.cadence_turns)
+}
+
+/// Evaluates [`should_render_turn_plate_with`] against the current environment's policy.
+pub(super) fn should_render_turn_plate(
+    location_changed: bool,
+    model_requested: bool,
+    turns_since_last_plate: u64,
+) -> bool {
+    should_render_turn_plate_with(
+        ScenePlatePolicy::from_environment(),
+        location_changed,
+        model_requested,
+        turns_since_last_plate,
+    )
+}
+
+/// Collects visual summaries and reference pictures (`ref-*.png` preferred, `portrait-*.png`
+/// fallback) for all currently seated heroes using `studio.json` (`LookStudio::locked_look`).
 pub(super) async fn collect_seated_hero_visuals(app: &AppState) -> Vec<SeatedHeroVisual> {
-    let Ok(mut open) = app.seats().open().await else {
-        return Vec::new();
+    let records = {
+        let Ok(mut open) = app.seats().open().await else {
+            return Vec::new();
+        };
+        let books = open.books();
+        let mut seated = books.records().to_vec();
+        seated.sort_by_key(|record| record.seat);
+        let mut heroes = Vec::new();
+        for record in seated {
+            let Some(hero_id) = record.hero else {
+                continue;
+            };
+            let Some(hero) = books.hero(hero_id).cloned() else {
+                continue;
+            };
+            let persona = record
+                .persona
+                .clone()
+                .unwrap_or_else(|| crate::creation::rules::sheet_id(hero_id));
+            heroes.push((persona, hero));
+        }
+        heroes
     };
-    let books = open.books();
-    let mut records = books.records().to_vec();
-    records.sort_by_key(|record| record.seat);
-    let mut visuals = Vec::new();
-    for record in records {
-        let Some(hero_id) = record.hero else {
-            continue;
-        };
-        let Some(hero) = books.hero(hero_id) else {
-            continue;
-        };
-        let details = hero
-            .look
-            .as_ref()
-            .map(|look| {
-                look.details
-                    .iter()
-                    .take(4)
-                    .map(|detail| detail.what.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
+
+    let media_dir = media_directory(app.playground().files());
+    let mut visuals = Vec::with_capacity(records.len());
+    for (persona_id, hero) in records {
+        let locked_look = LookStudio::locked_look(app, &hero)
+            .await
+            .ok()
+            .flatten()
+            .filter(|look| !look.trim().is_empty());
+        let description = locked_look.unwrap_or_else(|| {
+            let details: Vec<String> = hero
+                .look
+                .as_ref()
+                .map(|look| {
+                    look.details
+                        .iter()
+                        .take(4)
+                        .map(|detail| detail.what.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if details.is_empty() {
+                format!("a {} {} adventurer", hero.species.trim(), hero.class.trim())
+            } else {
+                format!(
+                    "a {} {} adventurer ({})",
+                    hero.species.trim(),
+                    hero.class.trim(),
+                    details.join(", ")
+                )
+            }
+        });
+
+        let sheet_ref = LookStudio::reference_of(app, &persona_id)
+            .await
+            .ok()
+            .flatten();
+        let candidates = [
+            sheet_ref.as_deref(),
+            hero.pack.sheet.picture(),
+            hero.portrait.as_deref(),
+            hero.pack.portrait.picture(),
+            hero.pack.headshot.picture(),
+        ];
+        let reference_picture = candidates
+            .into_iter()
+            .flatten()
+            .find(|picture| is_existing_media_picture(&media_dir, picture))
+            .map(str::to_owned);
+
         visuals.push(SeatedHeroVisual {
-            species: hero.species.clone(),
-            class: hero.class.clone(),
-            details,
+            persona_id,
+            display_name: hero.name,
+            species: hero.species,
+            class: hero.class,
+            description,
+            reference_picture,
         });
     }
     visuals
 }
 
-/// Builds a rich 16:9 opening scene-plate prompt for `location`, `atmosphere`, and `heroes`.
-///
-/// Omits hero proper names so the image model never paints names onto signboards, and enforces
-/// original/SRD 5.2.1 fantasy direction with zero readable text and zero NSFW content.
+fn is_existing_media_picture(media_dir: &Path, picture: &str) -> bool {
+    check_picture_name(picture).is_ok() && media_dir.join(picture).is_file()
+}
+
+/// Builds an opening scene-plate prompt using DungeonFlux's house photography style
+/// (`BriefStyle::default()`), omitting hero proper names so no names appear on signboards.
 pub(super) fn build_opening_plate_prompt(
     location: &str,
     atmosphere: &str,
     heroes: &[SeatedHeroVisual],
 ) -> String {
+    let style = BriefStyle::default();
     let place = location.trim();
     let mood = atmosphere.trim();
-    let mut prompt = format!(
-        "Wide cinematic 16:9 painterly medieval fantasy establishing scene of {place}. \
-         Rich warm directional lighting, atmospheric depth, fine architectural and environmental \
-         detail. {mood}"
-    );
+    let mut prompt = format!("{} {place}. {mood}", style.direction);
     append_party_visuals(&mut prompt, heroes);
-    append_plate_guardrails(&mut prompt);
+    append_house_closing(&mut prompt, &style);
     truncate_chars(&prompt, MAXIMUM_SCENE_PROMPT_CHARS)
 }
 
-/// Builds a 16:9 scene-plate prompt for an in-play Storyteller visual shift.
+/// Builds an in-play turn scene-plate prompt using DungeonFlux's house style. When `editing_base`
+/// is true, instructs the model to edit from the previous plate for room and character continuity.
 pub(super) fn build_turn_plate_prompt(
     location: &str,
     visual_prompt: &str,
     heroes: &[SeatedHeroVisual],
+    editing_base: bool,
 ) -> String {
+    let style = BriefStyle::default();
     let place = location.trim();
     let detail = visual_prompt.trim();
-    let mut prompt =
-        format!("Wide cinematic 16:9 painterly medieval fantasy scene at {place}. {detail}");
+    let mut prompt = if editing_base {
+        format!(
+            "Edit this picture of {place} to show the next beat while keeping the same room, \
+             architecture, lighting, and people consistent: {detail}. {} {place}.",
+            style.direction
+        )
+    } else {
+        format!("{} {place}. {detail}", style.direction)
+    };
     append_party_visuals(&mut prompt, heroes);
-    append_plate_guardrails(&mut prompt);
+    append_house_closing(&mut prompt, &style);
     truncate_chars(&prompt, MAXIMUM_SCENE_PROMPT_CHARS)
 }
 
@@ -117,29 +449,27 @@ fn append_party_visuals(prompt: &mut String, heroes: &[SeatedHeroVisual]) {
     let figures: Vec<String> = heroes
         .iter()
         .take(6)
-        .map(|hero| {
-            let species = hero.species.trim();
-            let class = hero.class.trim();
-            if hero.details.is_empty() {
-                format!("a {species} {class} adventurer")
-            } else {
-                format!(
-                    "a {species} {class} adventurer ({})",
-                    hero.details.join(", ")
-                )
-            }
-        })
+        .map(|hero| format!("a person ({})", hero.description.trim()))
         .collect();
-    prompt.push_str(" Adventurers present in the scene: ");
+    prompt.push_str(" People in the scene: ");
     prompt.push_str(&figures.join("; "));
     prompt.push('.');
 }
 
-fn append_plate_guardrails(prompt: &mut String) {
-    prompt.push_str(
-        " Original high-fantasy illustration style, no readable text, no letters, no UI frames, \
-         no watermarks, strictly family-safe fantasy adventure with no explicit content.",
-    );
+fn append_house_closing(prompt: &mut String, style: &BriefStyle) {
+    prompt.push(' ');
+    prompt.push_str(&style.writing);
+    prompt.push_str(" Strictly family-safe fantasy adventure with no explicit content.");
+}
+
+fn house_avoid_terms() -> Vec<String> {
+    let mut avoid = BriefStyle::default().avoid;
+    for extra in ["watermarks", "explicit content"] {
+        if !avoid.iter().any(|item| item == extra) {
+            avoid.push(extra.to_owned());
+        }
+    }
+    avoid
 }
 
 fn truncate_chars(text: &str, maximum_chars: usize) -> String {
@@ -167,40 +497,95 @@ fn next_plate_media_name(app: &AppState, kind: &str) -> String {
     format!("plate-{prefix}{clean_kind}-{ordinal}")
 }
 
-/// Spawns a bounded, session-owned task that renders `prompt` as a 16:9 TV scene plate and swaps
-/// `ImageSlot::TvBackdrop` once stored. Any earlier in-flight plate task in `plate_slot` is
-/// aborted so rapid scene shifts never pile up stale updates.
+/// Parameters for spawning one live scene-plate render job.
+pub(super) struct PlateRenderSpec {
+    pub(super) kind: &'static str,
+    pub(super) title_indicator: &'static str,
+    pub(super) location: String,
+    pub(super) prompt: String,
+    pub(super) heroes: Vec<SeatedHeroVisual>,
+    pub(super) continuity_base: Option<String>,
+}
+
+/// Spawns a bounded, session-owned task that renders `spec` at native `1536x1024` (3:2) landscape
+/// aspect with seated hero references (and optional previous-plate base for same-location
+/// continuity). Any earlier in-flight plate task in `plate_slot` is aborted immediately, and any
+/// late-finishing superseded plate is discarded with `NARRATIVE plate_discarded`.
 pub(super) fn spawn_scene_plate_render(
     app: Arc<AppState>,
-    plate_slot: Arc<Mutex<Option<JoinHandle<()>>>>,
-    kind: &'static str,
-    title_indicator: &'static str,
-    prompt: String,
+    plate_slot: Arc<PlateSlot>,
+    spec: PlateRenderSpec,
 ) {
     let generator = app.image_generator();
     if !generator.generates() {
         app.record_line(format!(
-            "NARRATIVE scene_plate_skipped kind={kind} reason=disabled"
+            "NARRATIVE scene_plate_skipped kind={} reason=disabled",
+            spec.kind
         ));
         return;
     }
-    let media_name = next_plate_media_name(&app, kind);
+
+    let media_dir = media_directory(app.playground().files());
+    let limits = generator.backend_limits();
+    let base = spec
+        .continuity_base
+        .filter(|candidate| is_existing_media_picture(&media_dir, candidate));
+    let ref_room = limits
+        .maximum_pictures
+        .saturating_sub(usize::from(base.is_some()));
+
+    let mut attached_refs = Vec::new();
+    let mut dropped_refs = Vec::new();
+    for hero in &spec.heroes {
+        let Some(picture) = hero.reference_picture.as_ref() else {
+            continue;
+        };
+        if attached_refs.contains(picture) {
+            continue;
+        }
+        if attached_refs.len() < ref_room {
+            attached_refs.push(picture.clone());
+        } else {
+            dropped_refs.push(picture.clone());
+        }
+    }
+
+    let my_generation = plate_slot.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let media_name = next_plate_media_name(&app, spec.kind);
+    let kind = spec.kind;
+    let title_indicator = spec.title_indicator;
+    let location = spec.location;
+    let prompt = spec.prompt;
+    let heroes = spec.heroes;
+
+    app.record_line(format!(
+        "NARRATIVE scene_plate_request kind={kind} media={media_name} base={} count={} \
+         left_out={} generation={my_generation}",
+        base.as_deref().unwrap_or("-"),
+        attached_refs.len(),
+        dropped_refs.len()
+    ));
+
     let task_app = Arc::clone(&app);
+    let task_slot = Arc::clone(&plate_slot);
     let handle = tokio::spawn(async move {
         set_plate_indicator_if_idle(&task_app, title_indicator).await;
-        let avoid = vec![
-            "readable text".to_owned(),
-            "letters".to_owned(),
-            "watermarks".to_owned(),
-            "explicit content".to_owned(),
-        ];
-        let request = match ImageRequest::new(
+        let avoid = house_avoid_terms();
+        let built = ImageRequest::new(
             &prompt,
             &media_name,
             Some(Purpose::Plate),
-            Some(Aspect::WIDE),
-        ) {
-            Ok(request) => request.avoiding(&avoid),
+            Some(native_plate_aspect()),
+        )
+        .and_then(|request| match &base {
+            Some(base_file) => request.editing(base_file),
+            None => Ok(request),
+        })
+        .and_then(|request| request.following(&attached_refs))
+        .map(|request| request.avoiding(&avoid).leaving_out(&dropped_refs));
+
+        let request = match built {
+            Ok(request) => request,
             Err(error) => {
                 task_app.record_line_and_echo(format!(
                     "NARRATIVE scene_plate_failed kind={kind} reason={}",
@@ -210,6 +595,7 @@ pub(super) fn spawn_scene_plate_render(
                 return;
             }
         };
+
         let started = match generator.start(&task_app, request).await {
             Ok(started) => started,
             Err(error) => {
@@ -221,11 +607,20 @@ pub(super) fn spawn_scene_plate_render(
                 return;
             }
         };
+
         match tokio::time::timeout(SCENE_PLATE_TIMEOUT, started.finished).await {
             Ok(Ok(Ok(JobView {
                 state: JobState::Stored { provenance, .. },
                 ..
             }))) => {
+                if task_slot.current_generation() != my_generation {
+                    task_app.record_line_and_echo(format!(
+                        "NARRATIVE plate_discarded kind={kind} media={} generation={my_generation}",
+                        provenance.media_file
+                    ));
+                    clear_plate_indicator_if_matching(&task_app, title_indicator).await;
+                    return;
+                }
                 let change = SceneChange::Image {
                     slot: ImageSlot::TvBackdrop,
                     media: provenance.media_file.clone(),
@@ -233,14 +628,34 @@ pub(super) fn spawn_scene_plate_render(
                     rotation_degrees: 0,
                     slide: None,
                     layout: None,
-                    plate: PlateKind::default(),
+                    plate: PlateKind::Room,
                 };
                 match crate::playground::apply_scene_changes(&task_app, vec![change]).await {
                     Ok(_) => {
-                        task_app.record_line_and_echo(format!(
-                            "NARRATIVE scene_plate_ready kind={kind} media={}",
-                            provenance.media_file
-                        ));
+                        if !task_slot.record_ready(
+                            my_generation,
+                            location.clone(),
+                            provenance.media_file.clone(),
+                        ) {
+                            task_app.record_line_and_echo(format!(
+                                "NARRATIVE plate_discarded kind={kind} media={} \
+                                 generation={my_generation}",
+                                provenance.media_file
+                            ));
+                        } else {
+                            task_app.record_line_and_echo(format!(
+                                "NARRATIVE scene_plate_ready kind={kind} media={} count={}",
+                                provenance.media_file,
+                                attached_refs.len()
+                            ));
+                            spawn_sam3_background_scan(
+                                Arc::clone(&task_app),
+                                Arc::clone(&task_slot),
+                                my_generation,
+                                provenance.media_file,
+                                heroes,
+                            );
+                        }
                     }
                     Err(error) => {
                         task_app.record_line_and_echo(format!(
@@ -282,13 +697,203 @@ pub(super) fn spawn_scene_plate_render(
         }
         clear_plate_indicator_if_matching(&task_app, title_indicator).await;
     });
-    let earlier = plate_slot
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .replace(handle);
-    if let Some(earlier) = earlier {
-        earlier.abort();
+
+    if plate_slot.replace_render_task(handle) {
+        app.record_line(format!(
+            "NARRATIVE plate_cancelled kind={kind} superseded_by={my_generation}"
+        ));
     }
+}
+
+/// Checks whether background SAM3 scanning is enabled (`DF_SCENE_SAM3_ENABLED`, default `true`)
+/// and a SAM3 scan backend (`fal`, `forge`, or dev `fixture`) is configured in the environment.
+pub(super) fn is_sam_scan_configured() -> bool {
+    if !ScenePlatePolicy::from_environment().sam3_enabled {
+        return false;
+    }
+    match crate::environment::text(SCAN_BACKEND_VARIABLE).as_deref() {
+        None | Some("fal") => crate::credentials::key(ProviderCapability::Image).is_some(),
+        Some("forge") => crate::forge::client_from_environment().is_ok(),
+        #[cfg(feature = "dev-surfaces")]
+        Some(backend)
+            if backend == crate::fixture_host::BACKEND_NAME
+                && crate::fixture_host::installed().is_some() =>
+        {
+            true
+        }
+        Some(_) => false,
+    }
+}
+
+/// Spawns a non-blocking SAM3 scan of `media_file` (plus optional character identification when
+/// `app.text()` and candidate cast exist) and attaches the resulting `SceneLayout` to the TV
+/// backdrop so speaking NPCs receive TV highlight callouts (`ALPHA-040`).
+fn spawn_sam3_background_scan(
+    app: Arc<AppState>,
+    plate_slot: Arc<PlateSlot>,
+    generation: u64,
+    media_file: String,
+    heroes: Vec<SeatedHeroVisual>,
+) {
+    if !is_sam_scan_configured() {
+        app.record_line(format!(
+            "NARRATIVE sam_scan_skipped media={media_file} reason=not_configured"
+        ));
+        return;
+    }
+
+    let task_app = Arc::clone(&app);
+    let task_slot = Arc::clone(&plate_slot);
+    let handle = tokio::spawn(async move {
+        let files = task_app.playground().files();
+        let media_dir = media_directory(files);
+        let layouts_dir = files.assets().join(LAYOUT_DIRECTORY);
+        let request = LocateRequest {
+            picture: media_file.clone(),
+            prompt: None,
+            masks: None,
+        };
+        let scanned = match scan_picture(&media_dir, &layouts_dir, &request).await {
+            Ok(scanned) => scanned,
+            Err(error) => {
+                task_app.record_line(format!(
+                    "NARRATIVE sam_scan_failed media={media_file} error={}",
+                    error.key()
+                ));
+                return;
+            }
+        };
+        if task_slot.current_generation() != generation {
+            task_app.record_line(format!(
+                "NARRATIVE sam_scan_discarded media={media_file} generation={generation}"
+            ));
+            return;
+        }
+
+        let mut layout = scanned.layout;
+        if !layout.regions().is_empty()
+            && let Some(text) = task_app.text()
+        {
+            let characters = build_identify_candidates(&task_app, &heroes);
+            if !characters.is_empty()
+                && let Some(identified) = identify_plate_characters(
+                    &media_dir,
+                    &layouts_dir,
+                    &media_file,
+                    &text,
+                    characters,
+                )
+                .await
+            {
+                layout = identified;
+            }
+        }
+
+        if !task_slot.set_layout(generation, layout.clone()) {
+            task_app.record_line(format!(
+                "NARRATIVE sam_scan_discarded media={media_file} generation={generation}"
+            ));
+            return;
+        }
+
+        let named_count = layout.names().len();
+        let region_count = layout.regions().len();
+        let attach = SceneChange::Image {
+            slot: ImageSlot::TvBackdrop,
+            media: media_file.clone(),
+            caption: None,
+            rotation_degrees: 0,
+            slide: None,
+            layout: Some(layout),
+            plate: PlateKind::Room,
+        };
+        let _ = crate::playground::apply_scene_changes(&task_app, vec![attach]).await;
+        task_app.record_line(format!(
+            "NARRATIVE sam_scan_ready media={media_file} regions={region_count} \
+             named={named_count}"
+        ));
+    });
+    plate_slot.replace_scan_task(handle);
+}
+
+fn build_identify_candidates(app: &AppState, heroes: &[SeatedHeroVisual]) -> Vec<CharacterRequest> {
+    let mut candidates = Vec::new();
+    for hero in heroes {
+        candidates.push(CharacterRequest {
+            name: hero.persona_id.clone(),
+            display_name: Some(hero.display_name.clone()),
+            description: Some(hero.description.clone()),
+            portrait: hero.reference_picture.clone(),
+        });
+    }
+    if let Some(story) = app.narrative().load_story(app) {
+        for character in story.characters {
+            if character.is_player() {
+                continue;
+            }
+            if candidates
+                .iter()
+                .any(|existing| existing.name == character.id)
+            {
+                continue;
+            }
+            let desc = if character.look.trim().is_empty() {
+                character.role.clone()
+            } else {
+                character.look
+            };
+            candidates.push(CharacterRequest {
+                name: character.id,
+                display_name: Some(character.name),
+                description: Some(desc),
+                portrait: None,
+            });
+        }
+    }
+    candidates
+}
+
+async fn identify_plate_characters(
+    media_dir: &Path,
+    layouts_dir: &Path,
+    picture: &str,
+    text: &crate::text::TextRuntime,
+    characters: Vec<CharacterRequest>,
+) -> Option<SceneLayout> {
+    let req = IdentifyRequest {
+        picture: picture.to_owned(),
+        characters: characters.clone(),
+        min_confidence_permille: None,
+    };
+    let media_prep = media_dir.to_owned();
+    let layouts_prep = layouts_dir.to_owned();
+    let prepared =
+        tokio::task::spawn_blocking(move || prepare_identity(&media_prep, &layouts_prep, &req))
+            .await
+            .ok()?
+            .ok()?;
+    let submission = identity_submission(text, &prepared).ok()?;
+    let answer = ask_identity(text, &prepared, &submission).await.ok()?;
+    let media_store = media_dir.to_owned();
+    let layouts_store = layouts_dir.to_owned();
+    let picture_owned = picture.to_owned();
+    let asked_layout = prepared.layout;
+    let min_conf = prepared.min_confidence;
+    tokio::task::spawn_blocking(move || {
+        store_identification(
+            &media_store,
+            &layouts_store,
+            &picture_owned,
+            &asked_layout,
+            &answer.found,
+            &characters,
+            min_conf,
+        )
+    })
+    .await
+    .ok()?
+    .ok()
+    .map(|(layout, _)| layout)
 }
 
 async fn set_plate_indicator_if_idle(app: &AppState, indicator: &str) {

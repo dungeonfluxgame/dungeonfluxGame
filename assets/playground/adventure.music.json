@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "policy": {
+    "inertia_half_life_ms": 16000,
+    "decay_half_life_ms": 60000,
+    "fatigue_half_life_ms": 120000,
+    "fatigue_charge_permille": 120,
+    "fatigue_attenuation_permille": 300,
+    "thresholds": [180, 440, 720],
+    "hysteresis_permille": 40,
+    "rest_permille": 100,
+    "momentum_deadband_permille": 35
+  },
+  "director": {
+    "min_dwell_ms": 15000,
+    "tick_ms": 15000,
+    "hold_margin_permille": 45,
+    "track_prefix": "adventure",
+    "target": "tv"
+  },
+  "impulses": [
+    { "kind": "scene_change", "impulse_permille": 140, "target_permille": 180 },
+    { "kind": "calm", "impulse_permille": -240, "target_permille": 100, "release": true },
+    { "kind": "exploration", "impulse_permille": 200, "target_permille": 260 },
+    { "kind": "mystery", "impulse_permille": 300, "target_permille": 360 },
+    { "kind": "tension", "impulse_permille": 460, "target_permille": 520 },
+    { "kind": "danger", "impulse_permille": 640, "target_permille": 680 },
+    { "kind": "combat_start", "impulse_permille": 850, "target_permille": 840 },
+    { "kind": "victory", "impulse_permille": -360, "target_permille": 140, "release": true }
+  ],
+  "base": "tavern_calm",
+  "profiles": [
+    {
+      "id": "action",
+      "when": {
+        "intensity_min": 660,
+        "recent": { "kinds": ["combat_start", "danger"], "within_ms": 300000 }
+      },
+      "prompt": "Instrumental only, no vocals. Driving medieval tabletop fantasy combat score in D minor at 128 BPM: thunderous taiko and frame drums, aggressive low brass stabs, rapid cello ostinato and fierce heroic horn lines for steel-clashing battle. Seamless loop, no hard ending.",
+      "length_seconds": 60,
+      "volume_percent": 34,
+      "loop": true,
+      "crossfade_ms": 2500
+    },
+    {
+      "id": "tension",
+      "when": {
+        "intensity_min": 420,
+        "recent": { "kinds": ["tension", "danger", "combat_start"], "within_ms": 300000 }
+      },
+      "prompt": "Instrumental only, no vocals. Taut medieval tabletop fantasy suspense score in D minor at 104 BPM: pulsing low cello tremolos, muted war drums, brooding French horns and sharp bowed bass building dread before danger strikes. Seamless loop, no hard ending.",
+      "length_seconds": 60,
+      "volume_percent": 32,
+      "loop": true,
+      "crossfade_ms": 3000
+    },
+    {
+      "id": "mystery",
+      "when": {
+        "intensity_min": 220,
+        "recent": { "kinds": ["mystery"], "within_ms": 300000 }
+      },
+      "prompt": "Instrumental only, no vocals. Enigmatic medieval tabletop fantasy investigation score in D minor at 82 BPM: hushed harp harmonics, sparse solo viola, hollow wooden flute motif and lingering deep cello drone for secrets and clues. Seamless loop, no hard ending.",
+      "length_seconds": 60,
+      "volume_percent": 28,
+      "loop": true,
+      "crossfade_ms": 3500
+    },
+    {
+      "id": "exploration",
+      "when": {
+        "intensity_min": 140,
+        "recent": { "kinds": ["exploration", "scene_change"], "within_ms": 300000 }
+      },
+      "prompt": "Instrumental only, no vocals. Atmospheric medieval tabletop fantasy travel and discovery score in D dorian at 94 BPM: warm acoustic lute, airy woodwind melody, gentle bodhran pulse and open sustained strings for winding roads and lively towns. Seamless loop, no hard ending.",
+      "length_seconds": 60,
+      "volume_percent": 28,
+      "loop": true,
+      "crossfade_ms": 3500
+    },
+    {
+      "id": "tavern_calm",
+      "when": {},
+      "prompt": "Instrumental only, no vocals. Warm hearthside medieval fantasy tavern and rest underscore in D dorian at 78 BPM: soft acoustic lute, gentle fiddle harmonies, subtle harp plucking and mellow cello drone by a crackling hearth. Seamless loop, no hard ending.",
+      "length_seconds": 60,
+      "volume_percent": 24,
+      "loop": true,
+      "crossfade_ms": 3500
+    }
+  ]
+}

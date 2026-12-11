@@ -1,11 +1,27 @@
 {
   "frames": {
+    "small": {
+      "base": "pose-medium.png",
+      "base_from": "pose-medium-1.png",
+      "sheet": null,
+      "sheet_from": null,
+      "next_base": 1,
+      "next_sheet": 0
+    },
     "medium": {
       "base": "pose-medium.png",
       "base_from": "pose-medium-1.png",
       "sheet": null,
       "sheet_from": null,
       "next_base": 2,
+      "next_sheet": 0
+    },
+    "tall": {
+      "base": "pose-medium.png",
+      "base_from": "pose-medium-1.png",
+      "sheet": null,
+      "sheet_from": null,
+      "next_base": 1,
       "next_sheet": 0
     }
   }

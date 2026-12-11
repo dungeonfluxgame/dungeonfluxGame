@@ -19,6 +19,9 @@ use crate::native_http::{
 use crate::{HttpRequest, NativeHttpCause, ProviderLimits};
 
 const LIVE_BASE: &str = "https://api.elevenlabs.io";
+/// Environment variable opting into ElevenLabs Zero Retention Mode (`enable_logging=false`).
+/// Defaults to `false` because ElevenLabs restricts ZRM to Enterprise/trial tiers (HTTP 403).
+const ELEVENLABS_ZRM_ENV: &str = "DF_ELEVENLABS_ZRM";
 /// The model `/v1/music` is asked for.
 pub const MUSIC_MODEL: &str = "music_v2";
 /// The model `/v1/sound-generation` is asked for.
@@ -112,6 +115,7 @@ pub struct NativeElevenMusicProvider {
     base: String,
     credential: String,
     http: NativeHttp,
+    zrm: Option<bool>,
 }
 
 impl fmt::Debug for NativeElevenMusicProvider {
@@ -120,6 +124,17 @@ impl fmt::Debug for NativeElevenMusicProvider {
             .debug_struct("NativeElevenMusicProvider")
             .finish_non_exhaustive()
     }
+}
+
+fn parse_zrm_flag(value: Option<&str>) -> bool {
+    value.is_some_and(|raw| {
+        let trimmed = raw.trim();
+        trimmed.eq_ignore_ascii_case("true") || trimmed == "1"
+    })
+}
+
+fn elevenlabs_zrm_enabled() -> bool {
+    parse_zrm_flag(std::env::var(ELEVENLABS_ZRM_ENV).ok().as_deref())
 }
 
 impl NativeElevenMusicProvider {
@@ -144,7 +159,20 @@ impl NativeElevenMusicProvider {
             ),
             credential: credential.to_owned(),
             http,
+            zrm: None,
         })
+    }
+
+    /// Explicitly overrides ElevenLabs Zero Retention Mode (`enable_logging=false`) instead of
+    /// reading [`ELEVENLABS_ZRM_ENV`].
+    #[must_use]
+    pub fn with_zrm(mut self, enabled: bool) -> Self {
+        self.zrm = Some(enabled);
+        self
+    }
+
+    fn zrm_enabled(&self) -> bool {
+        self.zrm.unwrap_or_else(elevenlabs_zrm_enabled)
     }
 
     /// Composes an instrumental of `length_ms` from `prompt`; one call, never retried.
@@ -203,11 +231,16 @@ impl NativeElevenMusicProvider {
         deadline: Duration,
     ) -> Result<GeneratedAudio, ElevenMusicError> {
         let body = serde_json::to_vec(body).map_err(|_| ElevenMusicError::InvalidRequest)?;
-        let request = HttpRequest::elevenlabs_native(
-            &format!(
+        let url = if self.zrm_enabled() {
+            format!(
                 "{}{path}?output_format={OUTPUT_FORMAT}&enable_logging=false",
                 self.base
-            ),
+            )
+        } else {
+            format!("{}{path}?output_format={OUTPUT_FORMAT}", self.base)
+        };
+        let request = HttpRequest::elevenlabs_native(
+            &url,
             &self.credential,
             "application/json".to_owned(),
             body,
@@ -289,15 +322,64 @@ mod tests {
         (addr, handle)
     }
 
+    #[test]
+    fn zrm_flag_defaults_false_and_accepts_explicit_opt_in() {
+        assert!(!parse_zrm_flag(None));
+        assert!(!parse_zrm_flag(Some("")));
+        assert!(!parse_zrm_flag(Some("false")));
+        assert!(!parse_zrm_flag(Some("0")));
+        assert!(parse_zrm_flag(Some("true")));
+        assert!(parse_zrm_flag(Some(" TRUE ")));
+        assert!(parse_zrm_flag(Some("1")));
+    }
+
     #[tokio::test]
-    async fn music_and_ambience_requests_send_enable_logging_false() {
+    async fn music_and_ambience_requests_omit_enable_logging_by_default() {
         let (music_addr, music_handle) = capture_request_line(b"ID3-music".to_vec()).await;
         let music_provider = NativeElevenMusicProvider::new(
             ElevenMusicConfig::loopback_fixture(music_addr).unwrap(),
             "test-credential",
             Duration::from_secs(5),
         )
-        .unwrap();
+        .unwrap()
+        .with_zrm(false);
+        let _ = music_provider
+            .compose("Quiet lute score.", 10_000, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(
+            music_handle.await.unwrap(),
+            "POST /v1/music?output_format=mp3_44100_128 HTTP/1.1"
+        );
+
+        let (ambience_addr, ambience_handle) = capture_request_line(b"ID3-ambience".to_vec()).await;
+        let ambience_provider = NativeElevenMusicProvider::new(
+            ElevenMusicConfig::loopback_fixture(ambience_addr).unwrap(),
+            "test-credential",
+            Duration::from_secs(5),
+        )
+        .unwrap()
+        .with_zrm(false);
+        let _ = ambience_provider
+            .ambience("Rain on stone eaves.", 12, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(
+            ambience_handle.await.unwrap(),
+            "POST /v1/sound-generation?output_format=mp3_44100_128 HTTP/1.1"
+        );
+    }
+
+    #[tokio::test]
+    async fn music_and_ambience_requests_send_enable_logging_false_when_zrm_enabled() {
+        let (music_addr, music_handle) = capture_request_line(b"ID3-music".to_vec()).await;
+        let music_provider = NativeElevenMusicProvider::new(
+            ElevenMusicConfig::loopback_fixture(music_addr).unwrap(),
+            "test-credential",
+            Duration::from_secs(5),
+        )
+        .unwrap()
+        .with_zrm(true);
         let _ = music_provider
             .compose("Quiet lute score.", 10_000, Duration::from_secs(5))
             .await
@@ -313,7 +395,8 @@ mod tests {
             "test-credential",
             Duration::from_secs(5),
         )
-        .unwrap();
+        .unwrap()
+        .with_zrm(true);
         let _ = ambience_provider
             .ambience("Rain on stone eaves.", 12, Duration::from_secs(5))
             .await

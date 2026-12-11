@@ -847,6 +847,42 @@ impl Studio {
         fill(&self.prompts.first, &[("description", description)])
     }
 
+    /// Size-proportion guidance appended when a non-medium species reuses the medium mannequin
+    /// pose, so Small (Gnome, Halfling) and Tall (Goliath) heroes render with authentic stature.
+    pub(crate) fn frame_proportion_guidance(frame: BodyFrame) -> Option<&'static str> {
+        match frame {
+            BodyFrame::Small => Some(
+                "Adapt the mannequin's proportions to a Small-stature fantasy species \
+                 (compact torso, shorter limbs, slightly larger head-to-body ratio, and authentic \
+                 small stature while keeping full head-to-feet framing).",
+            ),
+            BodyFrame::Tall => Some(
+                "Adapt the mannequin's proportions to a towering Tall-stature fantasy species \
+                 (broad imposing frame, long powerful limbs, and towering stature while keeping \
+                 full head-to-feet framing).",
+            ),
+            BodyFrame::Medium => None,
+        }
+    }
+
+    /// The prompt of a version rendered from the base pose for `frame`, appending proportion
+    /// guidance when `reused_medium` is true for a non-medium frame.
+    pub(crate) fn first_prompt_for_frame(
+        &self,
+        description: &str,
+        frame: BodyFrame,
+        reused_medium: bool,
+    ) -> String {
+        let base = self.first_prompt(description);
+        match reused_medium
+            .then(|| Self::frame_proportion_guidance(frame))
+            .flatten()
+        {
+            Some(guidance) => format!("{base} {guidance}"),
+            None => base,
+        }
+    }
+
     /// The prompt of a version that edits the kept one: only what changed.
     pub(crate) fn edit_prompt(&self, changes: &[String]) -> String {
         fill(&self.prompts.edit, &[("changes", &changes.join("; "))])

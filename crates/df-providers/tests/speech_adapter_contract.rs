@@ -301,7 +301,7 @@ fn transcript() -> Value {
 #[tokio::test]
 async fn scribe_registered_route_sends_exact_multipart_and_preserves_verbatim_final_profile() {
     let (address, task) = fixture(|seen| {
-        assert_eq!(seen.target, "/v1/speech-to-text?enable_logging=false");
+        assert_eq!(seen.target, "/v1/speech-to-text");
         chunked(
             "application/json",
             HEADERS,

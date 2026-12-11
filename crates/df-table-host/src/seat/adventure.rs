@@ -362,18 +362,16 @@ pub(crate) fn dress(state: &AppState, look: &mut LobbyLook) {
     look.subtitle = subtitle.filter(|line| !line.trim().is_empty());
 }
 
-/// The host pressed New adventure: where a story is compiled in, the host's phone shows Free roam
-/// or Story; where it is not, the adventure is free roam at once.
+/// The host pressed New adventure: opens the adventure-kind chooser (Free roam or Story) in
+/// both development and production builds so hosts can launch Story adventures as well as Free
+/// roam.
 pub(crate) async fn new_adventure(
     state: &Arc<AppState>,
-    seat: u64,
-    on_home: bool,
+    _seat: u64,
+    _on_home: bool,
 ) -> Result<(), SeatError> {
-    if cfg!(feature = "dev-surfaces") {
-        state.seats().adventure().step = HostStep::Kind;
-        return Ok(());
-    }
-    pick(state, seat, Pick::FreeRoam, on_home).await
+    state.seats().adventure().step = HostStep::Kind;
+    Ok(())
 }
 
 /// The host pressed Continue: opens the saved-adventures chooser when at least one save exists,

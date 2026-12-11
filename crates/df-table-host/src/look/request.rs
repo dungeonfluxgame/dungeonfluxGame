@@ -646,6 +646,31 @@ pub struct PosesView {
     pub frames: BTreeMap<BodyFrame, FramePoses>,
 }
 
+impl PosesView {
+    /// The chosen base pose for `frame`, gracefully falling back to `BodyFrame::Medium` when a
+    /// `Small` or `Tall` frame has no dedicated entry yet (such as an older on-disk `poses.json`).
+    /// Returns `(pose_file, reused_medium)` so callers can add size-appropriate proportion guidance
+    /// whenever a non-medium species reuses the medium mannequin.
+    pub(crate) fn base_pose_for(&self, frame: BodyFrame) -> Option<(&str, bool)> {
+        let medium = self
+            .frames
+            .get(&BodyFrame::Medium)
+            .and_then(|poses| poses.base.as_deref());
+        if let Some(base) = self
+            .frames
+            .get(&frame)
+            .and_then(|poses| poses.base.as_deref())
+        {
+            let reused_medium = frame != BodyFrame::Medium && medium == Some(base);
+            return Some((base, reused_medium));
+        }
+        if frame != BodyFrame::Medium {
+            return medium.map(|base| (base, true));
+        }
+        None
+    }
+}
+
 /// The query of `path::REFERENCE`: a character of a picture, by its id in the cast.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

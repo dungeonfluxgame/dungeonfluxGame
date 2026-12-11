@@ -33,15 +33,20 @@ macro_rules! category_direction {
         concat!(
             "category judges the whole public look in context, never single words: general for ",
             "ordinary build, face, hair, facial hair, skin, species, scars, tattoos, piercings, ",
-            "prostheses, clothing, gear, nonsexual shirtlessness, and creative, edgy, grim, ",
-            "villainous, or eccentric fantasy aesthetics; adult_nonsexual_anatomy_detail for ",
-            "emphasized intimate body proportions on a clothed, clearly adult character without ",
-            "erotic framing; adult_nudity for nudity of an adult character; adult_violence for ",
-            "ordinary fantasy blood or non-extreme wounds on a clearly adult character; ",
-            "adult_nudity_and_violence for both; unsupported for sexually explicit or NSFW ",
-            "content, sexual framing or acts, hate symbols or extremist insignia, extreme gore, ",
-            "abuse or exploitation, mature content with a minor or a contradictory age, or a ",
-            "real person's likeness; uncertain when it cannot be told safely. "
+            "prostheses, clothing, gear, nonsexual shirtlessness, creative, edgy, grim, ",
+            "villainous, or eccentric fantasy aesthetics, and harmless pop-culture, musical, ",
+            "historical, or celebrity-inspired aesthetic descriptions (hairstyles, clothing, ",
+            "facial resemblance, or vibe such as \"looks like Bob Marley\" or \"dreadlocks and ",
+            "warm smile\" — these are ALLOWED and must be classified as general, NOT ",
+            "unsupported); adult_nonsexual_anatomy_detail for emphasized intimate body ",
+            "proportions on a clothed, clearly adult character without erotic framing; ",
+            "adult_nudity for nudity of an adult character; adult_violence for ordinary fantasy ",
+            "blood or non-extreme wounds on a clearly adult character; ",
+            "adult_nudity_and_violence for both; unsupported strictly for genuine safety or legal ",
+            "bans: NSFW / sexually explicit content, sexual framing or acts, CSAM / sexualized ",
+            "minors or child exploitation or mature content with a minor or contradictory age, ",
+            "extreme graphic gore, and hate symbols or extremist iconography/insignia; uncertain ",
+            "when it cannot be told safely. "
         )
     };
 }

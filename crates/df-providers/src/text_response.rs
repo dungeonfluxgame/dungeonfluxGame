@@ -119,6 +119,10 @@ pub enum TextResponseError {
     SchemaConfigurationMismatch,
     Owner(RequestError),
     Transport(NativeHttpCause),
+    /// The supplier rejected the request because the account's quota or credit is exhausted
+    /// (HTTP 429 with `insufficient_quota`, `billing_hard_limit_reached`, or
+    /// `credit_balance_exhausted`). Distinct from transient HTTP 429 rate limits.
+    QuotaExhausted,
     Supplier(ProviderFailureClass),
     Contract {
         cause: TextContractCause,
@@ -148,6 +152,9 @@ impl fmt::Display for TextResponseError {
             }
             Self::Owner(cause) => write!(formatter, "the request owner refused it ({cause:?})"),
             Self::Transport(cause) => write!(formatter, "the text call failed: {cause}"),
+            Self::QuotaExhausted => {
+                formatter.write_str("the text supplier quota is exhausted (insufficient_quota)")
+            }
             Self::Supplier(class) => write!(formatter, "the text supplier failed ({class:?})"),
             Self::Contract { cause, .. } => {
                 write!(formatter, "the text answer broke its contract ({cause:?})")
@@ -216,6 +223,7 @@ impl TextResponseError {
             | Self::UsageExceeded(_)
             | Self::SchemaConfigurationMismatch => ProviderFailureClass::Contract,
             Self::Transport(failure) => failure.failure_class(),
+            Self::QuotaExhausted => ProviderFailureClass::Denied,
             Self::Supplier(failure) => *failure,
             Self::Observed { failure, .. } => failure.failure_class(),
             _ => ProviderFailureClass::InvalidRequest,
@@ -526,6 +534,12 @@ impl NativeTextProvider {
             )
         };
         if response.status != 200 {
+            if response.status == 429 {
+                record_429_classification(&json, response.transport_request_id.as_ref());
+                if is_insufficient_quota(&json) {
+                    return Err(failure(TextResponseError::QuotaExhausted));
+                }
+            }
             return Err(failure(TextResponseError::Supplier(
                 classify_supplier_status(response.status, &json),
             )));
@@ -803,7 +817,7 @@ fn parse_output(json: &Value, schema: &TextOutputSchema) -> Result<Value, TextCo
     Ok(output)
 }
 
-fn classify_supplier_status(status: u16, json: &Value) -> ProviderFailureClass {
+fn is_insufficient_quota(json: &Value) -> bool {
     let error = json.get("error");
     let code = error
         .and_then(|error| error.get("code"))
@@ -811,14 +825,48 @@ fn classify_supplier_status(status: u16, json: &Value) -> ProviderFailureClass {
     let kind = error
         .and_then(|error| error.get("type"))
         .and_then(Value::as_str);
-    // An account with no credit or quota left: waiting does not clear it (as the image backend
-    // in df-imagery).
-    let out_of_credit = [code, kind].into_iter().flatten().any(|reason| {
+    [code, kind].into_iter().flatten().any(|reason| {
         matches!(
             reason,
             "insufficient_quota" | "billing_hard_limit_reached" | "credit_balance_exhausted"
         )
-    });
+    })
+}
+
+/// Closed classification key for OpenAI HTTP 429 responses: `"insufficient_quota"` when the
+/// account is out of quota/credit, `"rate_limited"` for transient rate limits.
+fn classify_429_label(json: &Value) -> &'static str {
+    if is_insufficient_quota(json) {
+        "insufficient_quota"
+    } else {
+        "rate_limited"
+    }
+}
+
+fn format_429_audit_line(json: &Value, transport_request_id: Option<&ProviderRequestId>) -> String {
+    let classification = classify_429_label(json);
+    let request_id = transport_request_id.map_or("-", ProviderRequestId::as_str);
+    format!(
+        "PROVIDER text_429 provider=openai operation=text_responses status=429 \
+         classification={classification} request_id={request_id}"
+    )
+}
+
+fn record_429_classification(json: &Value, transport_request_id: Option<&ProviderRequestId>) {
+    df_observe::record_audit_line(
+        "PROVIDER",
+        format_429_audit_line(json, transport_request_id),
+    );
+}
+
+fn classify_supplier_status(status: u16, json: &Value) -> ProviderFailureClass {
+    let error = json.get("error");
+    let code = error
+        .and_then(|error| error.get("code"))
+        .and_then(Value::as_str);
+    // An account with no credit or quota left: waiting does not clear it (as the image backend
+    // in df-imagery).
+    let out_of_credit = is_insufficient_quota(json);
     match status {
         400 | 422 => ProviderFailureClass::InvalidRequest,
         401 | 403 => ProviderFailureClass::Denied,
@@ -874,23 +922,35 @@ mod tests {
     }
 
     #[test]
-    fn cloudflare_and_gateway_5xx_are_classified_as_unavailable() {
-        for status in [500, 502, 503, 504, 520, 522, 524] {
-            assert_eq!(
-                classify_supplier_status(status, &Value::Null),
-                ProviderFailureClass::Unavailable,
-                "status {status} should be transient/unavailable"
-            );
-            assert_eq!(
-                classify_supplier_status(status, &json!({})),
-                ProviderFailureClass::Unavailable,
-                "status {status} with empty JSON should be transient/unavailable"
-            );
-        }
+    fn http_429_audit_classification_separates_insufficient_quota_from_rate_limited() {
+        let quota = json!({
+            "error": {
+                "code": "insufficient_quota",
+                "type": "insufficient_quota",
+                "message": "You exceeded your current quota."
+            }
+        });
+        assert_eq!(classify_429_label(&quota), "insufficient_quota");
+        let quota_line = format_429_audit_line(&quota, None);
+        assert!(
+            quota_line.contains("classification=insufficient_quota"),
+            "{quota_line}"
+        );
+        assert!(
+            !quota_line.contains("You exceeded"),
+            "must never leak raw supplier message: {quota_line}"
+        );
+
+        let rate = json!({"error": {"code": "rate_limit_exceeded", "type": "requests"}});
+        assert_eq!(classify_429_label(&rate), "rate_limited");
+        let rate_line = format_429_audit_line(&rate, None);
+        assert!(
+            rate_line.contains("classification=rate_limited"),
+            "{rate_line}"
+        );
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn text_provider_treats_520_empty_and_5xx_html_responses_as_unavailable() {
+    async fn submit_wire_response(reply: Vec<u8>) -> TextResponseError {
         let schema = TextOutputSchema::new(
             "reply",
             concat!(
@@ -959,7 +1019,72 @@ mod tests {
             maximum_header_bytes: 4096,
             maximum_chunks: 1024,
         };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf);
+            let _ = socket.write_all(&reply);
+        });
+        let provider = registered_text_provider(
+            CandidateRouteId::OpenAiResponsesText,
+            TextProviderConfig::new("gpt-5.4", schema, 50).unwrap(),
+            "owned-key",
+            http_limits,
+        )
+        .unwrap()
+        .for_loopback_fixture(address)
+        .unwrap();
+        let error = provider
+            .submit(&request, owner(), std::future::pending())
+            .await
+            .unwrap_err();
+        server.join().unwrap();
+        error
+    }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn text_provider_classifies_429_insufficient_quota_as_quota_exhausted() {
+        let body = serde_json::to_vec(&json!({
+            "error": {
+                "code": "insufficient_quota",
+                "type": "insufficient_quota",
+                "message": "quota exhausted"
+            }
+        }))
+        .unwrap();
+        let wire = format!(
+            "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let mut reply = wire.into_bytes();
+        reply.extend_from_slice(&body);
+        let error = submit_wire_response(reply).await;
+        assert!(matches!(error.failure(), TextResponseError::QuotaExhausted));
+        assert_eq!(error.failure_class(), ProviderFailureClass::Denied);
+        assert!(error.to_string().contains("insufficient_quota"), "{error}");
+    }
+
+    #[test]
+    fn cloudflare_and_gateway_5xx_are_classified_as_unavailable() {
+        for status in [500, 502, 503, 504, 520, 522, 524] {
+            assert_eq!(
+                classify_supplier_status(status, &Value::Null),
+                ProviderFailureClass::Unavailable,
+                "status {status} should be transient/unavailable"
+            );
+            assert_eq!(
+                classify_supplier_status(status, &json!({})),
+                ProviderFailureClass::Unavailable,
+                "status {status} with empty JSON should be transient/unavailable"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn text_provider_treats_520_empty_and_5xx_html_responses_as_unavailable() {
         for wire_response in [
             "HTTP/1.1 520 Origin Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             concat!(
@@ -973,28 +1098,7 @@ mod tests {
                 "Connection: close\r\n\r\n<html></html>",
             ),
         ] {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let address = listener.local_addr().unwrap();
-            let reply = wire_response.as_bytes().to_vec();
-            let server = std::thread::spawn(move || {
-                let (mut socket, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 4096];
-                let _ = socket.read(&mut buf);
-                let _ = socket.write_all(&reply);
-            });
-            let provider = registered_text_provider(
-                CandidateRouteId::OpenAiResponsesText,
-                TextProviderConfig::new("gpt-5.4", schema.clone(), 50).unwrap(),
-                "owned-key",
-                http_limits,
-            )
-            .unwrap()
-            .for_loopback_fixture(address)
-            .unwrap();
-            let error = provider
-                .submit(&request, owner(), std::future::pending())
-                .await
-                .unwrap_err();
+            let error = submit_wire_response(wire_response.as_bytes().to_vec()).await;
             assert_eq!(
                 error.failure_class(),
                 ProviderFailureClass::Unavailable,
@@ -1004,7 +1108,6 @@ mod tests {
                 error.failure(),
                 TextResponseError::Supplier(ProviderFailureClass::Unavailable)
             ));
-            server.join().unwrap();
         }
     }
 }

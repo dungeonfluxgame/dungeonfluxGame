@@ -9,10 +9,12 @@
 //! figures and the camera are not pieces: they move in place, frame by frame, and this module keeps
 //! what it needs to touch only what changed.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
+use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{Document, Element, HtmlElement, HtmlImageElement};
+use web_sys::{Document, Element, Event, HtmlElement, HtmlImageElement};
 
 use crate::camera::{Framing, clamped_zoom, zoom_ceiling_under};
 use crate::continuity::CameraPlan;
@@ -434,6 +436,125 @@ pub struct TvShell {
     pub slots: Vec<(Part, Element)>,
 }
 
+const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
+const AUDIO_UNLOCK_ACTION: &str = "audio:unlock";
+const AUDIO_BANNER_TEXT: &str = "Sound muted by browser \u{2014} Click anywhere to enable TV audio";
+
+#[derive(Default)]
+struct AudioBannerState {
+    element: Option<Element>,
+    listeners_armed: bool,
+}
+
+thread_local! {
+    static AUDIO_BANNER: RefCell<AudioBannerState> = RefCell::new(AudioBannerState::default());
+    /// Capture-phase gesture listener active on `window` only while TV audio is autoplay-blocked.
+    static AUDIO_UNLOCK_GESTURE: Closure<dyn FnMut(Event)> =
+        Closure::<dyn FnMut(Event)>::new(|_: Event| on_audio_unlock_gesture());
+}
+
+fn on_audio_unlock_gesture() {
+    crate::wake_lock::on_user_gesture();
+    let _ = crate::audio::unlock();
+}
+
+fn set_unlock_listeners(armed: bool) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    AUDIO_UNLOCK_GESTURE.with(|handler| {
+        let callback = handler.as_ref().unchecked_ref();
+        for event_type in ["pointerdown", "keydown"] {
+            let result = if armed {
+                window.add_event_listener_with_callback_and_bool(event_type, callback, true)
+            } else {
+                window.remove_event_listener_with_callback_and_bool(event_type, callback, true)
+            };
+            if let Err(error) = result {
+                crate::audio::note_error(format!(
+                    "could not update tv audio unlock listener ({event_type}): {}",
+                    js_message(&error)
+                ));
+            }
+        }
+    });
+}
+
+/// Shows or hides the TV autoplay unlock banner and arms or disarms the window `pointerdown` and
+/// `keydown` gesture listeners while audio is waiting for a user click or key press.
+pub fn sync_audio_banner(blocked: bool) {
+    let (banner, listener_change) = AUDIO_BANNER.with(|state| {
+        let mut state = state.borrow_mut();
+        let Some(banner) = state.element.clone() else {
+            let disarm = std::mem::replace(&mut state.listeners_armed, false);
+            return (None, disarm.then_some(false));
+        };
+        let listener_change = (state.listeners_armed != blocked).then_some(blocked);
+        state.listeners_armed = blocked;
+        (Some(banner), listener_change)
+    });
+    if let Some(banner) = banner {
+        let result = if blocked {
+            banner.remove_attribute("hidden")
+        } else {
+            banner.set_attribute("hidden", "")
+        };
+        if let Err(error) = result {
+            crate::audio::note_error(format!(
+                "could not update tv audio banner visibility: {}",
+                js_message(&error)
+            ));
+        }
+    }
+    if let Some(armed) = listener_change {
+        set_unlock_listeners(armed);
+    }
+}
+
+fn muted_speaker_icon(document: &Document) -> Result<Element, JsValue> {
+    let svg = document.create_element_ns(Some(SVG_NAMESPACE), "svg")?;
+    for (name, value) in [
+        ("viewBox", "0 0 24 24"),
+        ("fill", "none"),
+        ("stroke", "currentColor"),
+        ("stroke-width", "2"),
+        ("stroke-linecap", "round"),
+        ("stroke-linejoin", "round"),
+        ("aria-hidden", "true"),
+        ("focusable", "false"),
+        ("class", "tv-audio-banner-icon"),
+    ] {
+        svg.set_attribute(name, value)?;
+    }
+    for d in ["M11 5L6 9H2v6h4l5 4V5z", "M22 9l-6 6", "M16 9l6 6"] {
+        let path = document.create_element_ns(Some(SVG_NAMESPACE), "path")?;
+        path.set_attribute("d", d)?;
+        svg.append_child(&path)?;
+    }
+    Ok(svg)
+}
+
+fn audio_unlock_banner(document: &Document) -> Result<Element, JsValue> {
+    let banner = element(document, "button", "tv-audio-banner")?;
+    banner.set_attribute("type", "button")?;
+    banner.set_attribute("data-action", AUDIO_UNLOCK_ACTION)?;
+    banner.set_attribute("aria-live", "polite")?;
+    append(&banner, &muted_speaker_icon(document)?)?;
+    append(
+        &banner,
+        &text_element(document, "span", "tv-audio-banner-text", AUDIO_BANNER_TEXT)?,
+    )?;
+    let blocked = crate::audio::is_blocked();
+    if !blocked {
+        banner.set_attribute("hidden", "")?;
+    }
+    AUDIO_BANNER.with(|state| {
+        state.borrow_mut().element = Some(banner.clone());
+    });
+    sync_audio_banner(blocked);
+    Ok(banner)
+}
+
 /// Builds the shared screen's shell: the stage, the world layer with its slots and figure layer,
 /// and a slot for each of the other pieces.
 pub fn shell(document: &Document) -> Result<TvShell, JsValue> {
@@ -472,6 +593,8 @@ pub fn shell(document: &Document) -> Result<TvShell, JsValue> {
     }
     append(&stage, &top)?;
     append(&section, &stage)?;
+    let audio_banner = audio_unlock_banner(document)?;
+    append(&section, &audio_banner)?;
     Ok(TvShell {
         section,
         handles: TvHandles {

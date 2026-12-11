@@ -29,6 +29,12 @@ use crate::{
 };
 
 const ELEVEN_BASE: &str = "https://api.elevenlabs.io";
+/// Environment variable opting into ElevenLabs Zero Retention Mode (`enable_logging=false`).
+/// Defaults to `false` because ElevenLabs restricts ZRM to Enterprise/trial tiers (HTTP 403).
+const ELEVENLABS_ZRM_ENV: &str = "DF_ELEVENLABS_ZRM";
+/// Maximum sanitized length for logged ElevenLabs 4xx error codes and messages.
+const MAXIMUM_CLIENT_ERROR_CODE_CHARS: usize = 64;
+const MAXIMUM_CLIENT_ERROR_MESSAGE_CHARS: usize = 160;
 /// The text-to-speech model every request is sent with. Callers that key a stored clip read it
 /// from here, so a changed model is a changed key.
 pub const ELEVEN_TTS_MODEL: &str = "eleven_flash_v2_5";
@@ -181,6 +187,7 @@ pub struct SpeechAdapterError {
     transcription_id: Option<ProviderRequestId>,
     audio_duration_secs: Option<f64>,
     error_request_id: Option<ProviderRequestId>,
+    supplier_status: Option<String>,
 }
 
 impl SpeechAdapterError {
@@ -198,6 +205,10 @@ impl SpeechAdapterError {
     }
     pub fn error_request_id(&self) -> Option<&ProviderRequestId> {
         self.error_request_id.as_ref()
+    }
+    /// Sanitized ElevenLabs `detail.status` or `detail.code` from a 4xx JSON error, if present.
+    pub fn supplier_status(&self) -> Option<&str> {
+        self.supplier_status.as_deref()
     }
     pub fn failure_class(&self) -> ProviderFailureClass {
         match self.cause {
@@ -242,6 +253,7 @@ fn error(cause: SpeechAdapterCause) -> SpeechAdapterError {
         transcription_id: None,
         audio_duration_secs: None,
         error_request_id: None,
+        supplier_status: None,
     }
 }
 
@@ -479,6 +491,7 @@ impl NativeSpeechObservation {
             transcription_id: self.transcription_id.clone(),
             audio_duration_secs: self.audio_duration_secs,
             error_request_id: None,
+            supplier_status: None,
         }
     }
 }
@@ -588,12 +601,24 @@ pub struct NativeSpeechProvider {
     credential: String,
     base: String,
     http: NativeHttp,
+    zrm: Option<bool>,
 }
 
 impl fmt::Debug for NativeSpeechProvider {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("NativeSpeechProvider([REDACTED])")
     }
+}
+
+fn parse_zrm_flag(value: Option<&str>) -> bool {
+    value.is_some_and(|raw| {
+        let trimmed = raw.trim();
+        trimmed.eq_ignore_ascii_case("true") || trimmed == "1"
+    })
+}
+
+fn elevenlabs_zrm_enabled() -> bool {
+    parse_zrm_flag(std::env::var(ELEVENLABS_ZRM_ENV).ok().as_deref())
 }
 
 impl NativeSpeechProvider {
@@ -618,7 +643,20 @@ impl NativeSpeechProvider {
             credential: credential.to_owned(),
             base: ELEVEN_BASE.to_owned(),
             http,
+            zrm: None,
         })
+    }
+
+    /// Explicitly overrides ElevenLabs Zero Retention Mode (`enable_logging=false`) instead of
+    /// reading [`ELEVENLABS_ZRM_ENV`].
+    #[must_use]
+    pub fn with_zrm(mut self, enabled: bool) -> Self {
+        self.zrm = Some(enabled);
+        self
+    }
+
+    fn zrm_enabled(&self) -> bool {
+        self.zrm.unwrap_or_else(elevenlabs_zrm_enabled)
     }
 
     /// Separate fixture construction accepts only literal loopback, fixed paths,
@@ -684,13 +722,13 @@ impl NativeSpeechProvider {
             &semantic.keyterms,
             self.http.limits().maximum_request_bytes,
         )?;
-        let mapped = HttpRequest::elevenlabs_native(
-            &format!("{}/v1/speech-to-text?enable_logging=false", self.base),
-            &self.credential,
-            body.0,
-            body.1,
-        )
-        .with_operation("speech_to_text");
+        let endpoint = if self.zrm_enabled() {
+            format!("{}/v1/speech-to-text?enable_logging=false", self.base)
+        } else {
+            format!("{}/v1/speech-to-text", self.base)
+        };
+        let mapped = HttpRequest::elevenlabs_native(&endpoint, &self.credential, body.0, body.1)
+            .with_operation("speech_to_text");
         let response = self
             .http
             .execute_profile(
@@ -706,6 +744,7 @@ impl NativeSpeechProvider {
                 transcription_id: None,
                 audio_duration_secs: None,
                 error_request_id: None,
+                supplier_status: None,
             })?;
         let metadata = SpeechResponseMetadata(response.metadata);
         let json =
@@ -715,6 +754,7 @@ impl NativeSpeechProvider {
                 transcription_id: None,
                 audio_duration_secs: None,
                 error_request_id: None,
+                supplier_status: None,
             })?;
         let mut observation = NativeSpeechObservation {
             identity: binding.identity,
@@ -732,7 +772,12 @@ impl NativeSpeechProvider {
             request_limits: checked.limits(),
         };
         if response.status != 200 {
-            return Err(supplier_error(response.status, &json, &observation));
+            return Err(supplier_error(
+                "speech_to_text",
+                response.status,
+                &json,
+                &observation,
+            ));
         }
         // A malformed id is refused below by `parse_transcript`; here it is only not kept.
         observation.transcription_id = optional_id(json.get("transcription_id")).ok().flatten();
@@ -809,12 +854,21 @@ impl NativeSpeechProvider {
                 NativeHttpCause::RequestTooLarge,
             ))
         })?;
-        let endpoint = format!(
-            "{}/v1/text-to-speech/{}/stream?output_format={}&enable_logging=false",
-            self.base,
-            encode_path_segment(&semantic.voice),
-            semantic.output_format.query_value()
-        );
+        let endpoint = if self.zrm_enabled() {
+            format!(
+                "{}/v1/text-to-speech/{}/stream?output_format={}&enable_logging=false",
+                self.base,
+                encode_path_segment(&semantic.voice),
+                semantic.output_format.query_value()
+            )
+        } else {
+            format!(
+                "{}/v1/text-to-speech/{}/stream?output_format={}",
+                self.base,
+                encode_path_segment(&semantic.voice),
+                semantic.output_format.query_value()
+            )
+        };
         let mapped = HttpRequest::elevenlabs_native(
             &endpoint,
             &self.credential,
@@ -837,6 +891,7 @@ impl NativeSpeechProvider {
                 transcription_id: None,
                 audio_duration_secs: None,
                 error_request_id: None,
+                supplier_status: None,
             })?;
         let observation = NativeSpeechObservation {
             identity: binding.identity,
@@ -856,7 +911,12 @@ impl NativeSpeechProvider {
         if response.status != 200 {
             let json = decode_json(&response.body, JSON_LIMITS)
                 .map_err(|cause| observation.refused(cause))?;
-            return Err(supplier_error(response.status, &json, &observation));
+            return Err(supplier_error(
+                "text_to_speech",
+                response.status,
+                &json,
+                &observation,
+            ));
         }
         if response.body.is_empty() {
             return Err(observation.refused(SpeechAdapterCause::EmptyAudio));
@@ -905,6 +965,7 @@ impl NativeSpeechProvider {
                 transcription_id: None,
                 audio_duration_secs: None,
                 error_request_id: None,
+                supplier_status: None,
             })?;
         let metadata = SpeechResponseMetadata(response.metadata);
         let refused = |cause| SpeechAdapterError {
@@ -913,13 +974,17 @@ impl NativeSpeechProvider {
             transcription_id: None,
             audio_duration_secs: None,
             error_request_id: None,
+            supplier_status: None,
         };
         let json = decode_json(&response.body, VOICE_LIST_JSON_LIMITS).map_err(refused)?;
         if response.status != 200 {
-            return Err(refused(SpeechAdapterCause::Supplier(failure_class(
+            record_client_error("voices", response.status, &json);
+            let mut err = refused(SpeechAdapterCause::Supplier(failure_class(
                 response.status,
                 &json,
-            ))));
+            )));
+            err.supplier_status = extract_supplier_status(&json);
+            return Err(err);
         }
         parse_voice_list(&json).map_err(refused)
     }
@@ -1232,12 +1297,13 @@ fn parse_transcript(
     })
 }
 
-/// The failure class of a supplier's non-200 answer, from its status and its `detail` type and
-/// code.
+/// The failure class of a supplier's non-200 answer, from its status and its `detail` type,
+/// code, or status.
 fn failure_class(status: u16, json: &Value) -> ProviderFailureClass {
     let detail = json.get("detail").and_then(Value::as_object);
     let kind = detail.and_then(|d| d.get("type")).and_then(Value::as_str);
     let code = detail.and_then(|d| d.get("code")).and_then(Value::as_str);
+    let detail_status = detail.and_then(|d| d.get("status")).and_then(Value::as_str);
     match (status, kind, code) {
         (400 | 422, Some("validation_error" | "invalid_request"), Some(_)) => {
             ProviderFailureClass::InvalidRequest
@@ -1245,6 +1311,7 @@ fn failure_class(status: u16, json: &Value) -> ProviderFailureClass {
         (401, Some("authentication_error"), Some(_))
         | (402, Some("payment_required"), Some(_))
         | (403, Some("authorization_error"), Some(_)) => ProviderFailureClass::Denied,
+        (401..=403, None, None) if detail_status.is_some() => ProviderFailureClass::Denied,
         (
             429,
             Some("rate_limit_error"),
@@ -1257,11 +1324,88 @@ fn failure_class(status: u16, json: &Value) -> ProviderFailureClass {
     }
 }
 
+fn sanitize_code(raw: &str) -> Option<String> {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        .take(MAXIMUM_CLIENT_ERROR_CODE_CHARS)
+        .collect();
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn sanitize_message(raw: &str) -> Option<String> {
+    let mut clean = String::new();
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        let mapped = if ch.is_ascii_graphic() {
+            ch
+        } else if ch.is_whitespace() || ch.is_control() {
+            ' '
+        } else {
+            continue;
+        };
+        if mapped == ' ' {
+            if prev_space || clean.is_empty() {
+                continue;
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+        if clean.chars().count() >= MAXIMUM_CLIENT_ERROR_MESSAGE_CHARS {
+            break;
+        }
+        clean.push(mapped);
+    }
+    let trimmed = clean.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn extract_supplier_status(json: &Value) -> Option<String> {
+    let detail = json.get("detail").and_then(Value::as_object)?;
+    detail
+        .get("status")
+        .or_else(|| detail.get("code"))
+        .and_then(Value::as_str)
+        .and_then(sanitize_code)
+}
+
+fn format_client_error_line(operation: &'static str, status: u16, json: &Value) -> Option<String> {
+    if !(400..=499).contains(&status) {
+        return None;
+    }
+    let detail = json.get("detail").and_then(Value::as_object);
+    let detail_status = extract_supplier_status(json).unwrap_or_else(|| "-".to_owned());
+    let detail_type = detail
+        .and_then(|d| d.get("type"))
+        .and_then(Value::as_str)
+        .and_then(sanitize_code)
+        .unwrap_or_else(|| "-".to_owned());
+    let message = detail
+        .and_then(|d| d.get("message"))
+        .and_then(Value::as_str)
+        .and_then(sanitize_message)
+        .unwrap_or_else(|| "-".to_owned());
+    Some(format!(
+        "PROVIDER elevenlabs_error operation={operation} status={status} \
+         detail_status={detail_status} detail_type={detail_type} message={message:?}"
+    ))
+}
+
+fn record_client_error(operation: &'static str, status: u16, json: &Value) {
+    if let Some(line) = format_client_error_line(operation, status, json) {
+        df_observe::record_audit_line("PROVIDER", line);
+    }
+}
+
 fn supplier_error(
+    operation: &'static str,
     status: u16,
     json: &Value,
     observation: &NativeSpeechObservation,
 ) -> SpeechAdapterError {
+    record_client_error(operation, status, json);
     let detail = json.get("detail").and_then(Value::as_object);
     let class = failure_class(status, json);
     let mut refused = observation.refused(SpeechAdapterCause::Supplier(class));
@@ -1269,6 +1413,7 @@ fn supplier_error(
     refused.error_request_id = optional_id(detail.and_then(|d| d.get("request_id")))
         .ok()
         .flatten();
+    refused.supplier_status = extract_supplier_status(json);
     refused
 }
 
@@ -1601,8 +1746,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn zrm_flag_defaults_false_and_accepts_explicit_opt_in() {
+        assert!(!parse_zrm_flag(None));
+        assert!(!parse_zrm_flag(Some("")));
+        assert!(!parse_zrm_flag(Some("false")));
+        assert!(!parse_zrm_flag(Some("0")));
+        assert!(parse_zrm_flag(Some("true")));
+        assert!(parse_zrm_flag(Some(" TRUE ")));
+        assert!(parse_zrm_flag(Some("1")));
+    }
+
+    #[test]
+    fn client_error_logging_surfaces_detail_status_and_message_without_secrets() {
+        let zrm_error = serde_json::json!({
+            "detail": {
+                "status": "only_for_enterprise",
+                "message": "Only users from the enterprise or trial tier can use ZRM mode.\n"
+            }
+        });
+        assert_eq!(failure_class(403, &zrm_error), ProviderFailureClass::Denied);
+        let line = format_client_error_line("speech_to_text", 403, &zrm_error).unwrap();
+        assert!(line.contains("operation=speech_to_text"), "{line}");
+        assert!(line.contains("status=403"), "{line}");
+        assert!(line.contains("detail_status=only_for_enterprise"), "{line}");
+        assert!(line.contains("enterprise or trial tier"), "{line}");
+        assert!(!line.contains('\n'), "must be single-line: {line}");
+        assert!(format_client_error_line("speech_to_text", 500, &zrm_error).is_none());
+    }
+
     #[tokio::test]
-    async fn transcribe_sends_enable_logging_false_query_parameter() {
+    async fn transcribe_omits_enable_logging_by_default_and_sends_it_when_zrm_enabled() {
         let reply = serde_json::json!({
             "language_code": "eng",
             "language_probability": 0.99,
@@ -1611,8 +1785,6 @@ mod tests {
                 {"text": "hello", "type": "word", "logprob": -0.1, "start": 0.0, "end": 0.09}
             ]
         });
-        let (addr, handle) =
-            capture_request_line("application/json", serde_json::to_vec(&reply).unwrap()).await;
         let make_binding = || RequestBinding {
             identity: test_identity(),
             semantic_basis: ElevenSttBasis {
@@ -1655,29 +1827,37 @@ mod tests {
             make_owner(),
         )
         .unwrap();
-        let provider = NativeSpeechProvider::new(
-            CandidateRouteId::ElevenScribeV2Stt,
-            "test-credential",
-            test_http_limits(),
-        )
-        .unwrap()
-        .for_loopback_fixture(addr)
-        .unwrap();
 
-        let _ = provider
-            .transcribe(&request, make_owner(), std::future::pending())
-            .await
-            .unwrap();
-        let request_line = handle.await.unwrap();
-        assert_eq!(
-            request_line,
-            "POST /v1/speech-to-text?enable_logging=false HTTP/1.1"
-        );
+        for (zrm, expected) in [
+            (false, "POST /v1/speech-to-text HTTP/1.1"),
+            (
+                true,
+                "POST /v1/speech-to-text?enable_logging=false HTTP/1.1",
+            ),
+        ] {
+            let (addr, handle) =
+                capture_request_line("application/json", serde_json::to_vec(&reply).unwrap()).await;
+            let provider = NativeSpeechProvider::new(
+                CandidateRouteId::ElevenScribeV2Stt,
+                "test-credential",
+                test_http_limits(),
+            )
+            .unwrap()
+            .for_loopback_fixture(addr)
+            .unwrap()
+            .with_zrm(zrm);
+
+            let _ = provider
+                .transcribe(&request, make_owner(), std::future::pending())
+                .await
+                .unwrap();
+            let request_line = handle.await.unwrap();
+            assert_eq!(request_line, expected);
+        }
     }
 
     #[tokio::test]
-    async fn speak_sends_enable_logging_false_query_parameter() {
-        let (addr, handle) = capture_request_line("audio/mpeg", b"ID3-audio".to_vec()).await;
+    async fn speak_omits_enable_logging_by_default_and_sends_it_when_zrm_enabled() {
         let text = "Hello adventurer.";
         let make_binding = || RequestBinding {
             identity: test_identity(),
@@ -1722,26 +1902,37 @@ mod tests {
             make_owner(),
         )
         .unwrap();
-        let provider = NativeSpeechProvider::new(
-            CandidateRouteId::ElevenFlashV25Tts,
-            "test-credential",
-            test_http_limits(),
-        )
-        .unwrap()
-        .for_loopback_fixture(addr)
-        .unwrap();
 
-        let _ = provider
-            .speak(&request, make_owner(), std::future::pending())
-            .await
-            .unwrap();
-        let request_line = handle.await.unwrap();
-        assert_eq!(
-            request_line,
-            concat!(
-                "POST /v1/text-to-speech/voice-1/stream",
-                "?output_format=mp3_22050_32&enable_logging=false HTTP/1.1"
+        for (zrm, expected) in [
+            (
+                false,
+                "POST /v1/text-to-speech/voice-1/stream?output_format=mp3_22050_32 HTTP/1.1",
+            ),
+            (
+                true,
+                concat!(
+                    "POST /v1/text-to-speech/voice-1/stream",
+                    "?output_format=mp3_22050_32&enable_logging=false HTTP/1.1"
+                ),
+            ),
+        ] {
+            let (addr, handle) = capture_request_line("audio/mpeg", b"ID3-audio".to_vec()).await;
+            let provider = NativeSpeechProvider::new(
+                CandidateRouteId::ElevenFlashV25Tts,
+                "test-credential",
+                test_http_limits(),
             )
-        );
+            .unwrap()
+            .for_loopback_fixture(addr)
+            .unwrap()
+            .with_zrm(zrm);
+
+            let _ = provider
+                .speak(&request, make_owner(), std::future::pending())
+                .await
+                .unwrap();
+            let request_line = handle.await.unwrap();
+            assert_eq!(request_line, expected);
+        }
     }
 }

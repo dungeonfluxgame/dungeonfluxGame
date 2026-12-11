@@ -8,15 +8,19 @@
 mod scene_plate;
 mod turn_loop;
 
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use serde::Deserialize;
+
+use df_playground::controls::ControlsChange;
 use df_playground::fixture::PlateKind;
 use df_playground::overlay::{Edit, Glyph, Progress, StoryMark};
 use df_playground::scene::{ImageSlot, SceneChange};
 use df_playground::seat::wire::{AskKind, StoryDraft, SuggestedLine};
 
 use self::scene_plate::{
-    PAINTING_SCENE_TITLE, build_opening_plate_prompt, collect_seated_hero_visuals,
+    PAINTING_SCENE_TITLE, PlateRenderSpec, build_opening_plate_prompt, collect_seated_hero_visuals,
     spawn_scene_plate_render,
 };
 use self::turn_loop::{DmSessionHandle, DmSessionSeed, spawn_dm_loop};
@@ -25,8 +29,8 @@ use crate::seat::adventure::AdventureMode;
 use crate::seat::book::Book;
 use crate::seat::talk::Asking;
 use crate::state::AppState;
-use crate::tempo::TempoSignal;
 use crate::tempo::request::ImpulseRequest;
+use crate::tempo::{TempoDirector, TempoSignal};
 
 /// Live status of the background narrative plotter.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -87,24 +91,171 @@ pub struct StoryBrief<'a> {
     pub story_direction: &'a str,
 }
 
+/// Adventure soundtrack music table filename in the playground assets directory (`ALPHA-037`).
+pub const ADVENTURE_MUSIC_TABLE_FILE: &str = "adventure.music.json";
+/// Optional environment variable overriding the adventure music table file path at runtime.
+pub const ADVENTURE_MUSIC_TABLE_ENV: &str = "DF_ADVENTURE_MUSIC_TABLE";
+/// Container fallback path for the adventure music table when `/var/lib/.../playground` lacks one.
+const DOCKER_ADVENTURE_MUSIC_TABLE_PATH: &str =
+    "/opt/dungeonflux/assets/playground/adventure.music.json";
+/// Embedded default adventure music table compiled into the binary as a last-resort fallback.
+const EMBEDDED_ADVENTURE_MUSIC_TABLE: &str =
+    include_str!("../../../assets/playground/adventure.music.json");
+
+/// Closed musical mood vocabulary returned by the Storyteller on each gameplay turn (`ALPHA-037`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MusicMood {
+    Calm,
+    Exploration,
+    Mystery,
+    Tension,
+    Danger,
+    CombatStart,
+    Victory,
+}
+
+impl MusicMood {
+    pub const ALL: [Self; 7] = [
+        Self::Calm,
+        Self::Exploration,
+        Self::Mystery,
+        Self::Tension,
+        Self::Danger,
+        Self::CombatStart,
+        Self::Victory,
+    ];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Calm => "calm",
+            Self::Exploration => "exploration",
+            Self::Mystery => "mystery",
+            Self::Tension => "tension",
+            Self::Danger => "danger",
+            Self::CombatStart => "combat_start",
+            Self::Victory => "victory",
+        }
+    }
+}
+
 /// Typed musical impulses emitted by the narrative engine into [`crate::tempo::TempoDirector`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NarrativeSignal {
     OpeningScene,
     SceneAdvance,
+    Mood(MusicMood),
+}
+
+impl NarrativeSignal {
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::OpeningScene | Self::SceneAdvance => "scene_change",
+            Self::Mood(mood) => mood.key(),
+        }
+    }
 }
 
 impl TempoSignal for NarrativeSignal {
     fn into_impulse(self) -> ImpulseRequest {
-        let (kind, note) = match self {
-            Self::OpeningScene => ("scene_change", "narrative:opening_scene"),
-            Self::SceneAdvance => ("scene_change", "narrative:scene_advance"),
+        let note = match self {
+            Self::OpeningScene => "narrative:opening_scene",
+            Self::SceneAdvance => "narrative:scene_advance",
+            Self::Mood(MusicMood::Calm) => "narrative:mood_calm",
+            Self::Mood(MusicMood::Exploration) => "narrative:mood_exploration",
+            Self::Mood(MusicMood::Mystery) => "narrative:mood_mystery",
+            Self::Mood(MusicMood::Tension) => "narrative:mood_tension",
+            Self::Mood(MusicMood::Danger) => "narrative:mood_danger",
+            Self::Mood(MusicMood::CombatStart) => "narrative:mood_combat_start",
+            Self::Mood(MusicMood::Victory) => "narrative:mood_victory",
         };
         ImpulseRequest {
-            kind: kind.to_owned(),
+            kind: self.kind().to_owned(),
             intensity: None,
             note: Some(note.to_owned()),
         }
+    }
+}
+
+/// Loads `adventure.music.json` into `tempo` (trying `DF_ADVENTURE_MUSIC_TABLE` first when set,
+/// then the playground assets dir, then the Docker `/opt/dungeonflux/assets/playground` path, then
+/// the embedded repo default), resets the tempo run to play its base profile, and enables TV music
+/// playback when creation is not paused.
+pub(crate) async fn load_adventure_music_table(app: &AppState, tempo: &TempoDirector) {
+    let assets_path = app
+        .playground()
+        .files()
+        .assets()
+        .join(ADVENTURE_MUSIC_TABLE_FILE);
+    let docker_path = Path::new(DOCKER_ADVENTURE_MUSIC_TABLE_PATH);
+    let env_override = crate::environment::path(ADVENTURE_MUSIC_TABLE_ENV);
+    let (source, bytes): (&'static str, Vec<u8>) = if let Some(ref override_path) = env_override {
+        match tokio::fs::read(override_path).await {
+            Ok(bytes) => ("env", bytes),
+            Err(error) => {
+                app.record_line_and_echo(format!(
+                    "NARRATIVE tempo_warning action=read_env_table env={ADVENTURE_MUSIC_TABLE_ENV} \
+                     error={}",
+                    error.kind()
+                ));
+                read_default_adventure_table(&assets_path, docker_path).await
+            }
+        }
+    } else {
+        read_default_adventure_table(&assets_path, docker_path).await
+    };
+    if let Err(error) = tempo.load_table(&bytes) {
+        app.record_line_and_echo(format!(
+            "NARRATIVE tempo_warning action=load_table source={source} error={}",
+            error.key()
+        ));
+        return;
+    }
+    if let Err(error) = tempo.reset().await {
+        app.record_line_and_echo(format!(
+            "NARRATIVE tempo_warning action=reset source={source} error={}",
+            error.key()
+        ));
+        return;
+    }
+    if !tempo.creation_paused() {
+        let _ = app
+            .playground()
+            .change_all(vec![ControlsChange::Music(true)], &[], 0, |_| {});
+    }
+    app.record_line(format!(
+        "NARRATIVE tempo_loaded table={ADVENTURE_MUSIC_TABLE_FILE} source={source}"
+    ));
+}
+
+async fn read_default_adventure_table(
+    assets_path: &Path,
+    docker_path: &Path,
+) -> (&'static str, Vec<u8>) {
+    match tokio::fs::read(assets_path).await {
+        Ok(bytes) => ("assets", bytes),
+        Err(_) => match tokio::fs::read(docker_path).await {
+            Ok(bytes) => ("opt", bytes),
+            Err(_) => (
+                "embedded",
+                EMBEDDED_ADVENTURE_MUSIC_TABLE.as_bytes().to_vec(),
+            ),
+        },
+    }
+}
+
+/// Emits a typed [`NarrativeSignal`] to `app.tempo()`, logging a warning if the signal fails
+/// instead of discarding the error silently (`ALPHA-037`).
+pub(crate) async fn emit_tempo_signal(app: &AppState, signal: NarrativeSignal) {
+    let Some(tempo) = app.tempo() else {
+        return;
+    };
+    if let Err(error) = tempo.signal(signal).await {
+        app.record_line_and_echo(format!(
+            "NARRATIVE tempo_warning action=signal kind={} error={}",
+            signal.kind(),
+            error.key()
+        ));
     }
 }
 
@@ -389,9 +540,7 @@ impl NarrativeDirector {
 
         app.seats().talk().hear(None, &opening_intro);
 
-        if let Some(tempo) = app.tempo() {
-            let _ = tempo.signal(NarrativeSignal::OpeningScene).await;
-        }
+        emit_tempo_signal(app, NarrativeSignal::OpeningScene).await;
 
         app.record_line(format!(
             "NARRATIVE kickoff model={NARRATIVE_PLOT_MODEL} stinger={} played={stinger_played} \
@@ -525,8 +674,9 @@ impl NarrativeDirector {
         };
 
         if let Some(tempo) = app.tempo() {
-            let _ = tempo.signal(NarrativeSignal::OpeningScene).await;
+            load_adventure_music_table(app, tempo).await;
         }
+        emit_tempo_signal(app, NarrativeSignal::OpeningScene).await;
 
         let seed = DmSessionSeed {
             adventure_title: opening.title.clone(),
@@ -545,9 +695,14 @@ impl NarrativeDirector {
         spawn_scene_plate_render(
             Arc::clone(app),
             plate_slot,
-            "opening",
-            PAINTING_SCENE_TITLE,
-            plate_prompt,
+            PlateRenderSpec {
+                kind: "opening",
+                title_indicator: PAINTING_SCENE_TITLE,
+                location: clean_phrase(&opening.place),
+                prompt: plate_prompt,
+                heroes,
+                continuity_base: None,
+            },
         );
 
         app.record_line_and_echo(format!(

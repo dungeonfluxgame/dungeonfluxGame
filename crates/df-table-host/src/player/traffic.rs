@@ -254,6 +254,50 @@ fn tag_of(bytes: &[u8]) -> String {
     crate::media_links::json_etag(bytes)
 }
 
+/// Strips an optional RFC 9110 weak entity-tag prefix (`W/`).
+fn weak_etag_value(tag: &str) -> &str {
+    let trimmed = tag.trim();
+    trimmed.strip_prefix("W/").unwrap_or(trimmed)
+}
+
+/// Splits an HTTP `If-None-Match` header value into entity-tag tokens, ignoring commas inside
+/// quoted strings.
+fn split_etag_list(raw: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, byte) in raw.bytes().enumerate() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match byte {
+            b'\\' if in_quotes => escaped = true,
+            b'"' => in_quotes = !in_quotes,
+            b',' if !in_quotes => {
+                parts.push(raw[start..idx].trim());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(raw[start..].trim());
+    parts
+}
+
+/// Whether any `If-None-Match` header matches `tag` under RFC 9110 §13.1.2 weak comparison
+/// (handling `*`, comma-separated lists, multiple header lines, and `W/` weak entity-tags
+/// produced when reverse proxies such as Nginx `gzip` or Caddy `encode` compress JSON bodies).
+fn if_none_match_matches(held: &[String], tag: &str) -> bool {
+    let target = weak_etag_value(tag);
+    held.iter().any(|raw| {
+        split_etag_list(raw).into_iter().any(|candidate| {
+            !candidate.is_empty() && (candidate == "*" || weak_etag_value(candidate) == target)
+        })
+    })
+}
+
 /// The body bytes an answer carries: its `Content-Length`, else its body's exact size, else none
 /// counted (a stream of unknown length).
 fn declared_length(response: &Response) -> u64 {
@@ -274,11 +318,13 @@ pub(crate) async fn conditional_answers(
     next: Next,
 ) -> Response {
     let is_get = request.method() == Method::GET;
-    let held = request
+    let held: Vec<String> = request
         .headers()
-        .get(IF_NONE_MATCH)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
+        .get_all(IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .map(str::to_owned)
+        .collect();
     let response = next.run(request).await;
     let json = response
         .headers()
@@ -313,7 +359,7 @@ pub(crate) async fn conditional_answers(
     parts
         .headers
         .append(VARY, HeaderValue::from_static(SEAT_KEY_HEADER));
-    if held.as_deref() == Some(tag.as_str()) {
+    if if_none_match_matches(&held, &tag) {
         traffic.count(true, 0);
         parts.status = StatusCode::NOT_MODIFIED;
         parts.headers.remove(CONTENT_LENGTH);
@@ -528,6 +574,135 @@ mod unauth_isolation_tests {
         // Wake all held long-polls and shut down cleanly.
         state.announce_change();
         drop(held);
+        server.abort();
+    }
+
+    #[test]
+    fn if_none_match_matches_strong_weak_lists_and_wildcard() {
+        use super::if_none_match_matches;
+
+        let tag = "\"290a-0123456789abcdef\"";
+        assert!(if_none_match_matches(&[tag.to_owned()], tag));
+        assert!(if_none_match_matches(&[format!("W/{tag}")], tag));
+        assert!(if_none_match_matches(
+            &[format!("\"other\", W/{tag}, \"third\"")],
+            tag
+        ));
+        assert!(if_none_match_matches(
+            &["\"other\"".to_owned(), format!("W/{tag}")],
+            tag
+        ));
+        assert!(if_none_match_matches(&["*".to_owned()], tag));
+        assert!(!if_none_match_matches(&["\"0-0\"".to_owned()], tag));
+        assert!(!if_none_match_matches(&["W/\"0-0\"".to_owned()], tag));
+        assert!(!if_none_match_matches(&[], tag));
+    }
+
+    #[tokio::test]
+    async fn seat_view_and_seat_pages_return_304_for_strong_and_weak_etags() {
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("assets");
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::create_dir_all(&pkg).unwrap();
+        let files = crate::playground::PlaygroundFiles::new(assets, pkg);
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        crate::engine::routes::start_standalone_engine(&state).expect("starts standalone engine");
+
+        let seat_key = "5555555555555555555555555555555555555555555555555555555555555555";
+        {
+            let mut open = state.seats().open().await.unwrap();
+            open.books()
+                .seat(&KeyHash::of(seat_key), 1, Holder::Guest, "Alice", 1);
+            open.books()
+                .bind_persona(1, Some("hero-1"))
+                .expect("binds persona");
+            open.save(Book::Seats).await.unwrap();
+        }
+
+        let traffic = Arc::new(PlayerTraffic::default());
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let audience = Audience::Players {
+            addresses: Vec::new(),
+            port,
+        };
+        let app = crate::player::routes(Arc::clone(&state), audience, Arc::clone(&traffic))
+            .into_make_service_with_connect_info::<SocketAddr>();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        async fn exchange(port: u16, seat_key: &str, path: &str, inm: Option<&str>) -> String {
+            let inm_hdr = inm.map_or_else(String::new, |v| format!("If-None-Match: {v}\r\n"));
+            let req = format!(
+                "GET {path} HTTP/1.1\r\n\
+                 Host: 127.0.0.1:{port}\r\n\
+                 {}: {seat_key}\r\n\
+                 {inm_hdr}\
+                 Connection: close\r\n\r\n",
+                df_playground::path::SEAT_KEY_HEADER
+            );
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut raw = Vec::new();
+            tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut raw))
+                .await
+                .expect("response completes")
+                .expect("reads response");
+            String::from_utf8_lossy(&raw).into_owned()
+        }
+        let etag_of = |raw: &str| -> String {
+            let (head, _) = raw.split_once("\r\n\r\n").expect("HTTP head");
+            head.lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    k.eq_ignore_ascii_case("etag").then(|| v.trim().to_owned())
+                })
+                .expect("ETag header present")
+        };
+
+        for path in [
+            df_playground::path::PLAY_SEAT_VIEW,
+            df_playground::path::PLAY_SEAT_PAGES,
+        ] {
+            let first = exchange(port, seat_key, path, None).await;
+            assert!(
+                first.starts_with("HTTP/1.1 200"),
+                "{path} first response: {first}"
+            );
+            let tag = etag_of(&first);
+
+            // Strong ETag poll -> 304 Not Modified with empty body.
+            let strong = exchange(port, seat_key, path, Some(&tag)).await;
+            assert!(
+                strong.starts_with("HTTP/1.1 304"),
+                "{path} strong ETag must 304: {strong}"
+            );
+            assert_eq!(strong.split_once("\r\n\r\n").unwrap().1, "");
+
+            // Weak ETag (`W/"..."`, rewritten by Nginx gzip / Caddy encode) -> 304 Not Modified.
+            let weak_tag = format!("W/{tag}");
+            let weak = exchange(port, seat_key, path, Some(&weak_tag)).await;
+            assert!(
+                weak.starts_with("HTTP/1.1 304"),
+                "{path} weak ETag must 304: {weak}"
+            );
+            assert_eq!(weak.split_once("\r\n\r\n").unwrap().1, "");
+        }
+
+        let counts = traffic.take();
+        assert_eq!(counts.requests, 6);
+        assert_eq!(counts.not_modified, 4);
         server.abort();
     }
 }

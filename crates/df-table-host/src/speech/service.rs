@@ -5,7 +5,8 @@
 //! recording, a transcript, the text of a line, a voice id or a key:
 //!
 //! - `SPEECH port backend=<elevenlabs|forge|unknown> configured=<bool>` when the service is built
-//! - `SPEECH synthesized clip=<name> bytes=<n> duration_ms=<n> profile=<label>`
+//! - `SPEECH synthesized clip=<name> bytes=<n> duration_ms=<n> profile=<label> character=<id>`
+//!   `voice_id=<tag>`
 //! - `SPEECH transcribed audio_ms=<n> duration_ms=<n> words=<n> terms=<n>`
 //! - `SPEECH failed verb=<speak|transcribe> error=<key> duration_ms=<n>` for a supplier call
 //!   that did not give an answer
@@ -555,6 +556,8 @@ impl Speech {
             });
         }
         let profile = resolved.profile(self.port.status().tts_model);
+        let voice_tag = redact_voice_id(&resolved.id);
+        let speaker_label = character.unwrap_or(resolved.source.key());
         let started = Instant::now();
         let made = tokio::select! {
             biased;
@@ -642,7 +645,8 @@ impl Speech {
         let clip = store_clip(&self.app, &made.audio, made.format).await?;
         self.app.record_line(format!(
             "SPEECH synthesized clip={} bytes={} duration_ms={synthesis_ms} profile={profile} \
-             chars={} cost_micro_dollars={} today_tts_micro_dollars={} budget_micro_dollars={}",
+             character={speaker_label} voice_id={voice_tag} chars={} cost_micro_dollars={} \
+             today_tts_micro_dollars={} budget_micro_dollars={}",
             clip.name,
             clip.bytes,
             recorded.characters,
@@ -817,6 +821,86 @@ impl Speech {
         Some(self.voice_line("narrator", text).await)
     }
 
+    /// Normalizes an NPC display name into a valid `PersonaId` slug for voice and layout matching.
+    pub(crate) fn npc_voice_slug(name: &str) -> Option<String> {
+        npc_voice_slug(name)
+    }
+
+    /// Voices an NPC's 1st-person spoken dialogue in a distinct, session-consistent non-narrator
+    /// voice (`voices.json`), assigning one deterministically when the NPC has no voice yet.
+    /// Returns `None` immediately when TTS is stopped.
+    pub(crate) async fn speak_as(&self, speaker_name: &str, text: &str) -> Option<Voiced> {
+        if !self.tts_running() {
+            return None;
+        }
+        let Some(npc_id) = npc_voice_slug(speaker_name) else {
+            return Some(self.voice_line("narrator", text).await);
+        };
+        if npc_id == "narrator" || npc_id == "storyteller" {
+            return Some(self.voice_line("narrator", text).await);
+        }
+        self.ensure_npc_voice(&npc_id).await;
+        Some(self.voice_line(&npc_id, text).await)
+    }
+
+    /// Ensures `npc_id` has a dedicated non-narrator voice persisted in `voices.json`.
+    async fn ensure_npc_voice(&self, npc_id: &str) {
+        let Ok(book) = self.voice_book().await else {
+            return;
+        };
+        if book.voice_of(npc_id).is_some() {
+            return;
+        }
+        if self.cast_first_voice(npc_id).await.is_some() {
+            return;
+        }
+        let _casting = self.casting.lock().await;
+        let Ok(book) = self.voice_book().await else {
+            return;
+        };
+        if book.voice_of(npc_id).is_some() {
+            return;
+        }
+        let narrator_voice = book.voice_of("narrator").map(str::to_owned);
+        let in_use: Vec<String> = book
+            .voices_in_use(npc_id)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let listed_ids: Vec<String> = match self.port.voices().await {
+            Ok(VoiceListing::Listed(voices)) => voices
+                .into_iter()
+                .map(|voice| voice.voice_id().to_owned())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let chosen = pick_distinct_npc_voice(
+            npc_id,
+            narrator_voice.as_deref(),
+            &in_use,
+            &listed_ids,
+            &book,
+        );
+        let Some(chosen) = chosen else {
+            return;
+        };
+        let path = voices_path(&self.app);
+        let owned_id = npc_id.to_owned();
+        let owned_voice = chosen.clone();
+        if let Ok(claimed) = run_blocking(
+            move || claim_voice(&path, &owned_id, &owned_voice),
+            SpeechError::Stopped,
+        )
+        .await
+        {
+            self.app.record_line(format!(
+                "SPEECH npc_voice_assigned character={npc_id} voice_id={} given={}",
+                redact_voice_id(&claimed.voice),
+                claimed.given
+            ));
+        }
+    }
+
     /// Voices a strongly-typed [`TtsUtterance`] through the single TTS engine and cues the clip on
     /// the scene. Refused with `SpeechError::Disabled` when TTS is stopped or stopped mid-flight.
     pub async fn speak_utterance(
@@ -919,6 +1003,93 @@ pub(super) fn check_text(text: &str) -> Result<(), SpeechError> {
         });
     }
     Ok(())
+}
+
+/// Normalizes an NPC display name into a valid `PersonaId` slug for per-session voice tracking.
+pub(crate) fn npc_voice_slug(name: &str) -> Option<String> {
+    let mut slug = String::new();
+    let mut prev_underscore = false;
+    for ch in name.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_underscore = false;
+        } else if !slug.is_empty() && !prev_underscore {
+            slug.push('_');
+            prev_underscore = true;
+        }
+        if slug.len() >= 40 {
+            break;
+        }
+    }
+    while slug.ends_with('_') {
+        slug.pop();
+    }
+    if slug.is_empty() || check_character(&slug).is_err() {
+        return None;
+    }
+    Some(slug)
+}
+
+/// Picks a deterministic non-narrator voice id for `npc_id`, preferring voices not yet assigned.
+fn pick_distinct_npc_voice(
+    npc_id: &str,
+    narrator_voice: Option<&str>,
+    in_use: &[String],
+    listed_ids: &[String],
+    book: &VoiceBook,
+) -> Option<String> {
+    let is_narrator = |voice: &str| narrator_voice == Some(voice);
+    let unused_listed: Vec<&str> = listed_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|voice| !is_narrator(voice) && !in_use.iter().any(|used| used == voice))
+        .collect();
+    if !unused_listed.is_empty() {
+        let index = (fnv1a_32(npc_id.as_bytes()) as usize) % unused_listed.len();
+        return Some(unused_listed[index].to_owned());
+    }
+    let mut pool: Vec<String> = listed_ids
+        .iter()
+        .filter(|voice| !is_narrator(voice))
+        .cloned()
+        .collect();
+    if pool.is_empty() {
+        for row in book.rows() {
+            if row.character != "narrator" && !is_narrator(&row.voice) && !pool.contains(&row.voice)
+            {
+                pool.push(row.voice);
+            }
+        }
+    }
+    if pool.is_empty()
+        && let Some(default_voice) = book.default_voice()
+        && !is_narrator(default_voice)
+    {
+        pool.push(default_voice.to_owned());
+    }
+    if pool.is_empty() {
+        return None;
+    }
+    let index = (fnv1a_32(npc_id.as_bytes()) as usize) % pool.len();
+    Some(pool.swap_remove(index))
+}
+
+/// Short non-reversible audit tag for a supplier voice id so logs distinguish voices without
+/// printing raw opaque supplier ids.
+pub(crate) fn redact_voice_id(voice_id: &str) -> String {
+    if voice_id.is_ascii() && voice_id.len() > 10 {
+        format!("{}..{}", &voice_id[..4], &voice_id[voice_id.len() - 4..])
+    } else {
+        format!("v{:08x}", fnv1a_32(voice_id.as_bytes()))
+    }
+}
+
+fn fnv1a_32(bytes: &[u8]) -> u32 {
+    const OFFSET: u32 = 0x811c_9dc5;
+    const PRIME: u32 = 0x0100_0193;
+    bytes.iter().fold(OFFSET, |hash, byte| {
+        (hash ^ u32::from(*byte)).wrapping_mul(PRIME)
+    })
 }
 
 /// What is wrong with `term` as a key term, or `None` when it is one the supplier takes.

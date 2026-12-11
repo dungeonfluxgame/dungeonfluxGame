@@ -2494,15 +2494,18 @@ async fn host_choice(
                 .map_err(refuse)?;
         }
         HostChoice::PauseSave => {
-            let Some(scenario) = state.seats().scenario() else {
-                return Err(refuse(SeatError::NothingToContinue));
-            };
-            if gathering && scenario.party().await.is_empty() {
-                return Err(refuse(SeatError::NothingToContinue));
+            if let Some(scenario) = state.seats().scenario() {
+                if gathering && scenario.party().await.is_empty() {
+                    return Err(refuse(SeatError::NothingToContinue));
+                }
+                scenario::pause_save(state, scenario)
+                    .await
+                    .map_err(refuse)?;
+            } else {
+                pause_save_standalone(state, seat, gathering)
+                    .await
+                    .map_err(refuse)?;
             }
-            scenario::pause_save(state, scenario)
-                .await
-                .map_err(refuse)?;
         }
         HostChoice::NewAdventure => {
             if !gathering {
@@ -2574,6 +2577,147 @@ async fn host_choice(
         }
     ));
     Ok(choice)
+}
+
+/// Pauses and saves an active standalone session (without a dev bash `Scenario`): persists the
+/// story checkpoint when a story file exists (and flushes table seat state in Free Roam or the
+/// lobby), stops the autonomous DM loop, clears live play chrome, posts a clear Storyteller
+/// notice, and returns an in-play table cleanly to the gathering lobby.
+async fn pause_save_standalone(
+    state: &Arc<AppState>,
+    host_seat: u64,
+    gathering: bool,
+) -> Result<(), SeatError> {
+    let (party_seats, heroes) = {
+        let mut open = state.seats().open().await?;
+        let books = open.books();
+        let mut records = books.records().to_vec();
+        records.sort_by_key(|record| record.seat);
+        let party_seats: Vec<(u64, Option<String>)> = records
+            .iter()
+            .map(|record| (record.seat, record.persona.clone()))
+            .collect();
+        let heroes: Vec<super::saves::SavedHero> = records
+            .iter()
+            .filter_map(|record| {
+                let hero = books.hero(record.hero?)?;
+                Some(super::saves::SavedHero {
+                    hero_id: hero.id,
+                    persona: record
+                        .persona
+                        .clone()
+                        .unwrap_or_else(|| scenario::persona_of(hero.id)),
+                    name: hero.name.clone(),
+                    species: hero.species.clone(),
+                    class: hero.class.clone(),
+                    look_key: String::new(),
+                    portrait: hero.portrait.clone(),
+                    reference_sheet: hero.pack.sheet.picture().map(str::to_owned),
+                    vitals: None,
+                    backstory: hero.backstory.clone(),
+                    base_backstory: hero.base_backstory.clone(),
+                    base_picks: hero.base_picks.clone(),
+                    hero_revision: hero.revision,
+                })
+            })
+            .collect();
+        if gathering {
+            open.save(Book::Seats).await?;
+        }
+        (party_seats, heroes)
+    };
+    let active_id = state
+        .seats()
+        .active_save_id()
+        .unwrap_or_else(|| super::saves::new_save_id(now_ms()));
+    let runner_state = state.seats().runner_state().unwrap_or_default();
+    let saved_id =
+        match super::saves::capture_live(state, active_id, heroes, runner_state, true).await {
+            Ok(save) => Some(save.id),
+            Err(SeatError::NothingToContinue) => None,
+            Err(error) => return Err(error),
+        };
+    if !gathering {
+        state.narrative().stop_dm_session();
+        state.seats().set_active_save_id(None);
+        state.seats().set_runner_state(None);
+        {
+            let mut open = state.seats().open().await?;
+            let mut changed = false;
+            for (seat_id, persona) in &party_seats {
+                if persona.is_some() {
+                    let _ = open.books().bind_persona(*seat_id, None);
+                    changed = true;
+                }
+            }
+            if changed {
+                open.save(Book::Seats).await?;
+            }
+        }
+        let notice = if saved_id.is_some() {
+            "Adventure paused and saved. Choose Continue from the host menu to resume."
+        } else {
+            "Session paused and saved. Returned to the table lobby."
+        };
+        {
+            let mut talk = state.seats().talk();
+            for (seat_id, _) in &party_seats {
+                let _ = talk.drop_talk(*seat_id);
+                talk.note(*seat_id, notice);
+            }
+        }
+        let _ = crate::playground::apply_scene_changes(
+            state,
+            vec![
+                SceneChange::ClearStory {},
+                SceneChange::ClearClues {},
+                SceneChange::ClearInventory {},
+            ],
+        )
+        .await;
+        let _ = crate::playground::apply_scene_changes(
+            state,
+            vec![SceneChange::Screen {
+                edit: df_playground::lobby::change::ScreenEdit::RoleplaySet {
+                    roleplay: df_playground::lobby::change::RoleplayEdit {
+                        title_remove: true,
+                        ..df_playground::lobby::change::RoleplayEdit::default()
+                    },
+                },
+            }],
+        )
+        .await;
+        let _ =
+            crate::playground::apply_scene_changes(state, vec![SceneChange::PartyClear {}]).await;
+        if let Ok(engine) = state.engine() {
+            let forced = engine
+                .force(crate::engine::request::ForceRequest {
+                    machine: df_table::lobby::MACHINE_ID.to_owned(),
+                    state: "gathering".to_owned(),
+                    payload: None,
+                    clear_scene: true,
+                })
+                .await;
+            if forced.is_ok() {
+                let _ = crate::creation::release_start(state).await;
+                state.seats().renew_code();
+                super::room::open_lobby(state).await;
+            }
+        }
+    } else {
+        let notice = if saved_id.is_some() {
+            "Adventure saved. Choose Continue from the host menu to resume."
+        } else {
+            "Table state saved. Ready whenever you want to start or continue."
+        };
+        state.seats().talk().note(host_seat, notice);
+    }
+    state.record_line_and_echo(format!(
+        "SEAT standalone_paused seat={host_seat} gathering={gathering} save={}",
+        saved_id.as_deref().unwrap_or("-")
+    ));
+    state.announce_change();
+    Ok(())
 }
 
 /// `POST PLAY_SEAT_HOST`: a seated phone sends the host key of the host link. A wrong key is
@@ -4030,6 +4174,114 @@ mod rate_limit_tests {
             SeatIntentReply::Declined {
                 reason: crate::imagegen::IMAGEGEN_UNAVAILABLE_MESSAGE.to_owned(),
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn standalone_host_pause_save_succeeds_without_scenario_in_lobby_and_in_play() {
+        use std::sync::Arc;
+
+        use df_playground::seat::wire::{HostChoice, hex_digits};
+
+        use crate::seat::book::{Book, Holder};
+        use crate::seat::key::KeyHash;
+
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("assets");
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::create_dir_all(&pkg).unwrap();
+        let files = crate::playground::PlaygroundFiles::new(assets, pkg);
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(crate::state::AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        crate::engine::routes::start_standalone_engine(&state).expect("starts standalone engine");
+
+        let phone = hex_digits(&[0x88; 32]);
+        let key_hash = KeyHash::of(&phone);
+        {
+            let mut open = state.seats().open().await.expect("opens books");
+            open.books().seat(&key_hash, 1, Holder::Guest, "Host", 1);
+            let hero = open
+                .books()
+                .add_hero(1, "Bram", "Human", "Fighter")
+                .expect("adds hero");
+            open.books()
+                .choose_hero(&key_hash, hero.id)
+                .expect("chooses hero");
+            open.save(Book::Seats).await.expect("saves seats");
+            open.save(Book::Heroes).await.expect("saves heroes");
+        }
+        let _ = state.seats().take_host(1);
+        assert!(state.seats().scenario().is_none());
+
+        // 1. Lobby pause & save succeeds (200 OK) with a clear table notice instead of 409.
+        let lobby_choice = super::host_choice(&state, 1, HostChoice::PauseSave, None)
+            .await
+            .expect("standalone lobby PauseSave succeeds");
+        assert_eq!(lobby_choice, HostChoice::PauseSave);
+        assert!(
+            state
+                .seats()
+                .talk()
+                .notice_of(1)
+                .is_some_and(|n| n.contains("saved")),
+            "expected saved notice"
+        );
+
+        // 2. Move into active play (simulating standalone Start without a bash Scenario).
+        let engine = state.engine().expect("engine runs");
+        crate::seat::table::sit_down(engine, 1)
+            .await
+            .expect("seat 1 joins lobby");
+        let _ = crate::seat::table::act(engine, 1, df_table::lobby::LobbyAction::Ready)
+            .await
+            .expect("seat 1 readies");
+        let _ = crate::seat::table::act(engine, 1, df_table::lobby::LobbyAction::Start)
+            .await
+            .expect("seat 1 starts");
+        {
+            let mut open = state.seats().open().await.expect("opens books");
+            open.books()
+                .bind_persona(1, Some("hero-1"))
+                .expect("binds persona");
+            open.save(Book::Seats).await.expect("saves seats");
+        }
+        assert!(!crate::seat::lobby::gathering(&state).await);
+
+        // In-play PauseSave stops the session, unbinds persona, posts notice, and returns to lobby.
+        let play_choice = super::host_choice(&state, 1, HostChoice::PauseSave, None)
+            .await
+            .expect("standalone in-play PauseSave succeeds");
+        assert_eq!(play_choice, HostChoice::PauseSave);
+        assert!(
+            crate::seat::lobby::gathering(&state).await,
+            "in-play PauseSave must return standalone table to lobby"
+        );
+        assert_eq!(
+            state
+                .seats()
+                .open()
+                .await
+                .unwrap()
+                .books()
+                .record_at(1)
+                .and_then(|r| r.persona.clone()),
+            None,
+            "persona binding cleared on pause"
+        );
+        assert!(
+            state
+                .seats()
+                .talk()
+                .notice_of(1)
+                .is_some_and(|n| n.contains("paused and saved")),
+            "expected paused and saved notice"
         );
     }
 }
