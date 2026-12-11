@@ -521,8 +521,8 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 
 ### `ALPHA-118` — AI Party Companions ("AI Friends") Filling Open Seats & Following Player Orders
 - **Severity:** Medium (huge playability boost for solo / 2-player tables who want a balanced 4-hero party)
-- **Area:** Lobby / Story/DM / 3D Battle (`crates/df-table-host/src/{seat/, narrative/, battle_session.rs}`, `crates/df-playground`)
-- **Status:** Research in progress
+- **Area:** Lobby / Story/DM / 3D Battle (`planning/ai-party-companions.md`, `crates/df-table-host/src/{seat/, narrative/, battle_session.rs}`, `crates/df-playground`)
+- **Status:** Blueprint saved (`planning/ai-party-companions.md`); queued for implementation
 - **Observed (2026-12-11):** Small groups (1–2 human players) currently play with only 1–2 heroes in the party unless extra human players join.
 - **Expected:** Let the Host optionally fill open seats (e.g., 2 humans + 2 AI companions for a 4-hero party, up to table cap) with AI companion heroes that have real SRD 5.2.1 sheets, Look Studio portraits, and distinct voices; defer to and obey human players' orders/plans (never overshadowing or hijacking human decisions), participate in tabletop checks/banter on cue, and fight automatically via `df-battle`'s AI tactics in 3D combat. Can be dismissed or swapped seamlessly if a real human drops in (`ALPHA-062` / drop-in lobbies).
 
