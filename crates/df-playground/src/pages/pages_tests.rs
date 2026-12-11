@@ -871,3 +871,123 @@ fn living_atlas_map_renders_server_coordinates_edges_detail_card_and_travel_butt
     assert!(rendered_cellar.contains("The iron grate is padlocked."));
     assert!(!rendered_cellar.contains("Go here"));
 }
+
+#[test]
+fn talk_page_uses_compact_cast_strip_instead_of_giant_cards_and_keeps_thread() {
+    use super::wire::Person;
+    use crate::seat::wire::StoryLine;
+
+    let pages = SeatPages {
+        people: vec![
+            Person {
+                id: "merren".to_owned(),
+                name: "Merren Flint".to_owned(),
+                about: Some("A weathered tollhouse clerk eyeing the ledger.".to_owned()),
+                portrait: Some("merren.webp".to_owned()),
+            },
+            Person {
+                id: "corren".to_owned(),
+                name: "Corren Vale".to_owned(),
+                about: Some("A scarred road warden leaning by the hearth.".to_owned()),
+                portrait: None,
+            },
+        ],
+        ..SeatPages::default()
+    };
+    let lines = [
+        StoryLine {
+            id: 1,
+            speaker: Some("Derren Pike".to_owned()),
+            you: false,
+            text: "Derren Pike — Melee attack — strikes across the table.".to_owned(),
+        },
+        StoryLine {
+            id: 2,
+            speaker: None,
+            you: true,
+            text: "Stand down before someone gets hurt.".to_owned(),
+        },
+    ];
+    let default_ui = PagesUi::default();
+    let input = PagesInput {
+        pages: &pages,
+        hero: "Rihanna",
+        lines: &lines,
+        faces: &[],
+        ways: &[],
+        looks: &[],
+        talk_waiting: 0,
+        mic: TalkMic::default(),
+        called: None,
+        clues: None,
+        on_table: None,
+        ui: &default_ui,
+    };
+
+    let drawn = panels(super::screens::TALK_PAGE, &input).expect("talk is a live page");
+    assert!(
+        !drawn
+            .blocks
+            .iter()
+            .any(|block| matches!(block, Block::Cards { .. })),
+        "Talk must not bury the transcript under Block::Cards portrait tiles"
+    );
+    let talk = drawn.talk.as_ref().expect("Talk builds a TalkPanel");
+    assert_eq!(talk.room_action, Some(PageTap::Address(None).action()));
+    assert!(talk.is_room_addressed());
+    assert_eq!(talk.addressing_text(), "Speaking to the room");
+    assert_eq!(talk.cast.len(), 2);
+    assert_eq!(talk.cast[0].name, "Merren Flint");
+    assert_eq!(talk.cast[0].known_as, None);
+    assert_eq!(
+        talk.cast[0].action,
+        Some(PageTap::Address(Some("merren".to_owned())).action())
+    );
+    assert!(!talk.cast[0].selected);
+    assert_eq!(talk.thread.len(), 2);
+
+    let addressed_ui = PagesUi {
+        addressing: Some("merren".to_owned()),
+        ..PagesUi::default()
+    };
+    let addressed = panels(
+        super::screens::TALK_PAGE,
+        &PagesInput {
+            ui: &addressed_ui,
+            ..input
+        },
+    )
+    .expect("addressed talk page");
+    let talk = addressed.talk.expect("Talk builds a TalkPanel");
+    assert!(!talk.is_room_addressed());
+    assert!(talk.is_member_addressed(&talk.cast[0]));
+    assert!(!talk.is_member_addressed(&talk.cast[1]));
+    assert_eq!(talk.addressing_text(), "Speaking to Merren Flint");
+}
+
+#[test]
+fn phone_css_keeps_talk_cast_horizontal_transcript_unclipped_and_wait_banner_wrapped() {
+    let css = include_str!("../../../../assets/playground/phone.css");
+    assert!(
+        !css.contains("prefers-reduced-motion"),
+        "phone.css must never contain prefers-reduced-motion"
+    );
+    assert!(
+        !css.contains(".ph-cast { flex-wrap: wrap;"),
+        "Talk cast strip must stay a single-row horizontal scrollable strip"
+    );
+    assert!(css.contains("flex-wrap: nowrap;"));
+    assert!(css.contains(".ph-sample[data-live-page=\"talk\"] .ph-thread"));
+    assert!(css.contains("min-height: 160px;"));
+    assert!(css.contains(".ph-wait-banner-text"));
+    assert!(css.contains("-webkit-line-clamp: 2;"));
+    let banner_block = css
+        .split(".ph-wait-banner {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .expect("phone.css defines .ph-wait-banner");
+    assert!(
+        !banner_block.contains("white-space: nowrap"),
+        ".ph-wait-banner must wrap instead of clipping on one line"
+    );
+}

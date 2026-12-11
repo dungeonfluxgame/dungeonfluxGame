@@ -10,7 +10,7 @@ use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Document, Element};
 
-use crate::dom::{append, clear, element, js_message, set_action};
+use crate::dom::{append, clear, element, js_message, set_action, text_element};
 #[cfg(debug_assertions)]
 use crate::phone_kit::draw::ensure_style;
 use crate::phone_kit::draw::{body, screen, shell};
@@ -209,7 +209,11 @@ pub fn paint_live(document: &Document, screen: &Element) -> Result<(), JsValue> 
     {
         let line = element(document, "button", "ph-wait-banner")?;
         line.set_attribute("type", "button")?;
-        line.set_text_content(Some(&banner.text));
+        line.set_attribute("title", &banner.text)?;
+        append(
+            &line,
+            &text_element(document, "span", "ph-wait-banner-text", &banner.text)?,
+        )?;
         set_action(&line, &banner.action)?;
         dock.insert_before(&line, dock.first_child().as_ref())?;
     }

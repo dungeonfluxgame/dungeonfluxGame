@@ -2843,8 +2843,10 @@ body:has(.tv-role) {
 .tv-roll {
   z-index: 3;
   --kit-rise: 0px;
-  --roll-in: 400ms;
-  animation: roll-in var(--roll-in) ease calc(0ms - var(--roll-age)) 1 both, roll-out var(--roll-exit) ease calc(var(--roll-off-at) - var(--roll-age)) 1 both;
+  --roll-in: 550ms;
+  animation:
+    roll-in var(--roll-in) cubic-bezier(.22, 1, .36, 1) calc(0ms - var(--roll-age)) 1 both,
+    roll-out var(--roll-exit) cubic-bezier(.4, 0, .2, 1) calc(var(--roll-off-at) - var(--roll-age)) 1 both;
 }
 .tv-roll::before {
   content: "";
@@ -2857,7 +2859,9 @@ body:has(.tv-role) {
   right: 2.6cqw;
   top: 2.6cqw;
   width: 33cqw;
-  animation: roll-slide 400ms cubic-bezier(.2, .8, .3, 1) calc(0ms - var(--roll-age)) 1 both;
+  animation:
+    roll-slide var(--roll-in) cubic-bezier(.22, 1, .36, 1) calc(0ms - var(--roll-age)) 1 both,
+    roll-slide-out var(--roll-exit) cubic-bezier(.4, 0, .2, 1) calc(var(--roll-off-at) - var(--roll-age)) 1 both;
 }
 .tv-roll.roll-gone {
   display: none;
@@ -2911,26 +2915,33 @@ body:has(.tv-role) {
 }
 @keyframes roll-in {
   from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes roll-out {
+  from { opacity: 1; }
   to { opacity: 0; }
 }
 @keyframes roll-slide {
-  from { translate: 3cqw 0; }
+  from { translate: 2.2cqw 0; scale: .985; }
+  to { translate: 0 0; scale: 1; }
+}
+@keyframes roll-slide-out {
+  from { translate: 0 0; scale: 1; }
+  to { translate: 1.6cqw 0; scale: .985; }
 }
 /* The roll the table waits for (`view::roll`, `RollWaiting`): the call where the roll card goes, "Waiting for <hero> to roll"
    under it, and a bar that runs down over the time left before the moment passes. Its age comes from the host's stamp, so a
    redraw keeps counting down from where it was. It dims nothing: the table carries on around it. */
 .tv-roll-wait {
   z-index: 3;
-  animation: roll-in 400ms ease 1 both;
+  animation: roll-in 550ms cubic-bezier(.22, 1, .36, 1) 1 both;
 }
 .tv-roll-wait .kit-roll {
   position: absolute;
   right: 2.6cqw;
   top: 2.6cqw;
   width: 33cqw;
-  animation: roll-slide 400ms cubic-bezier(.2, .8, .3, 1) 1 both;
+  animation: roll-slide 550ms cubic-bezier(.22, 1, .36, 1) 1 both;
 }
 .tv-roll-wait .kit-roll-wait-target {
   display: block;

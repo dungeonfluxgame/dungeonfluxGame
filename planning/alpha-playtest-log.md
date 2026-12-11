@@ -449,12 +449,12 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
   2. Prevented invalid optional side-`discoveries` / `place_mutations` from aborting a valid primary `spatial_update` move (`turn_loop.rs`).
   3. Added a **Hard Location-Plate Invariant Check** (`location_changed || plate_location_mismatch` comparing `PlateSlot::active_location()` against `state.current_location`) so whenever the party moves or the active TV plate belongs to a different location (and no clean cached backtrack plate was restored), `render_plate` is unconditionally forced to `true` (`NARRATIVE plate_hard_check_forced`) regardless of cooldown or `turn.render_scene_plate`.
 
-### `ALPHA-108` — Starting Hero Gear Missing from Bag & Clues Not Populated on First Load
-- **Severity:** High (players see empty Bag & empty Clues even after hero creation and clue discovery)
-- **Area:** Phone / Inventory (`crates/df-table-host/src/world/inventory.rs`, `crates/df-table-host/src/seat_pages.rs`)
-- **Status:** Open (Clues board fixed in `v0.5.9` via `ALPHA-097`; starting hero equipment hydration into `InventoryBook` still open)
-- **Observed (2026-12-11):** Newly created heroes have equipment listed on their SRD hero sheet, yet their live `Bag` tab starts completely empty.
-- **Expected:** Hydrate every seated hero's starting class/background equipment and coins from their SRD hero sheet into their `Bag` (`InventoryBook`) when a session starts, with item descriptions, values, and generated item icons (see `ALPHA-081`).
+### `ALPHA-108` — Hero Bags Empty After Container Restart (`WorldBook` In-Memory Only vs. `hero-states.json` `kit_given: true`)
+- **Severity:** High (every deploy/restart wipes all heroes' bags & coins to empty even though `hero-states.json` holds their full `kit_bag`)
+- **Area:** Phone / Inventory / Session Persistence (`crates/df-table-host/src/{sessions.rs, seat/live_state.rs, seat_pages.rs, creation/vitals.rs}`)
+- **Status:** Root cause confirmed (`2026-12-11` live droplet check); queued next wave
+- **Observed (`session=41e7f720`, 2026-12-11):** `hero-states.json` on disk already has `"kit_given": true` and every hero's full starting `kit_bag` (e.g., Kaelen's Chain Mail, Greatsword, Flail, 8 Javelins, Backpack, 54 gp), yet `Bag` shows empty because standalone sessions start an in-memory `WorldBook` that resets on container deploy/restart without persisting/restoring `WorldDocument` inventories or re-hydrating from `hero-states.json` (`bag_view_in` returns `UnknownOwner`).
+- **Expected:** Persist per-session `WorldBook` inventory snapshots atomically alongside `live-state.json` and restore them in `sessions.rs::ensure_lobby_open`, plus self-heal any seated hero whose `WorldBook` entry is missing on boot by calling `give_kit_again` from `hero-states.json` (and continue toward rich item descriptions/images per `ALPHA-081`).
 
 ### `ALPHA-109` — 1-Tap `"Take a note"` on `Act` + Single/Multi-Bubble Attributed Quote Capture on `Talk`
 - **Severity:** Medium (players need effortless note-taking with verified speaker attribution)
@@ -494,14 +494,14 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-114` — NPC-to-NPC Dialogue & Bounded Conversational Exchanges (Interruptible by Players)
 - **Severity:** High (living world immersion — when one NPC asks another present NPC a question, silence breaks realism)
 - **Area:** Story/DM / Voice/Audio (`crates/df-table-host/src/narrative/turn_loop.rs`, `crates/df-table-host/src/speech/**`)
-- **Status:** Open
+- **Status:** Fixed in `v0.6.1`
 - **Observed (2026-12-11):** When one NPC in a scene (e.g., Corin) asks another present NPC (e.g., Darren) a question, the turn stops after a single `npc_speech` slot — the addressed NPC never responds and two NPCs cannot have a natural back-and-forth exchange.
 - **Expected:** Support closed-schema multi-beat NPC-to-NPC exchanges (e.g. `addressed_npc` / bounded 2–4 beat conversational loop where each participating NPC replies through their own epistemic dialogue pass with their own distinct voice, gender presentation, and TV SAM3 highlight bubble), while keeping the table immediately interruptible whenever any player speaks or submits an action.
 
 ### `ALPHA-115` — No Automatic Post-Roll Consequence / NPC Reaction Beat After Dice Resolve
 - **Severity:** High (table freezes waiting for player input right after a successful check, so NPCs like Elira never respond to Intimidation/Persuasion/Investigation rolls!)
 - **Area:** Story/DM (`crates/df-table-host/src/narrative/turn_loop.rs`)
-- **Status:** Open
+- **Status:** Fixed in `v0.6.1`
 - **Observed (`session=41e7f720`, Turn 100, `2026-12-11T20:43Z`):** Rihanna rolled `Intimidation (Charisma) against Elira Venn — Pressure Elira into revealing what she has withheld`: `d20(7) + 5 = 12 vs DC 10 (Success)`. Because the Storyteller LLM runs **before** the server executes `roll_request`, Turn 100 emitted pre-roll setup narration (`287` chars) with `npc_speech: null` (`npc_voiced=false`). Once the dice rolled and succeeded (`NARRATIVE roll_resolved ... outcome=success`), `turn_loop.rs` immediately closed the turn and opened a new party `ask` without running a post-roll outcome pass — leaving Elira completely silent until Rihanna manually typed another prompt!
 - **Expected:** Whenever a turn executes a mechanical `roll_request`, automatically trigger a bounded **post-roll resolution beat** (once the dice settle) fed with the exact resolved roll outcome (`Success` / `Failure` / `Critical`), generating the immediate world consequence and direct 1st-person NPC response (e.g., Elira cracking under Rihanna's Intimidation success and spilling what she knows) before handing control back to the party.
 
@@ -525,6 +525,37 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 - **Status:** Blueprint saved (`planning/ai-party-companions.md`); queued for implementation
 - **Observed (2026-12-11):** Small groups (1–2 human players) currently play with only 1–2 heroes in the party unless extra human players join.
 - **Expected:** Let the Host optionally fill open seats (e.g., 2 humans + 2 AI companions for a 4-hero party, up to table cap) with AI companion heroes that have real SRD 5.2.1 sheets, Look Studio portraits, and distinct voices; defer to and obey human players' orders/plans (never overshadowing or hijacking human decisions), participate in tabletop checks/banter on cue, and fight automatically via `df-battle`'s AI tactics in 3D combat. Can be dismissed or swapped seamlessly if a real human drops in (`ALPHA-062` / drop-in lobbies).
+
+### `ALPHA-119` — Mobile `Talk` Tab Layout: Giant `"Who is here"` Cards Bury Chat & Status/Ask Pills Clip Text
+- **Severity:** High (chat transcript is pushed completely off-screen by giant 2-column `"Who is here"` cards on mobile)
+- **Area:** Phone UI (`crates/df-playground/src/{pages/screens.rs, phone_kit/}`, `assets/playground/phone.css`)
+- **Status:** Fixed in `v0.6.1`
+- **Observed (2026-12-11, `v0.5.9` live mobile screenshot `42003.jpg`):**
+  1. On `Talk`, `"Who is here"` renders as a giant 2-column vertical `PickCard` grid (each card ~160×240px, including a giant blank `"N"` box for `"No one in particular"` and blank `"M"`/`"C"` boxes for NPCs), taking over 100% of the mobile screen and burying the chat log below the fold.
+  2. The top roll/status banner (`Derren Pike — Melee attack —`) clips mid-sentence inside a single-line pill.
+  3. The bottom `"The table asks: How does Rihanna answer Derre..."` banner truncates with ellipsis and sits flush against the scrolled cards.
+- **Expected:** Render `"Who is here"` as a compact horizontal scrollable chip/avatar rail (compact 44px avatar + name pill, ~1 row height, keeping the full chat transcript visible immediately above the composer!), allow the top status pill and bottom `"The table asks"` prompt banner to wrap cleanly (up to 2 lines with clean padding, never clipping mid-word), and keep the Talk view auto-scrolled to the latest chat bubble.
+
+### `ALPHA-120` — TV Dice Roll Card Stays ~2s Too Long (`9s -> 7s`) & Needs Smooth Fade-In / Fade-Out Transition
+- **Severity:** Low (polish — abrupt pop-in/pop-out and slightly too long dwell after `ALPHA-106`)
+- **Area:** TV / Dice (`crates/df-playground/src/{limits.rs, view/tv.rs}`, `assets/playground/{theme.css, kit.css}`)
+- **Status:** Fixed in `v0.6.1`
+- **Observed (2026-12-11, `v0.5.9` live playtest):** After `ALPHA-106` raised `MINIMUM_ROLL_HOLD_MS` to `9_000 ms`, the dice roll overlay stays about 2 seconds too long and snaps abruptly in and out without a smooth fade transition.
+- **Expected:** Trim `MINIMUM_ROLL_HOLD_MS` by `2s` (`9_000 -> 7_000 ms`) and add a smooth, gentle fade-in and fade-out CSS/DOM transition on the TV dice roll overlay so it enters and exits gracefully.
+
+### `ALPHA-121` — Keep Input Box Editable While Another Player's Action Resolves (Prevent Submission Only)
+- **Severity:** High (typing gets locked out / disrupted whenever another player submits an action)
+- **Area:** Phone UI (`crates/df-playground/src/{seat/, phone_kit/, app/seat.rs}`)
+- **Status:** Open
+- **Observed (2026-12-11):** While another player's action is resolving on the table, the mobile composer input blocks players from typing/drafting their next message instead of simply preventing submission.
+- **Expected:** Always keep the `"Say or do something"` text input (and draft state) editable for all seated players even while another player's turn/action is in flight; disable ONLY the **`Send`** button (with a subtle `"Waiting..."` / busy state on Send) until submission is open again.
+
+### `ALPHA-122` — Scene Plate Character Gaze / Eye-Line & Focal-Point Direction
+- **Severity:** Medium (visual storytelling coherence — heroes stare off at random directions instead of looking at the focal person, object, or action in the scene)
+- **Area:** ImageGen / Story/DM (`crates/df-table-host/src/narrative/{scene_plate.rs, turn_loop.rs}`)
+- **Status:** Open
+- **Observed (2026-12-11):** In rendered live TV scene plates, player characters often look off at random empty corners or away from the action rather than directing their gaze and body language toward the specific person, clue, weapon, doorway, or threat currently central to the scene.
+- **Expected:** Require explicit gaze/eye-line & focal-point direction in `STORYTELLER_TURN_INSTRUCTION` (`scene_prompt` guidance) and in `build_room_plate_prompt` / `build_turn_plate_prompt` so every visible hero and NPC has a coherent eye-line aimed at a specific focal person, prop, or point of tension in the scene (never staring blankly off-camera or at random unrelated walls).
 
 ---
 

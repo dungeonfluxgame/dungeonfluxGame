@@ -274,6 +274,9 @@
   pointer-events: none;
   filter: blur(var(--kit-halo-blur));
   opacity: var(--kit-halo-a);
+  will-change: opacity;
+  transform: translateZ(0);
+  backface-visibility: hidden;
   animation:
     kit-halo-in var(--kit-in-ms) var(--kit-ease) var(--kit-delay) both,
     kit-halo-breathe 11s ease-in-out calc(var(--kit-in-ms) + var(--kit-delay)) infinite alternate;
@@ -283,11 +286,17 @@
   inset: 0;
   --kit-e: var(--kit-halo-w);
   --kit-under: .3cqw;
-  background: var(--kit-halo);
-  background-size: 240% 240%;
-  background-position: 0% 50%;
+  overflow: hidden;
   clip-path: polygon(evenodd, var(--kit-o), var(--kit-i));
-  animation: kit-halo-flow 16s ease-in-out infinite alternate;
+}
+.kit-halo-ring::before {
+  content: "";
+  position: absolute;
+  inset: 0 -60%;
+  background: var(--kit-halo);
+  will-change: transform;
+  transform: translate3d(-16%, 0, 0);
+  animation: kit-halo-slide 16s ease-in-out infinite alternate;
 }
 /* The rim bloom: the rim drawn wider and softly blurred under the pane, so the rim glows on both
    sides; a flare hotspot burns on the bottom rim of a featured panel. */
@@ -297,17 +306,25 @@
   pointer-events: none;
   filter: blur(var(--kit-bloom-blur));
   opacity: var(--kit-bloom-a);
+  transform: translateZ(0);
+  backface-visibility: hidden;
   animation: kit-halo-in var(--kit-in-ms) var(--kit-ease) var(--kit-delay) both;
 }
 .kit-bloom-ring {
   position: absolute;
   inset: 0;
   --kit-bw: calc(var(--kit-rim-w) * 3);
-  background: var(--kit-rim);
-  background-size: 220% 220%;
-  background-position: 100% 50%;
+  overflow: hidden;
   clip-path: polygon(evenodd, var(--kit-o), var(--kit-i));
-  animation: kit-halo-flow 20s ease-in-out infinite alternate-reverse;
+}
+.kit-bloom-ring::before {
+  content: "";
+  position: absolute;
+  inset: 0 -60%;
+  background: var(--kit-rim);
+  will-change: transform;
+  transform: translate3d(16%, 0, 0);
+  animation: kit-halo-slide 20s ease-in-out infinite alternate-reverse;
 }
 .kit-bloom::after {
   content: "";
@@ -3777,6 +3794,14 @@
 }
 /* Subtle ambient drift and breathing on glass panel halos and brand accents: adds slow visual
    life without pulling focus from the scene. */
+@keyframes kit-halo-slide {
+  0% {
+    transform: translate3d(-16%, 0, 0);
+  }
+  100% {
+    transform: translate3d(16%, 0, 0);
+  }
+}
 @keyframes kit-halo-flow {
   0% {
     background-position: 0% 50%;

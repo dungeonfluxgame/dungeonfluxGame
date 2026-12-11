@@ -255,10 +255,10 @@ fn the_call_is_about_two_seconds_and_the_tumble_stays_between_one_point_two_and_
 #[test]
 fn the_verdict_is_held_at_least_nine_seconds_and_never_less_than_the_hold_asked_for() {
     assert_eq!(RollSchedule::new(1_500, 0).hold_ms(), MINIMUM_ROLL_HOLD_MS);
-    assert_eq!(RollSchedule::new(1_500, 8_999).hold_ms(), 9_000);
-    assert_eq!(RollSchedule::new(1_500, 9_300).hold_ms(), 9_300);
-    let schedule = RollSchedule::new(1_500, 9_300);
-    assert_eq!(schedule.off_ms() - schedule.verdict_ms(), 9_300);
+    assert_eq!(RollSchedule::new(1_500, 6_999).hold_ms(), 7_000);
+    assert_eq!(RollSchedule::new(1_500, 7_300).hold_ms(), 7_300);
+    let schedule = RollSchedule::new(1_500, 7_300);
+    assert_eq!(schedule.off_ms() - schedule.verdict_ms(), 7_300);
     assert!(schedule.off_ms() - schedule.verdict_ms() >= MINIMUM_ROLL_HOLD_MS);
     assert_eq!(schedule.gone_ms() - schedule.off_ms(), ROLL_EXIT_MS);
 }

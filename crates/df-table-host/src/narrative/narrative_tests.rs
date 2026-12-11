@@ -14,11 +14,14 @@ use df_table::canvas::Canvas;
 use df_table::kind::KindRegistry;
 
 use super::turn_loop::{
-    ArrivalMode, INSUFFICIENT_POOL_NOTICE, NPC_DIALOGUE_INSTRUCTION, NpcEpistemicContext,
-    NpcSpeech, PartyHeroSnapshot, STORYTELLER_TURN_INSTRUCTION, SceneNpc, TurnFailure, VoiceGender,
-    ask_storyteller_turn, asking_from_turn, build_npc_epistemic_facts, enforce_arrival_staging,
-    npc_dialogue_schema, parse_turn_response, present_npc_speech, present_player_speech,
-    record_story_lead, resolve_thinking_region, should_defer_arrival_npc, storyteller_turn_schema,
+    ArrivalMode, INSUFFICIENT_POOL_NOTICE, MAXIMUM_NPC_EXCHANGE_BEATS, NPC_DIALOGUE_INSTRUCTION,
+    NpcEpistemicContext, NpcSpeech, POST_ROLL_SETTLE_DELAY, PartyHeroSnapshot,
+    STORYTELLER_TURN_INSTRUCTION, SceneNpc, TurnFailure, VoiceGender, ask_storyteller_turn,
+    asking_from_turn, build_npc_epistemic_facts, build_post_roll_action_text,
+    enforce_arrival_staging, npc_dialogue_schema, parse_npc_dialogue_reply, parse_turn_response,
+    present_npc_speech, present_player_speech, record_story_lead, resolve_exchange_target,
+    resolve_thinking_region, sanitize_post_roll_turn, should_defer_arrival_npc,
+    storyteller_turn_schema,
 };
 use super::*;
 use crate::event_log::EventLog;
@@ -458,6 +461,28 @@ async fn autonomous_dm_loop_handles_multiple_turns_and_renders_scene_plates() {
                     "plate_dirty": false
                 }
             }))),
+            // Automatic post-roll resolution pass for Turn 1's Perception check (`ALPHA-115`).
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "narration": "Your gaze catches the courier's wet bootprints ducking east toward \
+                              the canal arches.",
+                "speaker": "Storyteller",
+                "speaker_kind": "storyteller",
+                "npc_speech": null,
+                "scene_npcs": [],
+                "location": "Old Lantern Alley",
+                "prompt_for_party": "Do you break the seal or chase the courier down the alley?",
+                "music_mood": "mystery",
+                "camera_shot": "detail_insert",
+                "render_scene_plate": false,
+                "scene_visual_prompt": "",
+                "roll_request": null,
+                "spatial_update": { "action": "stay" },
+                "discoveries": [],
+                "place_mutations": [],
+                "arrival_mode": "none",
+                "room_blueprint": null,
+                "room_state_delta": null
+            }))),
             TextReceipt::from(TextOutcome::Answered(json!({
                 "narration": "You crack the red wax and read a crisp map leading toward \
                               the river lockhouse.",
@@ -596,7 +621,7 @@ async fn autonomous_dm_loop_handles_multiple_turns_and_renders_scene_plates() {
         ask_3.prompt,
         "Will you head for the river lockhouse right away?"
     );
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
 
     let transcript = app.seats().talk().snapshot_heard();
     assert!(
@@ -1553,6 +1578,7 @@ async fn anchored_npc_speech_uses_sam3_bubble_and_clears_narration_box() {
         line: "Warm cider is on the hearth, traveler.".to_owned(),
         voice_gender: VoiceGender::Female,
         npc_knows: Vec::new(),
+        addressed_npc: None,
     };
     let region_match = slot.find_speaker_region(&npc.speaker);
     assert!(region_match.is_some());
@@ -1595,6 +1621,7 @@ fn arrival_beat_instructions_and_unrequested_arrival_npc_deferral() {
         line: "Welcome to the Wayfarer's Rest!".to_owned(),
         voice_gender: VoiceGender::Female,
         npc_knows: Vec::new(),
+        addressed_npc: None,
     };
 
     // Unrequested NPC speech on voluntary location transition while new plate renders -> deferred.
@@ -2279,6 +2306,7 @@ fn npc_epistemic_facts_strictly_exclude_other_places_and_private_hero_details() 
         line: "Draft line that must be replaced.".to_owned(),
         voice_gender: VoiceGender::Female,
         npc_knows: Vec::new(),
+        addressed_npc: None,
     };
 
     let (facts, witnessed_count) = build_npc_epistemic_facts(&NpcEpistemicContext {
@@ -3582,6 +3610,7 @@ fn npc_epistemic_facts_include_legitimate_knowledge_and_leads_while_blocking_sec
              Lane whose brass tag was pried off."
                 .to_owned(),
         ],
+        addressed_npc: None,
     };
 
     let (facts, _count) = build_npc_epistemic_facts(&NpcEpistemicContext {
@@ -3704,4 +3733,538 @@ fn combat_trigger_schema_parses_closed_enums_and_rejects_invalid_values() {
     let mut bad_scene = with_combat;
     bad_scene["combat_trigger"]["scene"] = json!("volcano");
     assert!(parse_turn_response(&bad_scene, &[1]).is_err());
+}
+
+#[test]
+fn npc_dialogue_schema_and_exchange_target_validation_for_alpha_114() {
+    let schema = npc_dialogue_schema();
+    assert_eq!(schema["additionalProperties"], json!(false));
+    let required = schema["required"].as_array().expect("required array");
+    assert!(required.iter().any(|field| field == "line"));
+    assert!(required.iter().any(|field| field == "addressed_npc"));
+    assert_eq!(
+        schema["properties"]["addressed_npc"],
+        json!({ "anyOf": [{ "type": "null" }, { "type": "string" }] })
+    );
+
+    let turn_schema = storyteller_turn_schema();
+    let npc_obj = &turn_schema["properties"]["npc_speech"]["anyOf"][1];
+    let npc_required = npc_obj["required"].as_array().expect("npc required");
+    assert!(npc_required.iter().any(|field| field == "addressed_npc"));
+
+    // Parses null, whitespace-only (normalized to None), and named present NPC cleanly.
+    let null_reply = parse_npc_dialogue_reply(&json!({
+        "line": "Evening, traveler. Pull up a stool.",
+        "addressed_npc": null
+    }))
+    .expect("null addressed_npc parses");
+    assert_eq!(null_reply.line, "Evening, traveler. Pull up a stool.");
+    assert_eq!(null_reply.addressed_npc, None);
+
+    let blank_reply = parse_npc_dialogue_reply(&json!({
+        "line": "The road east has been quiet since noon.",
+        "addressed_npc": "   "
+    }))
+    .expect("blank addressed_npc normalizes to None");
+    assert_eq!(blank_reply.addressed_npc, None);
+
+    let named_reply = parse_npc_dialogue_reply(&json!({
+        "line": "Darren, did you see who dropped that crate by the well?",
+        "addressed_npc": "  Darren  "
+    }))
+    .expect("named addressed_npc parses");
+    assert_eq!(named_reply.addressed_npc.as_deref(), Some("Darren"));
+
+    // Epistemic facts expose `other_present_npcs` excluding the speaking NPC.
+    let scene_npcs = vec![
+        SceneNpc {
+            name: "Corin".to_owned(),
+            look: "tall lantern-maker in scorched leather apron".to_owned(),
+            voice_gender: VoiceGender::Male,
+        },
+        SceneNpc {
+            name: "Darren".to_owned(),
+            look: "stocky cooper leaning on a cedar barrel".to_owned(),
+            voice_gender: VoiceGender::Male,
+        },
+    ];
+    let party = vec![PartyHeroSnapshot {
+        seat: 1,
+        name: "Aria".to_owned(),
+        species: "Elf".to_owned(),
+        class: "Ranger".to_owned(),
+        level: 1,
+        hp: Some(12),
+        max_hp: Some(12),
+        armor_class: Some(14),
+        backstory: String::new(),
+    }];
+    let corin_speech = NpcSpeech {
+        speaker: "Corin".to_owned(),
+        line: "Draft line.".to_owned(),
+        voice_gender: VoiceGender::Male,
+        npc_knows: Vec::new(),
+        addressed_npc: Some("Darren".to_owned()),
+    };
+    let (facts, _) = build_npc_epistemic_facts(&NpcEpistemicContext {
+        npc: &corin_speech,
+        current_place_id: "lantern_crossroads",
+        place_name: "Lantern Crossroads",
+        room_blueprint: None,
+        room_state: None,
+        scene_npcs: &scene_npcs,
+        party: &party,
+        witnessed_beats: &[],
+        current_action_actor: "Aria",
+        current_action_kind: "talk",
+        current_action_text: "Corin, who brought that crate?",
+        current_action_target: Some("Corin"),
+    });
+    let others = facts["other_present_npcs"]
+        .as_array()
+        .expect("other_present_npcs array");
+    assert_eq!(others.len(), 1);
+    assert_eq!(others[0]["name"], json!("Darren"));
+
+    // Pure `resolve_exchange_target` rules: match present NPC, reject self, reject unknown,
+    // reject player hero, and honor beat cap.
+    assert_eq!(MAXIMUM_NPC_EXCHANGE_BEATS, 3);
+    let matched = resolve_exchange_target(Some("darren"), "Corin", &scene_npcs, &party, 3)
+        .expect("case-insensitive present NPC match");
+    assert_eq!(matched.name, "Darren");
+    assert!(
+        resolve_exchange_target(Some("Corin"), "Corin", &scene_npcs, &party, 3).is_none(),
+        "self-addressing must be rejected"
+    );
+    assert!(
+        resolve_exchange_target(Some("corin"), "Corin", &scene_npcs, &party, 3).is_none(),
+        "case-insensitive self-addressing must be rejected"
+    );
+    assert!(
+        resolve_exchange_target(Some("Ghost"), "Corin", &scene_npcs, &party, 3).is_none(),
+        "unknown/absent NPC name must be rejected"
+    );
+    assert!(
+        resolve_exchange_target(Some("Aria"), "Corin", &scene_npcs, &party, 3).is_none(),
+        "player hero name must be rejected"
+    );
+    let mut npcs_with_hero = scene_npcs.clone();
+    npcs_with_hero.push(SceneNpc {
+        name: "Aria".to_owned(),
+        look: "elf ranger".to_owned(),
+        voice_gender: VoiceGender::Female,
+    });
+    assert!(
+        resolve_exchange_target(Some("Aria"), "Corin", &npcs_with_hero, &party, 3).is_none(),
+        "player hero name must stay rejected even if listed in scene_npcs"
+    );
+    assert!(
+        resolve_exchange_target(Some("Darren"), "Corin", &scene_npcs, &party, 0).is_none(),
+        "beat cap exhaustion (beats_remaining == 0) must halt exchange"
+    );
+}
+
+#[tokio::test]
+async fn direct_npc_to_npc_exchange_loops_without_dm_interference_and_caps_at_three_replies() {
+    let (_dir, app) = build_test_app();
+    seat_test_hero(&app, 1, "Aria").await;
+
+    let port = CountingTtsPort::new(b"ID3-fake-mp3-audio-payload".to_vec());
+    let speech = Speech::new(Arc::clone(&app), Arc::clone(&port) as Arc<dyn SpeechPort>);
+    app.playground()
+        .change_all(vec![ControlsChange::Tts(true)], &[], 0, |_| {})
+        .expect("enable tts");
+    app.set_speech(speech);
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let script = Arc::new(ScriptedBackend::new(
+        vec![
+            // Call 1: Quiet Storyteller turn (empty narration -> zero DM TTS), Corin speaks first.
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "narration": "",
+                "speaker": "Corin",
+                "speaker_kind": "npc",
+                "npc_speech": {
+                    "speaker": "Corin",
+                    "line": "Draft line replaced by Pass-2.",
+                    "voice_gender": "male",
+                    "npc_knows": ["Corin saw a hooded carter unload a crate near dawn."],
+                    "addressed_npc": "Darren"
+                },
+                "scene_npcs": [
+                    {
+                        "name": "Corin",
+                        "look": "tall lantern-maker in scorched leather apron",
+                        "voice_gender": "male"
+                    },
+                    {
+                        "name": "Darren",
+                        "look": "stocky cooper leaning on a cedar barrel",
+                        "voice_gender": "male"
+                    }
+                ],
+                "location": "Lantern Crossroads",
+                "prompt_for_party": "Do you chime in or let Corin and Darren hash it out?",
+                "suggested_actions": [],
+                "story_lead_update": null,
+                "music_mood": "calm",
+                "camera_shot": "two_shot",
+                "render_scene_plate": false,
+                "scene_visual_prompt": "",
+                "roll_request": null,
+                "combat_trigger": null,
+                "spatial_update": { "action": "stay" },
+                "discoveries": [],
+                "place_mutations": [],
+                "arrival_mode": "none",
+                "room_blueprint": null,
+                "room_state_delta": null
+            }))),
+            // Call 2: Primary epistemic reply from Corin addressing Darren.
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "line": "Darren, wasn't that the same wagon you patched yesterday?",
+                "addressed_npc": "Darren"
+            }))),
+            // Call 3: Exchange beat 1 — Darren answers Corin directly.
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "line": "Aye, Corin, cedar staves with a bent iron hoop—why do you ask?",
+                "addressed_npc": "Corin"
+            }))),
+            // Call 4: Exchange beat 2 — Corin follows up with Darren.
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "line": "Because the driver left it cold and ran off toward the canal, Darren!",
+                "addressed_npc": "Darren"
+            }))),
+            // Call 5: Exchange beat 3 — Darren replies and even tries to address Corin again,
+            // which MUST stop because MAXIMUM_NPC_EXCHANGE_BEATS == 3.
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "line": concat!(
+                    "Then we'd better check that tarpaulin before the watch ",
+                    "comes round, Corin."
+                ),
+                "addressed_npc": "Corin"
+            }))),
+        ],
+        Arc::clone(&calls),
+    ));
+    app.set_text(Arc::new(TextRuntime::new(
+        BackendChoice::Scripted(script, None),
+        Arc::new(|_| {}),
+    )));
+
+    app.narrative()
+        .open_opening_scene(&app, AdventureMode::FreeRoam)
+        .await;
+
+    let ask_1 = app.seats().talk().ask_of(1).expect("opening ask").id;
+    app.seats()
+        .say(
+            1,
+            Line {
+                text: "Corin, did you recognize that wagon?".to_owned(),
+                to: Some("Corin".to_owned()),
+                kind: SayKind::Answer,
+                thing: None,
+                ask: Some(ask_1),
+            },
+        )
+        .expect("submit direct talk");
+
+    wait_until(Duration::from_secs(5), || {
+        app.log()
+            .after_sequence(0, usize::MAX)
+            .iter()
+            .any(|entry| entry.text.contains("NARRATIVE turn_done turn=1"))
+    })
+    .await;
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        5,
+        "1 Storyteller + 1 primary epistemic + 3 capped exchange beats = 5 text calls"
+    );
+
+    // Opening narrator clip + 4 direct NPC clips ONLY (ZERO Storyteller narration TTS on turn 1).
+    let voices = port.voices_called();
+    assert_eq!(
+        voices.len(),
+        5,
+        "expected 1 opening narrator clip + 4 NPC clips, got {voices:?}"
+    );
+    assert_eq!(voices[0], "onwK4e9ZLuTAKqWW03F9");
+    assert!(
+        voices[1..]
+            .iter()
+            .all(|voice| voice != "onwK4e9ZLuTAKqWW03F9"),
+        "NPC-to-NPC exchange must never invoke Storyteller narrator voice: {voices:?}"
+    );
+
+    let heard = app.seats().talk().snapshot_heard();
+    assert!(heard.iter().any(|line| {
+        line.speaker.as_deref() == Some("Corin") && line.text.contains("same wagon you patched")
+    }));
+    assert!(heard.iter().any(|line| {
+        line.speaker.as_deref() == Some("Darren") && line.text.contains("bent iron hoop")
+    }));
+    assert!(heard.iter().any(|line| {
+        line.speaker.as_deref() == Some("Corin") && line.text.contains("toward the canal")
+    }));
+    assert!(heard.iter().any(|line| {
+        line.speaker.as_deref() == Some("Darren") && line.text.contains("check that tarpaulin")
+    }));
+
+    let exchange_logs: Vec<String> = app
+        .log()
+        .after_sequence(0, usize::MAX)
+        .into_iter()
+        .map(|entry| entry.text)
+        .filter(|line| line.starts_with("NARRATIVE npc_exchange_beat"))
+        .collect();
+    assert_eq!(
+        exchange_logs.len(),
+        3,
+        "exchange loop must cap at exactly 3 additional replies: {exchange_logs:?}"
+    );
+    assert!(exchange_logs[0].contains("beat=1") && exchange_logs[0].contains("to=\"Darren\""));
+    assert!(exchange_logs[1].contains("beat=2") && exchange_logs[1].contains("to=\"Corin\""));
+    assert!(exchange_logs[2].contains("beat=3") && exchange_logs[2].contains("to=\"Darren\""));
+
+    app.narrative().stop_dm_session();
+}
+
+#[tokio::test]
+async fn post_roll_reaction_beat_suppresses_recursive_rolls_and_voices_npc_reaction() {
+    assert_eq!(POST_ROLL_SETTLE_DELAY, Duration::from_millis(4_500));
+    let injected = build_post_roll_action_text(
+        "Rihanna rolled Intimidation (Charisma): d20(7) + 5 = 12 vs DC 10 -> Success",
+    );
+    assert!(injected.contains("Resolved mechanical roll outcome:"));
+    assert!(injected.contains("Set roll_request to null"));
+
+    // Pure guard check: `sanitize_post_roll_turn` ALWAYS clears `roll_request`.
+    let raw_with_roll = json!({
+        "narration": "",
+        "speaker": "Elira Venn",
+        "speaker_kind": "npc",
+        "npc_speech": {
+            "speaker": "Elira Venn",
+            "line": "Easy! Put the blade down—I'll talk.",
+            "voice_gender": "female",
+            "npc_knows": ["Elira knows the buyer's name is Halen."],
+            "addressed_npc": null
+        },
+        "scene_npcs": [
+            {
+                "name": "Elira Venn",
+                "look": "wary merchant broker in dark wool cloak",
+                "voice_gender": "female"
+            }
+        ],
+        "location": "Wayfarer's Rest",
+        "prompt_for_party": "What do you demand from Elira Venn now?",
+        "suggested_actions": [
+            {
+                "label": "Demand the buyer's name",
+                "line": "Tell me who paid for the wagon, Elira."
+            },
+            {
+                "label": "Ease back slightly",
+                "line": "I lower my hand and listen closely."
+            },
+            {
+                "label": "Check the door",
+                "line": "I glance over my shoulder to see if anyone heard."
+            }
+        ],
+        "story_lead_update": null,
+        "music_mood": "tension",
+        "camera_shot": "tight_dramatic",
+        "render_scene_plate": false,
+        "scene_visual_prompt": "",
+        "roll_request": {
+            "seat": 1,
+            "kind": "skill_check",
+            "ability": "charisma",
+            "skill": "intimidation",
+            "dc_or_ac": 12,
+            "label": "Recursive roll that must be suppressed",
+            "target_name": "Elira Venn",
+            "weapon_name": null,
+            "damage_dice": null
+        },
+        "combat_trigger": null,
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+    let parsed_with_roll = parse_turn_response(&raw_with_roll, &[1]).expect("valid turn");
+    assert!(parsed_with_roll.roll_request.is_some());
+    let sanitized = sanitize_post_roll_turn(parsed_with_roll);
+    assert!(
+        sanitized.roll_request.is_none(),
+        "sanitize_post_roll_turn must ALWAYS strip roll_request so rolls never recurse"
+    );
+
+    // End-to-end test: Turn 1 requests Intimidation with `npc_speech: null`, then the automatic
+    // post-roll pass runs, suppresses the sneaky follow-up `roll_request`, voices Elira Venn's
+    // direct 1st-person reaction, and updates the party Ask prompt & cards.
+    let (_dir, app) = build_test_app();
+    seat_test_hero(&app, 1, "Rihanna").await;
+
+    let port = CountingTtsPort::new(b"ID3-fake-mp3-audio-payload".to_vec());
+    let speech = Speech::new(Arc::clone(&app), Arc::clone(&port) as Arc<dyn SpeechPort>);
+    app.playground()
+        .change_all(vec![ControlsChange::Tts(true)], &[], 0, |_| {})
+        .expect("enable tts");
+    app.set_speech(speech);
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let script = Arc::new(ScriptedBackend::new(
+        vec![
+            // Call 1: Pre-roll setup turn with `npc_speech: null` and Intimidation check.
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "narration": "Rihanna leans over the ledger table, eyes fixed hard on Elira Venn.",
+                "speaker": "Storyteller",
+                "speaker_kind": "storyteller",
+                "npc_speech": null,
+                "scene_npcs": [
+                    {
+                        "name": "Elira Venn",
+                        "look": "wary merchant broker in dark wool cloak",
+                        "voice_gender": "female"
+                    }
+                ],
+                "location": "Wayfarer's Rest",
+                "prompt_for_party": "Pre-roll prompt that should be replaced after roll.",
+                "suggested_actions": [],
+                "story_lead_update": null,
+                "music_mood": "tension",
+                "camera_shot": "two_shot",
+                "render_scene_plate": false,
+                "scene_visual_prompt": "",
+                "roll_request": {
+                    "seat": 1,
+                    "kind": "skill_check",
+                    "ability": "charisma",
+                    "skill": "intimidation",
+                    "dc_or_ac": 10,
+                    "label": "Intimidate Elira Venn",
+                    "target_name": "Elira Venn",
+                    "weapon_name": null,
+                    "damage_dice": null
+                },
+                "combat_trigger": null,
+                "spatial_update": { "action": "stay" },
+                "discoveries": [],
+                "place_mutations": [],
+                "arrival_mode": "none",
+                "room_blueprint": null,
+                "room_state_delta": null
+            }))),
+            // Call 2: Post-roll reaction beat (even tries to emit another `roll_request`, which
+            // MUST be suppressed!).
+            TextReceipt::from(TextOutcome::Answered(raw_with_roll)),
+            // Call 3: Pass-2 epistemic reply for Elira Venn.
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "line": concat!(
+                    "All right, keep your voice down—Halen paid me ten silver ",
+                    "to hold the manifest!"
+                ),
+                "addressed_npc": null
+            }))),
+        ],
+        Arc::clone(&calls),
+    ));
+    app.set_text(Arc::new(TextRuntime::new(
+        BackendChoice::Scripted(script, None),
+        Arc::new(|_| {}),
+    )));
+
+    app.narrative()
+        .open_opening_scene(&app, AdventureMode::FreeRoam)
+        .await;
+
+    let ask_1 = app.seats().talk().ask_of(1).expect("opening ask").id;
+    app.seats()
+        .say(
+            1,
+            Line {
+                text: "I slam my palm on the ledger and tell Elira to start talking.".to_owned(),
+                to: Some("Elira Venn".to_owned()),
+                kind: SayKind::Answer,
+                thing: None,
+                ask: Some(ask_1),
+            },
+        )
+        .expect("submit intimidation turn");
+
+    wait_until(Duration::from_secs(5), || {
+        app.seats()
+            .talk()
+            .ask_of(1)
+            .is_some_and(|ask| ask.id != ask_1)
+    })
+    .await;
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        3,
+        "primary turn + post-roll beat + epistemic NPC reply = 3 calls (no recursive roll)"
+    );
+
+    let ask_2 = app.seats().talk().ask_of(1).expect("post-roll ask").clone();
+    assert_eq!(ask_2.prompt, "What do you demand from Elira Venn now?");
+    assert_eq!(ask_2.cards[0].label, "Demand the buyer's name");
+    assert!(
+        ask_2
+            .note
+            .as_deref()
+            .is_some_and(|note| note.contains("Intimidation") && note.contains("DC 10")),
+        "post-roll Ask must preserve mechanical roll summary on note: {:?}",
+        ask_2.note
+    );
+
+    let heard = app.seats().talk().snapshot_heard();
+    assert!(
+        heard.iter().any(|line| {
+            line.speaker.as_deref() == Some("Elira Venn")
+                && line.text.contains("Halen paid me ten silver")
+        }),
+        "Elira Venn's immediate 1st-person post-roll reaction must be in Story: {heard:?}"
+    );
+
+    let logs: Vec<String> = app
+        .log()
+        .after_sequence(0, usize::MAX)
+        .into_iter()
+        .map(|entry| entry.text)
+        .collect();
+    let roll_count = logs
+        .iter()
+        .filter(|line| line.starts_with("NARRATIVE roll_resolved"))
+        .count();
+    assert_eq!(
+        roll_count, 1,
+        "recursive roll_request on post-roll beat must NEVER execute: {logs:?}"
+    );
+    assert!(
+        logs.iter().any(|line| {
+            line.contains("NARRATIVE post_roll_reaction_done turn=1")
+                && line.contains("npc_voiced=true")
+        }),
+        "post-roll reaction must emit structured audit log with npc_voiced=true: {logs:?}"
+    );
+
+    // Opening narrator + Turn 1 setup narrator + Elira Venn distinct voice = 3 TTS calls.
+    let voices = port.voices_called();
+    assert_eq!(voices.len(), 3, "expected 3 TTS calls, got {voices:?}");
+    assert_ne!(
+        voices[2], "onwK4e9ZLuTAKqWW03F9",
+        "Elira Venn must react in her own distinct non-narrator voice"
+    );
+
+    app.narrative().stop_dm_session();
 }

@@ -93,26 +93,46 @@
 .ph-head .ph-portrait .portrait-image { object-position: top; }
 .ph-head[data-action] { cursor: pointer; }
 .ph-name { font: 600 var(--ph-t-title)/1.15 var(--ui-font); color: var(--ui-text-strong); text-shadow: 0 0 14px #f1d9a066, 0 1px 3px #000; overflow-wrap: anywhere; }
-.ph-subtitle { margin-top: 2px; font: 400 var(--ph-t-small)/1.35 var(--ui-font-sans); color: var(--ui-muted-warm); }
+.ph-subtitle { margin-top: 2px; font: 400 var(--ph-t-small)/1.35 var(--ui-font-sans); color: var(--ui-muted-warm); overflow-wrap: anywhere; }
 .ph-head-hp { grid-column: 1 / -1; }
 
-.ph-portrait, .ph-cast-portrait {
+.ph-portrait {
   position: relative; flex: 0 0 auto; width: 56px; height: 56px; background: var(--ph-rim-lit);
   clip-path: polygon(8px 0, calc(100% - 8px) 0, 100% 8px, 100% calc(100% - 8px), calc(100% - 8px) 100%, 8px 100%, 0 calc(100% - 8px), 0 8px);
 }
-.ph-portrait .portrait-image, .ph-cast-portrait .portrait-image {
+.ph-portrait .portrait-image {
   position: absolute; inset: 2px; width: calc(100% - 4px); height: calc(100% - 4px); object-fit: cover; object-position: 50% 18%;
   clip-path: polygon(7px 0, calc(100% - 7px) 0, 100% 7px, 100% calc(100% - 7px), calc(100% - 7px) 100%, 7px 100%, 0 calc(100% - 7px), 0 7px);
 }
-.ph-portrait .portrait-initial, .ph-cast-portrait .portrait-initial {
+.ph-portrait .portrait-initial {
   position: absolute; inset: 2px; display: grid; place-items: center; background: #0a0f1af2;
   font: 500 26px/1 var(--ui-font); color: var(--ui-brass-hi);
   clip-path: polygon(7px 0, calc(100% - 7px) 0, 100% 7px, 100% calc(100% - 7px), calc(100% - 7px) 100%, 7px 100%, 0 calc(100% - 7px), 0 7px);
 }
-.ph-cast-room {
-  display: grid; place-items: center; border: 2px solid transparent; color: var(--ui-text-strong);
-  background: linear-gradient(#0a0f1af2, #0a0f1af2) padding-box, var(--ph-rim-idle) border-box;
+.ph-cast-portrait {
+  position: relative; flex: 0 0 auto; width: 36px; height: 36px; background: var(--ph-rim-idle);
+  clip-path: polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
 }
+.ph-cast-on .ph-cast-portrait { background: var(--ph-rim-lit); }
+.ph-cast-portrait .portrait-image, .ph-cast-cut-frame {
+  position: absolute; inset: 2px; width: calc(100% - 4px); height: calc(100% - 4px); overflow: hidden;
+  clip-path: polygon(5px 0, calc(100% - 5px) 0, 100% 5px, 100% calc(100% - 5px), calc(100% - 5px) 100%, 5px 100%, 0 calc(100% - 5px), 0 5px);
+}
+.ph-cast-portrait .portrait-image { object-fit: cover; object-position: 50% 18%; }
+.ph-cast-cut-frame { display: block; background: #0a0f1af2; }
+.ph-cast-portrait .portrait-initial {
+  position: absolute; inset: 2px; display: grid; place-items: center; background: #0a0f1af2;
+  font: 500 16px/1 var(--ui-font); color: var(--ui-brass-hi);
+  clip-path: polygon(5px 0, calc(100% - 5px) 0, 100% 5px, 100% calc(100% - 5px), calc(100% - 5px) 100%, 5px 100%, 0 calc(100% - 5px), 0 5px);
+}
+.ph-cast-room {
+  display: grid; place-items: center; color: var(--ui-text-strong);
+}
+.ph-cast-room::before {
+  content: ""; position: absolute; inset: 2px; background: #0a0f1af2;
+  clip-path: polygon(5px 0, calc(100% - 5px) 0, 100% 5px, 100% calc(100% - 5px), calc(100% - 5px) 100%, 5px 100%, 0 calc(100% - 5px), 0 5px);
+}
+.ph-cast-room .ph-cast-glyph { position: relative; z-index: 1; }
 
 /* Health: a glass track; green, amber below half, red below a quarter (the kit's tiers). */
 .ph-hp { --tier: var(--ui-hp-high); display: flex; align-items: center; gap: 10px; }
@@ -127,13 +147,15 @@
 
 /* Pills: glass with a tinted hairline rim and a tinted word, never a filled slab. */
 .ph-pill-row { display: flex; flex-wrap: wrap; gap: 8px; }
-.ph-status { flex: 0 0 auto; padding: 10px 16px 0; }
+.ph-status { flex: 0 0 auto; padding: 8px 14px 0; }
 .ph-pill {
   --p-ink: var(--ui-open);
-  display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 3px 12px; border-radius: 99px;
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 30px; padding: 5px 12px; border-radius: 16px;
   border: 1px solid color-mix(in srgb, var(--p-ink) 55%, transparent); background: color-mix(in srgb, var(--p-ink) 12%, #080c16cc);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--p-ink) 22%, transparent); color: var(--p-ink); font: 500 var(--ph-t-small)/1.2 var(--ui-font);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--p-ink) 22%, transparent); color: var(--p-ink);
+  font: 500 var(--ph-t-small)/1.35 var(--ui-font); white-space: normal; overflow-wrap: anywhere;
 }
+.ph-pill > span { min-width: 0; overflow-wrap: anywhere; }
 .ph-pill-glyph { width: 16px; height: 16px; flex: 0 0 auto; }
 .ph-pill-good { --p-ink: var(--ui-ready); }
 .ph-pill-warn { --p-ink: var(--ui-warn); }
@@ -314,23 +336,41 @@
 .ph-screen .composer[data-state="recording"] .composer-mic { --rim: linear-gradient(135deg, #ffd0cc, var(--ui-danger) 50%, #8f2a2d 75%, #ffb4af); --fill: linear-gradient(180deg, #3a0f12b3, #1a080acc); --glow: var(--ui-danger); color: var(--ph-danger-soft-ink); animation: ph-throb 1.2s ease-in-out infinite; }
 .ph-screen .composer-mic:disabled, .ph-screen .composer-send:disabled { opacity: .45; }
 
-/* Talk: the cast, whom you speak to, and the conversation as speaker and line. */
-.ph-cast-wrap { display: flex; flex-direction: column; gap: 8px; }
-.ph-cast { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 8px; scroll-snap-type: x proximity; }
-.ph-cast-chip {
-  flex: 0 0 auto; width: 92px; min-height: 100px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px;
-  border: 1px solid transparent; border-radius: 14px; background: none; color: var(--ui-muted-warm); cursor: pointer; scroll-snap-align: start; transition: border-color .2s, box-shadow .2s;
+/* Talk: compact single-row horizontal cast strip and the conversation transcript. */
+.ph-cast-wrap { flex: 0 0 auto; display: flex; flex-direction: column; gap: 6px; }
+.ph-cast-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.ph-cast-title {
+  flex: 0 0 auto; font: 600 12px/1.2 var(--ui-font-sans); letter-spacing: .08em; text-transform: uppercase;
+  color: var(--ui-tone-narrator); text-shadow: 0 0 10px #f1c46a55;
 }
-.ph-cast-on { border-color: var(--ui-tone-narrator); background: #05070f80; color: var(--ui-text-strong); box-shadow: 0 0 14px #f1c46a55; }
-.ph-cast-glyph { width: 28px; height: 28px; }
-.ph-cast-name { font: 400 15px/1.2 var(--ui-font); text-align: center; overflow-wrap: anywhere; }
-.ph-cast-known { font: italic 13px/1.2 var(--ui-font); text-align: center; }
+.ph-cast-target {
+  min-width: 0; font: italic 13px/1.25 var(--ui-font); color: var(--ui-muted-warm); text-align: right;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ph-cast {
+  display: flex; flex-wrap: nowrap; gap: 8px; overflow-x: auto; overflow-y: hidden;
+  padding: 2px 2px 4px; scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+}
+.ph-cast::-webkit-scrollbar { display: none; }
+.ph-cast-chip {
+  flex: 0 0 auto; width: 66px; min-height: 62px; display: flex; flex-direction: column; align-items: center; gap: 4px;
+  padding: 5px 4px; border: 1px solid color-mix(in srgb, var(--ui-brass) 28%, transparent); border-radius: 12px;
+  background: #05070f73; color: var(--ui-muted-warm); cursor: pointer; scroll-snap-align: start;
+  transition: border-color .18s, box-shadow .18s, background-color .18s;
+}
+.ph-cast-on { border-color: var(--ui-tone-narrator); background: #0b1020cc; color: var(--ui-text-strong); box-shadow: 0 0 12px #f1c46a66; }
+.ph-cast-glyph { width: 18px; height: 18px; }
+.ph-cast-name {
+  display: block; max-width: 100%; font: 500 12px/1.2 var(--ui-font-sans); text-align: center;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ph-cast-known { display: none; }
 .ph-address { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 0; font: italic var(--ph-t-body)/1.3 var(--ui-font); color: var(--ui-text-strong); }
 .ph-address::before, .ph-address::after { content: ""; flex: 1 1 0; height: 1px; background: linear-gradient(90deg, #e8aa4a00, var(--ui-tone-narrator)); }
 .ph-address::after { transform: scaleX(-1); }
 .ph-thread { display: flex; flex-direction: column; gap: 10px; }
 .ph-turn {
-  --tone: var(--ui-tone-npc); padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--tone) 45%, transparent); border-radius: 12px;
+  flex: 0 0 auto; --tone: var(--ui-tone-npc); padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--tone) 45%, transparent); border-radius: 12px;
   background: #080c16b3; box-shadow: 0 0 10px color-mix(in srgb, var(--tone) 20%, transparent);
 }
 .ph-voice-hero { --tone: var(--ui-tone-hero); }
@@ -576,8 +616,7 @@
 .ph-token-art { display: block; width: 100%; height: 100%; }
 .ph-token-art .ph-art-initial { font-size: 14px; }
 
-/* Talk as a transcript: no bubbles, the cast as a wrapping row. */
-.ph-cast { flex-wrap: wrap; overflow: visible; justify-content: center; }
+/* Talk as a transcript: clean left-accent lines without heavy bubbles. */
 .ph-turn { padding: 4px 0 4px 14px; border: 0; border-left: 2px solid var(--tone); border-radius: 0; background: none; box-shadow: none; }
 
 /* The join screens: the whole phone until it holds a seat (the page under them is hidden), in the
@@ -770,12 +809,23 @@
 .ph-journal { display: flex; flex-direction: column; gap: 12px; }
 .ph-journal .ph-row:first-child { --rim: var(--ph-rim-lit); --glow: #f1c46a66; }
 .ph-journal .ph-row-value { color: var(--ui-text-strong); font: 400 15px/1.5 var(--ui-font); }
+.ph-sample[data-live-page="talk"] {
+  padding: 10px 14px 12px; gap: 10px;
+}
 .ph-sample[data-live-page="talk"] .ph-thread {
-  max-height: 52dvh; overflow-y: auto; overscroll-behavior: contain; padding: 10px 12px;
+  flex: 1 1 200px; min-height: 160px; overflow-y: auto; overscroll-behavior: contain; padding: 12px 12px 16px;
   border: 1px solid color-mix(in srgb, var(--ui-brass) 35%, transparent); border-radius: 14px;
   background: #05070fb3; scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--ui-brass) 35%, transparent) transparent;
 }
+.ph-sample[data-live-page="talk"] .ph-notice { flex: 0 0 auto; padding: 8px 12px; font-size: 14px; }
+.ph-sample[data-live-page="talk"] .ph-field { flex: 0 0 auto; gap: 4px; }
+.ph-sample[data-live-page="talk"] .ph-field .ph-group-name { margin-bottom: 2px; font-size: 13px; }
+.ph-sample[data-live-page="talk"] .ph-field .ph-input { min-height: 44px; padding: 8px 14px; font-size: 16px; }
+.ph-sample[data-live-page="talk"] .ph-button-row { flex: 0 0 auto; flex-direction: row; flex-wrap: wrap; gap: 8px; }
+.ph-sample[data-live-page="talk"] .ph-button-row .ph-button-wrap { flex: 1 1 100px; min-width: 0; }
+.ph-sample[data-live-page="talk"] .ph-button-row .ph-button-wrap:first-child { flex: 1.3 1 120px; }
+.ph-sample[data-live-page="talk"] .ph-button-row .ph-btn { --ph-cut: 12px; min-height: 44px; padding: 8px 14px; font-size: 15px; }
 .ph-live[data-page="story"] .ph-narration {
   padding: 16px 18px; border: 1px solid color-mix(in srgb, var(--ui-brass) 40%, transparent); border-radius: 14px;
   background: #05070fb3; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
@@ -1078,11 +1128,15 @@
   50% { transform: scale(1.35); box-shadow: 0 0 14px #f1c46aee; }
 }
 .ph-wait-banner {
-  display: block; width: calc(100% - 16px); margin: 6px 8px; padding: 10px 14px; min-height: 44px;
-  border: 1px solid var(--ui-tone-narrator); border-radius: 12px; background: #080c16e6;
-  color: var(--ui-text-strong); font: 500 var(--ph-t-small)/1.3 var(--ui-font); text-align: left;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+  display: block; width: calc(100% - 16px); margin: 8px 8px 6px; padding: 9px 14px; min-height: 44px;
+  border: 1px solid var(--ui-tone-narrator); border-radius: 12px; background: #080c16f0;
+  color: var(--ui-text-strong); font: 500 var(--ph-t-small)/1.35 var(--ui-font); text-align: left;
+  white-space: normal; overflow-wrap: anywhere; cursor: pointer;
   box-shadow: 0 0 12px #f1c46a55;
+}
+.ph-wait-banner-text {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  overflow-wrap: anywhere;
 }
 /* === end pages worker === */
 
@@ -1092,7 +1146,8 @@
 .ph-roll-summary {
   display: block; width: 100%; min-height: 44px; margin-top: 4px; padding: 10px 14px;
   border: 1px solid #f1d9a055; border-radius: 12px; background: #0d0c14cc; text-align: left;
-  color: var(--ui-text-strong); font: 500 var(--ph-t-small)/1.3 var(--ui-font); cursor: pointer;
+  color: var(--ui-text-strong); font: 500 var(--ph-t-small)/1.35 var(--ui-font);
+  white-space: normal; overflow-wrap: anywhere; cursor: pointer;
 }
 /* === end pages worker === */
 

@@ -14,7 +14,7 @@ use crate::phone_kit::page::{Block, Chip, MapNode, MapWay, Mark, NodeState, Pick
 use crate::phone_kit::shell::{
     ButtonKind, ButtonSpec, EmptyState, MoreLink, PillTone, TabBadge, TabKey,
 };
-use crate::phone_kit::talk::{TalkPanel, ThreadLine};
+use crate::phone_kit::talk::{CastMember, TalkPanel, ThreadLine};
 use crate::seat::screen::SeatTap;
 use crate::seat::wire::{HostChoice, LobbyStep, SeatView, StoryLine};
 use crate::sound_plan::MUTE_TOGGLE_ACTION;
@@ -1082,19 +1082,6 @@ fn person_named<'a>(input: &'a PagesInput<'_>, id: &str) -> Option<&'a Person> {
         .find(|person| person.id == id)
 }
 
-/// Who the next words go to, in words.
-fn addressing_text(input: &PagesInput<'_>) -> String {
-    match input
-        .ui
-        .addressing
-        .as_deref()
-        .and_then(|id| person_named(input, id))
-    {
-        Some(person) => format!("Speaking to {}", person.name),
-        None => "Speaking to the room".to_owned(),
-    }
-}
-
 /// What a picker of whom to speak to calls the room: no one in particular.
 pub const ROOM_LABEL: &str = "No one in particular";
 
@@ -1128,28 +1115,30 @@ fn talk(input: &PagesInput<'_>) -> PhonePanels {
         })
         .collect::<Vec<_>>();
     let people = speakable(input);
-    let mut page = vec![heading("Who is here", Some(addressing_text(input)))];
-    let mut cards = vec![PickCard {
-        selected: input.ui.addressing.is_none(),
-        action: Some(PageTap::Address(None).action()),
-        ..card(ROOM_LABEL, Some("Everyone here".to_owned()), None)
-    }];
-    cards.extend(people.iter().map(|person| {
-        // Their face cut from the room picture on the shared screen, else their sheet.
-        let face = input.faces.iter().find(|(id, _)| *id == person.id);
-        PickCard {
-            selected: input.ui.addressing.as_deref() == Some(person.id.as_str()),
-            action: Some(PageTap::Address(Some(person.id.clone())).action()),
-            crop: face.map(|(_, face)| face.crop),
-            ..card(
-                &person.name,
-                person.about.clone(),
-                face.map(|(_, face)| &face.media)
-                    .or(person.portrait.as_ref()),
-            )
-        }
-    }));
-    page.push(Block::Cards { cards, small: true });
+    let addressing = input
+        .ui
+        .addressing
+        .as_deref()
+        .and_then(|id| person_named(input, id))
+        .map(|person| person.name.clone());
+    let cast = people
+        .iter()
+        .map(|person| {
+            // Their face cut from the room picture on the shared screen, else their sheet.
+            let face = input.faces.iter().find(|(id, _)| *id == person.id);
+            CastMember {
+                name: person.name.clone(),
+                portrait: face
+                    .map(|(_, face)| face.media.clone())
+                    .or_else(|| person.portrait.clone()),
+                known_as: None,
+                selected: input.ui.addressing.as_deref() == Some(person.id.as_str()),
+                action: Some(PageTap::Address(Some(person.id.clone())).action()),
+                crop: face.map(|(_, face)| face.crop),
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut page = Vec::new();
     if people.is_empty() {
         page.push(notice(
             PillTone::Neutral,
@@ -1187,9 +1176,10 @@ fn talk(input: &PagesInput<'_>) -> PhonePanels {
     page.push(Block::Buttons { buttons });
     page.extend(problem(input));
     PhonePanels {
-        talk: (!thread.is_empty()).then_some(TalkPanel {
-            cast: Vec::new(),
-            addressing: None,
+        talk: Some(TalkPanel {
+            cast,
+            addressing,
+            room_action: Some(PageTap::Address(None).action()),
             thread,
         }),
         ..blocks(page)

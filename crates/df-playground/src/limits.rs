@@ -162,10 +162,10 @@ pub const ROLL_BREAKDOWN_MS: u64 = 300;
 /// How long after the sum the verdict appears, in milliseconds.
 pub const ROLL_VERDICT_DELAY_MS: u64 = 600;
 /// The least time the roll card stays up after the verdict appears, in milliseconds (display rule
-/// 3, plus +3s playtest extension: at least nine seconds of the whole result, `ALPHA-106`).
-pub const MINIMUM_ROLL_HOLD_MS: u64 = 9_000;
-/// How long the roll card takes to leave, in milliseconds.
-pub const ROLL_EXIT_MS: u64 = 400;
+/// 3, tuned in playtest `ALPHA-120`: seven seconds after verdict before smooth fade-out).
+pub const MINIMUM_ROLL_HOLD_MS: u64 = 7_000;
+/// How long the roll card takes to fade out smoothly, in milliseconds (`ALPHA-120`).
+pub const ROLL_EXIT_MS: u64 = 650;
 
 /// Milliseconds between looks at the server for changed files, a rebuilt package and a changed
 /// fixture list. The canvas and the controls do not wait for this.

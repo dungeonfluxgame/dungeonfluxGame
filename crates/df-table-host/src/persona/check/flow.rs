@@ -31,7 +31,10 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use df_playground::fixture::RollView;
-use df_playground::limits::MINIMUM_ROLL_HOLD_MS;
+use df_playground::limits::{
+    MAXIMUM_ROLL_TUMBLE_MS, MINIMUM_ROLL_HOLD_MS, ROLL_CALL_MS, ROLL_EXIT_MS, ROLL_SETTLE_MS,
+    ROLL_VERDICT_DELAY_MS,
+};
 use df_playground::scene::SceneChange;
 use df_rules::influence::{
     Attitude, InfluenceInput, InfluenceOutcome, InfluenceResult, InfluenceSkill, ModeSource,
@@ -1589,9 +1592,16 @@ fn spawn_narrative_roll_card_lifecycle(
     damage_view: Option<RollView>,
 ) {
     let weak: Weak<AppState> = Arc::downgrade(app);
-    // Hold for the full tumble/settle lead-in plus `MINIMUM_ROLL_HOLD_MS` so the settled result
-    // and verdict stay visible for the full hold window (`ALPHA-106`).
-    let total_hold_ms = RESULT_LEAD_MS.saturating_add(MINIMUM_ROLL_HOLD_MS);
+    // Hold for the full call/tumble/settle/verdict lead-in + `MINIMUM_ROLL_HOLD_MS` + full
+    // `ROLL_EXIT_MS` fade-out (+ 350ms network jitter buffer) so the browser plays the entire
+    // smooth fade-out animation before `SceneChange::ClearRoll` removes the DOM node (`ALPHA-120`).
+    const CLEAR_BUFFER_MS: u64 = 350;
+    let max_verdict_ms =
+        ROLL_CALL_MS + MAXIMUM_ROLL_TUMBLE_MS + ROLL_SETTLE_MS + ROLL_VERDICT_DELAY_MS;
+    let total_hold_ms = max_verdict_ms
+        .saturating_add(MINIMUM_ROLL_HOLD_MS)
+        .saturating_add(ROLL_EXIT_MS)
+        .saturating_add(CLEAR_BUFFER_MS);
     tokio::spawn(async move {
         if let Some(damage) = damage_view {
             tokio::time::sleep(Duration::from_millis(RESULT_LEAD_MS + 3_000)).await;

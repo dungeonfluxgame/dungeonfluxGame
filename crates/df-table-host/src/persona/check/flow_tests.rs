@@ -91,7 +91,7 @@ async fn a_check_is_called_rolled_shown_read_and_cleared_in_that_order_at_these_
     let result_start_ms = shown_ms + RESULT_LEAD_MS;
     let result_end_ms = result_start_ms + rest(&result_line);
     let min_hold_ms = 600 + rest(&result_line) + 2_000;
-    let cleared_ms = result_start_ms + min_hold_ms + 400;
+    let cleared_ms = result_start_ms + min_hold_ms + df_playground::limits::ROLL_EXIT_MS;
     let times = &rolled.times;
     assert_eq!(
         times.drawn_ms, 0,
@@ -109,7 +109,10 @@ async fn a_check_is_called_rolled_shown_read_and_cleared_in_that_order_at_these_
     assert_eq!(times.result_end_ms, result_end_ms);
     assert_eq!(times.min_hold_ms, min_hold_ms);
     assert_eq!(times.cleared_ms, cleared_ms);
-    assert_eq!(times.hold_ms, min_hold_ms + 400);
+    assert_eq!(
+        times.hold_ms,
+        min_hold_ms + df_playground::limits::ROLL_EXIT_MS
+    );
     assert!(
         times.cleared_ms - times.result_end_ms >= 2_000,
         "the card stays two seconds past the end of the result line"
@@ -182,7 +185,7 @@ async fn a_check_is_called_rolled_shown_read_and_cleared_in_that_order_at_these_
         lines[6],
         format!(
             "CHECK cleared at_ms={cleared_ms} hold_ms={}",
-            min_hold_ms + 400
+            min_hold_ms + df_playground::limits::ROLL_EXIT_MS
         )
     );
 

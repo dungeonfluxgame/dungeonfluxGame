@@ -184,7 +184,7 @@ pub fn body(document: &Document, panels: &PhonePanels) -> Result<Element, JsValu
         }
     }
     if let Some(talk) = &panels.talk {
-        if !talk.cast.is_empty() {
+        if !talk.cast.is_empty() || talk.room_action.is_some() {
             append(&body, &talk::cast_strip(document, talk)?)?;
         }
         if !talk.thread.is_empty() {

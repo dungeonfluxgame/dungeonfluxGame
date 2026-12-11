@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::lobby::model::BubbleTone;
+use crate::speaker_card::PortraitCrop;
 
 /// Someone in the scene the hero may speak to. The name is the one the hero has learned.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -15,6 +16,16 @@ pub struct CastMember {
     /// What the hero knows of them: "innkeeper", "a stranger in grey".
     #[serde(default)]
     pub known_as: Option<String>,
+    /// Whether this person is explicitly selected (for id-keyed selection on the live Talk page).
+    #[serde(default)]
+    pub selected: bool,
+    /// What a tap on this person's chip asks for (`PageTap::Address`), when interactive.
+    #[serde(default)]
+    pub action: Option<String>,
+    /// The cut of `portrait` showing this person's face from a room plate. Never read from
+    /// samples.
+    #[serde(skip)]
+    pub crop: Option<PortraitCrop>,
 }
 
 /// One line of the conversation.
@@ -41,6 +52,10 @@ pub struct TalkPanel {
     pub cast: Vec<CastMember>,
     /// The name of the one addressed; none means the whole room.
     pub addressing: Option<String>,
+    /// What a tap on the room ("Everyone") chip asks for (`PageTap::Address(None)`), when
+    /// interactive.
+    #[serde(default)]
+    pub room_action: Option<String>,
     pub thread: Vec<ThreadLine>,
 }
 
@@ -56,6 +71,16 @@ impl TalkPanel {
     /// Whether `name` is the one addressed.
     pub fn is_addressed(&self, name: &str) -> bool {
         self.addressing.as_deref() == Some(name)
+    }
+
+    /// Whether `member` is currently addressed (explicit id selection or matching `addressing`).
+    pub fn is_member_addressed(&self, member: &CastMember) -> bool {
+        member.selected || self.is_addressed(&member.name)
+    }
+
+    /// Whether the whole room (no specific person) is addressed.
+    pub fn is_room_addressed(&self) -> bool {
+        self.addressing.is_none() && !self.cast.iter().any(|member| member.selected)
     }
 
     /// The thread as turns: neighbouring lines of one speaker are one turn.
