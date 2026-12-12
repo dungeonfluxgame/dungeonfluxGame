@@ -7,12 +7,16 @@ use df_rig::{
 
 use crate::animator::{
     ATTACK_EVENT, Animator, CROSSFADE_MS, DAMAGE_EVENT, FLINCH_MS, FeedAct, FigureInput, Footing,
-    GET_UP_MS, HURT_WAIT_MS, LIE_MS, Pace, Role, SPELL_EVENT, STRIKE_MS, action_ms, aim_turn,
-    body_anchors, change_entry, feed_acts, figure_matrix, footing, ground_lift, load_entry,
-    moving_state, pace, release_hand, release_ms, release_pose,
+    GET_UP_MS, HURT_WAIT_MS, LIE_MS, Pace, Role, SPELL_EVENT, STRIKE_MS, action_ms, action_ms_for,
+    aim_turn, body_anchors, change_entry, feed_acts, figure_matrix, footing, ground_lift,
+    load_entry, move_pace_for, moving_state, pace, release_hand, release_ms, release_ms_for,
+    release_pose, release_pose_for,
 };
 use crate::figures::Pose;
-use crate::models::{AnimState, ModelManifest, Motion, Procedural, StateEntry};
+use crate::models::{
+    AnimProfile, AnimState, AnimStyle, ModelManifest, Motion, Procedural, SrdClass, SrdSpecies,
+    StateEntry,
+};
 use crate::sprites::FEET_LIFT_M;
 use crate::wire::{CoverView, CueKind, CueView, FeedLine, ShotView};
 
@@ -955,4 +959,212 @@ fn every_party_model_is_drawn_its_species_height_as_a_picture_of_its_size_is() {
         checked += 1;
     }
     assert!(checked >= 1, "Maren's model at least is on disk");
+}
+
+#[test]
+fn every_style_class_and_species_resolves_and_paces_without_foot_skating() {
+    let manifest = manifest();
+    let clips = clips(&manifest);
+
+    // Every closed SRD class, species, and style has a complete entry in the shipped manifest.
+    for class in SrdClass::ALL {
+        assert!(
+            manifest.class_styles.contains_key(class.key()),
+            "missing class_styles entry for {}",
+            class.key()
+        );
+    }
+    for species in SrdSpecies::ALL {
+        assert!(
+            manifest.species_locomotion.contains_key(species.key()),
+            "missing species_locomotion entry for {}",
+            species.key()
+        );
+    }
+    for style in AnimStyle::ALL {
+        assert!(
+            manifest.styles.contains_key(style.key()),
+            "missing styles entry for {}",
+            style.key()
+        );
+    }
+
+    // Key style-specific defenses and attacks replace the old hurt/melee fallbacks.
+    let knight = AnimProfile {
+        anim_style: Some("heavy_knight".to_owned()),
+        ..AnimProfile::default()
+    };
+    let berserker = AnimProfile {
+        anim_style: Some("berserker".to_owned()),
+        ..AnimProfile::default()
+    };
+    let rogue = AnimProfile {
+        anim_style: Some("rogue_prowl".to_owned()),
+        ..AnimProfile::default()
+    };
+    assert_eq!(
+        manifest
+            .resolve_for(&knight, AnimState::Parry, 0)
+            .expect("knight parry")
+            .motion,
+        Motion::Clip("shield_block".to_owned())
+    );
+    assert_eq!(
+        manifest
+            .resolve_for(&berserker, AnimState::Parry, 0)
+            .expect("berserker parry")
+            .motion,
+        Motion::Clip("two_hand_parry".to_owned())
+    );
+    assert_eq!(
+        manifest
+            .resolve_for(&rogue, AnimState::Dodge, 0)
+            .expect("rogue dodge")
+            .motion,
+        Motion::Clip("roll_dodge".to_owned())
+    );
+    assert_eq!(
+        manifest
+            .resolve_for(&AnimProfile::default(), AnimState::Thrown, 0)
+            .expect("base thrown")
+            .motion,
+        Motion::Clip("throw_weapon".to_owned())
+    );
+
+    // Every locomotion clip and species pace_scale keeps feet synced to floor speed.
+    for species in SrdSpecies::ALL {
+        let profile = AnimProfile {
+            species_id: Some(species.key().to_owned()),
+            ..AnimProfile::default()
+        };
+        for squares in [1, 2, 4] {
+            let paced = move_pace_for(&manifest, &clips, &profile, 0.9, squares, 1.5)
+                .expect("every species paces walk and run");
+            assert!(
+                (450.0..=900.0).contains(&paced.step_ms),
+                "{} ({squares} sq): step_ms {} out of range",
+                species.key(),
+                paced.step_ms
+            );
+            let resolved = manifest
+                .resolve_for(&profile, paced.state, 0)
+                .expect("locomotion resolves");
+            let Motion::Clip(clip_id) = resolved.motion else {
+                panic!("locomotion must resolve to a clip");
+            };
+            let planted = clips[&clip_id]
+                .planted_speed_hip_heights_per_s()
+                .expect("locomotion clip has planted speed");
+            let clip_mps = paced.rate * planted * 0.9;
+            let figure_mps = 1.5 / (paced.step_ms as f32 / 1000.0);
+            assert!(
+                (clip_mps - figure_mps).abs() < 1e-3,
+                "{} {clip_id}: {clip_mps} vs {figure_mps}",
+                species.key()
+            );
+        }
+    }
+
+    // Heavy species pace slower than nimble species.
+    let goliath = AnimProfile {
+        species_id: Some("goliath".to_owned()),
+        ..AnimProfile::default()
+    };
+    let elf = AnimProfile {
+        species_id: Some("elf".to_owned()),
+        ..AnimProfile::default()
+    };
+    assert!(manifest.pace_scale_for(&goliath) < 1.0);
+    assert!(manifest.pace_scale_for(&elf) > 1.0);
+
+    // Animator deterministically cycles variant pools with act_variant and matches action_ms_for.
+    let mut monk = Animator::with_profile(
+        &manifest,
+        AnimProfile {
+            class_id: Some("monk".to_owned()),
+            species_id: Some("elf".to_owned()),
+            anim_style: None,
+        },
+        0.0,
+    );
+    monk.act_variant(AnimState::Melee, 100.0, 0);
+    let first = monk.update(&manifest, &clips, &standing(None), 110.0);
+    assert_eq!(
+        first[0].resolved.motion,
+        Motion::Clip("martial_combo".to_owned())
+    );
+    monk.act_variant(AnimState::Melee, 3000.0, 1);
+    let second = monk.update(&manifest, &clips, &standing(None), 3010.0);
+    assert_eq!(
+        second[0].resolved.motion,
+        Motion::Clip("roundhouse_kick".to_owned())
+    );
+
+    // Every style's offensive actions produce valid durations and release poses on Maren.
+    let conventions = Conventions::from_json(
+        &std::fs::read(models_folder().join(&manifest.skeletons)).expect("the conventions"),
+    )
+    .expect("the conventions read");
+    let maren = &manifest.characters["maren"];
+    let glb = std::fs::read(models_folder().join(&maren.model)).expect("maren glb");
+    let model = RiggedModel::from_glb(&glb).expect("maren reads");
+    let convention = conventions
+        .get(&maren.convention)
+        .expect("mixamo convention");
+    let rig_profile = RigProfile::new(&model.rig, convention).expect("maren profile");
+    for style in AnimStyle::ALL {
+        let profile = AnimProfile {
+            anim_style: Some(style.key().to_owned()),
+            ..AnimProfile::default()
+        };
+        for state in [
+            AnimState::Melee,
+            AnimState::MeleeHeavy,
+            AnimState::Critical,
+            AnimState::Cast,
+            AnimState::Ranged,
+            AnimState::Thrown,
+            AnimState::Parry,
+            AnimState::Dodge,
+        ] {
+            for variant in 0..3 {
+                let played = action_ms_for(&manifest, &clips, &profile, state, variant)
+                    .expect("style action has duration");
+                assert!(
+                    (500.0..=2500.0).contains(&played),
+                    "{} {state:?} v{variant} played {played} ms",
+                    style.key()
+                );
+                let rel = release_ms_for(&manifest, &profile, state, variant);
+                assert!(
+                    rel < played,
+                    "{} {state:?} v{variant}: release {rel} >= played {played}",
+                    style.key()
+                );
+                if matches!(
+                    state,
+                    AnimState::Melee
+                        | AnimState::MeleeHeavy
+                        | AnimState::Critical
+                        | AnimState::Cast
+                        | AnimState::Ranged
+                        | AnimState::Thrown
+                ) {
+                    assert!(
+                        release_pose_for(
+                            &manifest,
+                            &clips,
+                            rig_profile.bind_pose(),
+                            &profile,
+                            state,
+                            variant,
+                        )
+                        .is_some(),
+                        "{} {state:?} v{variant} missing release pose",
+                        style.key()
+                    );
+                }
+            }
+        }
+    }
 }

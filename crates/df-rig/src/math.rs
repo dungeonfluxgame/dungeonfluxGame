@@ -19,6 +19,10 @@ impl Vec3 {
         Self { x, y, z }
     }
 
+    pub const fn splat(value: f32) -> Self {
+        Self::new(value, value, value)
+    }
+
     pub fn from_array(values: [f32; 3]) -> Self {
         Self::new(values[0], values[1], values[2])
     }
@@ -151,6 +155,47 @@ impl Quat {
             z: axis.z * sin,
             w: cos,
         }
+    }
+
+    /// From a right-handed orthonormal basis whose columns are `(x, y, z)` (Shepperd's method).
+    #[must_use]
+    pub fn from_basis(x: Vec3, y: Vec3, z: Vec3) -> Self {
+        let m = |row: usize, column: usize| [x, y, z][column].to_array()[row];
+        let trace = m(0, 0) + m(1, 1) + m(2, 2);
+        let values = if trace > 0.0 {
+            let s = (trace + 1.0).sqrt() * 2.0;
+            [
+                (m(2, 1) - m(1, 2)) / s,
+                (m(0, 2) - m(2, 0)) / s,
+                (m(1, 0) - m(0, 1)) / s,
+                0.25 * s,
+            ]
+        } else if m(0, 0) > m(1, 1) && m(0, 0) > m(2, 2) {
+            let s = (1.0 + m(0, 0) - m(1, 1) - m(2, 2)).sqrt() * 2.0;
+            [
+                0.25 * s,
+                (m(0, 1) + m(1, 0)) / s,
+                (m(0, 2) + m(2, 0)) / s,
+                (m(2, 1) - m(1, 2)) / s,
+            ]
+        } else if m(1, 1) > m(2, 2) {
+            let s = (1.0 + m(1, 1) - m(0, 0) - m(2, 2)).sqrt() * 2.0;
+            [
+                (m(0, 1) + m(1, 0)) / s,
+                0.25 * s,
+                (m(1, 2) + m(2, 1)) / s,
+                (m(0, 2) - m(2, 0)) / s,
+            ]
+        } else {
+            let s = (1.0 + m(2, 2) - m(0, 0) - m(1, 1)).sqrt() * 2.0;
+            [
+                (m(0, 2) + m(2, 0)) / s,
+                (m(1, 2) + m(2, 1)) / s,
+                0.25 * s,
+                (m(1, 0) - m(0, 1)) / s,
+            ]
+        };
+        Self::from_array(values)
     }
 
     /// The shortest turn taking unit direction `from` onto unit direction `to`.
@@ -363,6 +408,57 @@ impl Mat4 {
                 + self.at(2, 2) * point.z
                 + self.at(2, 3),
         )
+    }
+
+    /// Transforms a direction vector by the upper-left 3x3 linear block (ignoring translation).
+    #[inline]
+    pub fn transform_vector(&self, vector: Vec3) -> Vec3 {
+        Vec3::new(
+            self.at(0, 0) * vector.x + self.at(0, 1) * vector.y + self.at(0, 2) * vector.z,
+            self.at(1, 0) * vector.x + self.at(1, 1) * vector.y + self.at(1, 2) * vector.z,
+            self.at(2, 0) * vector.x + self.at(2, 1) * vector.y + self.at(2, 2) * vector.z,
+        )
+    }
+
+    /// Transforms a direction by the transpose of the upper-left 3x3 block (used with
+    /// [`Self::inverse_affine`] to transform surface normals).
+    #[inline]
+    pub fn transform_vector_transpose(&self, vector: Vec3) -> Vec3 {
+        Vec3::new(
+            self.at(0, 0) * vector.x + self.at(1, 0) * vector.y + self.at(2, 0) * vector.z,
+            self.at(0, 1) * vector.x + self.at(1, 1) * vector.y + self.at(2, 1) * vector.z,
+            self.at(0, 2) * vector.x + self.at(1, 2) * vector.y + self.at(2, 2) * vector.z,
+        )
+    }
+
+    /// Determinant of the upper-left 3x3 linear block.
+    #[inline]
+    pub fn determinant_3x3(&self) -> f32 {
+        let m = |row: usize, column: usize| self.at(row, column);
+        m(0, 0) * (m(1, 1) * m(2, 2) - m(1, 2) * m(2, 1))
+            - m(0, 1) * (m(1, 0) * m(2, 2) - m(1, 2) * m(2, 0))
+            + m(0, 2) * (m(1, 0) * m(2, 1) - m(1, 1) * m(2, 0))
+    }
+
+    /// Extracts a strictly right-handed orthonormal rotation from the upper-left 3x3 block,
+    /// stripping uniform or positive scale (returns [`Quat::IDENTITY`] on degenerate columns).
+    #[must_use]
+    pub fn rotation_quat(&self) -> Quat {
+        let c0 = Vec3::new(self.0[0], self.0[1], self.0[2]);
+        let c1 = Vec3::new(self.0[4], self.0[5], self.0[6]);
+        let c2 = Vec3::new(self.0[8], self.0[9], self.0[10]);
+        let Some(x) = c0.normalized() else {
+            return Quat::IDENTITY;
+        };
+        let y_ortho = c1 - x * c1.dot(x);
+        let Some(y) = y_ortho.normalized().or_else(|| {
+            let z_fallback = c2.normalized()?;
+            z_fallback.cross(x).normalized()
+        }) else {
+            return Quat::IDENTITY;
+        };
+        let z = x.cross(y);
+        Quat::from_basis(x, y, z)
     }
 
     /// Where the matrix moves the origin.

@@ -124,6 +124,7 @@ pub use media_container::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_media_fetch::{
     BflDeliveryCause, BflDeliveryError, FalCdnPin, FalCdnPinError, fetch_bfl_delivery,
+    fetch_fal_binary,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use registry::registered_fal_media_provider;

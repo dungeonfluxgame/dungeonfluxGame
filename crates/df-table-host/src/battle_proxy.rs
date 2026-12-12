@@ -346,6 +346,7 @@ fn build_upstream_http_head(
     for name in [
         header::CONTENT_TYPE,
         header::ACCEPT,
+        header::ACCEPT_ENCODING,
         header::RANGE,
         header::IF_NONE_MATCH,
     ] {

@@ -2276,3 +2276,271 @@ async fn dynamic_encounter_spawns_named_srd_monsters_allies_and_attaches_visuals
         "allied NPC must not appear as a claimable human hero"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn idle_ticks_while_waiting_on_claimed_hero_or_after_ended_do_not_bump_state_version() {
+    // Emulate `scripts/hand.lua`: while hero is controlled, publish `waiting` and hold the turn;
+    // once released, move and end the battle in the heroes' favour.
+    let turns = TURNS
+        .replace(
+            "    local turn = ecs.get_resource(\"battle.turn\")",
+            r#"    local turn = ecs.get_resource("battle.turn")
+    local hand = ecs.get_resource("battle.hand") or {}
+    if turn.active == "hero" and hand.controlled and hand.controlled["hero"] then
+        hand.waiting = { id = "hero", stamp = 1, offered = {} }
+        ecs.set_resource("battle.hand", hand)
+        return
+    elseif hand.waiting then
+        hand.waiting = nil
+        ecs.set_resource("battle.hand", hand)
+    end"#,
+        )
+        .replace(
+            "    turn.active = turn.active",
+            r#"    if turn.active == "hero" and ecs.get(index["hero"], "Position").col >= 1 then
+        ecs.set_resource("battle.state",
+            { phase = "ended", winner = "heroes", reason = "enemies_defeated" })
+    end
+    turn.active = turn.active"#,
+        );
+    let (host, _folders) = host(Duration::from_millis(15), &turns);
+    let host = Arc::new(host);
+    let mut version_rx = host.subscribe_state_version();
+
+    // Launch with hero pre-claimed so paced_ticks publishes the offer once, then waits idly.
+    let init = crate::arena::LaunchInit {
+        claimed_heroes: vec!["hero".to_owned()],
+        ..Default::default()
+    };
+    host.start_with_launch_init(LEVEL, None, Vec::new(), init)
+        .await
+        .expect("arena launched");
+    let arena = host.arena(LEVEL).await.expect("arena");
+    // Wait for the initial offer tick to settle.
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let settled_version = *version_rx.borrow_and_update();
+    let settled_revision = arena.revision();
+
+    // Let several 15ms paced_ticks fire while waiting on the claimed hero.
+    tokio::time::sleep(Duration::from_millis(90)).await;
+    assert_eq!(
+        *version_rx.borrow(),
+        settled_version,
+        "idle ticks waiting on a claimed hero must not bump state_version"
+    );
+    assert_eq!(
+        arena.revision(),
+        settled_revision,
+        "idle ticks waiting on a claimed hero must not bump arena revision"
+    );
+
+    // Release the hero so the battle runs to phase == "ended", then verify paced_ticks parks.
+    let _ = arena
+        .hand(
+            Some("hero".to_owned()),
+            Some(crate::hand::HandInput::Release),
+        )
+        .await
+        .expect("release hero");
+    for _ in 0..100 {
+        if host.outcome(LEVEL).await.ok().flatten().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(
+        host.outcome(LEVEL).await.expect("outcome").is_some(),
+        "battle reached ended phase"
+    );
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let ended_version = *version_rx.borrow_and_update();
+    let ended_revision = arena.revision();
+
+    tokio::time::sleep(Duration::from_millis(90)).await;
+    assert_eq!(
+        *version_rx.borrow(),
+        ended_version,
+        "ended battle must not bump state_version on idle ticks"
+    );
+    assert_eq!(
+        arena.revision(),
+        ended_revision,
+        "ended battle must not bump arena revision after parking"
+    );
+
+    // Resetting unparks paced_ticks and advances the restarted battle again.
+    arena.reset().await.expect("reset arena");
+    let after_reset_revision = arena.revision();
+    assert!(after_reset_revision > ended_revision);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn battle_state_route_supports_etag_not_modified_and_spend_after_id_filter() {
+    use df_commerce::margin::ModelKind;
+
+    let (host, _folders) = host(Duration::from_secs(3600), TURNS);
+    let first = host
+        .spend_ledger()
+        .reserve(LEVEL, 460_000)
+        .expect("music 1")
+        .commit(crate::spend::BattleSpendCharge {
+            kind: ModelKind::Music,
+            level: LEVEL.to_owned(),
+            clip: "c1.mp3".to_owned(),
+            tier: "combat".to_owned(),
+            provider: "elevenlabs".to_owned(),
+            model: "music_v2".to_owned(),
+            fallback_from: None,
+            resolution_height_px: 0,
+            duration_seconds: 90,
+            supplier_micro_usd: 460_000,
+            timestamp_ms: 1_000,
+        });
+    let second = host
+        .spend_ledger()
+        .reserve(LEVEL, 460_000)
+        .expect("music 2")
+        .commit(crate::spend::BattleSpendCharge {
+            kind: ModelKind::Music,
+            level: LEVEL.to_owned(),
+            clip: "c2.mp3".to_owned(),
+            tier: "combat".to_owned(),
+            provider: "elevenlabs".to_owned(),
+            model: "music_v2".to_owned(),
+            fallback_from: None,
+            resolution_height_px: 0,
+            duration_seconds: 90,
+            supplier_micro_usd: 460_000,
+            timestamp_ms: 2_000,
+        });
+    let address = listen(dev_server_router(Arc::new(host))).await;
+
+    // 1. Spend route filters strictly above ?after_id=.
+    let (status, _, body) = get(
+        address,
+        &format!("/battle/spend/{LEVEL}?after_id={}", first.id),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let filtered: crate::spend::BattleSpendList = serde_json::from_slice(&body).expect("spend");
+    assert_eq!(filtered.records.len(), 1);
+    assert_eq!(filtered.records[0].id, second.id);
+
+    // 2. State route returns ETag on 200 and 304 Not Modified on matching If-None-Match.
+    let raw_exchange = |extra_header: String| async move {
+        let mut stream = TcpStream::connect(address).await.expect("connect");
+        let req = format!(
+            "GET /battle/state/{LEVEL} HTTP/1.1\r\n\
+             Host: {address}\r\n\
+             {extra_header}\
+             Connection: close\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).await.expect("write");
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.expect("read");
+        String::from_utf8_lossy(&buf).into_owned()
+    };
+    let first_resp = raw_exchange(String::new()).await;
+    assert!(first_resp.starts_with("HTTP/1.1 200 "));
+    let etag = first_resp
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("etag")
+                .then(|| value.trim().to_owned())
+        })
+        .expect("battle state response includes ETag");
+    let second_resp = raw_exchange(format!("If-None-Match: {etag}\r\n")).await;
+    assert!(
+        second_resp.starts_with("HTTP/1.1 304 "),
+        "unchanged battle state answers 304 Not Modified, got: {second_resp}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn custom_model_routes_validate_serve_and_clear_on_stop() {
+    const SECRET: &str = "0123456789abcdef-custom-model-route-secret";
+    let seats: Arc<dyn HeroSeats> = Arc::new(SignedBattleSeats::new(Some(SECRET)));
+    let (host, folders) = host_with_seats(Duration::from_secs(3600), TURNS, seats);
+    // Copy skeletons.json into the test assets directory so Mixamo rig validation runs.
+    let repo_models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/battle/models");
+    let skeletons_bytes = std::fs::read(repo_models.join("skeletons.json")).expect("skeletons");
+    let dest = folders[2].path().join("models/skeletons.json");
+    std::fs::create_dir_all(dest.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&dest, skeletons_bytes).expect("write skeletons");
+    let maren_glb = std::fs::read(repo_models.join("maren/maren-rigged.glb")).expect("maren glb");
+
+    let host = Arc::new(host);
+    let address = listen(play_router(Arc::clone(&host))).await;
+    let future_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .saturating_add(60_000);
+    let host_grant = sign_battle_seat_grant(SECRET, 1, BATTLE_ROLE_HOST, future_ms).unwrap();
+
+    let post_bytes = |path: String, body: Vec<u8>, grant: Option<String>| async move {
+        let mut stream = TcpStream::connect(address).await.expect("connect");
+        let grant_line = grant.map_or_else(String::new, |token| {
+            format!("{BATTLE_SEAT_GRANT_HEADER}: {token}\r\n")
+        });
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\n\
+             Content-Type: model/gltf-binary\r\n{grant_line}\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).await.expect("write head");
+        stream.write_all(&body).await.expect("write body");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.expect("read");
+        let status: u16 = String::from_utf8_lossy(&response[9..12])
+            .parse()
+            .expect("status");
+        (status, response)
+    };
+
+    // Unauthenticated upload is rejected (403).
+    let (status, _) = post_bytes(
+        format!("/battle/model/{LEVEL}/hero-1"),
+        maren_glb.clone(),
+        None,
+    )
+    .await;
+    assert_eq!(status, 403);
+
+    // Invalid GLB bytes with host grant are rejected (400).
+    let (status, _) = post_bytes(
+        format!("/battle/model/{LEVEL}/hero-1"),
+        b"bad-bytes".to_vec(),
+        Some(host_grant.clone()),
+    )
+    .await;
+    assert_eq!(status, 400);
+
+    // Valid Mixamo GLB upload succeeds (200) and serves back at `.glb` with model/gltf-binary.
+    let (status, upload_resp) = post_bytes(
+        format!("/battle/model/{LEVEL}/hero-1"),
+        maren_glb.clone(),
+        Some(host_grant),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let upload_text = String::from_utf8_lossy(&upload_resp);
+    assert!(
+        upload_text.contains(&format!("/battle/model/{LEVEL}/hero-1.glb")),
+        "response should carry model_url: {upload_text}"
+    );
+
+    let (get_status, content_type, served_bytes) =
+        get(address, &format!("/battle/model/{LEVEL}/hero-1.glb")).await;
+    assert_eq!(get_status, 200);
+    assert_eq!(content_type, "model/gltf-binary");
+    assert_eq!(served_bytes, maren_glb);
+
+    // Stopping the battle clears custom models for that level.
+    host.stop(LEVEL).await;
+    let (after_stop_status, _, _) =
+        get(address, &format!("/battle/model/{LEVEL}/hero-1.glb")).await;
+    assert_eq!(after_stop_status, 404);
+}

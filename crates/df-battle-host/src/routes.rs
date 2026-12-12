@@ -24,7 +24,9 @@ use df_battle_script::{
 };
 use df_battlefield::finisher::path as finisher_path;
 use df_battlefield::timeline::{self, SeekTarget};
-use df_battlefield::wire::{CombatantVisual, DevReply, SceneView, path, standee_address};
+use df_battlefield::wire::{
+    CombatantVisual, DevReply, SceneView, custom_model_address, path, standee_address,
+};
 
 use crate::arena::{Arena, ArenaError, LaunchInit};
 use crate::audio;
@@ -84,7 +86,7 @@ struct BattleViewCacheKey {
 }
 
 /// Summary fields logged by `GET /battle/state/{level}` without re-parsing the cached JSON.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BattleViewLogSummary {
     pub(crate) phase: String,
     pub(crate) round: u32,
@@ -97,6 +99,7 @@ pub(crate) struct BattleViewLogSummary {
 
 struct CachedBattleView {
     key: BattleViewCacheKey,
+    etag: String,
     json: Arc<Vec<u8>>,
     summary: BattleViewLogSummary,
 }
@@ -134,6 +137,9 @@ pub struct BattleHost {
     /// owns its own async mutex so concurrent watchers on one level coalesce without blocking
     /// other levels.
     battle_view_cache: std::sync::Mutex<BTreeMap<String, LevelViewCacheSlot>>,
+    /// Last `BATTLE state served` summary logged per level so unchanged HTTP polls do not flood
+    /// the audit log.
+    last_state_served: std::sync::Mutex<BTreeMap<String, BattleViewLogSummary>>,
     /// Active-tunnel permit semaphore capping concurrent live `/battle/grpc` WebSocket sessions.
     grpc_tunnel_slots: Arc<tokio::sync::Semaphore>,
     /// Per-key (peer IP or seat grant bucket) live `/battle/grpc` tunnel counters.
@@ -146,6 +152,8 @@ pub struct BattleHost {
     srd_monsters: SrdMonsterCatalog,
     /// Bounded cache of `$0` keyed `256x384` RGBA standee PNGs per `(level, combatant_id)`.
     standees: Arc<crate::standee::StandeeStore>,
+    /// Bounded cache of validated Mixamo-rigged hero `.glb` models per `(level, combatant_id)`.
+    custom_models: Arc<crate::custom_model::CustomModelStore>,
 }
 
 /// Owned reservation of one global + per-key `/battle/grpc` WebSocket tunnel slot, released on
@@ -326,6 +334,7 @@ rows={rows}",
             state_version: Arc::new(tokio::sync::watch::channel(1).0),
             host_revision: AtomicU64::new(1),
             battle_view_cache: std::sync::Mutex::new(BTreeMap::new()),
+            last_state_served: std::sync::Mutex::new(BTreeMap::new()),
             grpc_tunnel_slots: Arc::new(tokio::sync::Semaphore::new(
                 crate::grpc::MAX_ACTIVE_GRPC_TUNNELS,
             )),
@@ -334,6 +343,7 @@ rows={rows}",
             toggles: Arc::new(ToggleRegistry::new()),
             srd_monsters,
             standees: Arc::new(crate::standee::StandeeStore::new()),
+            custom_models: Arc::new(crate::custom_model::CustomModelStore::new()),
         }
     }
 
@@ -363,12 +373,25 @@ rows={rows}",
     /// Returns all completed battle spend records (video, narration LLM & TTS, music) and active
     /// in-flight job count for `level`.
     pub fn spend_for_level(&self, level: &str) -> crate::spend::BattleSpendList {
-        let mut combined = self.spend_ledger.records_for_level(level);
+        self.spend_for_level_after(level, None)
+    }
+
+    /// Returns completed battle spend records for `level` strictly above `after_id` (or all
+    /// records when `after_id` is `None`) plus active in-flight job count.
+    pub fn spend_for_level_after(
+        &self,
+        level: &str,
+        after_id: Option<u64>,
+    ) -> crate::spend::BattleSpendList {
+        let mut combined = self.spend_ledger.records_for_level_after(level, after_id);
+        let cutoff = after_id.unwrap_or(0);
         if let Some(finisher) = &self.finisher
             && !Arc::ptr_eq(&self.spend_ledger, finisher.spend_ledger())
         {
             let extra = finisher.spend_for_level(level);
-            combined.records.extend(extra.records);
+            combined
+                .records
+                .extend(extra.records.into_iter().filter(|rec| rec.id > cutoff));
             combined.pending_count = combined.pending_count.saturating_add(extra.pending_count);
         }
         combined
@@ -387,6 +410,11 @@ rows={rows}",
     /// Returns the bounded in-memory custom standee store for this host.
     pub fn standees(&self) -> &Arc<crate::standee::StandeeStore> {
         &self.standees
+    }
+
+    /// Returns the bounded in-memory custom Mixamo-rigged `.glb` model store for this host.
+    pub fn custom_models(&self) -> &Arc<crate::custom_model::CustomModelStore> {
+        &self.custom_models
     }
 
     /// Returns the verified SRD 5.2.1 monster catalog loaded from `assets/battle/data/monsters`.
@@ -651,6 +679,7 @@ rows={rows}",
     pub async fn stop(&self, level: &str) -> bool {
         let stopped = self.arenas.lock().await.remove(level);
         self.standees.clear_level(level);
+        self.custom_models.clear_level(level);
         let was_running = stopped.is_some();
         if let Some(arena) = stopped {
             retire(arena).await;
@@ -864,7 +893,10 @@ rows={rows}",
             Arc::clone(&self.state_version),
             Arc::clone(&self.log_sink),
             Arc::clone(&self.toggles),
-            init,
+            LaunchInit {
+                custom_models: Some(Arc::clone(&self.custom_models)),
+                ..init
+            },
         )
         .await
         .map_err(BattleHostError::Battle)?;
@@ -1206,6 +1238,14 @@ pub fn play_router(host: Arc<BattleHost>) -> Router {
                     crate::standee::MAXIMUM_STANDEE_SOURCE_BYTES,
                 )),
         )
+        .route(
+            path::CUSTOM_MODEL,
+            get(crate::custom_model::get_model)
+                .post(crate::custom_model::upload_model)
+                .layer(DefaultBodyLimit::max(
+                    crate::custom_model::MAXIMUM_CUSTOM_MODEL_BYTES,
+                )),
+        )
         .route(path::VFX_LOG, post(vfx::log))
         .route(path::AUDIO_FILE, get(audio::file))
         .route(path::AUDIO_LOG, post(audio::log))
@@ -1362,7 +1402,11 @@ async fn page(State(host): State<Arc<BattleHost>>) -> Response {
     .await
 }
 
-async fn package_file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>) -> Response {
+async fn package_file(
+    State(host): State<Arc<BattleHost>>,
+    Path(file): Path<String>,
+    headers: HeaderMap,
+) -> Response {
     let valid = !file.starts_with('.')
         && file
             .bytes()
@@ -1370,8 +1414,55 @@ async fn package_file(State(host): State<Arc<BattleHost>>, Path(file): Path<Stri
     if !valid {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let path = host.package_directory.join(&file);
-    send_file_within(host.package_directory.clone(), path, &file, true).await
+    let root = host.package_directory.clone();
+    let path = root.join(&file);
+    let preferred = if df_table_host::playground::encoding::is_compressible_extension(&file) {
+        df_table_host::playground::encoding::preferred_encodings_from_headers(&headers)
+    } else {
+        df_table_host::playground::encoding::PreferredEncodings::default()
+    };
+    let read = tokio::task::spawn_blocking(move || {
+        use std::io::Read as _;
+        let base_bytes = read_bounded_within(&root, &path, MAXIMUM_LEVEL_FILE_BYTES)?;
+        for encoding in preferred.iter() {
+            if let Some((mut sibling, metadata)) =
+                df_table_host::playground::encoding::open_precompressed_file(
+                    &root,
+                    &path,
+                    encoding,
+                    MAXIMUM_LEVEL_FILE_BYTES,
+                )
+            {
+                let mut compressed = Vec::with_capacity(metadata.len() as usize);
+                if sibling.read_to_end(&mut compressed).is_ok() && !compressed.is_empty() {
+                    return Ok((compressed, Some(encoding)));
+                }
+            }
+        }
+        Ok((base_bytes, None))
+    })
+    .await;
+    match read {
+        Ok(Ok((bytes, encoding))) => {
+            let mut response =
+                ([(header::CONTENT_TYPE, content_type(&file))], bytes).into_response();
+            let resp_headers = response.headers_mut();
+            resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            if df_table_host::playground::encoding::is_compressible_extension(&file) {
+                resp_headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+            }
+            if let Some(encoding) = encoding {
+                resp_headers.insert(
+                    header::CONTENT_ENCODING,
+                    HeaderValue::from_static(encoding.header_value()),
+                );
+            }
+            response
+        }
+        Ok(Err(SendError::Missing)) => StatusCode::NOT_FOUND.into_response(),
+        Ok(Err(SendError::TooLarge)) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 /// The served levels, the default level first: the pages show the first when asked for none.
@@ -1470,6 +1561,17 @@ impl BattleHost {
         level: &str,
         allow_spawn: bool,
     ) -> Result<(Arc<Vec<u8>>, BattleViewLogSummary), WatchJsonError> {
+        let (json, summary, _etag) = self
+            .cached_battle_json_with_etag(level, allow_spawn)
+            .await?;
+        Ok((json, summary))
+    }
+
+    async fn cached_battle_json_with_etag(
+        &self,
+        level: &str,
+        allow_spawn: bool,
+    ) -> Result<(Arc<Vec<u8>>, BattleViewLogSummary, String), WatchJsonError> {
         let arena = self
             .arena_for_read(level, allow_spawn)
             .await
@@ -1485,7 +1587,11 @@ impl BattleHost {
         let mut cached = slot.lock().await;
         let previous_capacity = match cached.as_ref() {
             Some(entry) if entry.key == key => {
-                return Ok((Arc::clone(&entry.json), entry.summary.clone()));
+                return Ok((
+                    Arc::clone(&entry.json),
+                    entry.summary.clone(),
+                    entry.etag.clone(),
+                ));
             }
             Some(entry) => entry.json.len(),
             None => 4096,
@@ -1503,15 +1609,35 @@ impl BattleHost {
             script_error: view.script_error.is_some(),
             reload_error: view.reload.error.is_some(),
         };
+        let etag = format!(
+            "\"b-{}-{}-{}-{}\"",
+            key.arena_id,
+            key.arena_revision,
+            key.host_revision,
+            u8::from(key.audio_enabled),
+        );
         let mut encoded = Vec::with_capacity(previous_capacity);
         serde_json::to_writer(&mut encoded, &view).map_err(WatchJsonError::Serialize)?;
         let shared = Arc::new(encoded);
         *cached = Some(CachedBattleView {
             key,
+            etag: etag.clone(),
             json: Arc::clone(&shared),
             summary: summary.clone(),
         });
-        Ok((shared, summary))
+        Ok((shared, summary, etag))
+    }
+
+    fn should_log_state_served(&self, level: &str, summary: &BattleViewLogSummary) -> bool {
+        let mut guard = self
+            .last_state_served
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.get(level) == Some(summary) {
+            return false;
+        }
+        guard.insert(level.to_owned(), summary.clone());
+        true
     }
 
     /// Returns the serialized `BattleView` JSON for `(level, _version)`, coalescing concurrent
@@ -1612,7 +1738,8 @@ impl BattleHost {
     }
 
     /// Resolves the effective [`CombatantVisual`] for `(level, combatant_id)`, combining launch
-    /// visuals with any cached `$0` keyed standee in [`Self::standees`].
+    /// visuals with any cached `$0` keyed standee in [`Self::standees`] or custom Mixamo `.glb`
+    /// model in [`Self::custom_models`].
     pub(crate) fn resolved_visual(
         &self,
         level: &str,
@@ -1627,10 +1754,10 @@ impl BattleHost {
         if visual.standee_url.is_none() && self.standees.has(level, combatant_id) {
             visual.standee_url = Some(standee_address(level, combatant_id));
         }
-        if visual.portrait_url.is_some()
-            || visual.standee_url.is_some()
-            || visual.visual_condition.is_some()
-        {
+        if visual.model_url.is_none() && self.custom_models.has(level, combatant_id) {
+            visual.model_url = Some(custom_model_address(level, combatant_id));
+        }
+        if !visual.is_empty() {
             Some(visual)
         } else {
             None
@@ -1648,7 +1775,7 @@ impl BattleHost {
         }
     }
 
-    /// Populates custom hero/NPC portrait and standee metadata on a
+    /// Populates custom hero/NPC portrait, standee, 3D model, and animation profile metadata on a
     /// [`df_battle_hand::wire::HandView`].
     pub(crate) fn apply_hand_visuals(
         &self,
@@ -1660,6 +1787,10 @@ impl BattleHost {
             portrait_url: visual.portrait_url,
             standee_url: visual.standee_url,
             visual_condition: visual.visual_condition,
+            model_url: visual.model_url,
+            class_id: visual.class_id,
+            species_id: visual.species_id,
+            anim_style: visual.anim_style,
         };
         for hero in &mut view.heroes {
             hero.visual = self.resolved_visual(level, arena, &hero.id).map(to_hand);
@@ -1696,7 +1827,7 @@ async fn battle_state(
         .check_host_for_level(&headers, &level)
         .await
         .is_ok();
-    let (json, summary) = match host.cached_battle_json(&level, allow_spawn).await {
+    let (json, summary, etag) = match host.cached_battle_json_with_etag(&level, allow_spawn).await {
         Ok(cached) => cached,
         Err(WatchJsonError::Host(refusal)) => return refused(&level, refusal),
         Err(WatchJsonError::Serialize(error)) => {
@@ -1707,21 +1838,33 @@ async fn battle_state(
                 .into_response();
         }
     };
-    record(format!(
-        "BATTLE state served level={} phase={} round={} active={} combatants={} feed={} \
+    if headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|tag| tag.trim() == etag)
+    {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+    }
+    if host.should_log_state_served(&level, &summary) {
+        record(format!(
+            "BATTLE state served level={} phase={} round={} active={} combatants={} feed={} \
 script_error={} reload_error={}",
-        sanitize_log_token(&level),
-        summary.phase,
-        summary.round,
-        summary.active.as_deref().unwrap_or("none"),
-        summary.combatants,
-        summary.feed_seq,
-        summary.script_error,
-        summary.reload_error,
-    ));
+            sanitize_log_token(&level),
+            summary.phase,
+            summary.round,
+            summary.active.as_deref().unwrap_or("none"),
+            summary.combatants,
+            summary.feed_seq,
+            summary.script_error,
+            summary.reload_error,
+        ));
+    }
     (
         StatusCode::OK,
-        [(header::CONTENT_TYPE, "application/json")],
+        [
+            (header::CONTENT_TYPE, "application/json".to_owned()),
+            (header::ETAG, etag),
+        ],
         json.as_ref().clone(),
     )
         .into_response()
@@ -1923,6 +2066,7 @@ async fn launch_or_reset_level(
         claimed_heroes,
         encounter: compiled_encounter,
         visuals,
+        custom_models: Some(Arc::clone(&host.custom_models)),
     };
     let outcome = host
         .start_with_launch_init(level, preset, party, init)

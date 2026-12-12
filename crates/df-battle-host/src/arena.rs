@@ -5,7 +5,7 @@
 //! paced loop is a task that ends when the arena is dropped.
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,7 @@ use df_battlefield::wire::{
     BattleView, CombatantVisual, DataFailureView, InspectView, MusicView, NarrationView,
 };
 
+use crate::custom_model::CustomModelStore;
 use crate::dice::{CaptionHold, DiceHold, DicePoll, DiceThrows, maxima as dice_maxima};
 use crate::feed::SliceFailures;
 use crate::floor::FloorGrid;
@@ -25,7 +26,7 @@ use crate::hand::view::{HandContext, hand_view};
 use crate::hand::{HandInput, HandState, OfferClock};
 use crate::intro::{HoldEnd, OpeningClock, opening_of};
 use crate::mcp::{LogSink, ToggleRegistry};
-use crate::models::{ModelTiming, MoveHold};
+use crate::models::{ModelTiming, MoveHold, TimingContext};
 use crate::narration::{self, Ask, NarratedLine, Narration, NarrationState};
 use crate::replay::{Advance, Recording, ReplayError, ReplaySource, Timeline, log_loaded};
 use crate::tempo::table::MusicTable;
@@ -127,18 +128,33 @@ pub struct Arena {
     toggles: Arc<ToggleRegistry>,
     /// Number of spawned player heroes atomically pre-claimed for phone control at launch.
     initial_claimed_count: usize,
-    /// Per-combatant custom portraits and standee URLs supplied at launch (`ALPHA-153`).
+    /// Per-combatant custom visuals supplied when this arena launched (`ALPHA-153`, `ALPHA-154`).
     visuals: BTreeMap<String, CombatantVisual>,
+    /// Shared custom rigged `.glb` store for accurate per-hero `ModelTiming` hip heights.
+    custom_models: Option<Arc<CustomModelStore>>,
+    /// True once live play reaches `phase == "ended"` so `paced_ticks` parks without waking.
+    ended: AtomicBool,
+    /// Wakes a parked `paced_ticks` loop on reset, seek, resume, step, or arena drop.
+    wake_ticks: Arc<tokio::sync::Notify>,
+    /// Last observed composed-music track count so newly finished background tracks notify once.
+    last_composed_count: AtomicUsize,
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) {
+        self.wake_ticks.notify_one();
+    }
 }
 
 /// Initial per-hero state, human phone-control claims, dynamic encounter roster, and custom
 /// combatant visuals applied atomically before step 0.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct LaunchInit {
     pub(crate) hero_states: Vec<HeroBattleState>,
     pub(crate) claimed_heroes: Vec<String>,
     pub(crate) encounter: Option<serde_json::Value>,
     pub(crate) visuals: BTreeMap<String, CombatantVisual>,
+    pub(crate) custom_models: Option<Arc<CustomModelStore>>,
 }
 
 /// Pre-claims valid spawned player heroes in `battle.hand.controlled` before step 0 is recorded so
@@ -323,6 +339,7 @@ impl Arena {
         let scene = config.scene_id.clone();
         let assets_root = config.assets_root.clone();
         let visuals = init.visuals;
+        let custom_models = init.custom_models;
         let encounter_for_ecs = init.encounter.clone();
         if let Some(encounter) = init.encounter {
             config.party.push(serde_json::json!({
@@ -383,6 +400,12 @@ impl Arena {
             toggles,
             initial_claimed_count,
             visuals,
+            custom_models,
+            ended: AtomicBool::new(false),
+            wake_ticks: Arc::new(tokio::sync::Notify::new()),
+            last_composed_count: AtomicUsize::new(
+                compose::installed().map_or(0, |composer| composer.composed().len()),
+            ),
         });
         arena.show_opening().await;
         arena.notify();
@@ -405,6 +428,19 @@ impl Arena {
         self.state_version.send_modify(|version| {
             *version = version.wrapping_add(1);
         });
+    }
+
+    fn is_ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
+    }
+
+    fn wake_ticks(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.wake_ticks)
+    }
+
+    fn mark_active_for_ticks(&self) {
+        self.ended.store(false, Ordering::Release);
+        self.wake_ticks.notify_one();
     }
 
     /// Process-unique identifier of this arena instance.
@@ -465,6 +501,9 @@ impl Arena {
                 fields,
             );
             self.notify();
+            if !now {
+                self.wake_ticks.notify_one();
+            }
         }
         now
     }
@@ -565,6 +604,7 @@ impl Arena {
         self.end_opening(HoldEnd::Step);
         self.with_timeline(|runtime, timeline| timeline.step_turn(runtime))
             .await?;
+        self.mark_active_for_ticks();
         self.notify();
         Ok(())
     }
@@ -611,6 +651,7 @@ impl Arena {
             format!("arena {} reset", self.level),
             fields,
         );
+        self.mark_active_for_ticks();
         self.notify();
         Ok(())
     }
@@ -655,6 +696,7 @@ impl Arena {
         if diverged {
             self.set_paused(Some(true));
         }
+        self.mark_active_for_ticks();
         self.notify();
         self.timeline().await
     }
@@ -664,6 +706,7 @@ impl Arena {
         self.with_timeline(|runtime, timeline| timeline.resume(runtime))
             .await?;
         self.set_paused(Some(false));
+        self.mark_active_for_ticks();
         self.notify();
         self.timeline().await
     }
@@ -820,15 +863,16 @@ impl Arena {
             .clear();
     }
 
-    /// Holds the paced ticks for the dice moments of the rolls in `snapshot`.
-    async fn hold_for_dice_with(&self, snapshot: Arc<BattleSnapshot>) {
+    /// Holds the paced ticks for the dice moments of the rolls in `snapshot`, returning the held
+    /// duration in milliseconds (`0` when no new dice hold started).
+    async fn hold_for_dice_with(&self, snapshot: Arc<BattleSnapshot>) -> u32 {
         let dice = Arc::clone(&self.dice);
         let Ok(rolls) = tokio::task::spawn_blocking(move || {
             dice.rolls(&snapshot.feed, &|id: &str| id.to_owned(), &|_: &str| None)
         })
         .await
         else {
-            return;
+            return 0;
         };
         let held = self
             .dice_hold
@@ -840,6 +884,9 @@ impl Arena {
                 "BATTLE dice hold level={} rolls={count} ms={ms}",
                 self.level
             ));
+            ms
+        } else {
+            0
         }
     }
 
@@ -864,8 +911,9 @@ impl Arena {
     }
 
     /// Holds the paced ticks for the walks and actions of the modelled figures in the events the
-    /// tick just played (`crate::models::MoveHold`).
-    fn hold_for_moves_with(&self, snapshot: &BattleSnapshot) {
+    /// tick just played (`crate::models::MoveHold`), skipping redundant stationary (`squares == 0`)
+    /// holds when `dice_hold_ms > 0` already holds for the attack roll.
+    fn hold_for_moves_with(&self, snapshot: &BattleSnapshot, dice_hold_ms: u32) {
         let Some(timing) = self
             .model_timing
             .lock()
@@ -874,7 +922,18 @@ impl Arena {
         else {
             return;
         };
-        let held = self.move_hold_now().note(&timing, snapshot, Instant::now());
+        let context = TimingContext {
+            level: &self.level,
+            visuals: &self.visuals,
+            custom_models: self.custom_models.as_deref(),
+        };
+        let held = self.move_hold_now().note_with_context(
+            &timing,
+            snapshot,
+            Some(&context),
+            dice_hold_ms,
+            Instant::now(),
+        );
         if let Some(acting) = held {
             record(format!(
                 "BATTLE move hold level={} who={} squares={} ms={}",
@@ -1009,6 +1068,10 @@ impl Arena {
         self.opening_clock().holds(&self.level, Instant::now())
     }
 
+    fn opening_poll(&self) -> DicePoll {
+        self.opening_clock().poll(&self.level, Instant::now())
+    }
+
     /// The opening the battle holds for now, for the page; its throw lasts as long as the
     /// initiative dice moments among `rolls` (`crate::dice`), when there are any.
     pub fn opening(
@@ -1118,40 +1181,85 @@ impl Arena {
 
     /// One paced tick; a divergence pauses the battle where it was found. An opening shown while
     /// the tick waited for the timeline (a restart) holds it: it plays nothing.
-    async fn advance(&self) {
+    ///
+    /// Only notifies watchers when battle state, tick error, composed music, or opening hold
+    /// actually changed (`ALPHA-161`).
+    async fn advance(&self, opening_resumed: bool) {
         let (level, opening) = (self.level.clone(), Arc::clone(&self.opening));
         let outcome = self
             .with_timeline(move |runtime, timeline| {
-                let held = opening
+                let poll = opening
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .holds(&level, Instant::now());
-                if held {
-                    return Ok((Advance::default(), timeline.is_live()));
+                    .poll(&level, Instant::now());
+                if poll == DicePoll::Held {
+                    return Ok((Advance::default(), timeline.is_live(), false));
                 }
                 let advance = timeline.advance(runtime)?;
-                Ok((advance, timeline.is_live()))
+                Ok((advance, timeline.is_live(), poll == DicePoll::Resumed))
             })
             .await;
-        let (outcome, is_live) = match outcome {
-            Ok((Advance { diverged: true, .. }, live)) => {
+        let (outcome, is_live, changed, diverged, ended, inner_opening_resumed) = match outcome {
+            Ok((
+                Advance {
+                    diverged: true,
+                    changed,
+                    ended,
+                    ..
+                },
+                live,
+                resumed,
+            )) => {
                 self.set_paused(Some(true));
-                (Ok(()), live)
+                (Ok(()), live, changed, true, ended, resumed)
             }
             Ok((
                 Advance {
                     error: Some(message),
+                    changed,
+                    ended,
                     ..
                 },
                 live,
+                resumed,
             )) => (
                 Err(ArenaError::Runtime(BattleError::Script { message })),
                 live,
+                changed,
+                false,
+                ended,
+                resumed,
             ),
-            Ok((Advance { error: None, .. }, live)) => (Ok(()), live),
-            Err(error) => (Err(error), false),
+            Ok((
+                Advance {
+                    error: None,
+                    changed,
+                    ended,
+                    ..
+                },
+                live,
+                resumed,
+            )) => (Ok(()), live, changed, false, ended, resumed),
+            Err(error) => (Err(error), false, false, false, false, false),
         };
-        self.note_tick(outcome);
+        if is_live && ended {
+            self.ended.store(true, Ordering::Release);
+        }
+        let tick_error_changed = self.note_tick(outcome);
+        let composed_count = compose::installed().map_or(0, |composer| composer.composed().len());
+        let composed_changed = self
+            .last_composed_count
+            .swap(composed_count, Ordering::Relaxed)
+            != composed_count;
+        if !changed
+            && !diverged
+            && !tick_error_changed
+            && !composed_changed
+            && !opening_resumed
+            && !inner_opening_resumed
+        {
+            return;
+        }
         let runtime = Arc::clone(&self.runtime);
         let post_tick = tokio::task::spawn_blocking(move || {
             let hand = HandState::read(&runtime);
@@ -1166,8 +1274,8 @@ impl Arena {
                 self.hand_offers.note(&self.level, &state);
             }
             if let Ok(snapshot) = snapshot {
-                self.hold_for_dice_with(Arc::clone(&snapshot)).await;
-                self.hold_for_moves_with(&snapshot);
+                let dice_hold_ms = self.hold_for_dice_with(Arc::clone(&snapshot)).await;
+                self.hold_for_moves_with(&snapshot, dice_hold_ms);
                 self.narrate_with(&snapshot, is_live);
                 // The music hears every tick, whether or not a page is watching.
                 let has_music = self
@@ -1183,15 +1291,15 @@ impl Arena {
         self.notify();
     }
 
-    /// Logs a tick's outcome when it differs from the last one logged.
-    fn note_tick(&self, outcome: Result<(), ArenaError>) {
+    /// Logs a tick's outcome when it differs from the last one logged; returns whether it changed.
+    fn note_tick(&self, outcome: Result<(), ArenaError>) -> bool {
         let error = outcome.err().map(|error| error.to_string());
         let mut last = self
             .last_tick_error
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if *last == error {
-            return;
+            return false;
         }
         match &error {
             Some(error) => record(format!(
@@ -1201,6 +1309,7 @@ impl Arena {
             None => record(format!("BATTLE tick_recovered level={}", self.level)),
         }
         *last = error;
+        true
     }
 }
 
@@ -1354,19 +1463,41 @@ async fn paced_ticks(arena: Weak<Arena>, tick: Duration) {
     let mut pace = tokio::time::interval(tick);
     pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
+        if let Some(strong) = arena.upgrade() {
+            if strong.is_ended() {
+                let wake = strong.wake_ticks();
+                drop(strong);
+                wake.notified().await;
+                pace.reset();
+                continue;
+            }
+            drop(strong);
+        } else {
+            return;
+        }
         pace.tick().await;
         let Some(arena) = arena.upgrade() else {
             return;
         };
+        if arena.is_ended() {
+            continue;
+        }
         // Every hold is polled every tick, so each logs its own end.
         let (dice, moves, narration) = (
             arena.holds_dice(),
             arena.holds_moves(),
             arena.holds_narration(),
         );
-        if arena.paused() || arena.holds_opening() || dice || moves || narration {
+        if arena.paused() {
             continue;
         }
-        arena.advance().await;
+        let opening_poll = arena.opening_poll();
+        if opening_poll == DicePoll::Held || dice || moves || narration {
+            if opening_poll == DicePoll::Resumed {
+                arena.notify();
+            }
+            continue;
+        }
+        arena.advance(opening_poll == DicePoll::Resumed).await;
     }
 }

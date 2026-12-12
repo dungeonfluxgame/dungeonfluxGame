@@ -455,10 +455,9 @@ impl NativeMediaFetch {
             .map(str::trim)
             .unwrap_or("")
             .to_owned();
-        let allowed = observed == mime
-            || (self.bfl
-                && mime == BFL_IMAGE_TYPES
-                && matches!(observed.as_str(), "image/png" | "image/jpeg"));
+        let allowed = mime
+            .split(',')
+            .any(|expected| observed.eq_ignore_ascii_case(expected.trim()));
         if types.next().is_some() || !allowed {
             return Err(NativeHttpCause::ContentType);
         }
@@ -669,6 +668,61 @@ pub async fn fetch_bfl_delivery(
         })?;
     let observed = constructed.observed_status();
     Ok((bytes, mime, observed))
+}
+
+/// Credential-free bounded download of a binary asset (such as a `.glb` mesh) from an allowlisted
+/// fal output locator (`fal.media`, `*.fal.media`, or `storage.googleapis.com/falserverless/`).
+///
+/// Enforces SSRF host pinning to public addresses (or an explicit loopback `fixture`), strict
+/// MIME allowlisting (`allowed_mimes`), bounded header/body sizes, and one total `remaining`
+/// deadline with no redirects or retries.
+pub async fn fetch_fal_binary(
+    http: &crate::native_http::NativeHttp,
+    locator: &str,
+    allowed_mimes: &[&str],
+    max_bytes: usize,
+    remaining: Duration,
+    fixture: Option<SocketAddr>,
+) -> Result<(Vec<u8>, String), NativeHttpCause> {
+    if remaining.is_zero() {
+        return Err(NativeHttpCause::Deadline);
+    }
+    if max_bytes == 0 || max_bytes > MAXIMUM_BODY_BYTES || allowed_mimes.is_empty() {
+        return Err(NativeHttpCause::InvalidLimits);
+    }
+    if !fal_output_locator(locator) {
+        return Err(NativeHttpCause::InvalidEndpoint);
+    }
+    let delivery_limits = NativeHttpLimits {
+        maximum_response_bytes: max_bytes,
+        maximum_header_bytes: http
+            .limits()
+            .maximum_header_bytes
+            .min(MAXIMUM_MEDIA_HEADER_BYTES),
+        ..http.limits()
+    };
+    let started = std::time::Instant::now();
+    let pins = if fixture.is_some() {
+        Vec::new()
+    } else {
+        let url = reqwest::Url::parse(locator).map_err(|_| NativeHttpCause::InvalidEndpoint)?;
+        let host = url.host_str().ok_or(NativeHttpCause::InvalidEndpoint)?;
+        let dns_timeout = remaining.min(delivery_limits.connect_timeout);
+        let addresses = resolve_public_addresses(host, dns_timeout)
+            .await
+            .map_err(BflDeliveryCause::transport)?;
+        let pin = FalCdnPin::new(host, &addresses).map_err(|_| NativeHttpCause::InvalidEndpoint)?;
+        vec![pin]
+    };
+    let left = remaining
+        .checked_sub(started.elapsed())
+        .filter(|left| !left.is_zero())
+        .ok_or(NativeHttpCause::Deadline)?;
+    let fetcher = NativeMediaFetch::new(delivery_limits, pins, fixture)?;
+    let mime_list = allowed_mimes.join(",");
+    fetcher
+        .fetch_checked(locator, &mime_list, max_bytes, left, std::future::pending())
+        .await
 }
 
 fn strict_bfl_delivery(locator: &str) -> bool {

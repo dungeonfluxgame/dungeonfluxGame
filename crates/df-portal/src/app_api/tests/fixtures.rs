@@ -89,6 +89,7 @@ pub struct Reply {
     pub status: StatusCode,
     pub headers: HeaderMap,
     pub body: String,
+    pub raw: Vec<u8>,
 }
 
 impl Reply {
@@ -220,6 +221,7 @@ impl Harness {
             status,
             headers,
             body: String::from_utf8_lossy(&bytes).into_owned(),
+            raw: bytes.to_vec(),
         }
     }
 
@@ -264,6 +266,7 @@ pub struct Req {
     origin: Option<Option<String>>,
     fetch_site: Option<Option<String>>,
     content_type: Option<String>,
+    accept_encoding: Option<String>,
     device_header: bool,
     cookies: Option<Vec<(String, String)>>,
 }
@@ -278,6 +281,7 @@ impl Req {
             origin: None,
             fetch_site: None,
             content_type: None,
+            accept_encoding: None,
             device_header: false,
             cookies: None,
         }
@@ -305,6 +309,11 @@ impl Req {
 
     pub fn content_type(mut self, content_type: &str) -> Self {
         self.content_type = Some(content_type.to_owned());
+        self
+    }
+
+    pub fn accept_encoding(mut self, value: &str) -> Self {
+        self.accept_encoding = Some(value.to_owned());
         self
     }
 }
@@ -352,6 +361,9 @@ impl Browser<'_> {
                 .map(|(name, value)| format!("{name}={value}"))
                 .collect();
             builder = builder.header(header::COOKIE, line.join("; "));
+        }
+        if let Some(accept_encoding) = &req.accept_encoding {
+            builder = builder.header(header::ACCEPT_ENCODING, accept_encoding);
         }
         if !is_read {
             let content_type = req.content_type.as_deref().unwrap_or("application/json");

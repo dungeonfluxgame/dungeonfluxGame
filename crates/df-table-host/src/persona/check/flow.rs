@@ -1646,6 +1646,24 @@ async fn load_seat_or_baseline_sheet(app: &AppState, seat: u64) -> CheckSheet {
     }
 }
 
+/// Returns `true` when the delayed `-damage` follow-up roll card is allowed to appear on `/tv`:
+/// the parent attack roll is still the active TV roll AND no 3D battle has launched (`ALPHA-163`).
+fn should_show_delayed_damage_roll(app: &AppState, roll_id: &str, damage_id: &str) -> bool {
+    if app.battle_session().status().active {
+        app.record_line_and_echo(format!(
+            "CHECK damage_roll_suppressed roll_id={roll_id} damage_id={damage_id} \
+             reason=battle_active"
+        ));
+        return false;
+    }
+    app.playground()
+        .snapshot()
+        .scene
+        .roll
+        .set_value()
+        .is_some_and(|shown| shown.view.id == roll_id)
+}
+
 fn spawn_narrative_roll_card_lifecycle(
     app: &Arc<AppState>,
     roll_id: String,
@@ -1668,14 +1686,7 @@ fn spawn_narrative_roll_card_lifecycle(
             let Some(app) = weak.upgrade() else {
                 return;
             };
-            let still_ours = app
-                .playground()
-                .snapshot()
-                .scene
-                .roll
-                .set_value()
-                .is_some_and(|shown| shown.view.id == roll_id);
-            if !still_ours {
+            if !should_show_delayed_damage_roll(&app, &roll_id, &damage.id) {
                 return;
             }
             let damage_id = damage.id.clone();
@@ -1821,5 +1832,80 @@ mod hero_fallback_tests {
         // Non-hero unknown persona (no persona file, not seated, not hero-N) must remain None.
         let non_hero = fallback_hero_display_name(&app, "gauntlet_warrior", &sheet).await;
         assert_eq!(non_hero, None);
+    }
+
+    #[tokio::test]
+    async fn delayed_damage_roll_card_is_suppressed_while_battle_is_active() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let assets = dir.path().join("assets");
+        let fixtures = assets.join("fixtures");
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(&fixtures).unwrap();
+        std::fs::create_dir_all(&pkg).unwrap();
+        let fixture_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/playground/fixtures/painters_day.json");
+        std::fs::copy(&fixture_src, fixtures.join("painters_day.json")).unwrap();
+        let log = Arc::new(EventLog::default());
+        let app = Arc::new(AppState::new(
+            Canvas::new(KindRegistry::default()),
+            HostEventSink::new(Arc::clone(&log), Arc::new(WallClock)),
+            None,
+            dir.path().join("kinds"),
+            PlaygroundFiles::new(assets, pkg),
+        ));
+        crate::playground::reconcile_fixtures(&app).expect("reconciles fixtures");
+        let _ = crate::playground::go_fixture(&app, "painters_day.json").await;
+
+        let roll_id = "roll-attack-1";
+        let damage_id = "roll-attack-1-damage";
+        let sample_view = RollView {
+            id: roll_id.to_owned(),
+            title: "Longsword Attack".to_owned(),
+            kind: df_playground::fixture::RollKind::MeleeAttack,
+            mode: df_playground::fixture::RollMode::Normal,
+            dice: vec![df_playground::fixture::RollDie {
+                sides: 20,
+                face: 17,
+                role: df_playground::fixture::DieRole::Test,
+                kept: true,
+            }],
+            modifiers: Vec::new(),
+            total: 17,
+            target: Some(df_playground::fixture::RollTarget {
+                label: "AC".to_owned(),
+                value: 14,
+            }),
+            outcome: Some(df_playground::fixture::RollOutcome::Hit),
+            natural: df_playground::fixture::NaturalMark::Unmarked,
+            inspiration_reroll: None,
+            physics: None,
+        };
+        crate::playground::apply_scene_changes(
+            &app,
+            vec![SceneChange::Roll {
+                view: sample_view,
+                min_hold_ms: 1_000,
+            }],
+        )
+        .await
+        .expect("applies attack roll card");
+        assert!(
+            should_show_delayed_damage_roll(&app, roll_id, damage_id),
+            "delayed damage roll must show when no battle is active"
+        );
+
+        app.battle_session()
+            .set_test_active(std::collections::BTreeMap::from([(1, "hero-1".to_owned())]));
+        assert!(
+            !should_show_delayed_damage_roll(&app, roll_id, damage_id),
+            "delayed damage roll must be suppressed when 3D battle is active"
+        );
+        assert!(
+            log.after_sequence(0, 1_000).iter().any(|line| {
+                line.text.contains("CHECK damage_roll_suppressed")
+                    && line.text.contains("reason=battle_active")
+            }),
+            "suppression must emit a clean CHECK damage_roll_suppressed trace"
+        );
     }
 }

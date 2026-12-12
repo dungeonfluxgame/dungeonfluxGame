@@ -15,7 +15,7 @@ use df_rig::{
 
 use crate::figures::Pose;
 use crate::models::{
-    AnimState, ClipEntry, Locomotion, ModelManifest, Motion, Procedural, Resolved,
+    AnimProfile, AnimState, ClipEntry, Locomotion, ModelManifest, Motion, Procedural, Resolved,
 };
 use crate::motion::LUNGE_MS;
 use crate::sprites::{FEET_LIFT_M, LYING_LIFT_M};
@@ -157,13 +157,42 @@ pub fn move_pace(
     squares: usize,
     square_m: f32,
 ) -> Option<Pace> {
+    move_pace_for(
+        manifest,
+        clips,
+        &AnimProfile::default(),
+        hip_height_m,
+        squares,
+        square_m,
+    )
+}
+
+/// [`move_pace`] resolved for `profile`, honoring per-style and per-species locomotion clips and
+/// `species_locomotion.pace_scale` while keeping feet planted to the ground.
+pub fn move_pace_for(
+    manifest: &ModelManifest,
+    clips: &BTreeMap<String, StandardClip>,
+    profile: &AnimProfile,
+    hip_height_m: f32,
+    squares: usize,
+    square_m: f32,
+) -> Option<Pace> {
     let locomotion = &manifest.locomotion;
     let state = moving_state(squares, locomotion);
-    let Motion::Clip(clip) = manifest.resolve(state)?.motion else {
+    let Motion::Clip(clip) = manifest.resolve_for(profile, state, 0)?.motion else {
         return None;
     };
     let planted = clips.get(&clip)?.planted_speed_hip_heights_per_s()?;
-    Some(pace(state, planted, hip_height_m, square_m, locomotion))
+    let pace_scale = manifest.pace_scale_for(profile);
+    let [shortest_ms, longest_ms] = locomotion.square_ms;
+    let ground_mps = f64::from(planted * hip_height_m).max(1e-3);
+    let natural_ms = f64::from(square_m) / ground_mps * 1000.0;
+    let step_ms = (natural_ms / f64::from(pace_scale)).clamp(shortest_ms, longest_ms);
+    Some(Pace {
+        state,
+        step_ms,
+        rate: (natural_ms / step_ms) as f32,
+    })
 }
 
 /// How long action `state` plays, in milliseconds: its clip at the clip's `speed`, or its
@@ -173,14 +202,39 @@ pub fn action_ms(
     clips: &BTreeMap<String, StandardClip>,
     state: AnimState,
 ) -> Option<f64> {
-    motion_ms(manifest, &manifest.resolve(state)?.motion, clips)
+    action_ms_for(manifest, clips, &AnimProfile::default(), state, 0)
+}
+
+/// [`action_ms`] resolved for `profile` and deterministic `variant_index`.
+pub fn action_ms_for(
+    manifest: &ModelManifest,
+    clips: &BTreeMap<String, StandardClip>,
+    profile: &AnimProfile,
+    state: AnimState,
+    variant_index: u64,
+) -> Option<f64> {
+    let motion = manifest.resolve_for(profile, state, variant_index)?.motion;
+    motion_ms(manifest, &motion, clips)
 }
 
 /// When action `state`'s effect leaves the figure, in milliseconds from the action's start: its
 /// clip's `release_s` at the clip's `speed`, or the procedural strike's blow; 0 for an action
 /// without one.
 pub fn release_ms(manifest: &ModelManifest, state: AnimState) -> f64 {
-    match manifest.resolve(state).map(|resolved| resolved.motion) {
+    release_ms_for(manifest, &AnimProfile::default(), state, 0)
+}
+
+/// [`release_ms`] resolved for `profile` and deterministic `variant_index`.
+pub fn release_ms_for(
+    manifest: &ModelManifest,
+    profile: &AnimProfile,
+    state: AnimState,
+    variant_index: u64,
+) -> f64 {
+    match manifest
+        .resolve_for(profile, state, variant_index)
+        .map(|resolved| resolved.motion)
+    {
         Some(Motion::Clip(clip)) => manifest
             .clips
             .get(&clip)
@@ -197,7 +251,20 @@ pub fn release_ms(manifest: &ModelManifest, state: AnimState) -> f64 {
 /// How far a figure acting `state` turns from what it aims at, in radians added to its heading:
 /// its clip's `turn_deg` (an archer stands side-on), 0 otherwise.
 pub fn aim_turn(manifest: &ModelManifest, state: AnimState) -> f32 {
-    match manifest.resolve(state).map(|resolved| resolved.motion) {
+    aim_turn_for(manifest, &AnimProfile::default(), state, 0)
+}
+
+/// [`aim_turn`] resolved for `profile` and deterministic `variant_index`.
+pub fn aim_turn_for(
+    manifest: &ModelManifest,
+    profile: &AnimProfile,
+    state: AnimState,
+    variant_index: u64,
+) -> f32 {
+    match manifest
+        .resolve_for(profile, state, variant_index)
+        .map(|resolved| resolved.motion)
+    {
         Some(Motion::Clip(clip)) => manifest
             .clips
             .get(&clip)
@@ -268,6 +335,13 @@ pub struct StateChange {
     pub duration_ms: f64,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct ActionSpec {
+    state: AnimState,
+    at_ms: f64,
+    variant: u64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Playing {
     state: AnimState,
@@ -291,15 +365,18 @@ fn clip_entry(manifest: &ModelManifest, motion: &Motion) -> Option<ClipEntry> {
 /// One figure's animation (see the module).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Animator {
+    profile: AnimProfile,
+    /// Per-state action counter cycling variant clip pools when no explicit `seq` is given.
+    variant_counts: BTreeMap<AnimState, u64>,
     playing: Playing,
     /// The motion fading out, and when its fade began.
     fading: Option<(Playing, f64)>,
-    /// Actions and timed reactions to start, each with when.
-    queued: Vec<(AnimState, f64)>,
+    /// Actions and timed reactions to start, each with `(state, at_ms, variant_index)`.
+    queued: Vec<(AnimState, f64, u64)>,
     /// When the flinch began.
     flinch_ms: Option<f64>,
-    /// A hurt waiting for its hit flash, and when it plays without one.
-    hurt_by_ms: Option<f64>,
+    /// A hurt waiting for its hit flash, its variant index, and when it plays without one.
+    hurt_by_ms: Option<(f64, u64)>,
     flash: f32,
     lie_share: f32,
     heading: Option<f32>,
@@ -307,14 +384,21 @@ pub struct Animator {
 }
 
 impl Animator {
-    /// A figure standing idle from `now_ms`.
+    /// A figure standing idle from `now_ms` with the default animation profile.
     pub fn new(manifest: &ModelManifest, now_ms: f64) -> Self {
+        Self::with_profile(manifest, AnimProfile::default(), now_ms)
+    }
+
+    /// A figure standing idle from `now_ms` driven by `profile`.
+    pub fn with_profile(manifest: &ModelManifest, profile: AnimProfile, now_ms: f64) -> Self {
         let motion = manifest
-            .resolve(AnimState::Idle)
+            .resolve_for(&profile, AnimState::Idle, 0)
             .map_or(Motion::Procedural(Procedural::Breathe), |resolved| {
                 resolved.motion
             });
         Self {
+            profile,
+            variant_counts: BTreeMap::new(),
             playing: Playing {
                 state: AnimState::Idle,
                 clip: clip_entry(manifest, &motion),
@@ -334,14 +418,56 @@ impl Animator {
         }
     }
 
-    /// The figure acts `state` at `at_ms` (a feed act). A hurt waits for the figure's hit flash,
-    /// at most [`HURT_WAIT_MS`].
+    /// Updates this figure's animation profile; takes effect on the next state transition or
+    /// immediately when the figure is currently idle on a different clip.
+    pub fn set_profile(&mut self, manifest: &ModelManifest, profile: AnimProfile, now_ms: f64) {
+        if self.profile == profile {
+            return;
+        }
+        self.profile = profile;
+        if self.playing.state == AnimState::Idle
+            && self.playing.until_ms.is_none()
+            && let Some(resolved) = manifest.resolve_for(&self.profile, AnimState::Idle, 0)
+            && resolved.motion != self.playing.motion
+        {
+            let next = Playing {
+                state: AnimState::Idle,
+                clip: clip_entry(manifest, &resolved.motion),
+                motion: resolved.motion,
+                started_ms: now_ms,
+                rate: 1.0,
+                until_ms: None,
+            };
+            let faded = std::mem::replace(&mut self.playing, next);
+            self.fading = Some((faded, now_ms));
+        }
+    }
+
+    /// The figure's current animation profile.
+    pub fn profile(&self) -> &AnimProfile {
+        &self.profile
+    }
+
+    /// The figure acts `state` at `at_ms` (a feed act), cycling variant pools deterministically.
+    /// A hurt waits for the figure's hit flash, at most [`HURT_WAIT_MS`].
     pub fn act(&mut self, state: AnimState, at_ms: f64) {
+        let count = self.variant_counts.entry(state).or_insert(0);
+        let variant = *count;
+        *count = count.wrapping_add(1);
+        self.act_variant(state, at_ms, variant);
+    }
+
+    /// Like [`Self::act`], selecting the variant clip deterministically from `variant_index`
+    /// (typically the feed line's `seq`) so browser and host stay in lockstep.
+    pub fn act_variant(&mut self, state: AnimState, at_ms: f64, variant_index: u64) {
         if state == AnimState::Hurt {
             let by_ms = at_ms + HURT_WAIT_MS;
-            self.hurt_by_ms = Some(self.hurt_by_ms.map_or(by_ms, |shown| shown.min(by_ms)));
+            self.hurt_by_ms = Some(match self.hurt_by_ms {
+                Some((shown, existing_variant)) if shown <= by_ms => (shown, existing_variant),
+                _ => (by_ms, variant_index),
+            });
         } else {
-            self.queued.push((state, at_ms));
+            self.queued.push((state, at_ms, variant_index));
         }
     }
 
@@ -375,29 +501,31 @@ impl Animator {
         let standing = input.pose == Pose::Standing;
         let flashed = input.flash >= FLASH_STARTS && self.flash < FLASH_STARTS;
         self.flash = input.flash;
-        if let Some(by_ms) = self.hurt_by_ms
+        if let Some((by_ms, variant)) = self.hurt_by_ms
             && (flashed || now_ms >= by_ms)
         {
             self.hurt_by_ms = None;
-            self.start(
-                manifest,
-                clips,
-                AnimState::Hurt,
-                now_ms,
-                now_ms,
-                &mut changes,
-            );
+            let spec = ActionSpec {
+                state: AnimState::Hurt,
+                at_ms: now_ms,
+                variant,
+            };
+            self.start(manifest, clips, spec, now_ms, &mut changes);
         }
         let mut due = Vec::new();
-        self.queued.retain(|&(state, at_ms)| {
+        self.queued.retain(|&(state, at_ms, variant)| {
             let ready = at_ms <= now_ms;
             if ready {
-                due.push((state, at_ms));
+                due.push(ActionSpec {
+                    state,
+                    at_ms,
+                    variant,
+                });
             }
             !ready
         });
-        for (state, at_ms) in due.into_iter().filter(|_| standing) {
-            self.start(manifest, clips, state, at_ms, now_ms, &mut changes);
+        for spec in due.into_iter().filter(|_| standing) {
+            self.start(manifest, clips, spec, now_ms, &mut changes);
         }
         let base = match input.pose {
             Pose::Dead => AnimState::Death,
@@ -417,7 +545,7 @@ impl Animator {
             && self.playing.until_ms.is_none()
             && (lies
                 || manifest
-                    .resolve(base)
+                    .resolve_for(&self.profile, base, 0)
                     .is_some_and(|resolved| resolved.motion == self.playing.motion));
         if held_fall {
             self.playing.state = base;
@@ -425,7 +553,12 @@ impl Animator {
             && (self.playing.state != base || self.playing.until_ms.is_some())
         {
             let rate = input.moving.map_or(1.0, |pace| pace.rate);
-            self.switch(manifest, base, now_ms, rate, None, &mut changes);
+            let spec = ActionSpec {
+                state: base,
+                at_ms: now_ms,
+                variant: 0,
+            };
+            self.switch(manifest, spec, rate, None, &mut changes);
         }
         if let Some(pace) = input.moving.filter(|pace| pace.state == self.playing.state) {
             self.playing.rate = pace.rate;
@@ -456,24 +589,23 @@ impl Animator {
         changes
     }
 
-    /// Starts action or reaction `state` from `at_ms` (a flinch is laid over the base).
+    /// Starts action or reaction `spec` (a flinch is laid over the base).
     fn start(
         &mut self,
         manifest: &ModelManifest,
         clips: &BTreeMap<String, StandardClip>,
-        state: AnimState,
-        at_ms: f64,
+        spec: ActionSpec,
         now_ms: f64,
         changes: &mut Vec<StateChange>,
     ) {
-        let Some(resolved) = manifest.resolve(state) else {
+        let Some(resolved) = manifest.resolve_for(&self.profile, spec.state, spec.variant) else {
             return;
         };
         if resolved.motion == Motion::Procedural(Procedural::Flinch) {
             self.flinch_ms = Some(now_ms);
             changes.push(StateChange {
                 from: self.playing.state,
-                to: state,
+                to: spec.state,
                 resolved,
                 at_ms: now_ms,
                 duration_ms: FLINCH_MS,
@@ -483,44 +615,42 @@ impl Animator {
         let length_ms = motion_ms(manifest, &resolved.motion, clips).unwrap_or(0.0);
         self.switch(
             manifest,
-            state,
-            at_ms,
+            spec,
             action_rate(manifest, &resolved.motion),
-            Some(at_ms + length_ms),
+            Some(spec.at_ms + length_ms),
             changes,
         );
     }
 
-    /// Fades from what plays to `state` from `at_ms`.
+    /// Fades from what plays to `spec`.
     fn switch(
         &mut self,
         manifest: &ModelManifest,
-        state: AnimState,
-        at_ms: f64,
+        spec: ActionSpec,
         rate: f32,
         until_ms: Option<f64>,
         changes: &mut Vec<StateChange>,
     ) {
-        let Some(resolved) = manifest.resolve(state) else {
+        let Some(resolved) = manifest.resolve_for(&self.profile, spec.state, spec.variant) else {
             return;
         };
         let next = Playing {
-            state,
+            state: spec.state,
             clip: clip_entry(manifest, &resolved.motion),
             motion: resolved.motion.clone(),
-            started_ms: at_ms,
+            started_ms: spec.at_ms,
             rate,
             until_ms,
         };
         changes.push(StateChange {
             from: self.playing.state,
-            to: state,
+            to: spec.state,
             resolved,
-            at_ms,
-            duration_ms: until_ms.map_or(0.0, |until_ms| until_ms - at_ms),
+            at_ms: spec.at_ms,
+            duration_ms: until_ms.map_or(0.0, |until_ms| until_ms - spec.at_ms),
         });
         let faded = std::mem::replace(&mut self.playing, next);
-        self.fading = Some((faded, at_ms));
+        self.fading = Some((faded, spec.at_ms));
     }
 
     /// The figure's standard pose at `now_ms`, on a rig whose bind pose is `bind`.
@@ -581,7 +711,19 @@ pub fn release_pose(
     bind: &StandardPose,
     state: AnimState,
 ) -> Option<StandardPose> {
-    match manifest.resolve(state)?.motion {
+    release_pose_for(manifest, clips, bind, &AnimProfile::default(), state, 0)
+}
+
+/// [`release_pose`] resolved for `profile` and deterministic `variant_index`.
+pub fn release_pose_for(
+    manifest: &ModelManifest,
+    clips: &BTreeMap<String, StandardClip>,
+    bind: &StandardPose,
+    profile: &AnimProfile,
+    state: AnimState,
+    variant_index: u64,
+) -> Option<StandardPose> {
+    match manifest.resolve_for(profile, state, variant_index)?.motion {
         Motion::Clip(clip) => {
             let release_s = manifest.clips.get(&clip)?.release_s?;
             Some(clips.get(&clip)?.sample(release_s, false))

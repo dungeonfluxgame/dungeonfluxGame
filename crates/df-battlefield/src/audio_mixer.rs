@@ -32,6 +32,7 @@ use crate::audio_cues::{Anchor, CueDirector, Play, Shuffle, Variants, VoiceLimit
 use crate::audio_levels::{
     Ducks, MUSIC_LUFS, NARRATION_DUCK, NARRATION_LUFS, integrated_loudness, matched_gain_db,
 };
+use crate::audio_loader::{AssetState, AudioFetchQueue, FetchFailure};
 use crate::audio_meter::{MixerPanel, Tap};
 use crate::audio_music::{MusicAction, MusicFollower, NarrationOnce, StingerMoments, stinger_rank};
 use crate::controls::ControlPanel;
@@ -84,6 +85,13 @@ enum Loaded {
     Loading,
     Ready(AudioBuffer),
     Failed,
+}
+
+/// Bounded concurrent fetch state shared across audio loader tasks.
+#[derive(Default)]
+struct AudioLoader {
+    queue: AudioFetchQueue,
+    buffers: BTreeMap<String, AudioBuffer>,
 }
 
 /// The audio graph: the master and each bus. A bus is its volume gain, fed by its duck gain;
@@ -163,7 +171,8 @@ pub struct BattleAudio {
     context: Rc<RefCell<Option<AudioContext>>>,
     graph: Option<Graph>,
     director: Rc<RefCell<Option<CueDirector>>>,
-    buffers: Rc<RefCell<BTreeMap<String, Loaded>>>,
+    loader: Rc<RefCell<AudioLoader>>,
+    preloaded: bool,
     mixer: MixerPanel,
     /// Each strip's gain as last set on its bus, the master's first (none before the graph).
     applied: Vec<f32>,
@@ -250,7 +259,8 @@ impl BattleAudio {
             context,
             graph: None,
             director,
-            buffers: Rc::new(RefCell::new(BTreeMap::new())),
+            loader: Rc::new(RefCell::new(AudioLoader::default())),
+            preloaded: false,
             mixer,
             applied: Vec::new(),
             mix_for: None,
@@ -402,6 +412,8 @@ impl BattleAudio {
             return;
         }
         self.open();
+        self.preload_manifest();
+        self.pump_loader(page_ms);
         self.meter(page_ms);
         let running = self
             .graph
@@ -431,7 +443,7 @@ impl BattleAudio {
         self.flush_log(page_ms);
     }
 
-    /// Builds the graph on the page's context, and starts loading the library's files.
+    /// Builds the graph on the page's context.
     fn open(&mut self) {
         if self.graph.is_some() {
             return;
@@ -445,15 +457,33 @@ impl BattleAudio {
         };
         self.graph = Some(graph);
         self.applied.clear();
-        let files: Vec<String> = self
-            .director
-            .borrow()
-            .as_ref()
-            .map(|director| director.manifest().files().map(str::to_owned).collect())
-            .unwrap_or_default();
-        for file in files {
-            self.load(&audio_file_address(&file));
+    }
+
+    /// Enqueues every manifest file once both the audio graph and library manifest are ready.
+    fn preload_manifest(&mut self) {
+        if self.preloaded || self.graph.is_none() {
+            return;
         }
+        let files: Vec<String> = {
+            let director = self.director.borrow();
+            let Some(director) = director.as_ref() else {
+                return;
+            };
+            director.manifest().files().map(str::to_owned).collect()
+        };
+        self.preloaded = true;
+        let mut loader = self.loader.borrow_mut();
+        for file in files {
+            loader.queue.enqueue_preload(&audio_file_address(&file));
+        }
+    }
+
+    /// Dispatches queued or backoff-ready audio fetches up to the bounded concurrency limit.
+    fn pump_loader(&self, page_ms: f64) {
+        let Some(context) = self.graph.as_ref().map(|graph| graph.context.clone()) else {
+            return;
+        };
+        dispatch_audio_fetches(context, Rc::clone(&self.loader), page_ms_u64(page_ms));
     }
 
     /// The mixer's frame: its meters off the graph's taps, and a saved mix sent to the host.
@@ -507,34 +537,40 @@ impl BattleAudio {
         }
     }
 
-    /// Starts fetching and decoding `address` once.
-    fn load(&self, address: &str) {
-        let Some(context) = self.graph.as_ref().map(|graph| graph.context.clone()) else {
-            return;
-        };
-        let mut buffers = self.buffers.borrow_mut();
-        if buffers.contains_key(address) {
-            return;
-        }
-        buffers.insert(address.to_owned(), Loaded::Loading);
-        let (buffers, address) = (Rc::clone(&self.buffers), address.to_owned());
-        spawn_local(async move {
-            let loaded = decode(&context, &address).await;
-            if matches!(loaded, Loaded::Failed) {
-                web_sys::console::warn_1(
-                    &format!("BATTLE audio load_failed file={address}").into(),
-                );
+    fn buffer(&self, address: &str) -> Option<Loaded> {
+        let now_ms = page_ms_u64(now_page_ms());
+        let state = {
+            let mut loader = self.loader.borrow_mut();
+            if let Some(buffer) = loader.buffers.get(address) {
+                return Some(Loaded::Ready(buffer.clone()));
             }
-            buffers.borrow_mut().insert(address, loaded);
-        });
+            loader.queue.request_now(address, now_ms);
+            loader.queue.state(address)
+        };
+        if let Some(context) = self.graph.as_ref().map(|graph| graph.context.clone()) {
+            dispatch_audio_fetches(context, Rc::clone(&self.loader), now_ms);
+        }
+        match state {
+            Some(AssetState::PermanentFailed) => Some(Loaded::Failed),
+            Some(AssetState::TransientFailed { .. }) => {
+                // Retryable on a future play once cooldown elapses; drop this one-shot attempt
+                // rather than blocking waiting queues forever while still allowing recovery.
+                Some(Loaded::Failed)
+            }
+            Some(
+                AssetState::Queued { .. }
+                | AssetState::Loading { .. }
+                | AssetState::Backoff { .. }
+                | AssetState::Ready,
+            ) => Some(Loaded::Loading),
+            None => None,
+        }
     }
 
-    fn buffer(&self, address: &str) -> Option<Loaded> {
-        let loaded = self.buffers.borrow().get(address).cloned();
-        if loaded.is_none() {
-            self.load(address);
-        }
-        loaded
+    fn evict_buffer(&self, address: &str) {
+        let mut loader = self.loader.borrow_mut();
+        loader.buffers.remove(address);
+        loader.queue.remove(address);
     }
 
     /// Plays `play` from the library, scheduled for its moment on the audio clock.
@@ -909,12 +945,12 @@ impl BattleAudio {
                     let hold_ms = buffer.duration() * 1000.0;
                     self.duck(hold_ms, &line.clip, None, page_ms, &NARRATION_DUCK);
                 }
-                self.buffers.borrow_mut().remove(&line.address);
+                self.evict_buffer(&line.address);
             }
             Some(Loaded::Failed) => {
                 let entry = dropped(&line.clip, None, "narration_failed", page_ms, None, 0.0);
                 self.log.entries.push(entry);
-                self.buffers.borrow_mut().remove(&line.address);
+                self.evict_buffer(&line.address);
             }
             _ => self.narration_waiting = Some((line, arrived_ms)),
         }
@@ -1124,20 +1160,75 @@ fn start_bed(
     Some((source, level))
 }
 
-async fn decode(context: &AudioContext, address: &str) -> Loaded {
-    let Ok(bytes) = fetch::bytes(address).await else {
-        return Loaded::Failed;
-    };
+fn page_ms_u64(page_ms: f64) -> u64 {
+    if page_ms.is_finite() && page_ms > 0.0 {
+        page_ms as u64
+    } else {
+        0
+    }
+}
+
+fn dispatch_audio_fetches(context: AudioContext, loader: Rc<RefCell<AudioLoader>>, now_ms: u64) {
+    loop {
+        let next = loader.borrow_mut().queue.pop_next(now_ms);
+        let Some(address) = next else {
+            break;
+        };
+        let task_context = context.clone();
+        let task_loader = Rc::clone(&loader);
+        spawn_local(async move {
+            let outcome = decode(&task_context, &address).await;
+            let done_ms = page_ms_u64(now_page_ms());
+            {
+                let mut state = task_loader.borrow_mut();
+                match outcome {
+                    Ok(buffer) => {
+                        state.buffers.insert(address.clone(), buffer);
+                        state.queue.finish_ready(&address);
+                    }
+                    Err(failure) => {
+                        let next_state = state.queue.finish_failed(&address, failure, done_ms);
+                        match next_state {
+                            AssetState::PermanentFailed => {
+                                web_sys::console::warn_1(
+                                    &format!("BATTLE audio load_failed permanent file={address}")
+                                        .into(),
+                                );
+                            }
+                            AssetState::TransientFailed { .. } => {
+                                let msg = format!(
+                                    "BATTLE audio load_failed transient_exhausted file={address}"
+                                );
+                                web_sys::console::warn_1(&msg.into());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            dispatch_audio_fetches(task_context, task_loader, done_ms);
+        });
+    }
+}
+
+async fn decode(context: &AudioContext, address: &str) -> Result<AudioBuffer, FetchFailure> {
+    let bytes = fetch::bytes(address).await.map_err(|error| {
+        if error.is_transient() {
+            FetchFailure::Transient
+        } else {
+            FetchFailure::Permanent
+        }
+    })?;
     let array: ArrayBuffer = Uint8Array::from(bytes.as_slice()).buffer();
-    let Ok(promise) = context.decode_audio_data(&array) else {
-        return Loaded::Failed;
-    };
+    let promise = context
+        .decode_audio_data(&array)
+        .map_err(|_| FetchFailure::Permanent)?;
     match JsFuture::from(promise)
         .await
         .map(JsCast::dyn_into::<AudioBuffer>)
     {
-        Ok(Ok(buffer)) => Loaded::Ready(buffer),
-        _ => Loaded::Failed,
+        Ok(Ok(buffer)) => Ok(buffer),
+        _ => Err(FetchFailure::Permanent),
     }
 }
 

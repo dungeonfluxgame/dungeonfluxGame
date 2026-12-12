@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -5,10 +6,13 @@ use serde_json::json;
 
 use df_battle_script::BattleSnapshot;
 use df_battlefield::models::{AnimState, Motion, Procedural};
-use df_battlefield::wire::MODELS_MANIFEST_FILE;
+use df_battlefield::wire::{CombatantVisual, MODELS_MANIFEST_FILE, custom_model_address};
 
+use crate::custom_model::{CustomModelError, CustomModelStore, validate_custom_glb};
 use crate::dice::DicePoll;
-use crate::models::{Acting, MODELS_DIRECTORY, ModelTiming, MoveHold, model_files, read_manifest};
+use crate::models::{
+    Acting, MODELS_DIRECTORY, ModelTiming, MoveHold, TimingContext, model_files, read_manifest,
+};
 
 /// The battle assets folder.
 fn assets() -> PathBuf {
@@ -53,8 +57,14 @@ fn states_without_a_clip_fall_back_by_name() {
     assert_eq!(critical.motion, Motion::Clip("axe_chop".to_owned()));
     assert_eq!(critical.fallbacks, vec![AnimState::Critical]);
     let thrown = manifest.resolve(AnimState::Thrown).expect("thrown plays");
-    // A throw swings the melee arm until a throw clip is bought, never the bow draw.
-    assert_eq!(thrown.motion, Motion::Clip("attack".to_owned()));
+    assert_eq!(thrown.motion, Motion::Clip("throw_weapon".to_owned()));
+    assert!(thrown.fallbacks.is_empty());
+    let parry = manifest.resolve(AnimState::Parry).expect("parry plays");
+    assert_eq!(parry.motion, Motion::Clip("sword_parry".to_owned()));
+    assert!(parry.fallbacks.is_empty());
+    let dodge = manifest.resolve(AnimState::Dodge).expect("dodge plays");
+    assert_eq!(dodge.motion, Motion::Clip("stand_dodge".to_owned()));
+    assert!(dodge.fallbacks.is_empty());
     let prone = manifest.resolve(AnimState::Prone).expect("prone plays");
     assert_eq!(prone.motion, Motion::Procedural(Procedural::Lie));
     let cast = manifest.resolve(AnimState::Cast).expect("cast plays");
@@ -199,4 +209,127 @@ fn after_a_seek_the_move_hold_counts_only_the_step_played_from_there() {
         .note(&timing, &played_on, now)
         .expect("the step's own move holds");
     assert_eq!((acting.who.as_str(), acting.squares), ("hero-6", 2));
+}
+
+#[test]
+fn stationary_attack_with_dice_hold_suppresses_redundant_zero_square_move_hold() {
+    let timing = ModelTiming::read(&assets()).expect("the models read");
+    let now = Instant::now();
+    let stationary_attack = party_snapshot(json!([{
+        "seq": 1,
+        "name": "attack_roll",
+        "payload": { "attacker": "hero-6", "target": "hero-5", "mode": "melee", "hit": true }
+    }]));
+    let mut hold = MoveHold::default();
+    assert_eq!(
+        hold.note_with_dice_hold(&timing, &stationary_attack, 2_400, now),
+        None,
+        "dice hold already covers stationary attack animation"
+    );
+    assert_eq!(hold.poll(now), DicePoll::Free);
+
+    // A walk + attack (`squares > 0`) still holds even when a dice hold also starts.
+    let walk_and_attack = party_snapshot(json!([
+        {
+            "seq": 1,
+            "name": "attack_roll",
+            "payload": { "attacker": "hero-6", "target": "hero-5", "mode": "melee", "hit": true }
+        },
+        walked(2, "hero-6", 3),
+        {
+            "seq": 3,
+            "name": "attack_roll",
+            "payload": { "attacker": "hero-6", "target": "hero-5", "mode": "melee", "hit": true }
+        }
+    ]));
+    let acting = hold
+        .note_with_dice_hold(&timing, &walk_and_attack, 2_400, now)
+        .expect("moving attack still holds for its walk");
+    assert_eq!(acting.squares, 3);
+    assert_eq!(hold.poll(now), DicePoll::Held);
+
+    // A stationary cast without any dice roll (`dice_hold_ms == 0`) still holds normally.
+    let mut cast_hold = MoveHold::default();
+    let cast_only = party_snapshot(json!([cast(1, "hero-6")]));
+    let cast_acting = cast_hold
+        .note_with_dice_hold(&timing, &cast_only, 0, now)
+        .expect("non-rolled cast keeps its animation hold");
+    assert_eq!(cast_acting.squares, 0);
+    assert!(cast_acting.ms > 0);
+}
+
+#[test]
+fn custom_model_validation_store_and_profile_timing_work_end_to_end() {
+    let assets_dir = assets();
+    assert_eq!(
+        validate_custom_glb(b"not-a-glb", &assets_dir).unwrap_err(),
+        CustomModelError::InvalidGlbHeader
+    );
+    assert_eq!(
+        validate_custom_glb(&[], &assets_dir).unwrap_err(),
+        CustomModelError::EmptyInput
+    );
+
+    let maren_glb = std::fs::read(assets_dir.join("models/maren/maren-rigged.glb"))
+        .expect("maren rigged glb on disk");
+    let stored = validate_custom_glb(&maren_glb, &assets_dir).expect("valid Mixamo GLB");
+    assert!(stored.matched_bones >= 15);
+    assert!(stored.raw_height > 0.0);
+    assert!(stored.raw_hip_height > 0.0);
+
+    let store = CustomModelStore::new();
+    store.insert("arena1", "hero-5", stored);
+    assert!(store.has("arena1", "hero-5"));
+    assert_eq!(
+        store.get("arena1", "hero-5").map(|m| m.glb_bytes.len()),
+        Some(maren_glb.len())
+    );
+    let hip_m = store
+        .hip_height_m(
+            "arena1",
+            "hero-5",
+            Some("elf"),
+            df_battlefield::wire::CreatureSize::Medium,
+        )
+        .expect("hip height computed");
+    assert!((0.7..=1.2).contains(&hip_m), "elf hip height {hip_m}");
+
+    // Tamsin (`hero-5`) normally has no built-in 3D model, so without context `acting` returns
+    // None; with a custom `.glb` and monk/elf profile, `acting_with_context` times her walk & blow.
+    let timing = ModelTiming::read(&assets_dir).expect("timing reads");
+    let tamsin_turn = party_snapshot(json!([
+        walked(1, "hero-5", 2),
+        {
+            "seq": 2,
+            "name": "attack_roll",
+            "payload": { "attacker": "hero-5", "target": "hero-6", "mode": "melee", "hit": true }
+        }
+    ]));
+    assert_eq!(timing.acting(&tamsin_turn, 0), None);
+
+    let mut visuals = BTreeMap::new();
+    visuals.insert(
+        "hero-5".to_owned(),
+        CombatantVisual {
+            model_url: Some(custom_model_address("arena1", "hero-5")),
+            class_id: Some("monk".to_owned()),
+            species_id: Some("elf".to_owned()),
+            anim_style: Some("monk".to_owned()),
+            ..CombatantVisual::default()
+        },
+    );
+    let context = TimingContext {
+        level: "arena1",
+        visuals: &visuals,
+        custom_models: Some(&store),
+    };
+    let acting = timing
+        .acting_with_context(&tamsin_turn, 0, Some(&context))
+        .expect("custom 3D hero is timed");
+    assert_eq!(acting.who, "hero-5");
+    assert_eq!(acting.squares, 2);
+    assert!(acting.ms >= 1500, "walk + monk strike ms={}", acting.ms);
+
+    store.clear_level("arena1");
+    assert!(!store.has("arena1", "hero-5"));
 }

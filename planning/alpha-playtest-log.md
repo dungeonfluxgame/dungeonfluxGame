@@ -126,7 +126,7 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 | `ALPHA-108` | High | Inventory / Bag Completely Empty in Free Roam (Starting Hero Gear & Acquired Items Not Seeded into `world::inventory`) | Open | In Free Roam sessions, `items_of` (`seat_pages.rs:799`) reads `world::inventory_in(world, hero)` which has zero entries because starting equipment & coins from character creation (`CheckSheet` / `CreationDesk`) are never seeded into `world.json`, and items bought/found during Free Roam narration (e.g. rye loaf, notice) aren't committed to `world::inventory` yet (pairs with `ALPHA-081`) |
 | `ALPHA-109` | Medium | Phone UX / 1-Tap `"Take a note"` on Act Tab, Save Single/Grouped Attributed Talk Speech Bubbles & Smart Recallable Notes | Blueprint saved (`planning/player-notes-and-recall.md`) | Add a frictionless 1-tap **"Take a note"** option on the `Act` tab (capturing what just happened + optional jot/clue tag) AND allow saving any single speech bubble or multi-selected **group of speech bubbles** directly from the `Talk` tab as an attributed Note (preserving exact speaker names, place, and optional commentary) with contextual recall when revisiting that place or NPC |
 | `ALPHA-110` | Medium | Audio / Tempo Engine Music Variety, Finer Intensity Gradations & Unique Melodies | Open | `assets/playground/adventure.music.json` currently has only **5 static tracks total** (`tavern_calm`, `exploration`, `mystery`, `tension`, `action`), **all in D minor / D dorian** with 1 fixed `.mp3` per mood reused across every scene and ramp. Expand to finer intensity gradations (8–10 distinct tiers/moods with varied keys, tempos, and instrumentation palettes — e.g. hearth/tavern, bustling market, open road, eerie wilderness, whispered intrigue, creeping dread, skirmish, boss clash, solemn aftermath) plus multi-variant track rotation per mood/biome so ramping intensity and switching places feel fresh, varied, and uniquely scored rather than repeating the same melody |
-| `ALPHA-111` | High | Phone Act Tab & Storyteller / Per-Character Context-Specific `Act` Prompts & Suggested Actions (Not Global Party Broadcast) | Open | `apply_storyteller_turn` (`turn_loop.rs`) currently broadcasts one shared `Asking` (`prompt` + 3 `suggested_actions`) to every seat (`talk.ask(seat_ids, asking)`), so Fighter Kaelen, Bard Bob, and Sorcerer Rihanna all see identical Act prompts and action cards. Extend `StorytellerTurn` with per-seat/per-character `seat_asks` (`[{ seat, prompt, suggested_actions }]`, falling back to shared prompt only if omitted) tailored to each hero's class, abilities, spells, backstory, and immediate position/role in the scene (and per-location when split per `ALPHA-098`), delivered individually via `talk.ask(&[seat], ...)` and persisted per seat in `live-state.json` |
+| `ALPHA-111` | High | Phone Act Tab & Storyteller / Per-Character Context-Specific `Act` Prompts & Suggested Actions (Not Global Party Broadcast) | Fixed in `v0.6.6` | Extended `StorytellerTurn` with per-seat `seat_asks` (`[{ seat, prompt, suggested_actions }]`) delivered per seat via `talk.ask(&[seat], ...)` and persisted in `live-state.json` |
 | `ALPHA-112` | High | Turn Sync / Say/Do Collision Between Players (`Talk` Leaves Party `Ask` Open Mid-Turn While Another Player Submits Stale `Answer`) | Open | Live logs (`session=41e7f720`, Turns 65–66): Rihanna submitted a `kind=talk` (`ask=-`) line which kicked off `turn:24` WITHOUT closing or locking the open party `ask=1797017295462`. While `turn:24` was mid-flight, Bob Marley's phone still showed the old ask as active and accepted his `kind=answer` (`ask=1797017295462`) against the stale pre-Rihanna scene; the instant `turn:24` finished, `turn_loop.rs` immediately fired Bob's stale action (`turn:25`) back-to-back, clobbering Rihanna's new prompt/turn before the table could react. Fix: pause/lock open asks (showing `"Rihanna is acting..."`) whenever any `Talk` or `Answer` turn enters `turn_loop.rs` — or clearly mark queued actions as `"Queued after Rihanna (Cancel)"` and invalidate stale `ask` IDs when the scene changes |
 
 ---
@@ -643,7 +643,7 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-134` — Scene Plate Cast & Prompt/Reference-Budget Synchronization (Composite Cast Sheet + Budgeted Prompt Architecture)
 - **Severity:** High (core visual immersion — heroes & NPCs drift or drop out when cast size exceeds the 3–5 reference image cap and 3,400-char prompt budget)
 - **Area:** ImageGen / Narrative (`planning/scene-plate-cast-sync-architecture.md`, `crates/df-table-host/src/{narrative/scene_plate.rs, imagegen/}`)
-- **Status:** Phase 1 & 2 shipped in `v0.6.5` (`df-imagery` `$0` Composite Cast Contact Sheet + 6-section `PromptBudgetConfig`); `scene_plate.rs` wiring queued in `v0.6.6`
+- **Status:** Fixed in `v0.6.6` (Phase 1–3 complete: `$0` Composite Cast Contact Sheet + 6-section `PromptBudgetConfig` wired into `scene_plate.rs`)
 - **Observed (2026-12-11):** Across multi-character scenes (3–6 heroes + multiple NPCs), individual reference image slots hit provider caps (`DEFAULT_REFERENCE_CAP` / `CODEX_MAXIMUM_PICTURES = 5`) and verbose room/hero descriptions compete inside the `3,400`-char prompt cap, causing characters to morph, drop out, or lose sync with the narration.
 - **Expected:** Research and design a scalable architecture (e.g., `$0` server-side composite Cast Reference Contact Sheet stitching all active heroes + named NPCs into 1–2 crisp reference grids, strict per-section prompt character budgets that guarantee every present character & staging line fits without truncation, and SAM3 cast-presence verification).
 
@@ -795,7 +795,7 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-154` — Async 3D Hero Model Generation on Character Lock-In (With Front + Back T-Pose Turnaround Sheet)
 - **Severity:** High (core 3D battle visual fidelity — 3D model generation is slow, so kicking it off during character creation guarantees custom 3D hero models are ready before combat starts)
 - **Area:** Character Creation / ImageGen / 3D Battle (`crates/df-table-host/src/creation/`, `crates/df-imagery/`, `crates/df-battle-host/`)
-- **Status:** Blueprint complete (`planning/narrative-to-battle-architecture.md` §2.5); queued for Phase 2 (`v0.6.6`)
+- **Status:** Fixed in `v0.6.6` (end-to-end: Look Studio lock-in trigger -> front+back T-pose -> `tripo3d/h3.5/multiview-to-3d` -> baked `-90°` `df_rig::turn_glb_y` -> `fal-ai/meshy/rigging` -> dynamic `/battle/model/{level}/{combatant}.glb` WebGPU render with standee fallback)
 - **Observed (2026-12-11):** 3D character model creation takes too long to run at battle start, and single-angle portraits don't give 3D generators accurate back-of-character details (cloaks, shields, armor straps, hairstyles).
 - **Expected:** As soon as a player locks in their hero in Look Studio, asynchronously run a metered two-stage background pipeline (non-blocking, with instant Look Studio cutout standee fallback if combat starts early):
   1. Generate a clean **front + back T-pose turnaround sheet** strictly anchored to the hero's locked-in Look Studio reference (`ref-<hero>.png` / `head-<hero>.png`) on a neutral studio background.
@@ -811,7 +811,7 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-156` — Free Roam Plot Drift, Forgotten Canon & Fractal Micro-Stalling (Missing Persistent DM Story Bible / Campaign Spine)
 - **Severity:** **High** (core narrative quality — after ~20–30 turns, Free Roam forgets earlier plot events/NPC states, contradicts itself, and stalls for 10+ turns on micro-obstacles like one chest hinge)
 - **Area:** Story/DM (`planning/free-roam-story-spine-architecture.md`, `crates/df-table-host/src/narrative/{turn_loop.rs, story_spine.rs}`, `crates/df-table-host/src/seat/live_state.rs`)
-- **Status:** Blueprint complete (`planning/free-roam-story-spine-architecture.md`); `gpt-6.2-sol` live in `/etc/dungeonflux/demo.env`; implementation queued in `v0.6.6`
+- **Status:** Fixed in `v0.6.6` (`story_spine.rs`, `WorldClock`, `CharacterLedger` anti-retcon guard, `ActionChronicle`, `PacingGuard`, Macro vs Tactical clue gate, `DF_TEXT_STORYTELLER_MODEL`, `gpt-6.2-sol`)
 - **Observed (`session=13701670`, Turns 71–80, `2026-12-11`):**
   1. **Plot amnesia & retcons:** `MAXIMUM_TRANSCRIPT_TURNS = 16` + `MAXIMUM_STORY_LEADS = 8` evicted all macro-plot facts from Turns 1–64 (the tavern, Eldric, Nell's rescue, Orrin's first rescue, the Crystal Weaver). On Turn 73 the Storyteller put Orrin Pike *back* inside a locked chest; Silvain explicitly called it out (*"Weren't you in the market place after we pulled you out?"*), forcing an on-the-spot retcon (*"a silver thread caught my cuff and dragged me back"*).
   2. **Clue board flooded by micro-steps:** All 8/8 `story_leads` on Turn 80 were micro-beats of opening one single chest (keyhole → taps → peg → loop → crack → hook), wiping every overarching quest clue.
@@ -844,21 +844,21 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-159` — Battle Music & Spend Records Double-Billed `O(N²)` Across Repeated Battles
 - **Severity:** **Blocker** (financial overcharge — Battle #2 billed `$1.104` for ONE `$0.552` ElevenLabs music call by re-billing Battle #1's `id=1`!)
 - **Area:** Billing / 3D Battle (`crates/df-table-host/src/battle_session.rs:1881`, `crates/df-battle-host/src/spend.rs:327-344`)
-- **Status:** Queued in `v0.6.6`
+- **Status:** Fixed in `v0.6.6` (`?after_id=` server filter + persisted per-level high-water mark in `battle_spend_sync.json`)
 - **Observed (`full-live-audit-1909.log`, Battle #2):** `df-battle` made 1 `music_v2` call (`id=2`, `$0.552`), yet `battle_session` billed BOTH `id=1` and `id=2` (`$1.104` total) because `launch_battle` creates a fresh empty `billed_spend_ids` set each launch and `records_for_level` returns the full cumulative history.
 - **Expected:** Persist `billed_spend_ids` (high-water mark) per session/level across launches AND filter acknowledged records (`?after_id=` / `synced_through_id`) in `df-battle-host/src/spend.rs`.
 
 ### `ALPHA-160` — 3D Battle Audio Preloader Triggers 60× Nginx HTTP `429` (`limit_conn df_ws 32`) in 1s — Permanently Muting ~60% of Battle SFX & Music
 - **Severity:** **Blocker** (silences battle SFX, tension score, combat sting, and replay fetch on battle load!)
 - **Area:** 3D Battle / Audio / Nginx (`crates/df-battlefield/src/audio_mixer.rs:454-530`, `deploy/demo/nginx/dungeonflux.conf`)
-- **Status:** Nginx config fixed in `v0.6.5`; `audio_mixer.rs` concurrency cap & retry queued in `v0.6.6`
+- **Status:** Fixed in `v0.6.6` (Nginx live-patched in `v0.6.5`; `audio_loader.rs` 4-fetch concurrency cap + transient retry/backoff in `v0.6.6`)
 - **Observed (`2026-12-12T00:07:41Z`, 60 nginx errors in 1s):** `audio_mixer.rs` fired 95+ simultaneous HTTP/2 fetches on manifest load; Nginx `limit_conn df_ws 32` rejected 59 streams + 1 `df_gameplay` burst with HTTP `429`, and `audio_mixer.rs:528` permanently locked each failed sound as `Loaded::Failed` with zero retry.
 - **Expected:** Cap `audio_mixer.rs` preloading to 4–6 concurrent fetches with retry on transient `429`/network errors (never locking `Loaded::Failed` permanently), and scope Nginx `limit_conn df_ws` to WebSocket upgrades / raise multiplexed HTTP/2 static asset limits with caching.
 
 ### `ALPHA-161` — `WatchBattle` & `WatchHand` Idle Spin-Loop (`arena.advance()` Bumps `state_version` Every `1.2s` Forever)
 - **Severity:** High (`+1,921` empty ticks on ended battle; `32× 34.7 KB = 1.11 MB` identical snapshots pushed while waiting on `hero-3`!)
 - **Area:** 3D Battle (`crates/df-battle-host/src/arena.rs:1130-1184, 1353-1372`)
-- **Status:** Queued in `v0.6.6`
+- **Status:** Fixed in `v0.6.6` (notify only on real mutation + park `paced_ticks` on `ended`)
 - **Observed (`full-live-audit-1909.log`):** `paced_ticks` wakes every 1.2s forever even when ended/waiting and `arena.advance()` unconditionally calls `self.notify()`, spamming 35 KB gRPC snapshots with zero state change.
 - **Expected:** Only call `self.notify()` when `advance()` actually mutates state/feed/hand/holds, and stop/park `paced_ticks` once `phase == ended`.
 
@@ -872,7 +872,7 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-163` — Launching a 3D Battle Still Fires a 67s `$0.165` Scene Plate + SAM3 Scan + Detached `-damage` Roll Card Over the Active Battle
 - **Severity:** High (wasted `$0.165` + stale damage roll card popping over active 3D combat)
 - **Area:** Story/DM / 3D Battle (`crates/df-table-host/src/narrative/turn_loop.rs:4140, 4659`, `crates/df-table-host/src/persona/check/flow.rs:1666-1689`)
-- **Status:** Plate render guard fixed in `v0.6.5`; delayed `-damage` roll card guard in `flow.rs` queued in `v0.6.6`
+- **Status:** Fixed in `v0.6.6` (plate guard in `v0.6.5` + delayed `-damage` roll card guard in `flow.rs` in `v0.6.6`)
 - **Observed (`full-live-audit-1909.log`, Turn 96):** Immediately after `BATTLE launched`, `turn_loop` fired a 66.7s scene plate + SAM3 scan + `character_matches` vision call, and a delayed `-damage` roll card fired after battle launch.
 - **Expected:** Gate `render_plate` and delayed roll cards on `!battle_launched && !app.battle_session().status().active`.
 
@@ -900,7 +900,7 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-167` — `df-table-host` Polls `GET /battle/state` Every `500ms` (`242` Calls = 40% of Battle Logs)
 - **Severity:** Medium (loopback HTTP/serialization churn & log flooding during battles)
 - **Area:** 3D Battle (`crates/df-table-host/src/battle_session.rs:92`, `crates/df-battle-host/src/routes.rs:1711`)
-- **Status:** Queued in `v0.6.6`
+- **Status:** Fixed in `v0.6.6` (`2_000ms` poll + `ETag`/`304 Not Modified` + unchanged log suppression)
 - **Observed (`full-live-audit-1909.log`):** `242` `BATTLE state served` lines (`77×` on identical `feed=37`) at 2 Hz.
 - **Expected:** Relax `WATCH_POLL_INTERVAL` to `2_000 ms` (or use ETag/status endpoint) and suppress duplicate unchanged `state served` info log spam.
 
@@ -914,7 +914,7 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-169` — 3D Battle Intro Unacknowledged (`16.8s` Timeout, `played=false`) + Redundant `squares=0` `move hold` + Missing `goblin` Sprite Art
 - **Severity:** Medium (16.8s dead wait on battle start, extra 1.58s stationary attack stall, missing goblin sprite art)
 - **Area:** 3D Battle (`crates/df-battlefield/src/intro_page.rs`, `crates/df-battle-host/src/{intro.rs, models.rs, vfx.rs}`)
-- **Status:** Queued in `v0.6.6`
+- **Status:** Fixed in `v0.6.6` (session-scoped intro POST + display header + retry, suppressed redundant `squares=0` move hold under dice hold, guaranteed silhouette fallback)
 - **Observed (`full-live-audit-1909.log`):** `BATTLE intro end ... reason=timeout held_ms=16801 played=false`, `move hold squares=0 ms=1577` overlapping `dice hold`, and `missing_art=tamsin,goblin,skeleton,zombie`.
 - **Expected:** Fix TV intro-end POST path under `/s/<sid>/battle` proxy, avoid redundant `squares=0` move holds when `dice hold` covers the attack, and ensure clean art/fallback for `goblin`/`skeleton`/`zombie`.
 
@@ -924,6 +924,13 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 - **Status:** Fixed in `v0.6.5`
 - **Observed (`full-live-audit-1909.log`):** `24` of `47` `PLAYGROUND narration_clear` events fired when no narration box was active; all 3 post-roll NPC turns logged `turn_done ... npc_voiced=false` despite `post_roll_reaction_done ... npc_voiced=true`.
 - **Expected:** Elide `ClearNarration` when `scene.narration` is already `Clear`, and OR `post_roll` `npc_voiced` into `turn_done`.
+
+### `ALPHA-171` — Per-Class, Per-Species & Per-Fighting-Style Battle Animation Variety (29 Shared Mixamo Clips)
+- **Severity:** Medium (all 3D heroes and NPCs previously shared only 9 clips, with `parry`/`dodge` falling back to `hurt`)
+- **Area:** 3D Battle (`assets/battle/models/{manifest.json, clips/*.clip.json}`, `crates/df-battlefield/src/{models.rs, animator.rs, model_stage.rs}`, `crates/df-battle-host/src/models.rs`)
+- **Status:** Fixed in `v0.6.6` (20 new `+Z` Mixamo clips imported at 30fps, 10 styles, 12 SRD classes, 9 species gaits, multi-clip variant pools, real parry/block/dodge/thrown clips)
+- **Observed (2026-12-11):** Every combatant shared identical idle/walk/run/attack animations regardless of class, species, or fighting style, and missed attacks played `hit_reaction`.
+- **Expected:** Data-driven 4-tier animation resolution (`anim_style` -> `class_id` -> `species_locomotion` -> base `states`) with deterministic multi-clip variant cycling and dedicated parry/block/dodge/thrown clips.
 
 ---
 

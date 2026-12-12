@@ -507,16 +507,22 @@ impl OpeningClock {
         ));
     }
 
-    /// Whether the paced ticks wait at `now`; a hold past its deadline ends here.
-    pub fn holds(&mut self, level: &str, now: Instant) -> bool {
+    /// Polls the opening hold at `now`, returning [`DicePoll::Resumed`] once when the hold
+    /// expires by timeout so callers can notify watchers that the opening ended.
+    pub fn poll(&mut self, level: &str, now: Instant) -> DicePoll {
         let Some(held) = &mut self.held else {
-            return false;
+            return DicePoll::Free;
         };
         if held.clock.poll(now) == DicePoll::Held {
-            return true;
+            return DicePoll::Held;
         }
         self.end(level, HoldEnd::Timeout, now);
-        false
+        DicePoll::Resumed
+    }
+
+    /// Whether the paced ticks wait at `now`; a hold past its deadline ends here.
+    pub fn holds(&mut self, level: &str, now: Instant) -> bool {
+        self.poll(level, now) == DicePoll::Held
     }
 
     /// The opening held at `now`, with how far a page has played it.
@@ -544,7 +550,12 @@ impl OpeningClock {
                 held.played_at = Some(now);
                 held.hold_from(now, now);
             }
-            INTRO_END_PART => self.end(level, HoldEnd::Page, now),
+            INTRO_END_PART => {
+                // If the start report was lost transiently, an end report still confirms the page
+                // played the opening through.
+                held.played_at.get_or_insert(now);
+                self.end(level, HoldEnd::Page, now);
+            }
             INTRO_SKIP_PART => self.end(level, HoldEnd::Skip, now),
             _ => {}
         }

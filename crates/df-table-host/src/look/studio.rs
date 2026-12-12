@@ -59,6 +59,7 @@ use super::store::{
 };
 use crate::adapters::{EntropySource, SeededEntropy, SystemEntropy};
 use crate::blocking::run_blocking;
+use crate::creation::model_3d::{HeroModelPipeline, HeroModelStatusRecord, hero_model_status};
 use crate::imagegen::{
     GenerateError, GenerateRequestError, ImageGenerator, ImageRequest, JobState, JobView, Purpose,
     SheetPick, ThingReference,
@@ -109,6 +110,8 @@ struct ActivePack {
 pub struct LookStudio {
     generator: Arc<ImageGenerator>,
     text: Arc<TextRuntime>,
+    /// Async two-stage 3D hero model pipeline triggered non-blockingly after hero lock-in.
+    model_3d: Arc<HeroModelPipeline>,
     /// Each seat's record, read from its file on first use. Held only to read or change a record
     /// and write its file, never across a model call or a picture.
     records: tokio::sync::Mutex<BTreeMap<u64, StudioRecord>>,
@@ -427,15 +430,39 @@ fn parent_key(parent: Option<u64>) -> String {
 
 impl LookStudio {
     pub fn new(generator: Arc<ImageGenerator>, text: Arc<TextRuntime>) -> Self {
+        let model_3d = Arc::new(HeroModelPipeline::disabled(Arc::clone(&generator)));
         Self {
             generator,
             text,
+            model_3d,
             records: tokio::sync::Mutex::new(BTreeMap::new()),
             poses: tokio::sync::Mutex::new(()),
             followers: Mutex::new(Vec::new()),
             active_packs: Mutex::new(BTreeMap::new()),
             pack_notify: Notify::new(),
         }
+    }
+
+    /// Replaces the studio's async 3D hero model pipeline (enabled in production host startup or
+    /// injected with fakes in tests).
+    #[must_use]
+    pub fn with_model_3d(mut self, model_3d: Arc<HeroModelPipeline>) -> Self {
+        self.model_3d = model_3d;
+        self
+    }
+
+    /// Reads the persisted 3D hero model pipeline status sidecar for `hero_id`, if present.
+    pub(crate) async fn model_3d_status(
+        &self,
+        app: &AppState,
+        hero_id: u64,
+    ) -> Result<Option<HeroModelStatusRecord>, LookError> {
+        let players_dir = app.players_dir().to_path_buf();
+        run_blocking(
+            move || Ok(hero_model_status(&players_dir, hero_id)),
+            LookError::Stopped,
+        )
+        .await
     }
 
     /// The shared text runtime used for hero creation generation and moderation.
@@ -512,6 +539,7 @@ impl LookStudio {
             aborted_any.then_some(pack.hero)
         };
         let hero = cancelled_hero?;
+        self.model_3d.cancel_hero(hero);
         if let Ok(mut open) = app.seats().open().await {
             let pending_items: Vec<PackItem> = open
                 .books()
@@ -1194,6 +1222,11 @@ impl LookStudio {
         };
         self.run_parallel_items(app, hero.hero, remaining, configured_pack_parallelism())
             .await;
+        // Fire the async two-stage T-pose + 3D model pipeline in the background without blocking.
+        let _ = self
+            .model_3d
+            .trigger_for_hero(app, Some(seat), hero.hero)
+            .await;
     }
 
     /// Runs independent post-sheet pack items concurrently, bounded by `parallel` (clamped
@@ -1837,6 +1870,7 @@ impl LookStudio {
             open.save(Book::Heroes).await?;
         }
         self.cancel_seat_pack(app, seat, None).await;
+        self.model_3d.cancel_hero(hero.hero);
         self.unlock(app, seat, hero.hero).await;
         crate::seat::lobby::show(app).await;
         app.record_line_and_echo(format!("LOOK reopened seat={seat} hero={}", hero.hero));

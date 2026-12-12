@@ -47,6 +47,7 @@ use df_playground::fixture::Fixture;
 use df_playground::kit::roll_card::DieArt;
 use df_playground::media::is_plain_file_name;
 
+use super::encoding::{ContentEncoding, is_compressible_extension, open_precompressed_file};
 use crate::limits::{
     MAXIMUM_PACKAGE_MANIFEST_BYTES, MAXIMUM_RELEASE_PACKAGE_BYTES,
     MAXIMUM_RELEASE_PACKAGE_FILE_BYTES,
@@ -136,6 +137,10 @@ pub struct VerifiedFile {
     pub bytes: Arc<[u8]>,
     /// Their digest, which is also their entity tag.
     pub sha256: String,
+    /// Optional pre-compressed Brotli sibling (`<name>.br`) from the same version directory.
+    pub brotli: Option<Arc<[u8]>>,
+    /// Optional pre-compressed Gzip sibling (`<name>.gz`) from the same version directory.
+    pub gzip: Option<Arc<[u8]>>,
 }
 
 /// The package as the host serves it: only verified bytes, held in memory.
@@ -446,10 +451,43 @@ fn read_listed(
     if too_large || bytes.len() as u64 != listed.bytes || sha256 != listed.sha256 {
         return Err(PackageError::FileChanged { name: name() });
     }
+    let (brotli, gzip) = if is_compressible_extension(&listed.name) {
+        let candidate = package.join(&listed.name);
+        (
+            read_precompressed_sibling(package, &candidate, ContentEncoding::Brotli),
+            read_precompressed_sibling(package, &candidate, ContentEncoding::Gzip),
+        )
+    } else {
+        (None, None)
+    };
     Ok(VerifiedFile {
         bytes: Arc::from(bytes),
         sha256,
+        brotli,
+        gzip,
     })
+}
+
+/// Reads a bounded, non-empty pre-compressed sibling (`<name>.br` or `<name>.gz`) inside `package`.
+fn read_precompressed_sibling(
+    package: &Path,
+    candidate: &Path,
+    encoding: ContentEncoding,
+) -> Option<Arc<[u8]>> {
+    let (file, _) = open_precompressed_file(
+        package,
+        candidate,
+        encoding,
+        MAXIMUM_RELEASE_PACKAGE_FILE_BYTES,
+    )?;
+    let mut bytes = Vec::new();
+    file.take(MAXIMUM_RELEASE_PACKAGE_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.is_empty() || bytes.len() as u64 > MAXIMUM_RELEASE_PACKAGE_FILE_BYTES {
+        return None;
+    }
+    Some(Arc::from(bytes))
 }
 
 /// Checks that the page loads from the package (see the module).

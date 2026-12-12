@@ -20,6 +20,8 @@ pub enum RigError {
     MissingBones { bones: Vec<StandardBone> },
     /// A standard clip file is not valid.
     InvalidClip { cause: ClipCause },
+    /// A weapon mesh or normalization target could not be normalized.
+    InvalidWeapon { cause: WeaponCause },
 }
 
 /// What is wrong with a GLB.
@@ -75,6 +77,17 @@ pub enum ClipCause {
     UnknownFormat,
 }
 
+/// What is wrong with a weapon mesh or normalization request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeaponCause {
+    /// The target length is not finite or not positive.
+    InvalidTargetLength,
+    /// The GLB holds no renderable triangle geometry.
+    EmptyMesh,
+    /// The mesh collapses to zero extent along its primary axis.
+    DegenerateExtent,
+}
+
 impl fmt::Display for RigError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -92,6 +105,9 @@ impl fmt::Display for RigError {
                 write!(formatter, "the rig lacks bones {}", keys.join(", "))
             }
             Self::InvalidClip { cause } => write!(formatter, "the clip is not valid: {cause:?}"),
+            Self::InvalidWeapon { cause } => {
+                write!(formatter, "the weapon mesh is not valid: {cause:?}")
+            }
         }
     }
 }

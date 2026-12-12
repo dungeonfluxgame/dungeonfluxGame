@@ -70,6 +70,28 @@ pub struct SkinnedMesh {
     pub metallic_roughness: Option<Picture>,
 }
 
+/// A static triangle mesh flattened across all mesh-bearing nodes of a GLB, with node world
+/// transforms baked into positions, normals, and tangents.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RigidMesh {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    /// Each vertex's tangent and bitangent sign (glTF `TANGENT`); `[0, 0, 0, 1]` when absent.
+    pub tangents: Vec<[f32; 4]>,
+    pub uvs: Vec<[f32; 2]>,
+    /// Three per triangle.
+    pub indices: Vec<u32>,
+    /// The material's base colour picture, when it has one.
+    pub base_colour: Option<Picture>,
+    /// The material's base colour factor (linear RGBA), multiplied into the picture.
+    pub base_colour_factor: [f32; 4],
+    /// The material's tangent-space normal map, when it has one.
+    pub normal_map: Option<Picture>,
+    /// The material's metallic-roughness picture (roughness in green, metal in blue), when it
+    /// has one.
+    pub metallic_roughness: Option<Picture>,
+}
+
 /// A rigged model: its rig, skin and mesh.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RiggedModel {
@@ -118,45 +140,9 @@ fn decompose(matrix: &[f32; 16]) -> Transform {
     let scale = Vec3::new(column(0).length(), column(1).length(), column(2).length());
     let axis = |index: usize, length: f32| column(index) * (1.0 / length.max(1e-12));
     let (x, y, z) = (axis(0, scale.x), axis(1, scale.y), axis(2, scale.z));
-    // Shepperd's method on the rotation part, rows r and columns c as `m(r, c)`.
-    let m = |row: usize, column: usize| [x, y, z][column].to_array()[row];
-    let trace = m(0, 0) + m(1, 1) + m(2, 2);
-    let rotation = if trace > 0.0 {
-        let s = (trace + 1.0).sqrt() * 2.0;
-        [
-            (m(2, 1) - m(1, 2)) / s,
-            (m(0, 2) - m(2, 0)) / s,
-            (m(1, 0) - m(0, 1)) / s,
-            0.25 * s,
-        ]
-    } else if m(0, 0) > m(1, 1) && m(0, 0) > m(2, 2) {
-        let s = (1.0 + m(0, 0) - m(1, 1) - m(2, 2)).sqrt() * 2.0;
-        [
-            0.25 * s,
-            (m(0, 1) + m(1, 0)) / s,
-            (m(0, 2) + m(2, 0)) / s,
-            (m(2, 1) - m(1, 2)) / s,
-        ]
-    } else if m(1, 1) > m(2, 2) {
-        let s = (1.0 + m(1, 1) - m(0, 0) - m(2, 2)).sqrt() * 2.0;
-        [
-            (m(0, 1) + m(1, 0)) / s,
-            0.25 * s,
-            (m(1, 2) + m(2, 1)) / s,
-            (m(0, 2) - m(2, 0)) / s,
-        ]
-    } else {
-        let s = (1.0 + m(2, 2) - m(0, 0) - m(1, 1)).sqrt() * 2.0;
-        [
-            (m(0, 2) + m(2, 0)) / s,
-            (m(1, 2) + m(2, 1)) / s,
-            0.25 * s,
-            (m(1, 0) - m(0, 1)) / s,
-        ]
-    };
     Transform {
         translation: Vec3::new(matrix[12], matrix[13], matrix[14]),
-        rotation: Quat::from_array(rotation),
+        rotation: Quat::from_basis(x, y, z),
         scale,
     }
 }
@@ -334,6 +320,228 @@ impl RiggedModel {
         let mesh = read_mesh(&glb, mesh, skin.joints.len())?;
         Ok(Self { rig, skin, mesh })
     }
+}
+
+impl RigidMesh {
+    /// Reads and flattens every triangle-list primitive across all mesh-bearing nodes of GLB
+    /// `bytes`, baking node world transforms into vertex positions, normals, and tangents.
+    pub fn from_glb(bytes: &[u8]) -> Result<Self, RigError> {
+        let glb = Glb::parse(bytes)?;
+        let document = &glb.document;
+        let rig = Rig::from_nodes(&document.nodes)?;
+        let mut worlds = Vec::new();
+        rig.world_matrices(&rig.rest, &mut worlds);
+
+        let mut instances: Vec<(usize, Mat4)> = rig
+            .order()
+            .iter()
+            .filter_map(|&node| Some((document.nodes[node].mesh?, worlds[node])))
+            .collect();
+        if instances.is_empty() && !document.meshes.is_empty() {
+            instances.extend((0..document.meshes.len()).map(|index| (index, Mat4::IDENTITY)));
+        }
+        if instances.is_empty() {
+            return Err(invalid(GlbCause::MissingPart));
+        }
+
+        let mut merged = Self {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            tangents: Vec::new(),
+            uvs: Vec::new(),
+            indices: Vec::new(),
+            base_colour: None,
+            base_colour_factor: [1.0; 4],
+            normal_map: None,
+            metallic_roughness: None,
+        };
+        let mut material_loaded = false;
+
+        for (mesh_index, world) in instances {
+            let mesh = document
+                .meshes
+                .get(mesh_index)
+                .ok_or_else(|| invalid(GlbCause::MissingPart))?;
+            for primitive in &mesh.primitives {
+                append_rigid_primitive(&glb, primitive, &world, &mut merged, &mut material_loaded)?;
+            }
+        }
+        if merged.positions.is_empty() || merged.indices.is_empty() {
+            return Err(invalid(GlbCause::MissingPart));
+        }
+        Ok(merged)
+    }
+}
+
+fn append_rigid_primitive(
+    glb: &Glb<'_>,
+    primitive: &glb::Primitive,
+    world: &Mat4,
+    merged: &mut RigidMesh,
+    material_loaded: &mut bool,
+) -> Result<(), RigError> {
+    if primitive.mode.is_some_and(|mode| mode != 4) {
+        return Err(invalid(GlbCause::UnsupportedMesh));
+    }
+    let attributes = &primitive.attributes;
+    let position_accessor = attributes
+        .position
+        .ok_or_else(|| invalid(GlbCause::UnsupportedMesh))?;
+    let raw_positions = glb.floats::<3>(position_accessor)?;
+    let count = raw_positions.len();
+    if count == 0 {
+        return Ok(());
+    }
+    if merged
+        .positions
+        .len()
+        .checked_add(count)
+        .is_none_or(|total| total > glb::MAX_ACCESSOR_COUNT)
+    {
+        return Err(invalid(GlbCause::OutOfRange));
+    }
+    let base_vertex =
+        u32::try_from(merged.positions.len()).map_err(|_| invalid(GlbCause::OutOfRange))?;
+    let raw_normals = match attributes.normal {
+        Some(accessor) => Some(glb.floats::<3>(accessor)?),
+        None => None,
+    };
+    let raw_tangents = match attributes.tangent {
+        Some(accessor) => glb.floats::<4>(accessor)?,
+        None => vec![[0.0, 0.0, 0.0, 1.0]; count],
+    };
+    let raw_uvs = match attributes.texcoord {
+        Some(accessor) => glb.floats::<2>(accessor)?,
+        None => vec![[0.0; 2]; count],
+    };
+    let raw_indices: Vec<u32> = match primitive.indices {
+        Some(accessor) => glb
+            .integers::<1>(accessor)?
+            .into_iter()
+            .map(|[index]| index)
+            .collect(),
+        None => (0..u32::try_from(count).map_err(|_| invalid(GlbCause::OutOfRange))?).collect(),
+    };
+    if raw_normals.as_ref().is_some_and(|n| n.len() != count)
+        || raw_tangents.len() != count
+        || raw_uvs.len() != count
+        || !raw_indices.len().is_multiple_of(3)
+        || raw_indices.iter().any(|&index| index as usize >= count)
+    {
+        return Err(invalid(GlbCause::OutOfRange));
+    }
+    if raw_positions
+        .iter()
+        .flatten()
+        .any(|value| !value.is_finite())
+    {
+        return Err(invalid(GlbCause::OutOfRange));
+    }
+
+    let inverse = world.inverse_affine();
+    let mirrored = world.determinant_3x3() < 0.0;
+    let mut baked_positions = Vec::with_capacity(count);
+    for position in raw_positions {
+        let point = world.transform_point(Vec3::from_array(position));
+        if !point.x.is_finite() || !point.y.is_finite() || !point.z.is_finite() {
+            return Err(invalid(GlbCause::OutOfRange));
+        }
+        baked_positions.push(point.to_array());
+    }
+    let baked_normals = match raw_normals {
+        Some(normals) => normals
+            .into_iter()
+            .map(|normal| {
+                let vector = Vec3::from_array(normal);
+                let transformed = inverse.map_or_else(
+                    || world.transform_vector(vector),
+                    |inv| inv.transform_vector_transpose(vector),
+                );
+                transformed.normalized().unwrap_or(Vec3::UP).to_array()
+            })
+            .collect(),
+        None => compute_vertex_normals(&baked_positions, &raw_indices, mirrored),
+    };
+    let tangent_sign = if mirrored { -1.0 } else { 1.0 };
+    let baked_tangents = raw_tangents.into_iter().map(|tangent| {
+        let axis = world.transform_vector(Vec3::new(tangent[0], tangent[1], tangent[2]));
+        let unit = axis.normalized().unwrap_or(Vec3::ZERO);
+        [unit.x, unit.y, unit.z, tangent[3] * tangent_sign]
+    });
+
+    merged.positions.extend(baked_positions);
+    merged.normals.extend(baked_normals);
+    merged.tangents.extend(baked_tangents);
+    merged.uvs.extend(raw_uvs);
+    for triangle in raw_indices.as_chunks::<3>().0 {
+        let (a, b, c) = (
+            base_vertex + triangle[0],
+            base_vertex + triangle[1],
+            base_vertex + triangle[2],
+        );
+        if mirrored {
+            merged.indices.extend_from_slice(&[a, c, b]);
+        } else {
+            merged.indices.extend_from_slice(&[a, b, c]);
+        }
+    }
+
+    if !*material_loaded && let Some(material_index) = primitive.material {
+        let material = glb
+            .document
+            .materials
+            .get(material_index)
+            .ok_or_else(|| invalid(GlbCause::MissingPart))?;
+        let pbr = material.pbr_metallic_roughness.as_ref();
+        let picture = |texture: Option<&crate::glb::TextureReference>| {
+            texture
+                .map(|texture| read_picture(glb, texture.index))
+                .transpose()
+        };
+        merged.base_colour = picture(pbr.and_then(|pbr| pbr.base_color_texture.as_ref()))?;
+        merged.base_colour_factor = pbr
+            .and_then(|pbr| pbr.base_color_factor)
+            .unwrap_or([1.0; 4]);
+        merged.normal_map = picture(material.normal_texture.as_ref())?;
+        merged.metallic_roughness =
+            picture(pbr.and_then(|pbr| pbr.metallic_roughness_texture.as_ref()))?;
+        *material_loaded = true;
+    }
+    Ok(())
+}
+
+fn compute_vertex_normals(
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    mirrored: bool,
+) -> Vec<[f32; 3]> {
+    let mut accum = vec![Vec3::ZERO; positions.len()];
+    for triangle in indices.as_chunks::<3>().0 {
+        let (i0, i1, i2) = if mirrored {
+            (
+                triangle[0] as usize,
+                triangle[2] as usize,
+                triangle[1] as usize,
+            )
+        } else {
+            (
+                triangle[0] as usize,
+                triangle[1] as usize,
+                triangle[2] as usize,
+            )
+        };
+        let p0 = Vec3::from_array(positions[i0]);
+        let p1 = Vec3::from_array(positions[i1]);
+        let p2 = Vec3::from_array(positions[i2]);
+        let face = (p1 - p0).cross(p2 - p0);
+        accum[i0] = accum[i0] + face;
+        accum[i1] = accum[i1] + face;
+        accum[i2] = accum[i2] + face;
+    }
+    accum
+        .into_iter()
+        .map(|normal| normal.normalized().unwrap_or(Vec3::UP).to_array())
+        .collect()
 }
 
 fn read_mesh(glb: &Glb<'_>, mesh: usize, joint_count: usize) -> Result<SkinnedMesh, RigError> {

@@ -763,3 +763,127 @@ async fn the_host_serves_a_dice_picture_as_a_png_the_browser_may_keep_and_nothin
         StatusCode::NOT_FOUND
     );
 }
+
+fn get_with_encoding(path: &str, accept_encoding: &str) -> String {
+    format!(
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept-Encoding: {accept_encoding}\r\n\
+         Connection: close\r\n\r\n"
+    )
+}
+
+#[tokio::test]
+async fn package_wasm_negotiates_precompressed_brotli_and_gzip_with_distinct_etags() {
+    let running = start(&STARTER_FILES).await;
+    running.write_package_file("df_playground_bg.wasm", b"\0asm-raw-bytes");
+    running.write_package_file("df_playground_bg.wasm.br", b"br-wasm-payload");
+    running.write_package_file("df_playground_bg.wasm.gz", b"gz-wasm-payload");
+
+    let br = raw_exchange(
+        running.port,
+        &get_with_encoding("/playground/pkg/df_playground_bg.wasm", "gzip, deflate, br"),
+    )
+    .await;
+    let (br_head, br_body) = br.split_once("\r\n\r\n").expect("http response");
+    let br_lower = br_head.to_ascii_lowercase();
+    assert!(br_head.starts_with("HTTP/1.1 200"), "{br_head}");
+    assert!(
+        br_lower.contains("content-type: application/wasm"),
+        "{br_head}"
+    );
+    assert!(br_lower.contains("content-encoding: br"), "{br_head}");
+    assert!(br_lower.contains("vary: accept-encoding"), "{br_head}");
+    assert_eq!(br_body, "br-wasm-payload");
+    let br_tag = etag_of(&br);
+    assert!(br_tag.ends_with("-br\""), "{br_tag}");
+
+    let gz = raw_exchange(
+        running.port,
+        &get_with_encoding("/playground/pkg/df_playground_bg.wasm", "br;q=0, gzip"),
+    )
+    .await;
+    let (gz_head, gz_body) = gz.split_once("\r\n\r\n").expect("http response");
+    let gz_lower = gz_head.to_ascii_lowercase();
+    assert!(gz_head.starts_with("HTTP/1.1 200"), "{gz_head}");
+    assert!(
+        gz_lower.contains("content-type: application/wasm"),
+        "{gz_head}"
+    );
+    assert!(gz_lower.contains("content-encoding: gzip"), "{gz_head}");
+    assert!(gz_lower.contains("vary: accept-encoding"), "{gz_head}");
+    assert_eq!(gz_body, "gz-wasm-payload");
+    let gz_tag = etag_of(&gz);
+    assert!(gz_tag.ends_with("-gz\""), "{gz_tag}");
+    assert_ne!(br_tag, gz_tag);
+
+    let cached_br = raw_exchange(
+        running.port,
+        &format!(
+            "GET /playground/pkg/df_playground_bg.wasm HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+             Accept-Encoding: br\r\nIf-None-Match: {br_tag}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(cached_br.starts_with("HTTP/1.1 304"), "{cached_br}");
+    assert!(
+        cached_br
+            .to_ascii_lowercase()
+            .contains("vary: accept-encoding"),
+        "{cached_br}"
+    );
+
+    let cross_variant = raw_exchange(
+        running.port,
+        &format!(
+            "GET /playground/pkg/df_playground_bg.wasm HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+             Accept-Encoding: gzip\r\nIf-None-Match: {br_tag}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert!(cross_variant.starts_with("HTTP/1.1 200"), "{cross_variant}");
+    assert!(
+        cross_variant
+            .to_ascii_lowercase()
+            .contains("content-encoding: gzip"),
+        "{cross_variant}"
+    );
+}
+
+#[tokio::test]
+async fn package_wasm_falls_back_to_gzip_then_uncompressed_when_siblings_missing_or_empty() {
+    let running = start(&STARTER_FILES).await;
+    running.write_package_file("fallback_bg.wasm", b"\0asm-plain");
+    running.write_package_file("fallback_bg.wasm.br", b"");
+    running.write_package_file("fallback_bg.wasm.gz", b"gz-fallback");
+
+    let gz = raw_exchange(
+        running.port,
+        &get_with_encoding("/playground/pkg/fallback_bg.wasm", "br, gzip"),
+    )
+    .await;
+    let (gz_head, gz_body) = gz.split_once("\r\n\r\n").expect("http response");
+    assert!(gz_head.starts_with("HTTP/1.1 200"), "{gz_head}");
+    assert!(
+        gz_head
+            .to_ascii_lowercase()
+            .contains("content-encoding: gzip"),
+        "{gz_head}"
+    );
+    assert_eq!(gz_body, "gz-fallback");
+
+    running.write_package_file("plain_bg.wasm", b"\0asm-only-raw");
+    let raw = raw_exchange(
+        running.port,
+        &get_with_encoding("/playground/pkg/plain_bg.wasm", "br, gzip"),
+    )
+    .await;
+    let (raw_head, raw_body) = raw.split_once("\r\n\r\n").expect("http response");
+    let raw_lower = raw_head.to_ascii_lowercase();
+    assert!(raw_head.starts_with("HTTP/1.1 200"), "{raw_head}");
+    assert!(
+        raw_lower.contains("content-type: application/wasm"),
+        "{raw_head}"
+    );
+    assert!(!raw_lower.contains("content-encoding:"), "{raw_head}");
+    assert!(raw_lower.contains("vary: accept-encoding"), "{raw_head}");
+    assert_eq!(raw_body, "\0asm-only-raw");
+}

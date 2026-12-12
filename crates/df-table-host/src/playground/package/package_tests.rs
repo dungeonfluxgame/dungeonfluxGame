@@ -926,3 +926,20 @@ fn a_change_of_the_file_that_plays_a_part_changes_the_revision() {
     moved.roles.module = "another.wasm".to_owned();
     assert_ne!(super::revision_of(&manifest), super::revision_of(&moved));
 }
+
+#[test]
+fn release_package_loads_optional_precompressed_siblings_and_skips_empty_ones() {
+    let package = Package::new();
+    package.write(&format!("{MODULE}.br"), b"br-bytes");
+    package.write(&format!("{MODULE}.gz"), b"gz-bytes");
+    package.write(&format!("{SCRIPT}.br"), b"");
+
+    let verified = package.load().expect("valid package with siblings");
+    let module = verified.client.get(MODULE).expect("module listed");
+    assert_eq!(module.brotli.as_deref(), Some(&b"br-bytes"[..]));
+    assert_eq!(module.gzip.as_deref(), Some(&b"gz-bytes"[..]));
+
+    let script = verified.client.get(SCRIPT).expect("script listed");
+    assert!(script.brotli.is_none(), "empty .br sibling must be ignored");
+    assert!(script.gzip.is_none());
+}

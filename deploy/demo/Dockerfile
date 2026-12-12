@@ -7,6 +7,7 @@ ENV CARGO_TARGET_DIR=/src/target
 RUN rustup target add wasm32-unknown-unknown && \
     apt-get update && apt-get install -y --no-install-recommends \
       binutils \
+      brotli \
       clang \
       cmake \
       libclang-dev \
@@ -73,7 +74,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     printf 'import init from "/app/assets/account_app.js";\ninit({ module_or_path: "/app/assets/account_app_bg.wasm" });\n' \
       > /opt/dungeonflux/app/assets/boot.js && \
     cp crates/df-account-app/web/index.html /opt/dungeonflux/app/index.html && \
-    cp docs/assets/establishing-harbor-canal-rowboat-bridge.webp /opt/dungeonflux/app/assets/landing.webp
+    cp docs/assets/establishing-harbor-canal-rowboat-bridge.webp /opt/dungeonflux/app/assets/landing.webp && \
+    find /opt/dungeonflux/web /opt/dungeonflux/pkg-release /opt/dungeonflux/battle-pkg /opt/dungeonflux/app \
+      -type f \( -name '*.wasm' -o -name '*.js' -o -name '*.css' \) -size +1024c \
+      -exec sh -c 'for f; do brotli -f -k -q 11 "$f" && gzip -f -k -9 "$f"; done' sh {} +
 
 ARG DF_SITE_ACCOUNTS_OPEN=false
 RUN mkdir -p /opt/dungeonflux/site /opt/dungeonflux/assets && \

@@ -144,3 +144,59 @@ fn a_picture_stands_its_size_s_height_from_the_one_heights_table() {
     }
     assert!(tall(CreatureSize::Small) < tall(CreatureSize::Medium));
 }
+
+#[test]
+fn unresolved_art_is_empty_when_silhouettes_cover_missing_kinds_and_fallback_never_drops() {
+    use std::collections::BTreeMap;
+
+    use crate::sprites::{SpriteArt, SpriteManifest};
+
+    let mut art = BTreeMap::new();
+    art.insert(
+        "silhouette-biped".to_owned(),
+        SpriteArt {
+            file: "sprites/silhouette-biped.webp".to_owned(),
+            faces: Facing::Front,
+            silhouette: true,
+            source: "outline".to_owned(),
+        },
+    );
+    let mut combatants = BTreeMap::new();
+    combatants.insert("hero-5".to_owned(), "tamsin".to_owned());
+    let mut kinds = BTreeMap::new();
+    for kind in ["goblin", "skeleton", "zombie"] {
+        kinds.insert(kind.to_owned(), kind.to_owned());
+    }
+    let mut silhouettes = BTreeMap::new();
+    silhouettes.insert("medium".to_owned(), "silhouette-biped".to_owned());
+
+    let manifest = SpriteManifest {
+        layer_px: [256, 384],
+        art,
+        combatants,
+        kinds,
+        silhouettes,
+    };
+
+    // Every unillustrated creature resolves cleanly to the silhouette, even for unmapped sizes.
+    assert_eq!(
+        manifest.art_for("hero-5", "cleric", CreatureSize::Medium),
+        Some("silhouette-biped")
+    );
+    assert_eq!(
+        manifest.art_for("goblin_1", "goblin", CreatureSize::Small),
+        Some("silhouette-biped")
+    );
+    assert_eq!(
+        manifest.art_for("skeleton_1", "skeleton", CreatureSize::Large),
+        Some("silhouette-biped")
+    );
+    assert_eq!(
+        manifest.art_for_fallback("zombie", CreatureSize::Small),
+        Some("silhouette-biped")
+    );
+    assert!(
+        manifest.unresolved_art().is_empty(),
+        "silhouettes cover every unillustrated entry so nothing renders invisible"
+    );
+}

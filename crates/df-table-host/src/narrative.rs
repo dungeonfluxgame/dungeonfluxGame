@@ -6,12 +6,17 @@
 //! `crate::tempo::TempoDirector`.
 
 mod scene_plate;
+mod story_spine;
+#[cfg(test)]
+mod story_spine_tests;
 mod turn_loop;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use df_campaign::table_link::descriptor::ProviderCapability;
@@ -22,8 +27,14 @@ use df_playground::scene::{ImageSlot, SceneChange};
 use df_playground::seat::wire::{AskKind, StoryDraft, SuggestedLine};
 
 use self::scene_plate::{
-    CameraShot, PAINTING_SCENE_TITLE, PlateRenderSpec, build_opening_plate_prompt,
-    build_room_plate_prompt, collect_seated_hero_visuals, spawn_scene_plate_render,
+    CameraShot, PAINTING_SCENE_TITLE, PlateRenderSpec, RoomPlatePromptInput,
+    build_opening_plate_prompt_with_clock, build_room_plate_prompt_with_context,
+    collect_seated_hero_visuals, resolve_cast_sheet_tags, spawn_scene_plate_render,
+};
+pub(crate) use self::story_spine::clear_story_spine;
+use self::story_spine::{
+    SPINE_TURN_WAIT_CAP, STORYTELLER_MODEL_VARIABLE, StorySpineState, bootstrap_campaign_spine,
+    bootstrap_retroactive_spine, load_story_spine, save_story_spine,
 };
 use self::turn_loop::{DmSessionHandle, DmSessionSeed, spawn_dm_loop};
 use crate::persona::story::{Story, StoryRequest, StoryScene};
@@ -503,7 +514,10 @@ struct DirectorState {
     active_scene_index: usize,
     dm_session: Option<DmSessionHandle>,
     music_prepare_task: Option<JoinHandle<()>>,
+    spine_bootstrap_task: Option<JoinHandle<()>>,
+    spine_ready_rx: Option<watch::Receiver<bool>>,
     world_atlas: Option<crate::world::atlas::WorldAtlas>,
+    story_spine: StorySpineState,
 }
 
 /// Single shared Narrative Engine facade owned by [`AppState`].
@@ -543,6 +557,56 @@ impl NarrativeDirector {
             .world_atlas
             .get_or_insert_with(crate::world::atlas::WorldAtlas::seed_free_roam);
         mutate(atlas)
+    }
+
+    /// Returns a cloned snapshot of this session's server-only [`StorySpineState`] (`ALPHA-156`).
+    pub(crate) fn spine_snapshot(&self) -> StorySpineState {
+        self.lock().story_spine.clone()
+    }
+
+    /// Replaces this session's server-only [`StorySpineState`] (`ALPHA-156`).
+    pub(crate) fn set_story_spine(&self, spine: StorySpineState) {
+        self.lock().story_spine = spine;
+    }
+
+    /// Runs `mutate` against this session's server-only [`StorySpineState`] (`ALPHA-156`).
+    pub(crate) fn with_spine_mut<R>(&self, mutate: impl FnOnce(&mut StorySpineState) -> R) -> R {
+        let mut guard = self.lock();
+        mutate(&mut guard.story_spine)
+    }
+
+    /// Tracks a bounded background Campaign Spine bootstrap task so `stop_dm_session` aborts it
+    /// cleanly and Turn 1 can wait up to [`SPINE_TURN_WAIT_CAP`] without blocking opening play.
+    pub(super) fn track_spine_bootstrap(
+        &self,
+        handle: JoinHandle<()>,
+        ready_rx: watch::Receiver<bool>,
+    ) {
+        let mut guard = self.lock();
+        if let Some(earlier) = guard.spine_bootstrap_task.replace(handle) {
+            earlier.abort();
+        }
+        guard.spine_ready_rx = Some(ready_rx);
+    }
+
+    /// Waits up to [`SPINE_TURN_WAIT_CAP`] for an in-flight opening Campaign Spine bootstrap to
+    /// finish so Turn 1 has the hidden Story Bible when ready, proceeding fail-open on timeout.
+    pub(super) async fn wait_for_initial_spine(&self) {
+        let maybe_rx = {
+            let guard = self.lock();
+            if guard.story_spine.spine.is_seeded() {
+                None
+            } else {
+                guard.spine_ready_rx.clone()
+            }
+        };
+        let Some(mut rx) = maybe_rx else {
+            return;
+        };
+        if *rx.borrow() {
+            return;
+        }
+        let _ = tokio::time::timeout(SPINE_TURN_WAIT_CAP, rx.changed()).await;
     }
 
     /// Returns the active TV plate rendering banner label (`"Painting the scene..."` or
@@ -657,6 +721,10 @@ impl NarrativeDirector {
         }
         let app_bg = Arc::clone(app);
         let prompt_for_draft = premise.clone();
+        let plot_model = crate::environment::text(STORYTELLER_MODEL_VARIABLE)
+            .map(|raw| raw.trim().to_owned())
+            .filter(|raw| !raw.is_empty())
+            .unwrap_or_else(|| NARRATIVE_PLOT_MODEL.to_owned());
         let request = StoryRequest {
             premise,
             cast: Vec::new(),
@@ -668,7 +736,7 @@ impl NarrativeDirector {
             // The lobby's plot is for the seats: their heroes are its players, joined at Start.
             seated: true,
             two_pass: true,
-            model: Some(NARRATIVE_PLOT_MODEL.to_owned()),
+            model: Some(plot_model.clone()),
         };
         tokio::spawn(async move {
             match crate::persona::story::plot_from_setup(Arc::clone(&app_bg), text, request).await {
@@ -712,7 +780,7 @@ impl NarrativeDirector {
                         guard.draft = Some(draft);
                     }
                     app_bg.record_line(format!(
-                        "NARRATIVE plot_ready model={NARRATIVE_PLOT_MODEL} title={title} \
+                        "NARRATIVE plot_ready model={plot_model} title={title} \
                          scenes={scenes} characters={characters}"
                     ));
                 }
@@ -828,9 +896,17 @@ impl NarrativeDirector {
         crate::persona::story::read_story(&path).ok()
     }
 
-    /// Stops any active autonomous Storyteller loop and scene-plate render owned by this session.
+    /// Stops any active autonomous Storyteller loop, background spine bootstrap, and scene-plate
+    /// render owned by this session.
     pub fn stop_dm_session(&self) {
-        let existing = self.lock().dm_session.take();
+        let (existing, spine_task) = {
+            let mut guard = self.lock();
+            guard.spine_ready_rx = None;
+            (guard.dm_session.take(), guard.spine_bootstrap_task.take())
+        };
+        if let Some(handle) = spine_task {
+            handle.abort();
+        }
         if let Some(handle) = existing {
             handle.stop();
         }
@@ -848,22 +924,90 @@ impl NarrativeDirector {
         self.stop_dm_session();
 
         let (seat_ids, hero_names) = bind_seated_personas(app).await;
-        let (opening, atlas) = match &mode {
-            AdventureMode::FreeRoam => {
-                (free_roam_opening(&hero_names), WorldAtlas::seed_free_roam())
-            }
+        clear_story_spine(app);
+        let (opening, atlas, initial_spine) = match &mode {
+            AdventureMode::FreeRoam => (
+                free_roam_opening(&hero_names),
+                WorldAtlas::seed_free_roam(),
+                StorySpineState::default(),
+            ),
             AdventureMode::Story | AdventureMode::Resume(_) => {
                 let story = self.load_story(app);
                 let atlas = story
                     .as_ref()
                     .map(atlas_from_story)
                     .unwrap_or_else(WorldAtlas::seed_free_roam);
-                (story_mode_opening(story), atlas)
+                let spine = story
+                    .as_ref()
+                    .map(StorySpineState::from_plotted_story)
+                    .unwrap_or_default();
+                (story_mode_opening(story), atlas, spine)
             }
         };
 
         self.set_atlas(atlas.clone());
+        let opening_clock = initial_spine.world_clock.clone();
+        self.set_story_spine(initial_spine.clone());
+        save_story_spine(app, &initial_spine);
         self.lock().active_scene_index = 0;
+
+        if matches!(mode, AdventureMode::FreeRoam)
+            && app
+                .text()
+                .is_some_and(|text| !text.status().profile.starts_with("scripted"))
+        {
+            let (ready_tx, ready_rx) = watch::channel(false);
+            let boot_app = Arc::clone(app);
+            let boot_heroes = hero_names.clone();
+            let boot_constraints = self.constraints();
+            let boot_atlas = atlas.clone();
+            let handle = tokio::spawn(async move {
+                match bootstrap_campaign_spine(
+                    &boot_app,
+                    &boot_heroes,
+                    &boot_constraints,
+                    &boot_atlas,
+                    None,
+                    1,
+                )
+                .await
+                {
+                    Ok(bootstrapped) => {
+                        let merged = boot_app.narrative().with_spine_mut(|current| {
+                            if !current.spine.is_seeded() {
+                                current.spine = bootstrapped.spine;
+                                current.world_clock = bootstrapped.world_clock;
+                                for npc in bootstrapped.characters.npcs {
+                                    if !current
+                                        .characters
+                                        .npcs
+                                        .iter()
+                                        .any(|existing| existing.matches_name(&npc.name))
+                                    {
+                                        current.characters.npcs.push(npc);
+                                    }
+                                }
+                                for action in bootstrapped.action_chronicle {
+                                    story_spine::push_action_record(
+                                        &mut current.action_chronicle,
+                                        action,
+                                    );
+                                }
+                            }
+                            current.clone()
+                        });
+                        save_story_spine(&boot_app, &merged);
+                    }
+                    Err(reason) => {
+                        boot_app.record_line(format!(
+                            "NARRATIVE spine_bootstrap_failed reason={reason}"
+                        ));
+                    }
+                }
+                let _ = ready_tx.send(true);
+            });
+            self.track_spine_bootstrap(handle, ready_rx);
+        }
 
         // Synthesize ONE Storyteller TTS clip before swapping the fixture and TV scene.
         let voiced = match app.speech() {
@@ -997,20 +1141,32 @@ impl NarrativeDirector {
         crate::seat::live_state::save_checkpoint(app, &initial_checkpoint);
 
         let heroes = collect_seated_hero_visuals(app).await;
+        let cast_sheet_tags = resolve_cast_sheet_tags(app, &heroes, &[], false);
+        let empty_conditions = BTreeMap::new();
         let plate_prompt = match atlas
             .current_node()
             .and_then(|node| node.room_blueprint.as_ref().zip(node.room_state.as_ref()))
         {
-            Some((blueprint, room_state)) => build_room_plate_prompt(
+            Some((blueprint, room_state)) => build_room_plate_prompt_with_context(
+                RoomPlatePromptInput {
+                    place_name: &opening.place,
+                    blueprint,
+                    room_state,
+                    visual_beat: &opening.plate_atmosphere,
+                    heroes: &heroes,
+                    npc_conditions: &empty_conditions,
+                    editing_base: false,
+                    camera_shot: opening_shot,
+                },
+                Some(&opening_clock),
+                (!cast_sheet_tags.is_empty()).then_some(&cast_sheet_tags),
+            ),
+            None => build_opening_plate_prompt_with_clock(
                 &opening.place,
-                blueprint,
-                room_state,
                 &opening.plate_atmosphere,
                 &heroes,
-                false,
-                opening_shot,
+                Some(&opening_clock),
             ),
-            None => build_opening_plate_prompt(&opening.place, &opening.plate_atmosphere, &heroes),
         };
         spawn_scene_plate_render(
             Arc::clone(app),
@@ -1061,7 +1217,76 @@ impl NarrativeDirector {
                 WorldAtlas::seed_free_roam()
             }
         });
-        self.set_atlas(restored_atlas);
+        self.set_atlas(restored_atlas.clone());
+        if let Some(loaded_spine) = load_story_spine(app) {
+            self.set_story_spine(loaded_spine);
+        } else if matches!(mode, AdventureMode::Story) {
+            let adapted = self
+                .load_story(app)
+                .as_ref()
+                .map(StorySpineState::from_plotted_story)
+                .unwrap_or_default();
+            self.set_story_spine(adapted.clone());
+            save_story_spine(app, &adapted);
+        } else {
+            let baseline = StorySpineState::default();
+            self.set_story_spine(baseline.clone());
+            save_story_spine(app, &baseline);
+            if checkpoint.turn_number > 0
+                && app
+                    .text()
+                    .is_some_and(|text| !text.status().profile.starts_with("scripted"))
+            {
+                let (ready_tx, ready_rx) = watch::channel(false);
+                let boot_app = Arc::clone(app);
+                let boot_constraints = self.constraints();
+                let boot_atlas = restored_atlas;
+                let boot_transcript: Vec<String> = checkpoint
+                    .heard
+                    .iter()
+                    .map(|line| match &line.speaker {
+                        Some(speaker) => format!("{speaker}: {}", line.text),
+                        None => line.text.clone(),
+                    })
+                    .collect();
+                let boot_leads = checkpoint.story_leads.clone();
+                let boot_npcs: Vec<String> = checkpoint
+                    .scene_npcs
+                    .iter()
+                    .map(|npc| npc.name.clone())
+                    .collect();
+                let handle = tokio::spawn(async move {
+                    let heroes: Vec<String> = turn_loop::collect_party_snapshot(&boot_app)
+                        .await
+                        .into_iter()
+                        .map(|h| format!("{} ({} {})", h.name, h.species, h.class))
+                        .collect();
+                    match bootstrap_retroactive_spine(
+                        &boot_app,
+                        &heroes,
+                        &boot_constraints,
+                        &boot_atlas,
+                        &boot_transcript,
+                        &boot_leads,
+                        &boot_npcs,
+                    )
+                    .await
+                    {
+                        Ok(bootstrapped) => {
+                            boot_app.narrative().set_story_spine(bootstrapped.clone());
+                            save_story_spine(&boot_app, &bootstrapped);
+                        }
+                        Err(reason) => {
+                            boot_app.record_line(format!(
+                                "NARRATIVE spine_bootstrap_failed reason={reason}"
+                            ));
+                        }
+                    }
+                    let _ = ready_tx.send(true);
+                });
+                self.track_spine_bootstrap(handle, ready_rx);
+            }
+        }
         let title = if checkpoint.adventure_title.trim().is_empty() {
             "Free Roam".to_owned()
         } else {

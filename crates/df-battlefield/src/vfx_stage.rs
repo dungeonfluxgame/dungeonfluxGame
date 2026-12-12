@@ -517,9 +517,26 @@ impl VfxStage {
                 .insert(owned_url.clone(), DynamicStandeeSlot::Loading);
             let pending = Rc::clone(&self.pending_standees);
             spawn_local(async move {
-                let rgba = match fetch::bytes(&owned_url).await {
-                    Ok(bytes) => decode_standee_rgba(&bytes, width, height).await.ok(),
-                    Err(_) => None,
+                let mut fetched = None;
+                for next_delay in [Some(300_u32), Some(900), None] {
+                    match fetch::bytes(&owned_url).await {
+                        Ok(bytes) => {
+                            fetched = Some(bytes);
+                            break;
+                        }
+                        Err(error)
+                            if let Some(delay_ms) = next_delay
+                                && error.is_transient()
+                                && let Some(window) = web_sys::window() =>
+                        {
+                            crate::app::sleep_ms(&window, delay_ms).await;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let rgba = match fetched {
+                    Some(bytes) => decode_standee_rgba(&bytes, width, height).await.ok(),
+                    None => None,
                 };
                 pending.borrow_mut().push((owned_url, rgba));
             });

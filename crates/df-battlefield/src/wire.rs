@@ -56,6 +56,8 @@ pub mod path {
     pub const MODEL_FILE: &str = "/battle/models/{*file}";
     /// GET/POST: a custom `256x384` RGBA standee cutout for one combatant (`ALPHA-153`).
     pub const STANDEE: &str = "/battle/standee/{level}/{combatant}";
+    /// GET/POST: a custom Mixamo-rigged 3D `.glb` model for one combatant (`ALPHA-154`).
+    pub const CUSTOM_MODEL: &str = "/battle/model/{level}/{combatant}";
 }
 
 /// The address of dev action `route` (one of [`path::RESET`], [`path::STEP`], [`path::PAUSE`])
@@ -95,6 +97,11 @@ pub fn model_file_address(file: &str) -> String {
 /// The address of a custom `256x384` RGBA standee PNG for `combatant` on `level`.
 pub fn standee_address(level: &str, combatant: &str) -> String {
     format!("/battle/standee/{level}/{combatant}.png")
+}
+
+/// The address of a custom Mixamo-rigged 3D `.glb` model for `combatant` on `level`.
+pub fn custom_model_address(level: &str, combatant: &str) -> String {
+    format!("/battle/model/{level}/{combatant}.glb")
 }
 
 /// The address of `file` (a path inside the effect library, such as `manifest.json`).
@@ -439,8 +446,9 @@ impl GridView {
     }
 }
 
-/// Optional per-combatant presentation override supplied on launch (`ALPHA-153`).
-/// Never influences Lua rules; drives TV cutout standees, HUD portraits, and Phone Hand cards.
+/// Optional per-combatant presentation override supplied on launch (`ALPHA-153`, `ALPHA-154`).
+/// Never influences Lua rules; drives TV 3D rigged models, cutout standees, animation profiles,
+/// HUD portraits, and Phone Hand cards.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CombatantVisual {
     /// Same-origin URL to a square headshot for Initiative ladder, Intro cards, and Phone Hand.
@@ -452,6 +460,33 @@ pub struct CombatantVisual {
     /// Optional visual condition badge or tint hint carried from tabletop narrative (`ALPHA-141`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visual_condition: Option<String>,
+    /// Same-origin URL to a custom Mixamo-rigged 3D `.glb`
+    /// (`/battle/model/{level}/{combatant}.glb`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_url: Option<String>,
+    /// Closed SRD 5.2.1 class key (`"barbarian"`, `"bard"`, ..., `"wizard"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_id: Option<String>,
+    /// Closed SRD 5.2.1 species key (`"human"`, `"elf"`, ..., `"tiefling"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub species_id: Option<String>,
+    /// Closed animation style key (`"heavy_knight"`, `"berserker"`, ..., `"bard_flair"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anim_style: Option<String>,
+}
+
+impl CombatantVisual {
+    /// Whether every optional visual and animation override field is unset.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.portrait_url.is_none()
+            && self.standee_url.is_none()
+            && self.visual_condition.is_none()
+            && self.model_url.is_none()
+            && self.class_id.is_none()
+            && self.species_id.is_none()
+            && self.anim_style.is_none()
+    }
 }
 
 /// One combatant as the page draws it.

@@ -19,6 +19,16 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
 use df_campaign::table_link::descriptor::ProviderCapability;
+use df_imagery::cast_sheet::{
+    CAST_SHEET_AVOID_TERMS, CAST_SHEET_REFERENCE_DIRECTION, CastEntry, CastRole, CastSheetOptions,
+    DEFAULT_GUTTER_PX, MAXIMUM_CAST_ENTRIES, STUDIO_MATTE_RGB, build_cast_sheet_with_options,
+    cast_sheet_cache_key_with_options,
+};
+use df_imagery::prompt_budget::{
+    PromptBudgetConfig, ScenePromptSections, compose_scene_prompt, per_character_budget_chars,
+    truncate_at_word_boundary,
+};
+use df_imagery::sheet_view::SheetView;
 use df_playground::fixture::PlateKind;
 use df_playground::lobby::change::{RoleplayEdit, ScreenEdit};
 use df_playground::lobby::model::BubbleTone;
@@ -26,9 +36,10 @@ use df_playground::overlay::{Edit, Glyph};
 use df_playground::scene::{ImageSlot, SceneChange};
 use df_scene_layout::{CharacterCue, CueKind, SceneLayout};
 
+use super::story_spine::WorldClock;
 use super::turn_loop::SceneNpc;
 use super::{MusicMood, clean_phrase};
-use crate::imagegen::model::PictureSize;
+use crate::imagegen::model::{PictureSize, SheetPick};
 use crate::imagegen::{Aspect, ImageGenerator, ImageRequest, JobState, JobView, Purpose};
 use crate::locate::{
     CharacterRequest, IdentifyRequest, LAYOUT_DIRECTORY, LocateRequest, SCAN_BACKEND_VARIABLE,
@@ -1274,22 +1285,56 @@ pub(super) fn choose_continuity_base(
         .map(str::to_owned)
 }
 
+/// Concise anti-grid guardrail folded into `house_closing` whenever a composite Cast Reference
+/// Contact Sheet is attached (`ALPHA-134` Phase 3).
+const CAST_SHEET_CLOSING_GUARD: &str = concat!(
+    "Render ONE single continuous live-action frame using each cast-sheet tile solely for face, ",
+    "hair, build, age, and clothing—never a grid, collage, panel border, or split-screen."
+);
+
 /// Builds an opening scene-plate prompt using DungeonFlux's house photography style
 /// (`BriefStyle::default()`), omitting hero proper names so no names appear on signboards.
+#[cfg(test)]
 pub(super) fn build_opening_plate_prompt(
     location: &str,
     atmosphere: &str,
     heroes: &[SeatedHeroVisual],
 ) -> String {
+    build_opening_plate_prompt_with_clock(location, atmosphere, heroes, None)
+}
+
+/// Builds an opening scene-plate prompt enriched with authoritative [`WorldClock`] lighting and
+/// budgeted via [`PromptBudgetConfig`] (`ALPHA-134`, `ALPHA-156`).
+pub(super) fn build_opening_plate_prompt_with_clock(
+    location: &str,
+    atmosphere: &str,
+    heroes: &[SeatedHeroVisual],
+    world_clock: Option<&WorldClock>,
+) -> String {
     let style = BriefStyle::default();
     let place = location.trim();
     let mood = atmosphere.trim();
-    let body = format!(
-        "Camera & framing: {}. {} {place}. {mood}",
+    let mut camera_style = format!(
+        "Camera & framing: {}. {} {place}.",
         CameraShot::EstablishingWide.lens_spec(),
         style.direction
     );
-    append_tail_preserving_heroes_and_closing(&body, heroes, &style)
+    if let Some(clock) = world_clock {
+        camera_style.push(' ');
+        camera_style.push_str(&clock.plate_time_weather_line());
+    }
+    let cast_manifest = format_heroes_manifest(heroes, None, MAXIMUM_HERO_INLINE_CHARS);
+    let house_closing = format_house_closing(&style, false);
+    let sections = ScenePromptSections {
+        camera_style,
+        action_staging: mood.to_owned(),
+        cast_manifest,
+        room_geometry: String::new(),
+        state_changes: String::new(),
+        house_closing,
+    };
+    let config = build_budget_config(&sections);
+    compose_scene_prompt(&sections, &config).text
 }
 
 /// Builds an in-play turn scene-plate prompt using DungeonFlux's house style and requested
@@ -1316,6 +1361,7 @@ pub(super) fn build_turn_plate_prompt(
 
 /// Builds an in-play turn scene-plate prompt while also injecting active NPC `visual_condition`
 /// wear clauses for unblueprinted rooms (`ALPHA-141`).
+#[cfg(test)]
 pub(super) fn build_turn_plate_prompt_with_conditions(
     location: &str,
     visual_prompt: &str,
@@ -1325,46 +1371,125 @@ pub(super) fn build_turn_plate_prompt_with_conditions(
     editing_base: bool,
     camera_shot: CameraShot,
 ) -> String {
+    build_turn_plate_prompt_with_context(TurnPlatePromptInput {
+        location,
+        visual_prompt,
+        heroes,
+        scene_npcs,
+        npc_conditions,
+        editing_base,
+        camera_shot,
+        world_clock: None,
+        cast_sheet_tags: None,
+    })
+}
+
+/// Full structured inputs for [`build_turn_plate_prompt_with_context`] (`ALPHA-134`, `ALPHA-156`).
+pub(super) struct TurnPlatePromptInput<'a> {
+    pub(super) location: &'a str,
+    pub(super) visual_prompt: &'a str,
+    pub(super) heroes: &'a [SeatedHeroVisual],
+    pub(super) scene_npcs: &'a [SceneNpc],
+    pub(super) npc_conditions: &'a BTreeMap<String, String>,
+    pub(super) editing_base: bool,
+    pub(super) camera_shot: CameraShot,
+    pub(super) world_clock: Option<&'a WorldClock>,
+    pub(super) cast_sheet_tags: Option<&'a BTreeMap<String, String>>,
+}
+
+/// Builds a budgeted turn scene-plate prompt with [`WorldClock`] lighting, cast-sheet tags,
+/// active NPC/hero visual conditions, and guaranteed section floors (`ALPHA-134`, `ALPHA-156`).
+pub(super) fn build_turn_plate_prompt_with_context(input: TurnPlatePromptInput<'_>) -> String {
+    let TurnPlatePromptInput {
+        location,
+        visual_prompt,
+        heroes,
+        scene_npcs,
+        npc_conditions,
+        editing_base,
+        camera_shot,
+        world_clock,
+        cast_sheet_tags,
+    } = input;
     let style = BriefStyle::default();
     let place = location.trim();
-    let detail = visual_prompt.trim();
-    let mut body = if editing_base {
+    let detail = truncate_at_word_boundary(visual_prompt.trim(), MAXIMUM_VISUAL_BEAT_CHARS);
+    let mut camera_style = if editing_base {
         format!(
             "Re-frame this exact same room, lighting, architecture, and people from a fresh \
              camera angle using: {}. Edit this picture of {place} to show the next beat while \
-             keeping the same room, architecture, lighting, and people consistent: {detail}. \
-             {} {place}.",
+             keeping the same room, architecture, lighting, and people consistent. {} {place}.",
             camera_shot.lens_spec(),
             style.direction
         )
     } else {
         format!(
-            "Camera & framing: {}. {} {place}. {detail}",
+            "Camera & framing: {}. {} {place}.",
             camera_shot.lens_spec(),
             style.direction
         )
     };
+    if let Some(clock) = world_clock {
+        camera_style.push(' ');
+        camera_style.push_str(&clock.plate_time_weather_line());
+    }
+
+    let action_staging = if detail.is_empty() {
+        String::new()
+    } else if detail.ends_with('.') {
+        format!("Current action: {detail}")
+    } else {
+        format!("Current action: {detail}.")
+    };
+
+    let mut cast_parts = Vec::new();
     let conditioned_npcs: Vec<String> = scene_npcs
         .iter()
         .filter_map(|npc| {
-            let condition = npc_condition_for(&npc.name, npc_conditions)?;
+            let condition = npc_condition_for(&npc.name, npc_conditions);
+            let tag = cast_tag_for_npc(&npc.name, cast_sheet_tags);
+            if condition.is_none() && tag.is_none() {
+                return None;
+            }
             let look = npc_look_with_profile(
                 &npc.look,
                 Some(npc.voice_gender.key()),
                 Some(npc.voice_age.key()),
             );
-            Some(format!(
-                "{look} — CURRENT PHYSICAL CONDITION visibly rendered on top of their locked \
-                 reference face and clothing: {condition}"
-            ))
+            let prefix = tag.map_or_else(String::new, |t| format!("{t} "));
+            match condition {
+                Some(cond) => Some(format!(
+                    "{prefix}{look} — CURRENT PHYSICAL CONDITION visibly rendered on top of \
+                     their locked reference face and clothing: {cond}"
+                )),
+                None => Some(format!("{prefix}{look}")),
+            }
         })
         .collect();
     if !conditioned_npcs.is_empty() {
-        body.push_str(" Visible NPC physical conditions: ");
-        body.push_str(&conditioned_npcs.join("; "));
-        body.push('.');
+        cast_parts.push(format!(
+            "Visible NPC physical conditions: {}.",
+            conditioned_npcs.join("; ")
+        ));
     }
-    append_tail_preserving_heroes_and_closing(&body, heroes, &style)
+    let hero_cap = per_character_budget_chars(1_200, 64, heroes.len().clamp(1, 6))
+        .clamp(60, MAXIMUM_HERO_INLINE_CHARS);
+    let heroes_line = format_heroes_manifest(heroes, cast_sheet_tags, hero_cap);
+    if !heroes_line.is_empty() {
+        cast_parts.push(heroes_line);
+    }
+
+    let has_cast_sheet = cast_sheet_tags.is_some_and(|tags| !tags.is_empty());
+    let sections = ScenePromptSections {
+        camera_style,
+        action_staging,
+        cast_manifest: cast_parts.join(" "),
+        room_geometry: String::new(),
+        state_changes: String::new(),
+        house_closing: format_house_closing(&style, has_cast_sheet),
+    };
+    let config = build_budget_config(&sections);
+    compose_scene_prompt(&sections, &config).text
 }
 
 fn npc_condition_for(npc_name: &str, npc_conditions: &BTreeMap<String, String>) -> Option<String> {
@@ -1427,6 +1552,7 @@ pub(super) struct RoomPlatePromptInput<'a> {
 ///   architecture, lighting, materials/tones, entry threshold, fixed spatial zones, persistent
 ///   `state_changes`, capped inline hero summaries, gaze/eye-line rules, and photorealism closing
 ///   rules (heroes, gaze/eye-line, and closing always preserved before truncation).
+#[cfg(test)]
 pub(super) fn build_room_plate_prompt(
     place_name: &str,
     blueprint: &RoomBlueprint,
@@ -1451,7 +1577,19 @@ pub(super) fn build_room_plate_prompt(
 
 /// Room-blueprint scene-plate prompt builder that also injects persistent NPC `visual_condition`
 /// wear clauses on top of matching occupants' descriptions (`ALPHA-141`).
+#[cfg(test)]
 pub(super) fn build_room_plate_prompt_with_conditions(input: RoomPlatePromptInput<'_>) -> String {
+    build_room_plate_prompt_with_context(input, None, None)
+}
+
+/// Full room-blueprint scene-plate prompt composer powered by [`PromptBudgetConfig`],
+/// [`WorldClock`] lighting, and optional composite Cast Sheet positional tags (`ALPHA-134`,
+/// `ALPHA-156`).
+pub(super) fn build_room_plate_prompt_with_context(
+    input: RoomPlatePromptInput<'_>,
+    world_clock: Option<&WorldClock>,
+    cast_sheet_tags: Option<&BTreeMap<String, String>>,
+) -> String {
     let RoomPlatePromptInput {
         place_name,
         blueprint,
@@ -1464,7 +1602,7 @@ pub(super) fn build_room_plate_prompt_with_conditions(input: RoomPlatePromptInpu
     } = input;
     let style = BriefStyle::default();
     let place = place_name.trim();
-    let mut body = if editing_base {
+    let mut camera_style = if editing_base {
         format!(
             "Re-frame this exact same room, lighting, architecture, and people from a fresh \
              camera angle using: {}. Edit this picture of {place} to show the next beat while \
@@ -1480,14 +1618,9 @@ pub(super) fn build_room_plate_prompt_with_conditions(input: RoomPlatePromptInpu
             style.direction
         )
     };
-
-    let beat = truncate_chars(visual_beat.trim(), MAXIMUM_VISUAL_BEAT_CHARS);
-    if !beat.is_empty() {
-        body.push_str(" Current action: ");
-        body.push_str(&beat);
-        if !beat.ends_with('.') {
-            body.push('.');
-        }
+    if let Some(clock) = world_clock {
+        camera_style.push(' ');
+        camera_style.push_str(&clock.plate_time_weather_line());
     }
 
     let zone_label = |zone_id: &str| -> String {
@@ -1502,75 +1635,156 @@ pub(super) fn build_room_plate_prompt_with_conditions(input: RoomPlatePromptInpu
     };
 
     let mut occupant_anchors: Vec<String> = Vec::new();
+    let mut active_zone_ids: Vec<&str> = Vec::new();
     for occ in &room_state.occupants {
         let anchor = zone_label(&occ.zone_id);
         if !anchor.is_empty() && !occupant_anchors.contains(&anchor) {
             occupant_anchors.push(anchor);
         }
+        if !active_zone_ids.contains(&occ.zone_id.as_str()) {
+            active_zone_ids.push(occ.zone_id.as_str());
+        }
+    }
+    if let PartyStaging::InZone { zone_id, .. } = &room_state.party_staging
+        && !active_zone_ids.contains(&zone_id.as_str())
+    {
+        active_zone_ids.push(zone_id.as_str());
     }
 
+    let mut action_staging = String::new();
+    let beat = truncate_at_word_boundary(visual_beat.trim(), MAXIMUM_VISUAL_BEAT_CHARS);
+    if !beat.is_empty() {
+        action_staging.push_str("Current action: ");
+        action_staging.push_str(&beat);
+        if !beat.ends_with('.') {
+            action_staging.push('.');
+        }
+        action_staging.push(' ');
+    }
     match &room_state.party_staging {
         PartyStaging::Threshold { entrance } => {
-            body.push_str(" Party staging: standing on foot together at the entrance threshold (");
-            body.push_str(entrance.trim());
+            action_staging
+                .push_str("Party staging: standing on foot together at the entrance threshold (");
+            action_staging.push_str(entrance.trim());
             if occupant_anchors.is_empty() {
-                body.push_str(
+                action_staging.push_str(
                     "), never seated at a table, facing inward with gaze focused on the room's \
                      central focal point and current action before moving inward.",
                 );
             } else {
-                body.push_str(
+                action_staging.push_str(
                     "), never seated at a table, facing inward with gaze locked on the active \
                      occupants at ",
                 );
-                body.push_str(&occupant_anchors.join(", "));
-                body.push_str(" and the current action before moving inward.");
+                action_staging.push_str(&occupant_anchors.join(", "));
+                action_staging.push_str(" and the current action before moving inward.");
             }
         }
         PartyStaging::InZone { zone_id, posture } => {
             let trimmed_posture = posture.trim();
             if trimmed_posture.is_empty() {
-                body.push_str(" Party staging: standing on foot at ");
-                body.push_str(&zone_label(zone_id));
-                body.push_str(", never seated at a table");
+                action_staging.push_str("Party staging: standing on foot at ");
+                action_staging.push_str(&zone_label(zone_id));
+                action_staging.push_str(", never seated at a table");
             } else {
-                body.push_str(" Party staging: at ");
-                body.push_str(&zone_label(zone_id));
-                body.push_str(" (");
-                body.push_str(trimmed_posture);
-                body.push(')');
+                action_staging.push_str("Party staging: at ");
+                action_staging.push_str(&zone_label(zone_id));
+                action_staging.push_str(" (");
+                action_staging.push_str(trimmed_posture);
+                action_staging.push(')');
             }
             if occupant_anchors.is_empty() {
-                body.push_str(", facing the active focal point of the current action.");
+                action_staging.push_str(", facing the active focal point of the current action.");
             } else {
-                body.push_str(", oriented toward the active occupants at ");
-                body.push_str(&occupant_anchors.join(", "));
-                body.push_str(" and the current action.");
+                action_staging.push_str(", oriented toward the active occupants at ");
+                action_staging.push_str(&occupant_anchors.join(", "));
+                action_staging.push_str(" and the current action.");
             }
         }
         PartyStaging::ForcedEvent { description } => {
-            body.push_str(" Party staging: ");
-            body.push_str(description.trim().trim_end_matches('.'));
-            body.push_str(", all eyes snapped toward the sudden threat or focal action.");
+            action_staging.push_str("Party staging: ");
+            action_staging.push_str(description.trim().trim_end_matches('.'));
+            action_staging.push_str(", all eyes snapped toward the sudden threat or focal action.");
         }
     }
 
+    let has_cast_sheet = cast_sheet_tags.is_some_and(|tags| !tags.is_empty());
+    let house_closing = format_house_closing(&style, has_cast_sheet);
+    let remaining_after_core = MAXIMUM_SCENE_PROMPT_CHARS
+        .saturating_sub(camera_style.trim().chars().count().min(1_080))
+        .saturating_sub(house_closing.trim().chars().count())
+        .saturating_sub(5);
+    let action_floor_est = action_staging
+        .trim()
+        .chars()
+        .count()
+        .min(620)
+        .min(remaining_after_core * 45 / 100);
+    let cast_budget = (remaining_after_core.saturating_sub(action_floor_est) * 85 / 100).min(1_250);
+
+    let hero_count = heroes.len().min(6);
+    let total_cast = hero_count + room_state.occupants.len();
+    let mut fixed_cast_overhead = 0_usize;
+    if !room_state.occupants.is_empty() {
+        fixed_cast_overhead += 135; // "Room occupants: . Visible heroes and occupants hold..."
+        for occ in &room_state.occupants {
+            fixed_cast_overhead += 10 + zone_label(&occ.zone_id).chars().count();
+            if !occ.activity.trim().is_empty() {
+                fixed_cast_overhead += 3 + occ.activity.trim().chars().count();
+            }
+            if let Some(tag) = cast_tag_for_npc(&occ.name, cast_sheet_tags) {
+                fixed_cast_overhead += tag.chars().count() + 1;
+            }
+            if let Some(condition) = npc_condition_for(&occ.name, npc_conditions) {
+                fixed_cast_overhead += 96 + condition.chars().count();
+            }
+        }
+    }
+    if hero_count > 0 {
+        fixed_cast_overhead += 24; // "People in the scene: ."
+        for hero in heroes.iter().take(6) {
+            fixed_cast_overhead += 14; // "a person (); "
+            if let Some(tag) = cast_sheet_tags.and_then(|tags| tags.get(&hero.persona_id)) {
+                fixed_cast_overhead += tag.chars().count() + 1;
+            }
+            if let Some(cond) = hero
+                .visual_condition
+                .as_deref()
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+            {
+                fixed_cast_overhead +=
+                    98 + cond.chars().count().min(MAXIMUM_VISUAL_CONDITION_CHARS);
+            }
+        }
+    }
+    let per_char_desc_cap = if total_cast > 0 {
+        per_character_budget_chars(cast_budget, fixed_cast_overhead, total_cast)
+            .clamp(18, MAXIMUM_HERO_INLINE_CHARS)
+    } else {
+        MAXIMUM_HERO_INLINE_CHARS
+    };
+
+    let mut cast_parts = Vec::new();
     if !room_state.occupants.is_empty() {
         let figures: Vec<String> = room_state
             .occupants
             .iter()
             .map(|occ| {
-                let look = npc_look_with_profile(
+                let raw_look = npc_look_with_profile(
                     &occ.look,
                     occ.voice_gender.as_deref(),
                     occ.voice_age.as_deref(),
                 );
+                let look = truncate_at_word_boundary(&raw_look, per_char_desc_cap);
                 let anchor = zone_label(&occ.zone_id);
                 let activity = occ.activity.trim();
+                let prefix = cast_tag_for_npc(&occ.name, cast_sheet_tags)
+                    .map_or_else(String::new, |tag| format!("{tag} "));
                 let mut figure = if activity.is_empty() {
-                    format!("{look} at {anchor}")
+                    format!("{prefix}{look} at {anchor}")
                 } else {
-                    format!("{look} at {anchor} ({activity})")
+                    format!("{prefix}{look} at {anchor} ({activity})")
                 };
                 if let Some(condition) = npc_condition_for(&occ.name, npc_conditions) {
                     figure.push_str(
@@ -1582,39 +1796,46 @@ pub(super) fn build_room_plate_prompt_with_conditions(input: RoomPlatePromptInpu
                 figure
             })
             .collect();
-        body.push_str(" Room occupants: ");
-        body.push_str(&figures.join("; "));
-        body.push_str(
-            ". Visible heroes and occupants hold coherent mutual eye-lines focused on the \
-             active exchange or focal action.",
-        );
+        cast_parts.push(format!(
+            "Room occupants: {}. Visible heroes and occupants hold coherent mutual eye-lines \
+             focused on the active exchange or focal action.",
+            figures.join("; ")
+        ));
+    }
+    let heroes_line = format_heroes_manifest(heroes, cast_sheet_tags, per_char_desc_cap);
+    if !heroes_line.is_empty() {
+        cast_parts.push(heroes_line);
     }
 
+    let mut room_parts = Vec::new();
     if !blueprint.architecture.trim().is_empty() {
-        body.push_str(" Architecture: ");
-        body.push_str(blueprint.architecture.trim());
-        body.push('.');
+        room_parts.push(format!("Architecture: {}.", blueprint.architecture.trim()));
     }
     if !blueprint.lighting.trim().is_empty() {
-        body.push_str(" Lighting: ");
-        body.push_str(blueprint.lighting.trim());
-        body.push('.');
+        room_parts.push(format!("Lighting: {}.", blueprint.lighting.trim()));
     }
     if !blueprint.palette.trim().is_empty() {
-        body.push_str(" Materials and tones: ");
-        body.push_str(blueprint.palette.trim());
-        body.push('.');
+        room_parts.push(format!(
+            "Materials and tones: {}.",
+            blueprint.palette.trim()
+        ));
     }
     if !blueprint.entry_threshold.trim().is_empty() {
-        body.push_str(" Entry threshold: ");
-        body.push_str(blueprint.entry_threshold.trim());
-        body.push('.');
+        room_parts.push(format!(
+            "Entry threshold: {}.",
+            blueprint.entry_threshold.trim()
+        ));
     }
     if !blueprint.zones.is_empty() {
-        let zones: Vec<String> = blueprint
+        // Prioritize occupied zones and the active party zone ahead of empty background zones.
+        let mut ordered_zones: Vec<&crate::world::atlas::RoomZone> = blueprint
             .zones
             .iter()
             .take(MAXIMUM_ZONES_PER_ROOM)
+            .collect();
+        ordered_zones.sort_by_key(|zone| usize::from(!active_zone_ids.contains(&zone.id.as_str())));
+        let zones: Vec<String> = ordered_zones
+            .into_iter()
             .map(|zone| {
                 let desc = zone.description.trim();
                 if desc.is_empty() {
@@ -1628,55 +1849,91 @@ pub(super) fn build_room_plate_prompt_with_conditions(input: RoomPlatePromptInpu
                 }
             })
             .collect();
-        body.push_str(" Layout zones: ");
-        body.push_str(&zones.join("; "));
-        body.push('.');
+        room_parts.push(format!("Layout zones: {}.", zones.join("; ")));
     }
 
-    if !room_state.state_changes.is_empty() {
-        body.push_str(" Persistent room changes: ");
-        body.push_str(&room_state.state_changes.join("; "));
-        body.push('.');
-    }
+    let state_changes = if room_state.state_changes.is_empty() {
+        String::new()
+    } else {
+        let newest_first: Vec<&str> = room_state
+            .state_changes
+            .iter()
+            .rev()
+            .map(String::as_str)
+            .collect();
+        format!("Persistent room changes: {}.", newest_first.join("; "))
+    };
 
-    append_tail_preserving_heroes_and_closing(&body, heroes, &style)
+    let sections = ScenePromptSections {
+        camera_style,
+        action_staging,
+        cast_manifest: cast_parts.join(" "),
+        room_geometry: room_parts.join(" "),
+        state_changes,
+        house_closing,
+    };
+    let config = build_budget_config(&sections);
+    compose_scene_prompt(&sections, &config).text
 }
 
-fn append_tail_preserving_heroes_and_closing(
-    body: &str,
+fn build_budget_config(sections: &ScenePromptSections) -> PromptBudgetConfig {
+    let camera_len = sections.camera_style.trim().chars().count().min(1_080);
+    let closing_len = sections.house_closing.trim().chars().count();
+    let sep_reserve = 5_usize;
+    let remaining = MAXIMUM_SCENE_PROMPT_CHARS
+        .saturating_sub(camera_len)
+        .saturating_sub(closing_len)
+        .saturating_sub(sep_reserve);
+
+    let action_need = sections.action_staging.trim().chars().count();
+    let cast_need = sections.cast_manifest.trim().chars().count();
+    let action_floor = action_need.min(620).min(remaining * 45 / 100);
+    let after_action = remaining.saturating_sub(action_floor);
+    let cast_floor = cast_need.min(1_250).min(after_action * 85 / 100);
+    let after_cast = after_action.saturating_sub(cast_floor);
+    let room_floor = (after_cast * 70 / 100).min(660);
+    let state_floor = after_cast.saturating_sub(room_floor).min(260);
+
+    PromptBudgetConfig {
+        maximum_chars: MAXIMUM_SCENE_PROMPT_CHARS,
+        camera_style_floor_chars: camera_len,
+        action_staging_floor_chars: action_floor,
+        action_staging_ceiling_chars: action_floor.max(640),
+        cast_manifest_floor_chars: cast_floor,
+        cast_manifest_ceiling_chars: cast_floor.max(1_500),
+        room_geometry_floor_chars: room_floor,
+        room_geometry_ceiling_chars: room_floor.max(900),
+        state_changes_floor_chars: state_floor,
+        state_changes_ceiling_chars: state_floor.max(300),
+        house_closing_floor_chars: closing_len,
+    }
+}
+
+fn cast_tag_for_npc<'a>(
+    npc_name: &str,
+    cast_sheet_tags: Option<&'a BTreeMap<String, String>>,
+) -> Option<&'a str> {
+    let tags = cast_sheet_tags?;
+    let slug = Speech::npc_voice_slug(npc_name)?;
+    tags.get(&slug).map(String::as_str)
+}
+
+fn format_heroes_manifest(
     heroes: &[SeatedHeroVisual],
-    style: &BriefStyle,
+    cast_sheet_tags: Option<&BTreeMap<String, String>>,
+    desc_cap: usize,
 ) -> String {
-    let mut tail = String::new();
-    append_party_visuals(&mut tail, heroes);
-    append_eye_line_direction(&mut tail);
-    append_posture_direction(&mut tail);
-    append_house_closing(&mut tail, style);
-    let budget = MAXIMUM_SCENE_PROMPT_CHARS.saturating_sub(tail.chars().count());
-    let mut prompt = truncate_chars(body, budget);
-    prompt.push_str(&tail);
-    prompt
-}
-
-fn append_eye_line_direction(prompt: &mut String) {
-    prompt.push(' ');
-    prompt.push_str(HOUSE_EYE_LINE_DIRECTION);
-}
-
-fn append_posture_direction(prompt: &mut String) {
-    prompt.push(' ');
-    prompt.push_str(HOUSE_POSTURE_DIRECTION);
-}
-
-fn append_party_visuals(prompt: &mut String, heroes: &[SeatedHeroVisual]) {
     if heroes.is_empty() {
-        return;
+        return String::new();
     }
     let figures: Vec<String> = heroes
         .iter()
         .take(6)
         .map(|hero| {
-            let summary = truncate_chars(hero.description.trim(), MAXIMUM_HERO_INLINE_CHARS);
+            let summary = truncate_at_word_boundary(hero.description.trim(), desc_cap);
+            let prefix = cast_sheet_tags
+                .and_then(|tags| tags.get(&hero.persona_id))
+                .map_or_else(String::new, |tag| format!("{tag} "));
             match hero
                 .visual_condition
                 .as_deref()
@@ -1685,33 +1942,275 @@ fn append_party_visuals(prompt: &mut String, heroes: &[SeatedHeroVisual]) {
                 .map(|cond| truncate_chars(cond, MAXIMUM_VISUAL_CONDITION_CHARS))
             {
                 Some(condition) => format!(
-                    "a person ({summary}; CURRENT PHYSICAL CONDITION — visibly render on top of \
-                     their locked reference face and clothing: {condition})"
+                    "{prefix}a person ({summary}; CURRENT PHYSICAL CONDITION — visibly render on \
+                     top of their locked reference face and clothing: {condition})"
                 ),
-                None => format!("a person ({summary})"),
+                None => format!("{prefix}a person ({summary})"),
             }
         })
         .collect();
-    prompt.push_str(" People in the scene: ");
-    prompt.push_str(&figures.join("; "));
-    prompt.push('.');
+    format!("People in the scene: {}.", figures.join("; "))
 }
 
-fn append_house_closing(prompt: &mut String, style: &BriefStyle) {
-    prompt.push(' ');
-    prompt.push_str(&style.writing);
-    prompt.push(' ');
-    prompt.push_str(HOUSE_PHOTOREALISM_CLOSING);
+fn format_house_closing(style: &BriefStyle, has_cast_sheet: bool) -> String {
+    let mut closing = String::new();
+    closing.push_str(HOUSE_EYE_LINE_DIRECTION);
+    closing.push(' ');
+    closing.push_str(HOUSE_POSTURE_DIRECTION);
+    if has_cast_sheet {
+        closing.push(' ');
+        closing.push_str(CAST_SHEET_CLOSING_GUARD);
+    }
+    closing.push(' ');
+    closing.push_str(&style.writing);
+    closing.push(' ');
+    closing.push_str(HOUSE_PHOTOREALISM_CLOSING);
+    closing
 }
 
-fn house_avoid_terms() -> Vec<String> {
+fn house_avoid_terms(with_cast_sheet: bool) -> Vec<String> {
     let mut avoid = BriefStyle::default().avoid;
     for extra in ["watermarks", "explicit content"] {
         if !avoid.iter().any(|item| item == extra) {
             avoid.push(extra.to_owned());
         }
     }
+    if with_cast_sheet {
+        for term in CAST_SHEET_AVOID_TERMS {
+            if !avoid.iter().any(|item| item == term) {
+                avoid.push(term.to_owned());
+            }
+        }
+    }
     avoid
+}
+
+/// One visual cast member eligible for a composite Cast Reference Contact Sheet (`ALPHA-134`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CastRefSource {
+    pub(super) key: String,
+    pub(super) role: CastRole,
+    pub(super) label: String,
+    pub(super) media_file: String,
+}
+
+/// Result of [`ensure_cast_contact_sheet`], referencing a cached `cast-<16hex>.png` file in
+/// `media_dir`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PreparedCastSheet {
+    pub(super) filename: String,
+    pub(super) count: usize,
+    pub(super) cached: bool,
+    pub(super) skipped_count: usize,
+}
+
+/// Returns `true` when `cast_count` visual cast members exceed the available individual reference
+/// slots `ref_room` and should be stitched into a single composite Cast Reference Contact Sheet
+/// (preserving full-resolution individual hero references whenever all cast members fit).
+#[must_use]
+pub(super) fn should_use_cast_sheet(cast_count: usize, ref_room: usize) -> bool {
+    ref_room >= 1 && cast_count >= 2 && cast_count > ref_room
+}
+
+/// Collects up to [`MAXIMUM_CAST_ENTRIES`] deduplicated visual cast reference sources (seated
+/// heroes with `reference_picture` first, followed by active `scene_npcs` with cached portraits
+/// in `atlas` existing on disk).
+pub(super) fn collect_cast_reference_sources(
+    media_dir: &Path,
+    atlas: Option<&crate::world::atlas::WorldAtlas>,
+    heroes: &[SeatedHeroVisual],
+    scene_npcs: &[SceneNpc],
+) -> Vec<CastRefSource> {
+    let mut sources = Vec::new();
+    let mut seen_files: Vec<String> = Vec::new();
+
+    for hero in heroes {
+        if sources.len() >= MAXIMUM_CAST_ENTRIES {
+            break;
+        }
+        let Some(picture) = hero
+            .reference_picture
+            .as_deref()
+            .filter(|file| is_existing_media_picture(media_dir, file))
+        else {
+            continue;
+        };
+        if seen_files.iter().any(|existing| existing == picture) {
+            continue;
+        }
+        seen_files.push(picture.to_owned());
+        sources.push(CastRefSource {
+            key: hero.persona_id.clone(),
+            role: CastRole::Hero,
+            label: truncate_at_word_boundary(hero.description.trim(), 72),
+            media_file: picture.to_owned(),
+        });
+    }
+
+    if let Some(world) = atlas {
+        for npc in scene_npcs {
+            if sources.len() >= MAXIMUM_CAST_ENTRIES {
+                break;
+            }
+            let Some(slug) = Speech::npc_voice_slug(&npc.name) else {
+                continue;
+            };
+            let Some(portrait) = world
+                .npc_portrait(&npc.name)
+                .filter(|file| is_existing_media_picture(media_dir, file))
+            else {
+                continue;
+            };
+            if seen_files.iter().any(|existing| existing == portrait) {
+                continue;
+            }
+            seen_files.push(portrait.to_owned());
+            let look = npc_look_with_profile(
+                &npc.look,
+                Some(npc.voice_gender.key()),
+                Some(npc.voice_age.key()),
+            );
+            sources.push(CastRefSource {
+                key: slug,
+                role: CastRole::Npc,
+                label: truncate_at_word_boundary(&look, 72),
+                media_file: portrait.to_owned(),
+            });
+        }
+    }
+    sources
+}
+
+/// Deterministic row-major `[sheet <position>]` tags matching `df_imagery::cast_sheet`'s exact
+/// adaptive grid layout for `1..=10` entries.
+#[must_use]
+pub(super) fn cast_sheet_position_tags(count: usize) -> Vec<String> {
+    let (columns, rows): (u32, u32) = match count {
+        0 => return Vec::new(),
+        1 => (1, 1),
+        2 => (2, 1),
+        3 => (3, 1),
+        4 => (4, 1),
+        5 | 6 => (3, 2),
+        7 | 8 => (4, 2),
+        _ => (5, 2),
+    };
+    (0..count.min(MAXIMUM_CAST_ENTRIES))
+        .map(|index| {
+            let idx = u32::try_from(index).unwrap_or(0);
+            let column = idx % columns;
+            let row = idx / columns;
+            let position = if rows == 1 {
+                match (columns, column) {
+                    (1, _) => "center".to_owned(),
+                    (2, 0) => "left".to_owned(),
+                    (2, _) => "right".to_owned(),
+                    (3, 0) => "left".to_owned(),
+                    (3, 1) => "center".to_owned(),
+                    (3, _) => "right".to_owned(),
+                    (4, 0) => "far-left".to_owned(),
+                    (4, 1) => "center-left".to_owned(),
+                    (4, 2) => "center-right".to_owned(),
+                    (4, _) => "far-right".to_owned(),
+                    _ => format!("slot-{}", column + 1),
+                }
+            } else {
+                let prefix = if row == 0 { "top" } else { "bottom" };
+                match (columns, column) {
+                    (3, 0) => format!("{prefix}-left"),
+                    (3, 1) => format!("{prefix}-center"),
+                    (3, _) => format!("{prefix}-right"),
+                    _ => format!("{prefix}-{}", column + 1),
+                }
+            };
+            format!("[sheet {position}]")
+        })
+        .collect()
+}
+
+/// Computes positional `[sheet <pos>]` tags keyed by `hero.persona_id` / `npc_slug` whenever the
+/// current render will use a composite Cast Reference Contact Sheet.
+pub(super) fn resolve_cast_sheet_tags(
+    app: &AppState,
+    heroes: &[SeatedHeroVisual],
+    scene_npcs: &[SceneNpc],
+    has_base: bool,
+) -> BTreeMap<String, String> {
+    let media_dir = media_directory(app.playground().files());
+    let ref_room = app
+        .image_generator()
+        .backend_limits()
+        .maximum_pictures
+        .saturating_sub(usize::from(has_base));
+    let atlas = app.narrative().atlas_snapshot();
+    let sources = collect_cast_reference_sources(&media_dir, atlas.as_ref(), heroes, scene_npcs);
+    if !should_use_cast_sheet(sources.len(), ref_room) {
+        return BTreeMap::new();
+    }
+    let tags = cast_sheet_position_tags(sources.len());
+    sources
+        .into_iter()
+        .zip(tags)
+        .map(|(source, tag)| (source.key, tag))
+        .collect()
+}
+
+/// Default [`CastSheetOptions`] matching Look Studio's neutral `#D8D8D8` matte and shot-aware
+/// single-view extraction (`Front` for close-ups, `ThreeQuarter` for ensemble/wide shots).
+#[must_use]
+pub(super) fn cast_sheet_options_for_shot(camera_shot: CameraShot) -> CastSheetOptions {
+    let tile_view = match camera_shot {
+        CameraShot::TwoShot | CameraShot::TightDramatic => SheetView::Front,
+        _ => SheetView::ThreeQuarter,
+    };
+    CastSheetOptions {
+        tile_view,
+        background_rgb: STUDIO_MATTE_RGB,
+        gutter_px: DEFAULT_GUTTER_PX,
+        skip_corrupt: true,
+    }
+}
+
+/// Builds or reuses a content-addressed `$0` composite Cast Reference Contact Sheet PNG
+/// (`cast-<16hex>.png`) under `media_dir`. Runs blocking image I/O — call via `spawn_blocking`.
+pub(super) fn ensure_cast_contact_sheet(
+    media_dir: &Path,
+    sources: &[CastRefSource],
+    options: CastSheetOptions,
+) -> Result<PreparedCastSheet, &'static str> {
+    let mut entries = Vec::with_capacity(sources.len());
+    for source in sources.iter().take(MAXIMUM_CAST_ENTRIES) {
+        let Ok(image_bytes) = std::fs::read(media_dir.join(&source.media_file)) else {
+            continue;
+        };
+        entries.push(CastEntry {
+            label: source.label.clone(),
+            role: source.role,
+            image_bytes,
+        });
+    }
+    if entries.is_empty() {
+        return Err("no_readable_sources");
+    }
+    let cache_key = cast_sheet_cache_key_with_options(&entries, &options);
+    let filename = format!("{cache_key}.png");
+    if is_existing_media_picture(media_dir, &filename) {
+        return Ok(PreparedCastSheet {
+            filename,
+            count: entries.len(),
+            cached: true,
+            skipped_count: 0,
+        });
+    }
+    let sheet = build_cast_sheet_with_options(&entries, &options).map_err(|_| "compose_failed")?;
+    crate::atomic_file::write_atomically(media_dir, &filename, &sheet.png_bytes)
+        .map_err(|_| "write_failed")?;
+    Ok(PreparedCastSheet {
+        filename,
+        count: sheet.slots.len(),
+        cached: false,
+        skipped_count: sheet.skipped_count,
+    })
 }
 
 fn truncate_chars(text: &str, maximum_chars: usize) -> String {
@@ -1923,19 +2422,21 @@ pub(super) fn spawn_scene_plate_render_with_title(
         .maximum_pictures
         .saturating_sub(usize::from(base.is_some()));
 
-    let mut attached_refs = Vec::new();
-    let mut dropped_refs = Vec::new();
-    for hero in &spec.heroes {
-        let Some(picture) = hero.reference_picture.as_ref() else {
-            continue;
-        };
-        if attached_refs.contains(picture) {
-            continue;
-        }
-        if attached_refs.len() < ref_room {
-            attached_refs.push(picture.clone());
+    let atlas_snapshot = app.narrative().atlas_snapshot();
+    let cast_sources = collect_cast_reference_sources(
+        &media_dir,
+        atlas_snapshot.as_ref(),
+        &spec.heroes,
+        &spec.scene_npcs,
+    );
+    let use_cast_sheet = should_use_cast_sheet(cast_sources.len(), ref_room);
+    let mut fallback_attached_refs = Vec::new();
+    let mut fallback_dropped_refs = Vec::new();
+    for source in &cast_sources {
+        if fallback_attached_refs.len() < ref_room {
+            fallback_attached_refs.push(source.media_file.clone());
         } else {
-            dropped_refs.push(picture.clone());
+            fallback_dropped_refs.push(source.media_file.clone());
         }
     }
 
@@ -1957,12 +2458,23 @@ pub(super) fn spawn_scene_plate_render_with_title(
     plate_slot.set_indicator(title_indicator, banner_title.clone());
     plate_slot.set_in_flight_location(location.clone());
 
+    let planned_count = if use_cast_sheet {
+        1
+    } else {
+        fallback_attached_refs.len()
+    };
+    let planned_left_out = if use_cast_sheet {
+        0
+    } else {
+        fallback_dropped_refs.len()
+    };
     app.record_line(format!(
         "NARRATIVE scene_plate_request kind={kind} media={media_name} base={} count={} \
-         left_out={} generation={my_generation}",
+         left_out={} cast_sheet={use_cast_sheet} cast_members={} generation={my_generation}",
         base.as_deref().unwrap_or("-"),
-        attached_refs.len(),
-        dropped_refs.len()
+        planned_count,
+        planned_left_out,
+        cast_sources.len()
     ));
 
     let task_app = Arc::clone(&app);
@@ -1970,9 +2482,83 @@ pub(super) fn spawn_scene_plate_render_with_title(
     let handle = tokio::spawn(async move {
         set_plate_indicator_if_idle_or_replacing(&task_app, &banner_title, prior_banner.as_deref())
             .await;
-        let avoid = house_avoid_terms();
+
+        let (attached_refs, dropped_refs, sheet_pick, used_cast_sheet, effective_prompt) =
+            if use_cast_sheet {
+                let sheet_dir = media_dir.clone();
+                let sheet_sources = cast_sources.clone();
+                let sheet_options = cast_sheet_options_for_shot(CameraShot::MediumEnsemble);
+                let built_sheet = tokio::task::spawn_blocking(move || {
+                    ensure_cast_contact_sheet(&sheet_dir, &sheet_sources, sheet_options)
+                })
+                .await;
+                match built_sheet {
+                    Ok(Ok(prepared)) => {
+                        task_app.record_line(format!(
+                            "NARRATIVE cast_sheet_ready media={} count={} cached={} skipped={}",
+                            prepared.filename,
+                            prepared.count,
+                            prepared.cached,
+                            prepared.skipped_count
+                        ));
+                        let prompt_with_direction = if prompt.contains(CAST_SHEET_CLOSING_GUARD)
+                            || prompt.contains(CAST_SHEET_REFERENCE_DIRECTION)
+                        {
+                            prompt
+                        } else {
+                            let room = MAXIMUM_SCENE_PROMPT_CHARS
+                                .saturating_sub(CAST_SHEET_REFERENCE_DIRECTION.chars().count())
+                                .saturating_sub(1);
+                            format!(
+                                "{} {CAST_SHEET_REFERENCE_DIRECTION}",
+                                truncate_at_word_boundary(&prompt, room)
+                            )
+                        };
+                        (
+                            vec![prepared.filename],
+                            Vec::new(),
+                            Some(SheetPick::Whole),
+                            true,
+                            prompt_with_direction,
+                        )
+                    }
+                    Ok(Err(reason)) => {
+                        task_app
+                            .record_line(format!("NARRATIVE cast_sheet_fallback reason={reason}"));
+                        (
+                            fallback_attached_refs,
+                            fallback_dropped_refs,
+                            None,
+                            false,
+                            prompt,
+                        )
+                    }
+                    Err(_) => {
+                        task_app.record_line(
+                            "NARRATIVE cast_sheet_fallback reason=task_join".to_owned(),
+                        );
+                        (
+                            fallback_attached_refs,
+                            fallback_dropped_refs,
+                            None,
+                            false,
+                            prompt,
+                        )
+                    }
+                }
+            } else {
+                (
+                    fallback_attached_refs,
+                    fallback_dropped_refs,
+                    None,
+                    false,
+                    prompt,
+                )
+            };
+
+        let avoid = house_avoid_terms(used_cast_sheet);
         let built = ImageRequest::new(
-            &prompt,
+            &effective_prompt,
             &media_name,
             Some(Purpose::Plate),
             Some(native_plate_aspect()),
@@ -1982,7 +2568,12 @@ pub(super) fn spawn_scene_plate_render_with_title(
             None => Ok(request),
         })
         .and_then(|request| request.following(&attached_refs))
-        .map(|request| request.avoiding(&avoid).leaving_out(&dropped_refs));
+        .map(|request| {
+            request
+                .showing_sheets(sheet_pick)
+                .avoiding(&avoid)
+                .leaving_out(&dropped_refs)
+        });
 
         let request = match built {
             Ok(request) => request,
@@ -2252,7 +2843,7 @@ pub(super) fn spawn_missing_npc_portraits(
         ));
 
         let handle = tokio::spawn(async move {
-            let avoid = house_avoid_terms();
+            let avoid = house_avoid_terms(false);
             let request = match ImageRequest::new(
                 &prompt,
                 &media_name,

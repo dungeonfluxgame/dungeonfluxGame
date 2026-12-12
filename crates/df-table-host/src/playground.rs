@@ -19,6 +19,7 @@
 mod audit;
 pub(crate) mod clients;
 mod controls_state;
+pub mod encoding;
 #[cfg_attr(
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")

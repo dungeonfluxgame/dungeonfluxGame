@@ -167,14 +167,25 @@ pub async fn file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>)
         return StatusCode::NOT_FOUND.into_response();
     }
     if file == VFX_MANIFEST_FILE {
-        let missing = manifest.sprites.missing_art();
+        let unresolved = manifest.sprites.unresolved_art();
+        let fallback_count = manifest
+            .sprites
+            .missing_art()
+            .len()
+            .saturating_sub(unresolved.len());
+        let missing_label = if unresolved.is_empty() {
+            "none".to_owned()
+        } else {
+            unresolved.join(",")
+        };
         record(format!(
-            "BATTLE vfx manifest served families={} spells={} attacks={} art={} missing_art={}",
+            "BATTLE vfx manifest served families={} spells={} attacks={} art={} missing_art={} \
+             fallback_art={fallback_count}",
             manifest.families.len(),
             manifest.spells.len(),
             manifest.attacks.len(),
             manifest.sprites.art.len(),
-            missing.join(","),
+            missing_label,
         ));
     }
     let root = host.assets_directory().join(VFX_DIRECTORY);

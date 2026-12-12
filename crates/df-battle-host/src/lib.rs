@@ -17,6 +17,7 @@
 pub mod arena;
 pub mod audio;
 pub mod catalog;
+pub mod custom_model;
 pub mod dice;
 pub mod encounter;
 pub mod feed;

@@ -33,13 +33,22 @@ use df_scene_layout::{CharacterCue, CueKind};
 
 use super::scene_plate::{
     CameraShot, ContinuityMode, PlateRenderSpec, PlateSlot, RoomPlatePromptInput, ScenePlatePolicy,
-    UPDATING_SCENE_TITLE, attach_hero_visual_conditions, build_room_plate_prompt_with_conditions,
-    build_turn_plate_prompt_with_conditions, cached_plate_covers_npcs, choose_continuity_base,
-    clock_refresh_continuity_mode, collect_seated_hero_visuals, moving_to_scene_title,
-    next_clock_camera_shot, quiet_anchored_bubbles_changes, restore_cached_plate,
+    TurnPlatePromptInput, UPDATING_SCENE_TITLE, attach_hero_visual_conditions,
+    build_room_plate_prompt_with_context, build_turn_plate_prompt_with_context,
+    cached_plate_covers_npcs, choose_continuity_base, clock_refresh_continuity_mode,
+    collect_seated_hero_visuals, moving_to_scene_title, next_clock_camera_shot,
+    quiet_anchored_bubbles_changes, resolve_cast_sheet_tags, restore_cached_plate,
     should_break_continuity_for_action, should_render_clock_plate,
     should_render_turn_plate_for_slot, spawn_missing_npc_portraits, spawn_scene_plate_render,
     spawn_scene_plate_render_with_title,
+};
+use super::story_spine::{
+    CampaignSpineDelta, MAXIMUM_NPC_MEMORY_ACTIONS, MAXIMUM_PROMPT_HERO_DEEDS,
+    MAXIMUM_TIME_ADVANCE_MINUTES, MAXIMUM_WEATHER_CHARS, PacingAdvance, PacingDirective,
+    StorySpineState, apply_spine_turn_updates, bootstrap_campaign_spine,
+    build_action_history_lines, build_character_ledger_json, normalize_obstacle_key,
+    save_story_spine, select_npc_participated_actions, spine_delta_schema, storyteller_route,
+    truncate_chars,
 };
 use super::{MusicMood, NarrativeSignal, SessionZeroConstraints, clean_phrase, emit_tempo_signal};
 use crate::creation::{
@@ -51,7 +60,8 @@ use crate::persona::story::content_safety_rule;
 use crate::seat::adventure::AdventureMode;
 use crate::seat::book::Book;
 use crate::seat::live_state::{
-    PersistedSceneNpc, WitnessedBeat, save_checkpoint, snapshot_from_state,
+    PersistedSceneNpc, WitnessedBeat, load_clues_state, normalize_clue_key, save_checkpoint,
+    save_clues_state, snapshot_from_state,
 };
 use crate::seat::talk::{Asking, InboxEntry, SavedLine};
 use crate::speech::Speech;
@@ -79,6 +89,8 @@ const MAXIMUM_NPC_KNOWS: usize = 8;
 /// Maximum persistent active story leads retained across turns and restarts (`ALPHA-096`,
 /// `ALPHA-135`).
 pub(super) const MAXIMUM_STORY_LEADS: usize = 64;
+/// Maximum unresolved macro-plot leads forwarded to the Storyteller prompt window (`ALPHA-156`).
+pub(super) const MAXIMUM_PROMPT_ACTIVE_LEADS: usize = 12;
 /// Minimum dwell time a player's TV speech bubble stays readable before the next speaker or
 /// incoming chat replaces it (`ALPHA-136`).
 pub(super) const MINIMUM_PLAYER_BUBBLE_DWELL_MS: u64 = 2_400;
@@ -231,18 +243,36 @@ pub(super) const STORYTELLER_TURN_INSTRUCTION: &str = concat!(
     "\"low_angle_heroic\" on twists or looming threats, and \"detail_insert\" when focusing on ",
     "hands or props; check adventure.last_camera_shot and avoid repeating the exact same shot ",
     "when the mood shifts. ",
-    "Write prompt_for_party as a crisp, engaging question inviting the party's next move, ",
-    "weaving in relevant uncovered clues from adventure.active_leads when they sharpen the ",
-    "moment. Always populate suggested_actions with 3 concise, scene-contextual actions (short ",
-    "2 to 5 word label + 1st-person line) that follow the current conversation and actively ",
-    "flavor options with concrete discovered clues from adventure.active_leads (naming specific ",
-    "evidence, suspects, places, or leads the party actually found rather than generic filler). ",
-    "Whenever the party discovers a new ",
-    "clue, quest hook, bounty notice, suspect, or key lead worth remembering past recent turns, ",
-    "record a concise one-line summary formatted as \"Short Clue Title: what was found\" in ",
-    "story_lead_update (otherwise null); check ",
-    "adventure.active_leads in facts so earlier leads stay alive. Set ",
-    "render_scene_plate to true and write a rich grounded live-action visual description in ",
+    "Write prompt_for_party as a crisp, role-neutral question inviting the party's next move ",
+    "(never naming a specific player hero), weaving in relevant uncovered clues from ",
+    "adventure.active_leads when they sharpen the moment. Populate suggested_actions with 3 ",
+    "concise, role-neutral fallback actions (2 to 5 word label + 1st-person line with zero hero ",
+    "proper names). ALSO populate seat_asks with one entry per active seat in party[] giving ",
+    "each seated hero a contextual prompt and 3 tailored 1st-person suggested_actions matching ",
+    "THAT hero's class, spells, position, and immediate situation (never referring to that seat's ",
+    "own hero by proper name in 3rd-person). ",
+    "World Time & Campaign Continuity: always set time_advance_minutes realistically (0 to 1 for ",
+    "a rapid exchange, 2 to 5 for searching/dialogue/picking a lock, 10 to 30 for travel or ",
+    "thorough investigation, 60 for a Short Rest, 480 for a Long Rest) and set weather_update ",
+    "only when weather genuinely shifts (otherwise null). Strictly honor character_ledger and ",
+    "relevant_action_history in facts — NEVER retcon a rescued NPC back into captivity or list a ",
+    "dead NPC as alive without an explicit spine_delta.npc_updates entry with transition_reason. ",
+    "Use spine_delta (otherwise null) to update milestones, antagonist clock, NPC status/debts, ",
+    "hero deeds, and durable action_record entries worth remembering 40+ turns later. ",
+    "Macro Clues vs. Tactical Details: use lead_update (set legacy story_lead_update to null). ",
+    "Set lead_update.scope to \"macro_plot\" ONLY for durable mystery, villain, suspect, faction, ",
+    "secret location, or quest-artifact leads (action: add, update, or resolve with a stable ",
+    "snake_case lead_key). Set lead_update.scope to \"tactical_detail\" for ephemeral single-room ",
+    "mechanical steps (a chest peg, hinge, latch, or thread) so they stay in room state and NEVER ",
+    "pollute the Clue Board. ",
+    "Anti-Stalling Pacing: track any multi-step micro-obstacle with a stable snake_case ",
+    "active_obstacle_key (null once resolved or when none is active). Resolve any obstacle in at ",
+    "most 2 checks (1 check on a decisive Natural 20 or beating DC by 5+); NEVER spawn nested ",
+    "sub-obstacles on the same lock or hinge. Strictly obey pacing.directive in facts: when ",
+    "\"resolve_obstacle_now\", set roll_request and active_obstacle_key to null and resolve the ",
+    "obstacle cleanly; when \"inject_world_move\", introduce an unmistakable external event and ",
+    "set spine_delta.world_move_injected to true. ",
+    "Set render_scene_plate to true and write a rich grounded live-action visual description in ",
     "scene_visual_prompt (no readable text, no character names as signage) whenever the location ",
     "changes, a new NPC arrives, or a striking camera shift occurs; whenever render_scene_plate ",
     "is true, name one concrete visual focal point (the speaking NPC, threatened figure, ",
@@ -571,6 +601,79 @@ pub(super) enum ArrivalMode {
     Forced,
 }
 
+/// Whether a discovered note belongs on the durable Macro Clue Board or ephemeral room state
+/// (`ALPHA-156`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum LeadScope {
+    MacroPlot,
+    TacticalDetail,
+}
+
+impl LeadScope {
+    pub(super) const ALL: [Self; 2] = [Self::MacroPlot, Self::TacticalDetail];
+
+    pub(super) const fn key(self) -> &'static str {
+        match self {
+            Self::MacroPlot => "macro_plot",
+            Self::TacticalDetail => "tactical_detail",
+        }
+    }
+}
+
+/// Closed mutation verb for [`StoryLeadUpdate`] (`ALPHA-156`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum LeadAction {
+    Add,
+    Update,
+    Resolve,
+}
+
+impl LeadAction {
+    pub(super) const ALL: [Self; 3] = [Self::Add, Self::Update, Self::Resolve];
+
+    pub(super) const fn key(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Update => "update",
+            Self::Resolve => "resolve",
+        }
+    }
+}
+
+/// Closed-schema clue/detail update separating durable macro leads from ephemeral room steps
+/// (`ALPHA-156`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoryLeadUpdate {
+    pub(super) scope: LeadScope,
+    pub(super) action: LeadAction,
+    pub(super) lead_key: String,
+    pub(super) title: String,
+    pub(super) summary: String,
+}
+
+/// Per-seat contextual `Act` prompt and suggested actions tailored to one seated hero
+/// (`ALPHA-111`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SeatAskDraft {
+    pub(super) seat: u64,
+    pub(super) prompt: String,
+    #[serde(default)]
+    pub(super) suggested_actions: Vec<SuggestedLine>,
+}
+
+fn deserialize_clamped_minutes<'de, D>(deserializer: D) -> Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = i64::deserialize(deserializer)?;
+    let clamped = raw.clamp(0, i64::from(MAXIMUM_TIME_ADVANCE_MINUTES));
+    u16::try_from(clamped).map_err(serde::de::Error::custom)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StorytellerTurn {
@@ -586,7 +689,19 @@ pub(super) struct StorytellerTurn {
     #[serde(default)]
     pub(super) suggested_actions: Vec<SuggestedLine>,
     #[serde(default)]
+    pub(super) seat_asks: Vec<SeatAskDraft>,
+    #[serde(default)]
     pub(super) story_lead_update: Option<String>,
+    #[serde(default)]
+    pub(super) lead_update: Option<StoryLeadUpdate>,
+    #[serde(default, deserialize_with = "deserialize_clamped_minutes")]
+    pub(super) time_advance_minutes: u16,
+    #[serde(default)]
+    pub(super) weather_update: Option<String>,
+    #[serde(default)]
+    pub(super) active_obstacle_key: Option<String>,
+    #[serde(default)]
+    pub(super) spine_delta: Option<CampaignSpineDelta>,
     pub(super) music_mood: MusicMood,
     pub(super) camera_shot: CameraShot,
     pub(super) render_scene_plate: bool,
@@ -611,6 +726,8 @@ pub(super) enum TurnParseError {
     InvalidRollSeat { seat: u64 },
     MissingSkillForSkillCheck,
     InvalidDamageDice { dice: String },
+    ObstacleStallCapExceeded { obstacle: String },
+    CanonContradiction { speaker: String },
 }
 
 impl fmt::Display for TurnParseError {
@@ -632,239 +749,313 @@ impl fmt::Display for TurnParseError {
             Self::InvalidDamageDice { dice } => {
                 write!(formatter, "roll_request damage_dice '{dice}' is invalid")
             }
+            Self::ObstacleStallCapExceeded { obstacle } => write!(
+                formatter,
+                "pacing cap exceeded on obstacle '{obstacle}': set roll_request to null, \
+                 active_obstacle_key to null, and resolve the obstacle decisively now"
+            ),
+            Self::CanonContradiction { speaker } => write!(
+                formatter,
+                "canon contradiction: '{speaker}' is canonically dead; omit them from live \
+                 scene_npcs or provide spine_delta.npc_updates with explicit transition_reason"
+            ),
         }
     }
 }
 
 /// Strict closed JSON schema accepted by OpenAI Responses structured outputs (`strict: true`).
 pub(super) fn storyteller_turn_schema() -> Value {
-    let abilities: Vec<&str> = Ability::ALL.iter().map(|ability| ability.key()).collect();
-    let skills: Vec<&str> = Skill::ALL.iter().map(|skill| skill.key()).collect();
     let moods: Vec<&str> = MusicMood::ALL.iter().map(|mood| mood.key()).collect();
     let shots: Vec<&str> = CameraShot::ALL.iter().map(|shot| shot.key()).collect();
     let battle_presets: Vec<&str> = BattlePreset::ALL.iter().map(|p| p.key()).collect();
     let battle_scenes: Vec<&str> = BattleScene::ALL.iter().map(|s| s.key()).collect();
+    let mut properties = serde_json::Map::new();
+    properties.insert("narration".to_owned(), json!({ "type": "string" }));
+    properties.insert("speaker".to_owned(), json!({ "type": "string" }));
+    properties.insert(
+        "speaker_kind".to_owned(),
+        json!({ "type": "string", "enum": ["storyteller", "npc"] }),
+    );
+    properties.insert("npc_speech".to_owned(), npc_speech_schema());
+    properties.insert("scene_npcs".to_owned(), scene_npcs_schema());
+    properties.insert(
+        "visual_condition_updates".to_owned(),
+        visual_condition_updates_schema(),
+    );
+    properties.insert("location".to_owned(), json!({ "type": "string" }));
+    properties.insert("prompt_for_party".to_owned(), json!({ "type": "string" }));
+    properties.insert("suggested_actions".to_owned(), suggested_actions_schema());
+    properties.insert("seat_asks".to_owned(), seat_asks_schema());
+    properties.insert(
+        "story_lead_update".to_owned(),
+        json!({ "anyOf": [{ "type": "null" }, { "type": "string" }] }),
+    );
+    properties.insert("lead_update".to_owned(), lead_update_schema());
+    properties.insert(
+        "time_advance_minutes".to_owned(),
+        json!({ "type": "integer" }),
+    );
+    properties.insert(
+        "weather_update".to_owned(),
+        json!({ "anyOf": [{ "type": "null" }, { "type": "string" }] }),
+    );
+    properties.insert(
+        "active_obstacle_key".to_owned(),
+        json!({ "anyOf": [{ "type": "null" }, { "type": "string" }] }),
+    );
+    properties.insert(
+        "spine_delta".to_owned(),
+        json!({ "anyOf": [{ "type": "null" }, spine_delta_schema()] }),
+    );
+    properties.insert(
+        "music_mood".to_owned(),
+        json!({ "type": "string", "enum": moods }),
+    );
+    properties.insert(
+        "camera_shot".to_owned(),
+        json!({ "type": "string", "enum": shots }),
+    );
+    properties.insert(
+        "render_scene_plate".to_owned(),
+        json!({ "type": "boolean" }),
+    );
+    properties.insert(
+        "scene_visual_prompt".to_owned(),
+        json!({ "type": "string" }),
+    );
+    properties.insert("roll_request".to_owned(), roll_request_schema());
+    properties.insert(
+        "magic_action".to_owned(),
+        json!({ "anyOf": [{ "type": "null" }, narrative_magic_action_schema()] }),
+    );
+    properties.insert(
+        "combat_trigger".to_owned(),
+        json!({
+            "anyOf": [
+                { "type": "null" },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["preset", "scene", "title"],
+                    "properties": {
+                        "preset": { "type": "string", "enum": battle_presets },
+                        "scene": { "type": "string", "enum": battle_scenes },
+                        "title": { "type": "string" }
+                    }
+                }
+            ]
+        }),
+    );
+    properties.insert("spatial_update".to_owned(), spatial_update_schema());
+    properties.insert(
+        "discoveries".to_owned(),
+        json!({ "type": "array", "items": place_discovery_schema() }),
+    );
+    properties.insert(
+        "place_mutations".to_owned(),
+        json!({ "type": "array", "items": place_mutation_schema() }),
+    );
+    properties.insert(
+        "arrival_mode".to_owned(),
+        json!({ "type": "string", "enum": ["none", "voluntary", "forced"] }),
+    );
+    properties.insert(
+        "room_blueprint".to_owned(),
+        json!({ "anyOf": [{ "type": "null" }, room_blueprint_schema()] }),
+    );
+    properties.insert(
+        "room_state_delta".to_owned(),
+        json!({ "anyOf": [{ "type": "null" }, room_state_delta_schema()] }),
+    );
+    let required: Vec<Value> = properties
+        .keys()
+        .map(|key| Value::String(key.clone()))
+        .collect();
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": required,
+        "properties": Value::Object(properties),
+    })
+}
+
+fn npc_speech_schema() -> Value {
     let genders = ["female", "male", "neutral"];
     let ages = ["child", "adult", "elder"];
     let deliveries: Vec<&str> = VoiceDelivery::ALL.iter().map(|d| d.as_str()).collect();
     json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-            "narration",
-            "speaker",
-            "speaker_kind",
-            "npc_speech",
-            "scene_npcs",
-            "visual_condition_updates",
-            "location",
-            "prompt_for_party",
-            "suggested_actions",
-            "story_lead_update",
-            "music_mood",
-            "camera_shot",
-            "render_scene_plate",
-            "scene_visual_prompt",
-            "roll_request",
-            "magic_action",
-            "combat_trigger",
-            "spatial_update",
-            "discoveries",
-            "place_mutations",
-            "arrival_mode",
-            "room_blueprint",
-            "room_state_delta"
-        ],
-        "properties": {
-            "narration": { "type": "string" },
-            "speaker": { "type": "string" },
-            "speaker_kind": { "type": "string", "enum": ["storyteller", "npc"] },
-            "npc_speech": {
-                "anyOf": [
-                    { "type": "null" },
-                    {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": [
-                            "speaker",
-                            "line",
-                            "voice_gender",
-                            "voice_age",
-                            "delivery",
-                            "npc_knows",
-                            "addressed_npc"
-                        ],
-                        "properties": {
-                            "speaker": { "type": "string" },
-                            "line": { "type": "string" },
-                            "voice_gender": { "type": "string", "enum": genders },
-                            "voice_age": { "type": "string", "enum": ages },
-                            "delivery": { "type": "string", "enum": deliveries },
-                            "npc_knows": {
-                                "type": "array",
-                                "items": { "type": "string" }
-                            },
-                            "addressed_npc": {
-                                "anyOf": [{ "type": "null" }, { "type": "string" }]
-                            }
-                        }
-                    }
-                ]
-            },
-            "scene_npcs": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": [
-                        "name",
-                        "look",
-                        "voice_gender",
-                        "voice_age",
-                        "replaces_name",
-                        "visual_condition"
-                    ],
-                    "properties": {
-                        "name": { "type": "string" },
-                        "look": { "type": "string" },
-                        "voice_gender": { "type": "string", "enum": genders },
-                        "voice_age": { "type": "string", "enum": ages },
-                        "replaces_name": {
-                            "anyOf": [{ "type": "null" }, { "type": "string" }]
-                        },
-                        "visual_condition": {
-                            "anyOf": [{ "type": "null" }, { "type": "string" }]
-                        }
-                    }
+        "anyOf": [
+            { "type": "null" },
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                    "speaker",
+                    "line",
+                    "voice_gender",
+                    "voice_age",
+                    "delivery",
+                    "npc_knows",
+                    "addressed_npc"
+                ],
+                "properties": {
+                    "speaker": { "type": "string" },
+                    "line": { "type": "string" },
+                    "voice_gender": { "type": "string", "enum": genders },
+                    "voice_age": { "type": "string", "enum": ages },
+                    "delivery": { "type": "string", "enum": deliveries },
+                    "npc_knows": { "type": "array", "items": { "type": "string" } },
+                    "addressed_npc": { "anyOf": [{ "type": "null" }, { "type": "string" }] }
                 }
-            },
-            "visual_condition_updates": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["target_type", "seat", "name", "condition"],
-                    "properties": {
-                        "target_type": { "type": "string", "enum": ["hero", "npc"] },
-                        "seat": {
-                            "anyOf": [{ "type": "null" }, { "type": "integer" }]
-                        },
-                        "name": { "type": "string" },
-                        "condition": {
-                            "anyOf": [{ "type": "null" }, { "type": "string" }]
-                        }
-                    }
-                }
-            },
-            "location": { "type": "string" },
-            "prompt_for_party": { "type": "string" },
-            "suggested_actions": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["label", "line"],
-                    "properties": {
-                        "label": { "type": "string" },
-                        "line": { "type": "string" }
-                    }
-                }
-            },
-            "story_lead_update": {
-                "anyOf": [{ "type": "null" }, { "type": "string" }]
-            },
-            "music_mood": { "type": "string", "enum": moods },
-            "camera_shot": { "type": "string", "enum": shots },
-            "render_scene_plate": { "type": "boolean" },
-            "scene_visual_prompt": { "type": "string" },
-            "roll_request": {
-                "anyOf": [
-                    { "type": "null" },
-                    {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": [
-                            "seat",
-                            "kind",
-                            "ability",
-                            "skill",
-                            "dc_or_ac",
-                            "label",
-                            "target_name",
-                            "weapon_name",
-                            "damage_dice"
-                        ],
-                        "properties": {
-                            "seat": { "type": "integer" },
-                            "kind": {
-                                "type": "string",
-                                "enum": [
-                                    "ability_check",
-                                    "skill_check",
-                                    "saving_throw",
-                                    "attack_roll"
-                                ]
-                            },
-                            "ability": { "type": "string", "enum": abilities },
-                            "skill": {
-                                "anyOf": [
-                                    { "type": "null" },
-                                    { "type": "string", "enum": skills }
-                                ]
-                            },
-                            "dc_or_ac": { "type": "integer" },
-                            "label": { "type": "string" },
-                            "target_name": {
-                                "anyOf": [{ "type": "null" }, { "type": "string" }]
-                            },
-                            "weapon_name": {
-                                "anyOf": [{ "type": "null" }, { "type": "string" }]
-                            },
-                            "damage_dice": {
-                                "anyOf": [{ "type": "null" }, { "type": "string" }]
-                            }
-                        }
-                    }
-                ]
-            },
-            "magic_action": {
-                "anyOf": [{ "type": "null" }, narrative_magic_action_schema()]
-            },
-            "combat_trigger": {
-                "anyOf": [
-                    { "type": "null" },
-                    {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["preset", "scene", "title"],
-                        "properties": {
-                            "preset": { "type": "string", "enum": battle_presets },
-                            "scene": { "type": "string", "enum": battle_scenes },
-                            "title": { "type": "string" }
-                        }
-                    }
-                ]
-            },
-            "spatial_update": spatial_update_schema(),
-            "discoveries": {
-                "type": "array",
-                "items": place_discovery_schema()
-            },
-            "place_mutations": {
-                "type": "array",
-                "items": place_mutation_schema()
-            },
-            "arrival_mode": {
-                "type": "string",
-                "enum": ["none", "voluntary", "forced"]
-            },
-            "room_blueprint": {
-                "anyOf": [{ "type": "null" }, room_blueprint_schema()]
-            },
-            "room_state_delta": {
-                "anyOf": [{ "type": "null" }, room_state_delta_schema()]
+            }
+        ]
+    })
+}
+
+fn scene_npcs_schema() -> Value {
+    let genders = ["female", "male", "neutral"];
+    let ages = ["child", "adult", "elder"];
+    json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+                "name",
+                "look",
+                "voice_gender",
+                "voice_age",
+                "replaces_name",
+                "visual_condition"
+            ],
+            "properties": {
+                "name": { "type": "string" },
+                "look": { "type": "string" },
+                "voice_gender": { "type": "string", "enum": genders },
+                "voice_age": { "type": "string", "enum": ages },
+                "replaces_name": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
+                "visual_condition": { "anyOf": [{ "type": "null" }, { "type": "string" }] }
             }
         }
+    })
+}
+
+fn visual_condition_updates_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["target_type", "seat", "name", "condition"],
+            "properties": {
+                "target_type": { "type": "string", "enum": ["hero", "npc"] },
+                "seat": { "anyOf": [{ "type": "null" }, { "type": "integer" }] },
+                "name": { "type": "string" },
+                "condition": { "anyOf": [{ "type": "null" }, { "type": "string" }] }
+            }
+        }
+    })
+}
+
+fn suggested_actions_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["label", "line"],
+            "properties": {
+                "label": { "type": "string" },
+                "line": { "type": "string" }
+            }
+        }
+    })
+}
+
+fn seat_asks_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["seat", "prompt", "suggested_actions"],
+            "properties": {
+                "seat": { "type": "integer" },
+                "prompt": { "type": "string" },
+                "suggested_actions": suggested_actions_schema()
+            }
+        }
+    })
+}
+
+fn lead_update_schema() -> Value {
+    let lead_scopes: Vec<&str> = LeadScope::ALL.iter().map(|s| s.key()).collect();
+    let lead_actions: Vec<&str> = LeadAction::ALL.iter().map(|a| a.key()).collect();
+    json!({
+        "anyOf": [
+            { "type": "null" },
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["scope", "action", "lead_key", "title", "summary"],
+                "properties": {
+                    "scope": { "type": "string", "enum": lead_scopes },
+                    "action": { "type": "string", "enum": lead_actions },
+                    "lead_key": { "type": "string" },
+                    "title": { "type": "string" },
+                    "summary": { "type": "string" }
+                }
+            }
+        ]
+    })
+}
+
+fn roll_request_schema() -> Value {
+    let abilities: Vec<&str> = Ability::ALL.iter().map(|ability| ability.key()).collect();
+    let skills: Vec<&str> = Skill::ALL.iter().map(|skill| skill.key()).collect();
+    json!({
+        "anyOf": [
+            { "type": "null" },
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                    "seat",
+                    "kind",
+                    "ability",
+                    "skill",
+                    "dc_or_ac",
+                    "label",
+                    "target_name",
+                    "weapon_name",
+                    "damage_dice"
+                ],
+                "properties": {
+                    "seat": { "type": "integer" },
+                    "kind": {
+                        "type": "string",
+                        "enum": [
+                            "ability_check",
+                            "skill_check",
+                            "saving_throw",
+                            "attack_roll"
+                        ]
+                    },
+                    "ability": { "type": "string", "enum": abilities },
+                    "skill": {
+                        "anyOf": [
+                            { "type": "null" },
+                            { "type": "string", "enum": skills }
+                        ]
+                    },
+                    "dc_or_ac": { "type": "integer" },
+                    "label": { "type": "string" },
+                    "target_name": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
+                    "weapon_name": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
+                    "damage_dice": { "anyOf": [{ "type": "null" }, { "type": "string" }] }
+                }
+            }
+        ]
     })
 }
 
@@ -1215,6 +1406,53 @@ pub(super) fn parse_turn_response(
         .map(str::trim)
         .filter(|lead| !lead.is_empty())
         .map(str::to_owned);
+    parsed.lead_update = parsed.lead_update.and_then(|mut update| {
+        update.lead_key = normalize_obstacle_key(&update.lead_key).unwrap_or_default();
+        update.title = truncate_chars(update.title.trim(), 48);
+        update.summary = truncate_chars(update.summary.trim(), 180);
+        if update.title.is_empty() && update.summary.is_empty() {
+            return None;
+        }
+        if update.lead_key.is_empty() {
+            update.lead_key = normalize_obstacle_key(&update.title)
+                .unwrap_or_else(|| lead_stable_id(&update.summary));
+        }
+        Some(update)
+    });
+    parsed.time_advance_minutes = parsed
+        .time_advance_minutes
+        .min(MAXIMUM_TIME_ADVANCE_MINUTES);
+    parsed.weather_update = parsed
+        .weather_update
+        .as_deref()
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .map(|w| truncate_chars(w, MAXIMUM_WEATHER_CHARS));
+    parsed.active_obstacle_key = parsed
+        .active_obstacle_key
+        .as_deref()
+        .and_then(normalize_obstacle_key);
+    parsed.seat_asks = parsed
+        .seat_asks
+        .into_iter()
+        .filter_map(|mut draft| {
+            if !active_seats.contains(&draft.seat) {
+                return None;
+            }
+            draft.prompt = draft.prompt.trim().to_owned();
+            draft.suggested_actions = draft
+                .suggested_actions
+                .into_iter()
+                .filter_map(|mut card| {
+                    card.label = card.label.trim().to_owned();
+                    card.line = card.line.trim().to_owned();
+                    (!card.label.is_empty() && !card.line.is_empty()).then_some(card)
+                })
+                .take(3)
+                .collect();
+            (!draft.prompt.is_empty() || !draft.suggested_actions.is_empty()).then_some(draft)
+        })
+        .collect();
     for npc in &mut parsed.scene_npcs {
         npc.name = npc.name.trim().to_owned();
         npc.look = npc.look.trim().to_owned();
@@ -1742,28 +1980,38 @@ pub(super) async fn trigger_clock_plate_refresh(
     let clock_shot = next_clock_camera_shot(state.last_camera_shot, !state.scene_npcs.is_empty());
     let mut heroes = collect_seated_hero_visuals(app).await;
     attach_hero_visual_conditions(&mut heroes, &state.hero_visual_conditions);
+    let world_clock = app.narrative().spine_snapshot().world_clock;
+    let cast_sheet_tags =
+        resolve_cast_sheet_tags(app, &heroes, &state.scene_npcs, continuity_base.is_some());
+    let tags_ref = (!cast_sheet_tags.is_empty()).then_some(&cast_sheet_tags);
     let ambient_beat =
         "Subtle ambient continuation of the current scene preserving all room details and people.";
     let prompt = match (&blueprint, &room_state) {
-        (Some(bp), Some(rs)) => build_room_plate_prompt_with_conditions(RoomPlatePromptInput {
-            place_name: &place_name,
-            blueprint: bp,
-            room_state: rs,
-            visual_beat: ambient_beat,
+        (Some(bp), Some(rs)) => build_room_plate_prompt_with_context(
+            RoomPlatePromptInput {
+                place_name: &place_name,
+                blueprint: bp,
+                room_state: rs,
+                visual_beat: ambient_beat,
+                heroes: &heroes,
+                npc_conditions: &state.npc_visual_conditions,
+                editing_base: continuity_base.is_some(),
+                camera_shot: clock_shot,
+            },
+            Some(&world_clock),
+            tags_ref,
+        ),
+        _ => build_turn_plate_prompt_with_context(TurnPlatePromptInput {
+            location: &place_name,
+            visual_prompt: ambient_beat,
             heroes: &heroes,
+            scene_npcs: &state.scene_npcs,
             npc_conditions: &state.npc_visual_conditions,
             editing_base: continuity_base.is_some(),
             camera_shot: clock_shot,
+            world_clock: Some(&world_clock),
+            cast_sheet_tags: tags_ref,
         }),
-        _ => build_turn_plate_prompt_with_conditions(
-            &place_name,
-            ambient_beat,
-            &heroes,
-            &state.scene_npcs,
-            &state.npc_visual_conditions,
-            continuity_base.is_some(),
-            clock_shot,
-        ),
     };
     spawn_scene_plate_render(
         Arc::clone(app),
@@ -1931,7 +2179,23 @@ pub(super) struct TurnFactsContext<'a> {
     pub(super) current_room: Value,
 }
 
+#[cfg(test)]
 pub(super) fn build_turn_facts(state: &DmLoopState, context: TurnFactsContext<'_>) -> Value {
+    build_turn_facts_with_spine(state, context, None, "")
+}
+
+/// Builds Pass-1 Storyteller `facts` JSON in cache-friendly order (`ALPHA-156`): slow-changing
+/// `session_zero` and hidden `campaign_spine_dm_only` sit first for high Responses prompt-cache
+/// hit rates, followed by `world_time`, `current_place`, bounded `character_ledger`,
+/// `relevant_action_history`, `pacing`, top-12 unresolved `active_leads`, `atlas_context`,
+/// `current_room`, `party` (with hero deeds/promises/tags), `scene_npcs`, `recent_rolls`,
+/// `recent_transcript`, and `incoming_action`.
+pub(super) fn build_turn_facts_with_spine(
+    state: &DmLoopState,
+    context: TurnFactsContext<'_>,
+    spine: Option<&StorySpineState>,
+    current_place_id: &str,
+) -> Value {
     let TurnFactsContext {
         constraints,
         party,
@@ -1955,6 +2219,22 @@ pub(super) fn build_turn_facts(state: &DmLoopState, context: TurnFactsContext<'_
         .iter()
         .map(|hero| {
             let magic = hero.magic.as_ref();
+            let ledger = spine.and_then(|s| s.characters.heroes.get(&hero.seat));
+            let deeds: Vec<&str> = ledger
+                .map(|entry| {
+                    let take_start = entry
+                        .notable_deeds
+                        .len()
+                        .saturating_sub(MAXIMUM_PROMPT_HERO_DEEDS);
+                    entry.notable_deeds[take_start..]
+                        .iter()
+                        .map(String::as_str)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let promises: &[String] =
+                ledger.map_or(&[], |entry| entry.promises_or_debts.as_slice());
+            let rep_tags: &[String] = ledger.map_or(&[], |entry| entry.reputation_tags.as_slice());
             json!({
                 "seat": hero.seat,
                 "name": hero.name,
@@ -1971,6 +2251,9 @@ pub(super) fn build_turn_facts(state: &DmLoopState, context: TurnFactsContext<'_
                 "pronouns": hero.effective_pronouns(),
                 "backstory": hero.backstory,
                 "visual_condition": state.hero_visual_conditions.get(&hero.seat),
+                "notable_deeds": deeds,
+                "promises_or_debts": promises,
+                "reputation_tags": rep_tags,
                 "spell_slots": magic.map_or(&[][..], |m| m.spell_slots.as_slice()),
                 "features": magic.map_or(&[][..], |m| m.features.as_slice()),
                 "spellcasting_ability": magic.and_then(|m| m.spellcasting_ability.as_deref()),
@@ -1997,36 +2280,91 @@ pub(super) fn build_turn_facts(state: &DmLoopState, context: TurnFactsContext<'_
             })
         })
         .collect();
-    json!({
-        "adventure": {
-            "title": state.adventure_title,
-            "mode": state.adventure_mode.key(),
-            "location": state.current_location,
-            "turn_number": state.turn_number,
-            "last_camera_shot": state.last_camera_shot.map(CameraShot::key),
-            "active_leads": state.story_leads,
-        },
-        "atlas_context": atlas_context,
-        "current_room": current_room,
-        "session_zero": {
+    let present_npc_names: Vec<String> = state
+        .scene_npcs
+        .iter()
+        .map(|npc| npc.name.clone())
+        .collect();
+    let lead_start = state
+        .story_leads
+        .len()
+        .saturating_sub(MAXIMUM_PROMPT_ACTIVE_LEADS);
+    let active_leads = &state.story_leads[lead_start..];
+
+    let mut root = serde_json::Map::new();
+    root.insert(
+        "session_zero".to_owned(),
+        json!({
             "humour": constraints.humour,
             "violence": constraints.violence,
             "novice_help": constraints.novice_help,
             "lines": constraints.lines,
             "veils": constraints.veils,
-        },
-        "party": party_json,
-        "scene_npcs": scene_npcs_json,
-        "recent_rolls": state.recent_rolls,
-        "recent_transcript": recent,
-        "incoming_action": {
+        }),
+    );
+    if let Some(spine_state) = spine {
+        if spine_state.spine.is_seeded() {
+            root.insert(
+                "campaign_spine_dm_only".to_owned(),
+                spine_state.spine.to_dm_only_json(),
+            );
+        }
+        root.insert(
+            "world_time".to_owned(),
+            spine_state.world_clock.to_public_json(),
+        );
+        root.insert(
+            "current_place".to_owned(),
+            json!({
+                "place_id": current_place_id,
+                "place_name": state.current_location,
+            }),
+        );
+        root.insert(
+            "character_ledger".to_owned(),
+            build_character_ledger_json(spine_state, current_place_id, &present_npc_names),
+        );
+        root.insert(
+            "relevant_action_history".to_owned(),
+            json!(build_action_history_lines(
+                spine_state,
+                current_place_id,
+                &present_npc_names
+            )),
+        );
+        root.insert(
+            "pacing".to_owned(),
+            spine_state.pacing.to_turn_json(state.turn_number),
+        );
+    }
+    root.insert(
+        "adventure".to_owned(),
+        json!({
+            "title": state.adventure_title,
+            "mode": state.adventure_mode.key(),
+            "location": state.current_location,
+            "turn_number": state.turn_number,
+            "last_camera_shot": state.last_camera_shot.map(CameraShot::key),
+            "active_leads": active_leads,
+        }),
+    );
+    root.insert("atlas_context".to_owned(), json!(atlas_context));
+    root.insert("current_room".to_owned(), current_room);
+    root.insert("party".to_owned(), json!(party_json));
+    root.insert("scene_npcs".to_owned(), json!(scene_npcs_json));
+    root.insert("recent_rolls".to_owned(), json!(state.recent_rolls));
+    root.insert("recent_transcript".to_owned(), json!(recent));
+    root.insert(
+        "incoming_action".to_owned(),
+        json!({
             "seat": action.seat,
             "actor_name": actor_name,
             "kind": action.kind,
             "text": action.text,
             "target": action.target,
-        }
-    })
+        }),
+    );
+    Value::Object(root)
 }
 
 /// Builds a single character cue scene change (`CueKind::Thinking`, `Speaking`, or `Quiet`).
@@ -2528,16 +2866,34 @@ async fn process_player_turn(
 
     // Record the player's action in the shared Story transcript before asking the Storyteller.
     app.seats().hear(Some(actor_name), &action.text);
+    app.narrative().wait_for_initial_spine().await;
+    let spine_snapshot = app.narrative().spine_snapshot();
+    let directive = spine_snapshot.pacing.directive(state.turn_number);
+    if directive != PacingDirective::Normal || spine_snapshot.pacing.active_obstacle_key.is_some() {
+        app.record_line(format!(
+            "NARRATIVE pacing_directive turn={} directive={} room_turns={} obstacle={} checks={}",
+            state.turn_number,
+            directive.key(),
+            spine_snapshot.pacing.turns_in_current_place,
+            spine_snapshot
+                .pacing
+                .active_obstacle_key
+                .as_deref()
+                .unwrap_or("none"),
+            spine_snapshot.pacing.checks_on_current_obstacle,
+        ));
+    }
     let transcript = app.seats().talk().snapshot_heard();
     let constraints = app.narrative().constraints();
-    let (atlas_context, current_room) = match app.narrative().atlas_snapshot() {
+    let (current_place_id, atlas_context, current_room) = match app.narrative().atlas_snapshot() {
         Some(atlas) => (
+            atlas.party_location.clone(),
             atlas.render_storyteller_context(),
             atlas.render_room_context_json(),
         ),
-        None => (String::new(), Value::Null),
+        None => (String::new(), String::new(), Value::Null),
     };
-    let facts = build_turn_facts(
+    let facts = build_turn_facts_with_spine(
         state,
         TurnFactsContext {
             constraints: &constraints,
@@ -2548,6 +2904,8 @@ async fn process_player_turn(
             atlas_context: &atlas_context,
             current_room,
         },
+        Some(&spine_snapshot),
+        &current_place_id,
     );
 
     // Strict FIFO TV speech queue (`ALPHA-136`): if an active NPC or player speech window is
@@ -2596,7 +2954,15 @@ async fn process_player_turn(
         app.record_line(format!("NARRATIVE npc_thinking region={region_label}"));
     }
 
-    match ask_storyteller_turn(app, facts, &seat_ids).await {
+    match ask_storyteller_turn_with_guard(
+        app,
+        facts,
+        &seat_ids,
+        Some(&spine_snapshot),
+        state.turn_number,
+    )
+    .await
+    {
         Ok(turn) => {
             let delivery = TurnDelivery {
                 seat_ids: &seat_ids,
@@ -2721,13 +3087,37 @@ pub(super) fn resolve_exchange_target<'a>(
 
 /// Formats the system-injected action context passed to the automatic post-roll resolution pass
 /// (`ALPHA-115`).
+#[cfg(test)]
 pub(super) fn build_post_roll_action_text(roll_summary: &str) -> String {
-    format!(
-        "[Resolved mechanical roll outcome: {roll_summary}. Narrate ONLY the immediate \
-         consequence of this outcome — keep narration brief or empty if an NPC reacts directly — \
-         and have any affected NPC respond immediately in 1st-person npc_speech. Set roll_request \
-         to null and render_scene_plate to false unless the scene physically transforms.]"
-    )
+    build_post_roll_action_text_with_breakthrough(roll_summary, false)
+}
+
+/// Formats the post-roll resolution action context, injecting an explicit Decisive Breakthrough
+/// directive on a Natural 20 or beating DC by 5+ (`ALPHA-156`) so obstacles resolve in 1 check
+/// with full payoff and zero nested sub-obstacles.
+pub(super) fn build_post_roll_action_text_with_breakthrough(
+    roll_summary: &str,
+    decisive_breakthrough: bool,
+) -> String {
+    if decisive_breakthrough {
+        format!(
+            "[Resolved mechanical roll outcome (DECISIVE BREAKTHROUGH — Nat 20 or beat DC by 5+): \
+             {roll_summary}. Resolve the entire obstacle cleanly in this single beat with full \
+             payoff, set active_obstacle_key to null, and NEVER spawn a nested sub-obstacle on \
+             the same lock, latch, or step. Keep narration brief or empty if an NPC reacts \
+             directly, have any affected NPC respond immediately in 1st-person npc_speech, set \
+             roll_request to null, and set render_scene_plate to false unless the scene \
+             physically transforms.]"
+        )
+    } else {
+        format!(
+            "[Resolved mechanical roll outcome: {roll_summary}. Narrate ONLY the immediate \
+             consequence of this outcome — keep narration brief or empty if an NPC reacts \
+             directly — and have any affected NPC respond immediately in 1st-person npc_speech. \
+             Set roll_request to null and render_scene_plate to false unless the scene physically \
+             transforms.]"
+        )
+    }
 }
 
 /// Hard-guards a post-roll reaction turn so it can NEVER trigger a recursive chain of rolls
@@ -2780,8 +3170,20 @@ fn format_visible_staging(
 /// Builds the epistemically isolated `facts` JSON for one speaking NPC (`ALPHA-069`).
 ///
 /// Structurally excludes global transcripts, beats from any other `place_id`, hero backstories,
-/// and private inventory/pocketed items. Returns `(facts_json, witnessed_beat_count)`.
+/// private inventory/pocketed items, and hidden Campaign Spine secrets. Returns
+/// `(facts_json, witnessed_beat_count)`.
+#[cfg(test)]
 pub(super) fn build_npc_epistemic_facts(context: &NpcEpistemicContext<'_>) -> (Value, usize) {
+    build_npc_epistemic_facts_with_spine(context, None)
+}
+
+/// Variant of [`build_npc_epistemic_facts`] that attaches ONLY public `world_time` and up to
+/// [`MAXIMUM_NPC_MEMORY_ACTIONS`] past `ActionRecord`s where this speaking NPC explicitly
+/// participated (`ALPHA-069`, `ALPHA-156`). NEVER exposes hidden Campaign Spine DM secrets.
+pub(super) fn build_npc_epistemic_facts_with_spine(
+    context: &NpcEpistemicContext<'_>,
+    spine: Option<&StorySpineState>,
+) -> (Value, usize) {
     let npc_slug = Speech::npc_voice_slug(&context.npc.speaker);
     let occupant = context.room_state.and_then(|rs| {
         rs.occupants.iter().find(|occ| {
@@ -2929,7 +3331,7 @@ pub(super) fn build_npc_epistemic_facts(context: &NpcEpistemicContext<'_>) -> (V
         }));
     }
 
-    let facts = json!({
+    let mut facts = json!({
         "npc": {
             "name": context.npc.speaker,
             "look": npc_look,
@@ -2962,6 +3364,26 @@ pub(super) fn build_npc_epistemic_facts(context: &NpcEpistemicContext<'_>) -> (V
             "target": context.current_action_target,
         }
     });
+    if let Some(spine_state) = spine
+        && let Some(obj) = facts.as_object_mut()
+    {
+        // Epistemic firewall: ONLY public WorldClock and actions this exact NPC participated in.
+        obj.insert(
+            "world_time".to_owned(),
+            spine_state.world_clock.to_public_json(),
+        );
+        let participated: Vec<String> = select_npc_participated_actions(
+            &spine_state.action_chronicle,
+            &context.npc.speaker,
+            MAXIMUM_NPC_MEMORY_ACTIONS,
+        )
+        .into_iter()
+        .map(super::story_spine::ActionRecord::format_prompt_line)
+        .collect();
+        if !participated.is_empty() {
+            obj.insert("npc_remembered_history".to_owned(), json!(participated));
+        }
+    }
     (facts, witnessed_count)
 }
 
@@ -3125,23 +3547,206 @@ pub(super) async fn sync_clue_board(app: &Arc<AppState>, leads: &[String]) {
     }
 }
 
+/// Routes a closed-schema [`StoryLeadUpdate`] through the Macro vs. Tactical Clue Gate
+/// (`ALPHA-156`):
+/// - `LeadScope::TacticalDetail`: appended strictly to `current_room.state_changes` and NEVER
+///   added to `state.story_leads` or the TV/Phone Clue Board.
+/// - `LeadScope::MacroPlot`: respects `PersistedCluesState::is_dismissed`, upserts in place by
+///   `lead_key` / normalized headline (`Add` / `Update`), or marks `worked_out = true` (`Resolve`).
+///
+/// Falls back to legacy `story_lead_update` only when `lead_update` is `None`.
+pub(super) async fn apply_lead_update(
+    app: &Arc<AppState>,
+    state: &mut DmLoopState,
+    active_place_id: &str,
+    lead_update: Option<&StoryLeadUpdate>,
+    legacy_lead: Option<&str>,
+) -> bool {
+    let Some(update) = lead_update else {
+        if record_story_lead(&mut state.story_leads, legacy_lead) {
+            sync_clue_board(app, &state.story_leads).await;
+            return true;
+        }
+        return false;
+    };
+
+    let title = update.title.trim();
+    let summary = update.summary.trim();
+    let formatted = match (title.is_empty(), summary.is_empty()) {
+        (false, false) => format!("{title}: {summary}"),
+        (false, true) => title.to_owned(),
+        (true, false) => summary.to_owned(),
+        (true, true) => return false,
+    };
+
+    if update.scope == LeadScope::TacticalDetail {
+        if !active_place_id.is_empty() {
+            let detail = formatted;
+            let _ = app.narrative().with_atlas_mut(|atlas| {
+                atlas.apply_room_state_delta(
+                    active_place_id,
+                    &RoomStateDelta {
+                        state_changes_added: vec![detail],
+                        ..RoomStateDelta::default()
+                    },
+                )
+            });
+        }
+        app.record_line(format!(
+            "NARRATIVE lead_filtered_tactical key={} title={title:?}",
+            update.lead_key
+        ));
+        return false;
+    }
+
+    let mut clues_state = load_clues_state(app);
+    if clues_state.is_dismissed(&update.lead_key, title) {
+        return false;
+    }
+    let norm_title = normalize_clue_key(title);
+    let existing_idx = state.story_leads.iter().position(|existing| {
+        let (head, _) = lead_headline_and_detail(existing);
+        (!norm_title.is_empty() && normalize_clue_key(&head) == norm_title)
+            || existing.eq_ignore_ascii_case(&formatted)
+    });
+
+    match update.action {
+        LeadAction::Add | LeadAction::Update => {
+            if let Some(idx) = existing_idx {
+                state.story_leads[idx] = formatted.clone();
+            } else {
+                state.story_leads.push(formatted.clone());
+                if state.story_leads.len() > MAXIMUM_STORY_LEADS {
+                    let excess = state.story_leads.len() - MAXIMUM_STORY_LEADS;
+                    state.story_leads.drain(..excess);
+                }
+            }
+            if let Some(note) = clues_state.notes.iter_mut().find(|note| {
+                note.id == update.lead_key
+                    || (!norm_title.is_empty() && normalize_clue_key(&note.name) == norm_title)
+            }) {
+                note.name = if title.is_empty() {
+                    note.name.clone()
+                } else {
+                    title.to_owned()
+                };
+                note.detail = if summary.is_empty() {
+                    formatted.clone()
+                } else {
+                    summary.to_owned()
+                };
+                note.worked_out = false;
+            } else {
+                clues_state.notes.push(df_playground::clues::ClueNote {
+                    id: update.lead_key.clone(),
+                    name: if title.is_empty() {
+                        lead_headline_and_detail(&formatted).0
+                    } else {
+                        title.to_owned()
+                    },
+                    detail: if summary.is_empty() {
+                        formatted.clone()
+                    } else {
+                        summary.to_owned()
+                    },
+                    worked_out: false,
+                    picture: None,
+                    pictures: Vec::new(),
+                });
+            }
+        }
+        LeadAction::Resolve => {
+            if let Some(idx) = existing_idx {
+                state.story_leads.remove(idx);
+            }
+            if let Some(note) = clues_state.notes.iter_mut().find(|note| {
+                note.id == update.lead_key
+                    || (!norm_title.is_empty() && normalize_clue_key(&note.name) == norm_title)
+            }) {
+                note.worked_out = true;
+                if !summary.is_empty() {
+                    note.detail = summary.to_owned();
+                }
+            } else {
+                clues_state.notes.push(df_playground::clues::ClueNote {
+                    id: update.lead_key.clone(),
+                    name: if title.is_empty() {
+                        lead_headline_and_detail(&formatted).0
+                    } else {
+                        title.to_owned()
+                    },
+                    detail: if summary.is_empty() {
+                        formatted.clone()
+                    } else {
+                        summary.to_owned()
+                    },
+                    worked_out: true,
+                    picture: None,
+                    pictures: Vec::new(),
+                });
+            }
+        }
+    }
+
+    save_clues_state(app, &clues_state);
+    let board_notes = clue_notes_from_leads(&state.story_leads);
+    let (reconciled, _) = clues_state.reconcile_board_notes(&board_notes);
+    let count = reconciled.len();
+    if !reconciled.is_empty() {
+        let _ = crate::playground::apply_scene_changes(
+            app,
+            vec![SceneChange::Clues { notes: reconciled }],
+        )
+        .await;
+    }
+    app.record_line(format!(
+        "NARRATIVE lead_upserted action={} key={} active_count={}",
+        update.action.key(),
+        update.lead_key,
+        state.story_leads.len()
+    ));
+    if count > 0 {
+        app.record_line(format!("NARRATIVE clues_board_updated notes={count}"));
+    }
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TurnFailure {
     InsufficientPool,
     Service(&'static str),
 }
 
+#[cfg(test)]
 pub(super) async fn ask_storyteller_turn(
+    app: &AppState,
+    facts: Value,
+    seat_ids: &[u64],
+) -> Result<StorytellerTurn, TurnFailure> {
+    ask_storyteller_turn_with_guard(app, facts, seat_ids, None, 0).await
+}
+
+/// Executes a Storyteller turn call through [`storyteller_route`] (`DF_TEXT_STORYTELLER_MODEL` ->
+/// fallback to `DF_TEXT_PERSONA_MODEL`/default), enforcing the Attempt-1 `PacingGuard` obstacle
+/// cap (`ObstacleStallCapExceeded`) and dead-NPC anti-retcon check (`CanonContradiction`) with a
+/// single corrective retry (`ALPHA-087`, `ALPHA-156`).
+pub(super) async fn ask_storyteller_turn_with_guard(
     app: &AppState,
     mut facts: Value,
     seat_ids: &[u64],
+    spine: Option<&StorySpineState>,
+    turn_number: u64,
 ) -> Result<StorytellerTurn, TurnFailure> {
     let Some(text) = app.text() else {
         return Err(TurnFailure::Service("no_text_runtime"));
     };
-    let route = text
-        .persona_route(None)
-        .map_err(|_| TurnFailure::Service("invalid_model"))?;
+    let route = storyteller_route(&text).map_err(|_| TurnFailure::Service("invalid_model"))?;
+    let resolve_obstacle_now = spine.and_then(|s| {
+        (s.pacing.directive(turn_number) == PacingDirective::ResolveObstacleNow)
+            .then(|| s.pacing.active_obstacle_key.clone())
+            .flatten()
+    });
+    let obstacle_checks = spine.map_or(0, |s| s.pacing.checks_on_current_obstacle);
 
     for attempt in 1..=2_u8 {
         let ordinal = NEXT_TURN_OPERATION.fetch_add(1, Ordering::Relaxed);
@@ -3159,9 +3764,38 @@ pub(super) async fn ask_storyteller_turn(
             images: Vec::new(),
         };
         let seats = seat_ids.to_vec();
+        let obstacle_guard = if attempt == 1 {
+            resolve_obstacle_now.clone()
+        } else {
+            None
+        };
+        let spine_guard = if attempt == 1 { spine.cloned() } else { None };
         match route
             .ask(&key, &request, move |candidate| {
-                parse_turn_response(candidate, &seats)
+                let parsed = parse_turn_response(candidate, &seats)?;
+                if let Some(active_obstacle) = obstacle_guard.as_deref()
+                    && parsed.roll_request.is_some()
+                    && parsed.active_obstacle_key.as_deref() == Some(active_obstacle)
+                {
+                    return Err(TurnParseError::ObstacleStallCapExceeded {
+                        obstacle: active_obstacle.to_owned(),
+                    });
+                }
+                if let Some(spine_state) = spine_guard.as_ref() {
+                    let live_names: Vec<String> = parsed
+                        .scene_npcs
+                        .iter()
+                        .map(|npc| npc.name.clone())
+                        .collect();
+                    if let Some(dead_npc) = spine_state
+                        .detect_dead_npc_contradiction(&live_names, parsed.spine_delta.as_ref())
+                    {
+                        return Err(TurnParseError::CanonContradiction {
+                            speaker: dead_npc.to_owned(),
+                        });
+                    }
+                }
+                Ok(parsed)
             })
             .await
         {
@@ -3180,6 +3814,20 @@ pub(super) async fn ask_storyteller_turn(
             ) => {
                 let (cause, detail) = error.service_cause();
                 let reason = detail.unwrap_or_else(|| cause.key().to_owned());
+                if let Some(obstacle) = resolve_obstacle_now.as_deref()
+                    && reason.contains("pacing cap exceeded")
+                {
+                    app.record_line_and_echo(format!(
+                        "NARRATIVE pacing_obstacle_cap_hit obstacle={obstacle} \
+                         checks={obstacle_checks} attempt={attempt}"
+                    ));
+                }
+                if reason.contains("canon contradiction") {
+                    app.record_line_and_echo(format!(
+                        "NARRATIVE canon_contradiction_detected detail={reason:?} \
+                         canon_status=dead"
+                    ));
+                }
                 app.record_line_and_echo(format!(
                     "NARRATIVE turn_answer_rejected reason={reason} attempt={attempt}"
                 ));
@@ -3230,7 +3878,7 @@ struct NpcExchangeSeed {
 struct NpcExchangeContext<'a> {
     seat_ids: &'a [u64],
     party: &'a [PartyHeroSnapshot],
-    active_ask_id: u64,
+    active_seat_asks: &'a [(u64, u64)],
     active_place_id: &'a str,
     room_blueprint: Option<&'a RoomBlueprint>,
     room_state: Option<&'a RoomState>,
@@ -3246,13 +3894,14 @@ struct PostRollContext<'a> {
     roll_target: Option<&'a str>,
     roll_summary: &'a str,
     roll_outcome: &'static str,
+    decisive_breakthrough: bool,
     active_place_id: &'a str,
     plate_slot: &'a Arc<PlateSlot>,
     npc_followup: &'a Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
 struct PostRollOutcome {
-    asking: Asking,
+    resolved_asks: ResolvedSeatAsks,
     battle_launched: bool,
     exchange_seed: Option<NpcExchangeSeed>,
     npc_voiced: bool,
@@ -3304,7 +3953,7 @@ async fn wait_for_roll_settle(cancel_rx: &mut watch::Receiver<bool>, duration: D
 fn exchange_interruption_reason(
     app: &AppState,
     seat_ids: &[u64],
-    active_ask_id: Option<u64>,
+    active_seat_asks: &[(u64, u64)],
     cancel_rx: &watch::Receiver<bool>,
 ) -> Option<&'static str> {
     if *cancel_rx.borrow() {
@@ -3317,11 +3966,10 @@ fn exchange_interruption_reason(
     if seat_ids.iter().any(|seat| talk.talk_waiting(*seat) > 0) {
         return Some("player_talk");
     }
-    if let Some(ask_id) = active_ask_id
-        && !seat_ids.is_empty()
-        && seat_ids
+    if !active_seat_asks.is_empty()
+        && active_seat_asks
             .iter()
-            .all(|seat| talk.ask_of(*seat).map(|ask| ask.id) != Some(ask_id))
+            .any(|(seat, ask_id)| talk.ask_of(*seat).map(|ask| ask.id) != Some(*ask_id))
     {
         return Some("player_answer");
     }
@@ -3331,11 +3979,11 @@ fn exchange_interruption_reason(
 async fn wait_for_exchange_turn(
     app: &AppState,
     seat_ids: &[u64],
-    active_ask_id: Option<u64>,
+    active_seat_asks: &[(u64, u64)],
     cancel_rx: &mut watch::Receiver<bool>,
     duration: Duration,
 ) -> Option<&'static str> {
-    if let Some(reason) = exchange_interruption_reason(app, seat_ids, active_ask_id, cancel_rx) {
+    if let Some(reason) = exchange_interruption_reason(app, seat_ids, active_seat_asks, cancel_rx) {
         return Some(reason);
     }
     if duration.is_zero() {
@@ -3345,7 +3993,7 @@ async fn wait_for_exchange_turn(
     loop {
         let now = tokio::time::Instant::now();
         if now >= deadline {
-            return exchange_interruption_reason(app, seat_ids, active_ask_id, cancel_rx);
+            return exchange_interruption_reason(app, seat_ids, active_seat_asks, cancel_rx);
         }
         let step = deadline
             .saturating_duration_since(now)
@@ -3358,7 +4006,8 @@ async fn wait_for_exchange_turn(
             }
             _ = tokio::time::sleep(step) => {}
         }
-        if let Some(reason) = exchange_interruption_reason(app, seat_ids, active_ask_id, cancel_rx)
+        if let Some(reason) =
+            exchange_interruption_reason(app, seat_ids, active_seat_asks, cancel_rx)
         {
             return Some(reason);
         }
@@ -3456,26 +4105,36 @@ async fn trigger_turn_plate_render(
     };
     let mut heroes = collect_seated_hero_visuals(app).await;
     attach_hero_visual_conditions(&mut heroes, &state.hero_visual_conditions);
+    let world_clock = app.narrative().spine_snapshot().world_clock;
+    let cast_sheet_tags =
+        resolve_cast_sheet_tags(app, &heroes, &state.scene_npcs, continuity_base.is_some());
+    let tags_ref = (!cast_sheet_tags.is_empty()).then_some(&cast_sheet_tags);
     let prompt = match (room_blueprint, room_state) {
-        (Some(bp), Some(rs)) => build_room_plate_prompt_with_conditions(RoomPlatePromptInput {
-            place_name: &state.current_location,
-            blueprint: bp,
-            room_state: rs,
-            visual_beat: &visual_detail,
+        (Some(bp), Some(rs)) => build_room_plate_prompt_with_context(
+            RoomPlatePromptInput {
+                place_name: &state.current_location,
+                blueprint: bp,
+                room_state: rs,
+                visual_beat: &visual_detail,
+                heroes: &heroes,
+                npc_conditions: &state.npc_visual_conditions,
+                editing_base: continuity_base.is_some(),
+                camera_shot: turn.camera_shot,
+            },
+            Some(&world_clock),
+            tags_ref,
+        ),
+        _ => build_turn_plate_prompt_with_context(TurnPlatePromptInput {
+            location: &state.current_location,
+            visual_prompt: &visual_detail,
             heroes: &heroes,
+            scene_npcs: &state.scene_npcs,
             npc_conditions: &state.npc_visual_conditions,
             editing_base: continuity_base.is_some(),
             camera_shot: turn.camera_shot,
+            world_clock: Some(&world_clock),
+            cast_sheet_tags: tags_ref,
         }),
-        _ => build_turn_plate_prompt_with_conditions(
-            &state.current_location,
-            &visual_detail,
-            &heroes,
-            &state.scene_npcs,
-            &state.npc_visual_conditions,
-            continuity_base.is_some(),
-            turn.camera_shot,
-        ),
     };
     let transition_title = location_changed.then(|| moving_to_scene_title(&state.current_location));
     spawn_scene_plate_render_with_title(
@@ -3536,6 +4195,7 @@ pub(super) async fn apply_storyteller_turn(
     // Apply structured Living Atlas spatial updates, write-once room blueprint, and room state
     // deltas atomically (`ALPHA-062`, `ALPHA-063`, Living Atlas Phase 1B).
     let atlas_step = app.narrative().with_atlas_mut(|atlas| {
+        let prior_place_id = atlas.party_location.clone();
         let mut spatial_outcome = atlas.apply_spatial_update(
             turn.spatial_update.clone(),
             &turn.discoveries,
@@ -3557,6 +4217,23 @@ pub(super) async fn apply_storyteller_turn(
         };
 
         let active_place_id = atlas.party_location.clone();
+        let edge_travel_minutes = if location_changed {
+            atlas
+                .active_region()
+                .and_then(|region| {
+                    region
+                        .edges
+                        .iter()
+                        .find(|edge| edge.connects(&prior_place_id, &active_place_id))
+                        .map(|edge| {
+                            u16::try_from(edge.travel_minutes)
+                                .unwrap_or(MAXIMUM_TIME_ADVANCE_MINUTES)
+                        })
+                })
+                .unwrap_or(0)
+        } else {
+            0
+        };
         let place_name = atlas
             .node(&active_place_id)
             .map_or_else(|| clean_phrase(&turn.location), |node| node.name.clone());
@@ -3663,6 +4340,7 @@ pub(super) async fn apply_storyteller_turn(
 
         (
             location_changed,
+            edge_travel_minutes,
             active_place_id,
             place_name,
             cached_plate,
@@ -3676,9 +4354,10 @@ pub(super) async fn apply_storyteller_turn(
 
     let (
         location_changed,
+        edge_travel_minutes,
         active_place_id,
         canonical_place_name,
-        cached_plate,
+        mut cached_plate,
         room_blueprint,
         room_state,
         spatial_error,
@@ -3706,6 +4385,142 @@ pub(super) async fn apply_storyteller_turn(
     }
 
     state.current_location = canonical_place_name;
+
+    // Advance authoritative WorldClock, apply CampaignSpineDelta + Anti-Retcon Guard, advance
+    // PacingGuard, and atomically persist `<players_dir>/story-spine.json` (`ALPHA-156`).
+    let hero_names_by_seat: BTreeMap<u64, String> = party
+        .iter()
+        .map(|hero| (hero.seat, hero.name.clone()))
+        .collect();
+    let effective_minutes = turn
+        .time_advance_minutes
+        .max(edge_travel_minutes)
+        .min(MAXIMUM_TIME_ADVANCE_MINUTES);
+    let (period_changed, updated_spine, spine_report, next_arc_rollover) =
+        app.narrative().with_spine_mut(|spine| {
+            let period_changed = spine
+                .world_clock
+                .advance(effective_minutes, turn.weather_update.as_deref());
+            let report = turn
+                .spine_delta
+                .as_ref()
+                .map(|delta| {
+                    apply_spine_turn_updates(
+                        spine,
+                        delta,
+                        state.turn_number,
+                        &active_place_id,
+                        &state.current_location,
+                        &hero_names_by_seat,
+                    )
+                })
+                .unwrap_or_default();
+            spine.pacing.advance(PacingAdvance {
+                current_turn: state.turn_number,
+                location_changed,
+                milestone_advanced: report.milestones_changed > 0,
+                world_move_injected: report.world_move_injected,
+                obstacle_key: turn.active_obstacle_key.as_deref(),
+                rolled_check: turn.roll_request.is_some(),
+            });
+            let rollover = (state.adventure_mode == AdventureMode::FreeRoam
+                && spine.spine.ready_for_arc_rollover())
+            .then(|| spine.archive_completed_arc(state.turn_number));
+            (period_changed, spine.clone(), report, rollover)
+        });
+    if effective_minutes > 0 || turn.weather_update.is_some() {
+        app.record_line(format!(
+            "NARRATIVE world_clock_advanced day={} time={} period={} delta_mins={} \
+             period_changed={period_changed}",
+            updated_spine.world_clock.day,
+            updated_spine.world_clock.clock_display(),
+            updated_spine.world_clock.period.key(),
+            effective_minutes
+        ));
+    }
+    if turn.spine_delta.is_some() {
+        app.record_line(format!(
+            "NARRATIVE spine_delta_applied phase={} clock={} milestones={} npc_updates={} \
+             hero_updates={} action_logged={} world_move={}",
+            updated_spine.spine.act_phase.key(),
+            updated_spine.spine.antagonist.clock_progress,
+            spine_report.milestones_changed,
+            spine_report.npc_updates_applied,
+            spine_report.hero_updates_applied,
+            spine_report.action_logged,
+            spine_report.world_move_injected
+        ));
+        for transition in &spine_report.guarded_transitions {
+            app.record_line(format!(
+                "NARRATIVE canon_npc_transition name={:?} from={} to={} accepted={} reason={:?}",
+                transition.name,
+                transition.from.key(),
+                transition.to.key(),
+                transition.accepted,
+                transition.reason.as_deref().unwrap_or("none")
+            ));
+        }
+    }
+    if period_changed && !active_place_id.is_empty() {
+        let _ = app
+            .narrative()
+            .with_atlas_mut(|atlas| atlas.mark_plate_dirty(&active_place_id));
+        if let Some(plate) = cached_plate.as_mut() {
+            plate.dirty = true;
+        }
+    }
+    save_story_spine(app, &updated_spine);
+    if let Some(next_arc) = next_arc_rollover
+        && app
+            .text()
+            .is_some_and(|text| !text.status().profile.starts_with("scripted"))
+        && let Some(atlas_now) = app.narrative().atlas_snapshot()
+    {
+        let (ready_tx, ready_rx) = watch::channel(false);
+        let rollover_app = Arc::clone(app);
+        let rollover_heroes: Vec<String> = party
+            .iter()
+            .map(|h| format!("{} ({} {})", h.name, h.species, h.class))
+            .collect();
+        let rollover_constraints = app.narrative().constraints();
+        let rollover_clock = updated_spine.world_clock.clone();
+        let handle = tokio::spawn(async move {
+            match bootstrap_campaign_spine(
+                &rollover_app,
+                &rollover_heroes,
+                &rollover_constraints,
+                &atlas_now,
+                Some(rollover_clock),
+                next_arc,
+            )
+            .await
+            {
+                Ok(next_spine) => {
+                    let merged = rollover_app.narrative().with_spine_mut(|current| {
+                        current.spine = next_spine.spine;
+                        for npc in next_spine.characters.npcs {
+                            if !current
+                                .characters
+                                .npcs
+                                .iter()
+                                .any(|existing| existing.matches_name(&npc.name))
+                            {
+                                current.characters.npcs.push(npc);
+                            }
+                        }
+                        current.clone()
+                    });
+                    save_story_spine(&rollover_app, &merged);
+                }
+                Err(reason) => {
+                    rollover_app
+                        .record_line(format!("NARRATIVE spine_bootstrap_failed reason={reason}"));
+                }
+            }
+            let _ = ready_tx.send(true);
+        });
+        app.narrative().track_spine_bootstrap(handle, ready_rx);
+    }
     apply_visual_condition_updates(
         app,
         state,
@@ -3929,20 +4744,23 @@ pub(super) async fn apply_storyteller_turn(
     if let Some(npc) = effective_npc_speech.as_mut()
         && app.text().is_some()
     {
-        let (npc_facts, witnessed_count) = build_npc_epistemic_facts(&NpcEpistemicContext {
-            npc,
-            current_place_id: &active_place_id,
-            place_name: &state.current_location,
-            room_blueprint: room_blueprint.as_ref(),
-            room_state: room_state.as_ref(),
-            scene_npcs: &state.scene_npcs,
-            party,
-            witnessed_beats: &state.witnessed_beats,
-            current_action_actor: actor_name,
-            current_action_kind: action_kind,
-            current_action_text: action_text,
-            current_action_target: action_target,
-        });
+        let (npc_facts, witnessed_count) = build_npc_epistemic_facts_with_spine(
+            &NpcEpistemicContext {
+                npc,
+                current_place_id: &active_place_id,
+                place_name: &state.current_location,
+                room_blueprint: room_blueprint.as_ref(),
+                room_state: room_state.as_ref(),
+                scene_npcs: &state.scene_npcs,
+                party,
+                witnessed_beats: &state.witnessed_beats,
+                current_action_actor: actor_name,
+                current_action_kind: action_kind,
+                current_action_text: action_text,
+                current_action_target: action_target,
+            },
+            Some(&updated_spine),
+        );
         if let Some(reply) = generate_npc_dialogue_bounded(app, npc_facts).await {
             let chars = reply.line.chars().count();
             npc.line = reply.line;
@@ -4031,8 +4849,10 @@ pub(super) async fn apply_storyteller_turn(
                     view.total,
                     roll.dc_or_ac,
                 ));
+                let decisive_breakthrough =
+                    d20 == 20 || view.total >= i32::from(roll.dc_or_ac).saturating_add(5);
                 record_recent_roll(&mut state.recent_rolls, summary.clone());
-                Some((summary, outcome_key))
+                Some((summary, outcome_key, decisive_breakthrough))
             }
             Err(error) => {
                 app.record_line_and_echo(format!(
@@ -4047,7 +4867,9 @@ pub(super) async fn apply_storyteller_turn(
     } else {
         None
     };
-    let resolved_roll_summary = resolved_roll.as_ref().map(|(summary, _)| summary.as_str());
+    let resolved_roll_summary = resolved_roll
+        .as_ref()
+        .map(|(summary, _, _)| summary.as_str());
 
     // 1b. Mechanically resolve any requested narrative spell, healing, damage, or rest action
     //     (`ALPHA-158`), updating live vitals/slots and recording the real outcome.
@@ -4262,9 +5084,14 @@ pub(super) async fn apply_storyteller_turn(
         }
     }
 
-    if record_story_lead(&mut state.story_leads, turn.story_lead_update.as_deref()) {
-        sync_clue_board(app, &state.story_leads).await;
-    }
+    let _ = apply_lead_update(
+        app,
+        state,
+        &active_place_id,
+        turn.lead_update.as_ref(),
+        turn.story_lead_update.as_deref(),
+    )
+    .await;
 
     // 7. Deliver 1st-person primary NPC voice + TV highlight callout (SAM3 region match when
     //    available). Quiet-Storyteller direct NPC turns have `narration_clip == None`, delivering
@@ -4340,10 +5167,10 @@ pub(super) async fn apply_storyteller_turn(
     //    mechanical roll executed without launching combat, wait cleanly for the dice to settle
     //    and run ONE bounded resolution pass (with `roll_request` hard-cleared so rolls never
     //    recurse) before opening the next party Ask.
-    let mut final_asking = asking_from_turn(&turn, resolved_roll_summary);
+    let mut final_resolved_asks = resolve_seat_asks(seat_ids, party, &turn, resolved_roll_summary);
     let mut exchange_seed = primary_exchange_seed;
     let mut post_roll_npc_voiced = false;
-    if let Some((roll_summary, roll_outcome)) = &resolved_roll
+    if let Some((roll_summary, roll_outcome, decisive_breakthrough)) = &resolved_roll
         && !battle_launched
         && !*cancel_rx.borrow()
     {
@@ -4367,6 +5194,7 @@ pub(super) async fn apply_storyteller_turn(
                     roll_target,
                     roll_summary,
                     roll_outcome,
+                    decisive_breakthrough: *decisive_breakthrough,
                     active_place_id: &active_place_id,
                     plate_slot,
                     npc_followup,
@@ -4374,7 +5202,7 @@ pub(super) async fn apply_storyteller_turn(
             )
             .await
             {
-                final_asking = outcome.asking;
+                final_resolved_asks = outcome.resolved_asks;
                 battle_launched |= outcome.battle_launched;
                 post_roll_npc_voiced = outcome.npc_voiced;
                 exchange_seed = if battle_launched {
@@ -4390,10 +5218,11 @@ pub(super) async fn apply_storyteller_turn(
         return;
     }
 
-    // 9. Post the next party Ask and persist the checkpoint BEFORE any NPC-to-NPC exchange loop
-    //    so players can interrupt the conversation at any moment via Talk or Answer (`ALPHA-114`).
-    let asking_cards = final_asking.cards.clone();
-    let ask_id = app.seats().talk().ask(seat_ids, final_asking);
+    // 9. Post the next party/per-seat Ask (`ALPHA-111`) and persist the checkpoint BEFORE any
+    //    NPC-to-NPC exchange loop so players can interrupt at any moment via Talk or Answer
+    //    (`ALPHA-114`).
+    let asking_cards = final_resolved_asks.fallback_cards();
+    let (ask_id, active_seat_asks) = post_seat_asks(app, seat_ids, final_resolved_asks);
     save_loop_checkpoint(app, state, plate_slot, &asking_cards);
 
     // 10. Direct NPC-to-NPC conversational loop (`ALPHA-114`): bounded to at most
@@ -4416,7 +5245,7 @@ pub(super) async fn apply_storyteller_turn(
             NpcExchangeContext {
                 seat_ids,
                 party,
-                active_ask_id: ask_id,
+                active_seat_asks: &active_seat_asks,
                 active_place_id: &active_place_id,
                 room_blueprint: latest_blueprint.as_ref(),
                 room_state: latest_room_state.as_ref(),
@@ -4465,11 +5294,13 @@ async fn run_post_roll_resolution_beat(
         roll_target,
         roll_summary,
         roll_outcome,
+        decisive_breakthrough,
         active_place_id,
         plate_slot,
         npc_followup,
     } = context;
 
+    let spine_snapshot = app.narrative().spine_snapshot();
     let transcript = app.seats().talk().snapshot_heard();
     let constraints = app.narrative().constraints();
     let (atlas_context, current_room) = match app.narrative().atlas_snapshot() {
@@ -4482,10 +5313,10 @@ async fn run_post_roll_resolution_beat(
     let injected_action = IncomingAction {
         seat: action_seat,
         kind: "roll_outcome",
-        text: build_post_roll_action_text(roll_summary),
+        text: build_post_roll_action_text_with_breakthrough(roll_summary, decisive_breakthrough),
         target: roll_target.map(str::to_owned),
     };
-    let facts = build_turn_facts(
+    let facts = build_turn_facts_with_spine(
         state,
         TurnFactsContext {
             constraints: &constraints,
@@ -4496,9 +5327,19 @@ async fn run_post_roll_resolution_beat(
             atlas_context: &atlas_context,
             current_room,
         },
+        Some(&spine_snapshot),
+        active_place_id,
     );
 
-    let raw_followup = match ask_storyteller_turn(app, facts, seat_ids).await {
+    let raw_followup = match ask_storyteller_turn_with_guard(
+        app,
+        facts,
+        seat_ids,
+        Some(&spine_snapshot),
+        state.turn_number,
+    )
+    .await
+    {
         Ok(turn) => turn,
         Err(failure) => {
             let reason = match failure {
@@ -4515,6 +5356,36 @@ async fn run_post_roll_resolution_beat(
     };
     let followup = sanitize_post_roll_turn(raw_followup);
     reconcile_npc_renames(app, state, plate_slot, &followup.scene_npcs);
+
+    let hero_names_by_seat: BTreeMap<u64, String> = party
+        .iter()
+        .map(|hero| (hero.seat, hero.name.clone()))
+        .collect();
+    let post_roll_spine = app.narrative().with_spine_mut(|spine| {
+        if followup.time_advance_minutes > 0 || followup.weather_update.is_some() {
+            let _ = spine.world_clock.advance(
+                followup.time_advance_minutes,
+                followup.weather_update.as_deref(),
+            );
+        }
+        if let Some(delta) = followup.spine_delta.as_ref() {
+            let _ = apply_spine_turn_updates(
+                spine,
+                delta,
+                state.turn_number,
+                active_place_id,
+                &state.current_location,
+                &hero_names_by_seat,
+            );
+        }
+        if decisive_breakthrough || followup.active_obstacle_key.is_none() {
+            spine.pacing.active_obstacle_key = None;
+            spine.pacing.checks_on_current_obstacle = 0;
+            spine.pacing.turns_on_current_obstacle = 0;
+        }
+        spine.clone()
+    });
+    save_story_spine(app, &post_roll_spine);
 
     // Apply any non-relocating room state deltas, discoveries, or place mutations revealed by the
     // roll outcome.
@@ -4602,20 +5473,23 @@ async fn run_post_roll_resolution_beat(
     if let Some(npc) = followup_npc.as_mut()
         && app.text().is_some()
     {
-        let (npc_facts, witnessed_count) = build_npc_epistemic_facts(&NpcEpistemicContext {
-            npc,
-            current_place_id: active_place_id,
-            place_name: &state.current_location,
-            room_blueprint: room_blueprint.as_ref(),
-            room_state: room_state.as_ref(),
-            scene_npcs: &state.scene_npcs,
-            party,
-            witnessed_beats: &state.witnessed_beats,
-            current_action_actor: actor_name,
-            current_action_kind: "roll_outcome",
-            current_action_text: roll_summary,
-            current_action_target: Some(npc.speaker.as_str()),
-        });
+        let (npc_facts, witnessed_count) = build_npc_epistemic_facts_with_spine(
+            &NpcEpistemicContext {
+                npc,
+                current_place_id: active_place_id,
+                place_name: &state.current_location,
+                room_blueprint: room_blueprint.as_ref(),
+                room_state: room_state.as_ref(),
+                scene_npcs: &state.scene_npcs,
+                party,
+                witnessed_beats: &state.witnessed_beats,
+                current_action_actor: actor_name,
+                current_action_kind: "roll_outcome",
+                current_action_text: roll_summary,
+                current_action_target: Some(npc.speaker.as_str()),
+            },
+            Some(&post_roll_spine),
+        );
         if let Some(reply) = generate_npc_dialogue_bounded(app, npc_facts).await {
             let chars = reply.line.chars().count();
             npc.line = reply.line;
@@ -4801,12 +5675,14 @@ async fn run_post_roll_resolution_beat(
         }
     }
 
-    if record_story_lead(
-        &mut state.story_leads,
+    let _ = apply_lead_update(
+        app,
+        state,
+        active_place_id,
+        followup.lead_update.as_ref(),
         followup.story_lead_update.as_deref(),
-    ) {
-        sync_clue_board(app, &state.story_leads).await;
-    }
+    )
+    .await;
 
     let followup_has_exchange = !battle_launched
         && followup_npc.as_ref().is_some_and(|npc| {
@@ -4879,7 +5755,7 @@ async fn run_post_roll_resolution_beat(
     ));
 
     Some(PostRollOutcome {
-        asking: asking_from_turn(&followup, Some(roll_summary)),
+        resolved_asks: resolve_seat_asks(seat_ids, party, &followup, Some(roll_summary)),
         battle_launched,
         exchange_seed,
         npc_voiced: npc_voiced_played,
@@ -4899,7 +5775,7 @@ async fn run_npc_exchange_loop(
     let NpcExchangeContext {
         seat_ids,
         party,
-        active_ask_id,
+        active_seat_asks,
         active_place_id,
         room_blueprint,
         room_state,
@@ -4912,7 +5788,7 @@ async fn run_npc_exchange_loop(
     if !seed.already_presented {
         let wait = seed.pending_narration_delay.unwrap_or(Duration::ZERO);
         if let Some(reason) =
-            wait_for_exchange_turn(app, seat_ids, Some(active_ask_id), cancel_rx, wait).await
+            wait_for_exchange_turn(app, seat_ids, active_seat_asks, cancel_rx, wait).await
         {
             app.record_line_and_echo(format!(
                 "NARRATIVE npc_exchange_interrupted beat=0 from={:?} reason={reason}",
@@ -4935,6 +5811,7 @@ async fn run_npc_exchange_loop(
         );
     }
 
+    let spine_snapshot = app.narrative().spine_snapshot();
     let mut beats_remaining = MAXIMUM_NPC_EXCHANGE_BEATS;
     let mut delivered = 0_usize;
     let mut prev_speaker = seed.npc.speaker;
@@ -4952,7 +5829,7 @@ async fn run_npc_exchange_loop(
     .cloned()
     {
         if let Some(reason) =
-            exchange_interruption_reason(app, seat_ids, Some(active_ask_id), cancel_rx)
+            exchange_interruption_reason(app, seat_ids, active_seat_asks, cancel_rx)
         {
             app.record_line_and_echo(format!(
                 "NARRATIVE npc_exchange_interrupted beat={} from={:?} to={:?} reason={reason}",
@@ -4968,8 +5845,7 @@ async fn run_npc_exchange_loop(
             .unwrap_or(Duration::ZERO)
             .min(MAXIMUM_NPC_SEQUENCING_DELAY);
         if let Some(reason) =
-            wait_for_exchange_turn(app, seat_ids, Some(active_ask_id), cancel_rx, wait_duration)
-                .await
+            wait_for_exchange_turn(app, seat_ids, active_seat_asks, cancel_rx, wait_duration).await
         {
             app.record_line_and_echo(format!(
                 "NARRATIVE npc_exchange_interrupted beat={} from={:?} to={:?} reason={reason}",
@@ -5000,24 +5876,27 @@ async fn run_npc_exchange_loop(
             npc_knows: Vec::new(),
             addressed_npc: None,
         };
-        let (npc_facts, _witnessed_count) = build_npc_epistemic_facts(&NpcEpistemicContext {
-            npc: &draft_speech,
-            current_place_id: active_place_id,
-            place_name: &state.current_location,
-            room_blueprint,
-            room_state,
-            scene_npcs: &state.scene_npcs,
-            party,
-            witnessed_beats: &state.witnessed_beats,
-            current_action_actor: &prev_speaker,
-            current_action_kind: "npc_talk",
-            current_action_text: &prev_line,
-            current_action_target: Some(target_npc.name.as_str()),
-        });
+        let (npc_facts, _witnessed_count) = build_npc_epistemic_facts_with_spine(
+            &NpcEpistemicContext {
+                npc: &draft_speech,
+                current_place_id: active_place_id,
+                place_name: &state.current_location,
+                room_blueprint,
+                room_state,
+                scene_npcs: &state.scene_npcs,
+                party,
+                witnessed_beats: &state.witnessed_beats,
+                current_action_actor: &prev_speaker,
+                current_action_kind: "npc_talk",
+                current_action_text: &prev_line,
+                current_action_target: Some(target_npc.name.as_str()),
+            },
+            Some(&spine_snapshot),
+        );
         let reply = generate_npc_dialogue_bounded(app, npc_facts).await;
 
         if let Some(reason) =
-            exchange_interruption_reason(app, seat_ids, Some(active_ask_id), cancel_rx)
+            exchange_interruption_reason(app, seat_ids, active_seat_asks, cancel_rx)
         {
             if let Some(label) = &thinking_label {
                 let _ =
@@ -5059,7 +5938,7 @@ async fn run_npc_exchange_loop(
         };
 
         if let Some(reason) =
-            exchange_interruption_reason(app, seat_ids, Some(active_ask_id), cancel_rx)
+            exchange_interruption_reason(app, seat_ids, active_seat_asks, cancel_rx)
         {
             if let Some(label) = &thinking_label {
                 let _ =
@@ -5242,6 +6121,176 @@ pub(super) fn asking_from_turn(
         cards,
         note,
     }
+}
+
+/// Resolved per-seat `Act` prompts and cards for one turn (`ALPHA-111`).
+#[derive(Debug, Clone)]
+pub(super) struct ResolvedSeatAsks {
+    pub(super) shared: Asking,
+    pub(super) per_seat: Vec<(u64, Asking, bool)>,
+}
+
+impl ResolvedSeatAsks {
+    pub(super) fn fallback_cards(&self) -> Vec<SuggestedLine> {
+        self.shared.cards.clone()
+    }
+}
+
+/// Pure structural identity check preventing a seat's 1st-person suggested action card from
+/// naming that seat's own hero in 3rd-person (`ALPHA-111`, e.g. `"while Adolferu holds steady"` on
+/// Adolferu's own card).
+fn card_references_own_hero(line: &str, hero_name: &str) -> bool {
+    let trimmed = hero_name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let hero_tokens: Vec<&str> = trimmed
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|part| part.len() >= 3)
+        .collect();
+    if hero_tokens.is_empty() {
+        return false;
+    }
+    let line_tokens: Vec<&str> = line
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect();
+    // Exact full-name token sequence match, or exact first-name match for names >= 3 chars.
+    if line_tokens.len() >= hero_tokens.len()
+        && line_tokens.windows(hero_tokens.len()).any(|window| {
+            window
+                .iter()
+                .zip(hero_tokens.iter())
+                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+        })
+    {
+        return true;
+    }
+    let first = hero_tokens[0];
+    line_tokens
+        .iter()
+        .any(|token| token.eq_ignore_ascii_case(first))
+}
+
+/// Resolves per-seat contextual `Act` prompts & up to 3 suggested action cards from
+/// `turn.seat_asks`, enforcing self-reference hygiene and graceful fallback to role-neutral
+/// `prompt_for_party` / `suggested_actions` for any omitted seat or dropped card (`ALPHA-111`).
+pub(super) fn resolve_seat_asks(
+    seat_ids: &[u64],
+    party: &[PartyHeroSnapshot],
+    turn: &StorytellerTurn,
+    resolved_roll_summary: Option<&str>,
+) -> ResolvedSeatAsks {
+    let shared = asking_from_turn(turn, resolved_roll_summary);
+    let mut per_seat = Vec::with_capacity(seat_ids.len());
+    for &seat in seat_ids {
+        let hero_name = party
+            .iter()
+            .find(|hero| hero.seat == seat)
+            .map(|hero| hero.name.as_str())
+            .unwrap_or("");
+        let draft = turn.seat_asks.iter().find(|entry| entry.seat == seat);
+        let Some(draft) = draft else {
+            let clean_shared_cards: Vec<SuggestedLine> = shared
+                .cards
+                .iter()
+                .filter(|card| !card_references_own_hero(&card.line, hero_name))
+                .cloned()
+                .collect();
+            let mut fallback = shared.clone();
+            if !clean_shared_cards.is_empty() {
+                fallback.cards = clean_shared_cards;
+            }
+            per_seat.push((seat, fallback, false));
+            continue;
+        };
+
+        let prompt = {
+            let trimmed = draft.prompt.trim();
+            if trimmed.is_empty() {
+                shared.prompt.clone()
+            } else {
+                trimmed.to_owned()
+            }
+        };
+        let mut cards: Vec<SuggestedLine> = draft
+            .suggested_actions
+            .iter()
+            .filter(|card| {
+                !card.label.trim().is_empty()
+                    && !card.line.trim().is_empty()
+                    && !card_references_own_hero(&card.line, hero_name)
+            })
+            .take(3)
+            .cloned()
+            .collect();
+        let has_tailored = !draft.prompt.trim().is_empty() || !cards.is_empty();
+        for fallback_card in &shared.cards {
+            if cards.len() >= 3 {
+                break;
+            }
+            if card_references_own_hero(&fallback_card.line, hero_name) {
+                continue;
+            }
+            if cards
+                .iter()
+                .any(|existing| existing.label.eq_ignore_ascii_case(&fallback_card.label))
+            {
+                continue;
+            }
+            cards.push(fallback_card.clone());
+        }
+        if cards.is_empty() {
+            cards = shared.cards.clone();
+        }
+        per_seat.push((
+            seat,
+            Asking {
+                kind: AskKind::Line,
+                prompt,
+                cards,
+                note: shared.note.clone(),
+            },
+            has_tailored,
+        ));
+    }
+    ResolvedSeatAsks { shared, per_seat }
+}
+
+/// Posts resolved asks onto `SeatTalk`: uses individual `talk.ask(&[seat], ...)` calls when
+/// tailored per-seat asks exist (`ALPHA-111`), or shared `talk.ask(seat_ids, ...)` otherwise.
+/// Returns `(primary_ask_id, seat_ask_pairs)`.
+pub(super) fn post_seat_asks(
+    app: &AppState,
+    seat_ids: &[u64],
+    resolved: ResolvedSeatAsks,
+) -> (u64, Vec<(u64, u64)>) {
+    let tailored_count = resolved.per_seat.iter().filter(|(_, _, t)| *t).count();
+    if tailored_count == 0 {
+        let ask_id = app.seats().talk().ask(seat_ids, resolved.shared);
+        let pairs = seat_ids.iter().map(|&seat| (seat, ask_id)).collect();
+        return (ask_id, pairs);
+    }
+
+    let fallback_count = resolved.per_seat.len().saturating_sub(tailored_count);
+    let mut pairs = Vec::with_capacity(resolved.per_seat.len());
+    let mut first_ask_id = 0_u64;
+    {
+        let mut talk = app.seats().talk();
+        for (seat, asking, _) in resolved.per_seat {
+            let ask_id = talk.ask(&[seat], asking);
+            if first_ask_id == 0 {
+                first_ask_id = ask_id;
+            }
+            pairs.push((seat, ask_id));
+        }
+    }
+    app.record_line(format!(
+        "NARRATIVE seat_asks_posted ask={first_ask_id} seats={} tailored={tailored_count} \
+         fallback={fallback_count}",
+        pairs.len()
+    ));
+    (first_ask_id, pairs)
 }
 
 async fn recover_from_turn_failure(

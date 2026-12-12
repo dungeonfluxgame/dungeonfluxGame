@@ -103,12 +103,22 @@ pub async fn log(
     }
 }
 
+/// Optional cursor query for `GET /battle/spend/{level}` returning only records with
+/// `id > after_id`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpendQuery {
+    #[serde(default)]
+    after_id: Option<u64>,
+}
+
 /// GET [`SPEND_PATH`]: completed battle spend records (finisher video, narration LLM & TTS,
 /// battle music) and pending in-flight job count for `level`, for `df-table-host` customer
 /// session pool billing. Requires host authorization.
 pub async fn spend(
     State(host): State<Arc<BattleHost>>,
     Path(level): Path<String>,
+    Query(query): Query<SpendQuery>,
     headers: HeaderMap,
 ) -> Response {
     if host
@@ -119,7 +129,7 @@ pub async fn spend(
     {
         return (StatusCode::FORBIDDEN, "host authorization required").into_response();
     }
-    Json(host.spend_for_level(&level)).into_response()
+    Json(host.spend_for_level_after(&level, query.after_id)).into_response()
 }
 
 /// POST [`POOL_PATH`]: synchronizes the customer's session pool balance, enforcement state, and

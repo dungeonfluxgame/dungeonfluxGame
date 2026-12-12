@@ -57,6 +57,14 @@ pub const DEFAULT_VIDEO_MICRO_USD_PER_SECOND: u64 = 100_000;
 /// Default image generation supplier rate: `$0.04` per image (`40_000` micro-USD/image).
 pub const DEFAULT_IMAGE_MICRO_USD: u64 = 40_000;
 
+/// Default 3D hero mesh generation supplier rate (Tripo detailed PBR, dated 2026-12-08):
+/// `$0.55` per mesh (`550_000` micro-USD).
+pub const DEFAULT_MODEL_3D_MESH_MICRO_USD: u64 = 550_000;
+
+/// Default 3D hero Mixamo auto-rigging supplier rate (Meshy rigging, no extra clips, dated
+/// 2026-12-08): `$0.20` per rig (`200_000` micro-USD).
+pub const DEFAULT_MODEL_3D_RIG_MICRO_USD: u64 = 200_000;
+
 /// Model call categories billed through the canonical margin calculator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -67,6 +75,8 @@ pub enum ModelKind {
     Stt,
     Music,
     Video,
+    #[serde(rename = "model_3d")]
+    Model3d,
 }
 
 impl ModelKind {
@@ -79,6 +89,7 @@ impl ModelKind {
             Self::Stt => "stt",
             Self::Music => "music",
             Self::Video => "video",
+            Self::Model3d => "model_3d",
         }
     }
 }
@@ -550,6 +561,19 @@ mod tests {
             video_supplier_micro_usd(5, DEFAULT_VIDEO_MICRO_USD_PER_SECOND),
             500_000
         );
+        // 3D hero mesh + Mixamo auto-rig: $0.55 + $0.20 = $0.75 supplier ($0.90 billed @ 20%).
+        assert_eq!(ModelKind::Model3d.key(), "model_3d");
+        assert_eq!(
+            serde_json::to_string(&ModelKind::Model3d).unwrap(),
+            "\"model_3d\""
+        );
+        let mesh_billed =
+            apply_profit_margin(DEFAULT_MODEL_3D_MESH_MICRO_USD, DEFAULT_PROFIT_MARGIN_BPS)
+                .unwrap();
+        let rig_billed =
+            apply_profit_margin(DEFAULT_MODEL_3D_RIG_MICRO_USD, DEFAULT_PROFIT_MARGIN_BPS).unwrap();
+        assert_eq!(mesh_billed.billed_micro_usd, 660_000);
+        assert_eq!(rig_billed.billed_micro_usd, 240_000);
     }
 
     #[test]

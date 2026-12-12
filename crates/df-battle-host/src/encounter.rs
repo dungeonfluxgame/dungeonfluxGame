@@ -10,6 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use df_battlefield::models::{AnimStyle, SrdClass, SrdSpecies};
 use df_battlefield::wire::CombatantVisual;
 
 /// Maximum enemies instantiated for one dynamic encounter (keeps turn pacing readable).
@@ -489,7 +490,7 @@ pub fn sanitize_same_origin_url(raw: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
-/// Sanitizes a [`CombatantVisual`] map, dropping any unsafe or non-relative URLs.
+/// Sanitizes a [`CombatantVisual`] map, dropping any unsafe URLs or unknown closed animation keys.
 #[must_use]
 pub fn sanitize_visuals(
     raw: BTreeMap<String, CombatantVisual>,
@@ -515,11 +516,27 @@ pub fn sanitize_visuals(
                 .map(str::trim)
                 .filter(|c| !c.is_empty())
                 .map(|c| c.chars().take(120).collect()),
+            model_url: visual
+                .model_url
+                .as_deref()
+                .and_then(sanitize_same_origin_url),
+            class_id: visual
+                .class_id
+                .as_deref()
+                .and_then(SrdClass::from_key)
+                .map(|class| class.key().to_owned()),
+            species_id: visual
+                .species_id
+                .as_deref()
+                .and_then(SrdSpecies::from_key)
+                .map(|species| species.key().to_owned()),
+            anim_style: visual
+                .anim_style
+                .as_deref()
+                .and_then(AnimStyle::from_key)
+                .map(|style| style.key().to_owned()),
         };
-        if cleaned.portrait_url.is_some()
-            || cleaned.standee_url.is_some()
-            || cleaned.visual_condition.is_some()
-        {
+        if !cleaned.is_empty() {
             out.insert(clean_id.to_owned(), cleaned);
         }
     }

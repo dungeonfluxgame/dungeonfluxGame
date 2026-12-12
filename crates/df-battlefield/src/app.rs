@@ -60,7 +60,7 @@ use crate::look::{
     tilt_from_query, tilt_query,
 };
 use crate::model_stage::{ModelInput, ModelStage};
-use crate::models::AnimState;
+use crate::models::{AnimProfile, AnimState};
 use crate::motion::{
     LUNGE_MS, Lunge, STEP_MS, Walk, around_occupied, attacks_before_moving, heading_between,
     moves_after, nearest_foe, space_centre,
@@ -729,14 +729,45 @@ fn pose_shown(
 /// When a modelled figure's effect of action `state` leaves its body after the action starts,
 /// in milliseconds: a spell or missile at its release, a blow just before it lands (it lands
 /// `BLOW_AT_MS` after); `None` for a sprite.
-fn leaves_ms(models: &ModelStage, art: Option<&str>, state: AnimState) -> Option<f64> {
+fn leaves_ms(
+    models: &ModelStage,
+    target: (Option<&str>, Option<&str>),
+    profile: &AnimProfile,
+    state: AnimState,
+    variant: u64,
+) -> Option<f64> {
     let release_ms = models
-        .release_ms(art?, state)
+        .release_ms_for(target.0, target.1, profile, state, variant)
         .filter(|release_ms| *release_ms > 0.0)?;
     Some(match state {
         AnimState::Cast | AnimState::Ranged | AnimState::Thrown => release_ms,
         _ => (release_ms - BLOW_AT_MS).max(0.0),
     })
+}
+
+/// Resolves `(built_in_art_for_model, custom_model_url, anim_profile)` for `combatant`.
+/// A combatant carrying custom Look Studio visuals (`model_url`, `standee_url`, or `portrait_url`)
+/// never falls back to a mismatched demo 3D character; it uses its own `model_url` when ready or
+/// its custom cutout standee otherwise.
+fn combatant_model_target<'a>(
+    stage: &'a VfxStage,
+    combatant: &'a CombatantView,
+) -> (Option<&'a str>, Option<&'a str>, AnimProfile) {
+    let model_url = combatant
+        .visual
+        .as_ref()
+        .and_then(|visual| visual.model_url.as_deref());
+    let has_custom_2d = combatant
+        .visual
+        .as_ref()
+        .is_some_and(|visual| visual.standee_url.is_some() || visual.portrait_url.is_some());
+    let model_art = if model_url.is_some() || has_custom_2d {
+        None
+    } else {
+        stage.art_id(&combatant.id, &combatant.kind, combatant.size)
+    };
+    let profile = AnimProfile::from_combatant(&combatant.kind, combatant.visual.as_ref());
+    (model_art, model_url, profile)
 }
 
 /// A `feel:caption` log line of the DM's line `number`: its caption shows or goes.
@@ -1411,9 +1442,10 @@ impl App {
         );
         self.ladder
             .show(&told_by(&battle, &self.told, &unqueued, now_ms), quiet);
+        let play_ms = self.pause.play_ms(now_ms);
         self.intro.offer(
             &battle,
-            now_ms,
+            play_ms,
             &mut self.director,
             &self.ladder,
             &mut self.dice,
@@ -1467,10 +1499,11 @@ impl App {
         let mut paths: Vec<(Vec<[f32; 2]>, f64)> = Vec::new();
         for combatant in &battle.combatants {
             let to = place(combatant);
-            let art = self
-                .stage
-                .art_id(&combatant.id, &combatant.kind, combatant.size);
-            if let Some(art) = art {
+            let (model_art, model_url, profile) = combatant_model_target(&self.stage, combatant);
+            if let Some(url) = model_url {
+                self.models
+                    .want_custom_model(url, profile.species_id.as_deref(), combatant.size);
+            } else if let Some(art) = model_art {
                 self.models.want(art);
             }
             let mover = match self.movers.remove(&combatant.id) {
@@ -1514,8 +1547,13 @@ impl App {
                         now_ms
                     };
                     // A modelled figure walks at its clip's pace, so its feet keep to the ground.
-                    let pace = art
-                        .and_then(|art| self.models.pace(art, points.len(), battle.grid.square_m));
+                    let pace = self.models.pace_for(
+                        model_art,
+                        model_url,
+                        &profile,
+                        points.len(),
+                        battle.grid.square_m,
+                    );
                     let step_ms = pace.map_or(STEP_MS, |pace| pace.step_ms);
                     if let Some(audio) = self.audio.as_mut().filter(|_| walked > 0) {
                         audio.walk(&combatant.id, walk_ms, walked, step_ms);
@@ -1572,14 +1610,26 @@ impl App {
             .iter()
             .map(|combatant| (combatant.id.as_str(), combatant))
             .collect();
-        let arts: BTreeMap<&str, String> = combatants
-            .iter()
-            .filter_map(|(&id, combatant)| {
-                let art = self.stage.art_id(id, &combatant.kind, combatant.size)?;
-                Some((id, art.to_owned()))
-            })
-            .collect();
-        let art_of = |id: &str| arts.get(id).map(String::as_str);
+        let model_targets: BTreeMap<&str, (Option<String>, Option<String>, AnimProfile)> =
+            combatants
+                .iter()
+                .map(|(&id, combatant)| {
+                    let (art, url, profile) = combatant_model_target(&self.stage, combatant);
+                    (
+                        id,
+                        (
+                            art.map(ToOwned::to_owned),
+                            url.map(ToOwned::to_owned),
+                            profile,
+                        ),
+                    )
+                })
+                .collect();
+        let target_of = |id: &str| {
+            model_targets
+                .get(id)
+                .map(|(art, url, profile)| ((art.as_deref(), url.as_deref()), profile))
+        };
         // Each attack since the last read: the attacker lunges at its target from where both stood
         // then. One that moves later in the read lunges at once, before its walk; otherwise it
         // lunges once it has walked.
@@ -1607,7 +1657,10 @@ impl App {
             let lead_ms = feed_acts(line)
                 .iter()
                 .find(|act| act.role == Role::Actor)
-                .and_then(|act| leaves_ms(&self.models, art_of(attacker), act.state))
+                .and_then(|act| {
+                    let (target, profile) = target_of(attacker)?;
+                    leaves_ms(&self.models, target, profile, act.state, line.seq)
+                })
                 .unwrap_or(LUNGE_MS / 2.0);
             let started_ms = outcome_at(&reveals, line.seq)
                 .map_or(started_ms, |landed_ms| started_ms.max(landed_ms - lead_ms));
@@ -1680,7 +1733,10 @@ impl App {
                     .map_or(line.seq, |attack| marked[attack].seq.max(line.seq));
                 outcome_at(&reveals, decider)
             };
-            let leaves = acting.and_then(|act| leaves_ms(&self.models, art_of(&act.id), act.state));
+            let leaves = acting.and_then(|act| {
+                let (target, profile) = target_of(&act.id)?;
+                leaves_ms(&self.models, target, profile, act.state, line.seq)
+            });
             let acts_ms = line.actor.as_deref().and_then(walked).map(|(_, _, ms)| {
                 landed_ms.map_or(ms, |landed_ms| ms.max(landed_ms - leaves.unwrap_or(0.0)))
             });
@@ -1741,7 +1797,15 @@ impl App {
                 (Some((id, state)), Some((from, size, _)), Some((to, _, _))) => {
                     let base = [from[0], from[1] - height_m(size) * EYE_SHARE, from[2]];
                     let heading = heading_between(from, to).unwrap_or(0.0);
-                    art_of(id).and_then(|art| self.models.release_point(art, state, base, heading))
+                    target_of(id).and_then(|(target, profile)| {
+                        self.models.release_point_for(
+                            target,
+                            profile,
+                            (state, line.seq),
+                            base,
+                            heading,
+                        )
+                    })
                 }
                 _ => None,
             };
@@ -1770,18 +1834,22 @@ impl App {
                 .map_or(now_ms, |(_, _, ready_ms)| ready_ms)
                 .max(not_before_ms);
             for act in &acts {
-                let Some(art) = art_of(&act.id) else {
+                let Some((target, profile)) = target_of(&act.id) else {
                     continue;
                 };
                 let at_ms = match act.role {
                     Role::Actor => acts_ms.unwrap_or(now_ms.max(not_before_ms)),
                     Role::Target => ready_ms + BLOW_AT_MS,
                 };
-                self.models.act(&act.id, art, act.state, at_ms);
+                self.models
+                    .act_for(&act.id, target, profile, (act.state, line.seq), at_ms);
             }
             // A blow or spell by or against a modelled figure is filmed as a low two-shot, held
             // through the blow; a critical one slows as it lands.
-            let modelled = |id: &str| art_of(id).is_some_and(|art| self.models.is_ready(art));
+            let modelled = |id: &str| {
+                target_of(id)
+                    .is_some_and(|(target, _)| self.models.is_ready_for(target.0, target.1))
+            };
             if matches!(line.kind.as_str(), ATTACK_EVENT | SPELL_EVENT)
                 && let (Some(actor_id), Some(aimed)) = (line.actor.as_deref(), aim)
                 && (modelled(actor_id) || modelled(aimed))
@@ -2056,6 +2124,8 @@ impl App {
             let has_custom_visual = combatant.visual.as_ref().is_some_and(|visual| {
                 visual.standee_url.is_some() || visual.portrait_url.is_some()
             });
+            let (model_art, model_url, _) = combatant_model_target(&self.stage, combatant);
+            let is_modelled = self.models.is_ready_for(model_art, model_url);
             bases.push(FigureBase {
                 id: &combatant.id,
                 centre: base,
@@ -2078,11 +2148,7 @@ impl App {
                 side: combatant.side,
                 pose,
                 conditions: &combatant.conditions,
-                modelled: !has_custom_visual
-                    && self
-                        .stage
-                        .art_id(&combatant.id, &combatant.kind, combatant.size)
-                        .is_some_and(|art| self.models.is_ready(art)),
+                modelled: is_modelled,
                 standee_url,
                 has_custom_visual,
             });
@@ -2148,20 +2214,10 @@ impl App {
         self.stage.set_figures(&pictured, now_ms);
         let mut modelled = Vec::with_capacity(battle.combatants.len());
         for combatant in &battle.combatants {
-            if combatant
-                .visual
-                .as_ref()
-                .is_some_and(|visual| visual.standee_url.is_some() || visual.portrait_url.is_some())
-            {
+            let (model_art, model_url, profile) = combatant_model_target(&self.stage, combatant);
+            if !self.models.is_ready_for(model_art, model_url) {
                 continue;
             }
-            let Some(art) = self
-                .stage
-                .art_id(&combatant.id, &combatant.kind, combatant.size)
-                .filter(|art| self.models.is_ready(art))
-            else {
-                continue;
-            };
             let Some(mover) = self.movers.get(&combatant.id) else {
                 continue;
             };
@@ -2171,7 +2227,9 @@ impl App {
             look.fade *= self.in_the_way.get(&combatant.id).copied().unwrap_or(1.0);
             modelled.push(ModelInput {
                 id: &combatant.id,
-                art,
+                art: model_art,
+                model_url,
+                profile,
                 base: mover.at(now_ms),
                 heading: mover.heading,
                 pose: pose_shown(&self.held_poses, combatant, now_ms),
@@ -2343,9 +2401,9 @@ impl App {
     /// How tall `combatant`'s figure is drawn standing, in metres: its model's (its species'
     /// height) once that stands for it, else its picture's or stand-in's (its size's height).
     fn figure_height_m(&self, combatant: &CombatantView) -> f32 {
-        self.stage
-            .art_id(&combatant.id, &combatant.kind, combatant.size)
-            .and_then(|art| self.models.height_m(art))
+        let (model_art, model_url, _) = combatant_model_target(&self.stage, combatant);
+        self.models
+            .height_m_for(model_art, model_url)
             .unwrap_or_else(|| height_m(combatant.size))
     }
 

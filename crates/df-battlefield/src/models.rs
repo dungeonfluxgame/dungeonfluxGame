@@ -7,10 +7,10 @@
 //! (planning/battle-models.md, "Drawing and driving").
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::figures::heights;
-use crate::wire::CreatureSize;
+use crate::wire::{CombatantVisual, CreatureSize};
 
 /// What a figure is doing, as the page reads it from the feed. Closed: the animator has a
 /// trigger for each.
@@ -117,14 +117,302 @@ impl Procedural {
     }
 }
 
-/// What a state plays: a clip, a procedural motion, or another state's motion (named, so the
-/// fallback shows in the log).
+/// Closed SRD 5.2.1 class key used for data-driven combat animation styling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SrdClass {
+    Barbarian,
+    Bard,
+    Cleric,
+    Druid,
+    Fighter,
+    Monk,
+    Paladin,
+    Ranger,
+    Rogue,
+    Sorcerer,
+    Warlock,
+    Wizard,
+}
+
+impl SrdClass {
+    pub const ALL: [Self; 12] = [
+        Self::Barbarian,
+        Self::Bard,
+        Self::Cleric,
+        Self::Druid,
+        Self::Fighter,
+        Self::Monk,
+        Self::Paladin,
+        Self::Ranger,
+        Self::Rogue,
+        Self::Sorcerer,
+        Self::Warlock,
+        Self::Wizard,
+    ];
+
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Barbarian => "barbarian",
+            Self::Bard => "bard",
+            Self::Cleric => "cleric",
+            Self::Druid => "druid",
+            Self::Fighter => "fighter",
+            Self::Monk => "monk",
+            Self::Paladin => "paladin",
+            Self::Ranger => "ranger",
+            Self::Rogue => "rogue",
+            Self::Sorcerer => "sorcerer",
+            Self::Warlock => "warlock",
+            Self::Wizard => "wizard",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|class| class.key().eq_ignore_ascii_case(key.trim()))
+    }
+}
+
+/// Closed SRD 5.2.1 species key used for locomotion cadence and figure scaling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SrdSpecies {
+    Human,
+    Elf,
+    Dwarf,
+    Halfling,
+    Gnome,
+    Dragonborn,
+    Goliath,
+    Orc,
+    Tiefling,
+}
+
+impl SrdSpecies {
+    pub const ALL: [Self; 9] = [
+        Self::Human,
+        Self::Elf,
+        Self::Dwarf,
+        Self::Halfling,
+        Self::Gnome,
+        Self::Dragonborn,
+        Self::Goliath,
+        Self::Orc,
+        Self::Tiefling,
+    ];
+
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::Elf => "elf",
+            Self::Dwarf => "dwarf",
+            Self::Halfling => "halfling",
+            Self::Gnome => "gnome",
+            Self::Dragonborn => "dragonborn",
+            Self::Goliath => "goliath",
+            Self::Orc => "orc",
+            Self::Tiefling => "tiefling",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|species| species.key().eq_ignore_ascii_case(key.trim()))
+    }
+}
+
+/// Closed fighting-style key selecting per-style clip overrides in [`ModelManifest::styles`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimStyle {
+    HeavyKnight,
+    Berserker,
+    Duelist,
+    DualWield,
+    Archer,
+    Monk,
+    ArcaneCaster,
+    DivineCaster,
+    RogueProwl,
+    BardFlair,
+}
+
+impl AnimStyle {
+    pub const ALL: [Self; 10] = [
+        Self::HeavyKnight,
+        Self::Berserker,
+        Self::Duelist,
+        Self::DualWield,
+        Self::Archer,
+        Self::Monk,
+        Self::ArcaneCaster,
+        Self::DivineCaster,
+        Self::RogueProwl,
+        Self::BardFlair,
+    ];
+
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::HeavyKnight => "heavy_knight",
+            Self::Berserker => "berserker",
+            Self::Duelist => "duelist",
+            Self::DualWield => "dual_wield",
+            Self::Archer => "archer",
+            Self::Monk => "monk",
+            Self::ArcaneCaster => "arcane_caster",
+            Self::DivineCaster => "divine_caster",
+            Self::RogueProwl => "rogue_prowl",
+            Self::BardFlair => "bard_flair",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|style| style.key().eq_ignore_ascii_case(key.trim()))
+    }
+}
+
+/// Closed per-combatant animation identity consulted by [`ModelManifest::resolve_for`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AnimProfile {
+    pub class_id: Option<String>,
+    pub species_id: Option<String>,
+    pub anim_style: Option<String>,
+}
+
+impl AnimProfile {
+    /// Builds an animation profile from a combatant's closed creature `kind` and optional
+    /// [`CombatantVisual`], mapping stock SRD archetypes to closed styles when `visual` omits one.
+    #[must_use]
+    pub fn from_combatant(kind: &str, visual: Option<&CombatantVisual>) -> Self {
+        let mut class_id = visual
+            .and_then(|v| v.class_id.as_deref())
+            .and_then(SrdClass::from_key)
+            .map(|class| class.key().to_owned());
+        let mut species_id = visual
+            .and_then(|v| v.species_id.as_deref())
+            .and_then(SrdSpecies::from_key)
+            .map(|species| species.key().to_owned());
+        let mut anim_style = visual
+            .and_then(|v| v.anim_style.as_deref())
+            .and_then(AnimStyle::from_key)
+            .map(|style| style.key().to_owned());
+        if let Some((default_class, default_species, default_style)) =
+            default_profile_for_kind(kind)
+        {
+            if class_id.is_none() {
+                class_id = default_class.map(|c| c.key().to_owned());
+            }
+            if species_id.is_none() {
+                species_id = default_species.map(|s| s.key().to_owned());
+            }
+            if anim_style.is_none() && class_id.is_none() {
+                anim_style = default_style.map(|s| s.key().to_owned());
+            } else if anim_style.is_none() && default_style.is_some() && default_class.is_none() {
+                anim_style = default_style.map(|s| s.key().to_owned());
+            }
+        }
+        Self {
+            class_id,
+            species_id,
+            anim_style,
+        }
+    }
+
+    /// Returns a copy whose `species_id` falls back to `species` when unset.
+    #[must_use]
+    pub fn with_species_fallback(&self, species: &str) -> Self {
+        if self.species_id.is_some() {
+            return self.clone();
+        }
+        let mut copy = self.clone();
+        if let Some(species) = SrdSpecies::from_key(species) {
+            copy.species_id = Some(species.key().to_owned());
+        }
+        copy
+    }
+}
+
+/// Exact closed lookup from built-in battle creature `kind` keys to default animation profiles.
+fn default_profile_for_kind(
+    kind: &str,
+) -> Option<(Option<SrdClass>, Option<SrdSpecies>, Option<AnimStyle>)> {
+    match kind.trim() {
+        "fighter" | "fighter_melee" => {
+            Some((Some(SrdClass::Fighter), None, Some(AnimStyle::HeavyKnight)))
+        }
+        "paladin" => Some((Some(SrdClass::Paladin), None, Some(AnimStyle::HeavyKnight))),
+        "barbarian" => Some((Some(SrdClass::Barbarian), None, Some(AnimStyle::Berserker))),
+        "bard" => Some((Some(SrdClass::Bard), None, Some(AnimStyle::BardFlair))),
+        "cleric" => Some((Some(SrdClass::Cleric), None, Some(AnimStyle::DivineCaster))),
+        "druid" => Some((Some(SrdClass::Druid), None, Some(AnimStyle::DivineCaster))),
+        "monk" => Some((Some(SrdClass::Monk), None, Some(AnimStyle::Monk))),
+        "ranger" => Some((Some(SrdClass::Ranger), None, Some(AnimStyle::Archer))),
+        "rogue" => Some((Some(SrdClass::Rogue), None, Some(AnimStyle::RogueProwl))),
+        "sorcerer" => Some((
+            Some(SrdClass::Sorcerer),
+            None,
+            Some(AnimStyle::ArcaneCaster),
+        )),
+        "warlock" => Some((Some(SrdClass::Warlock), None, Some(AnimStyle::ArcaneCaster))),
+        "wizard" => Some((Some(SrdClass::Wizard), None, Some(AnimStyle::ArcaneCaster))),
+        "knight" | "guard" | "guard_captain" | "warrior_infantry" | "warrior_veteran"
+        | "hobgoblin_warrior" | "hobgoblin_captain" | "shield_guardian" | "skeleton" => {
+            Some((None, None, Some(AnimStyle::HeavyKnight)))
+        }
+        "orc" => Some((None, Some(SrdSpecies::Orc), Some(AnimStyle::Berserker))),
+        "berserker" | "tough" | "tough_boss" | "bugbear_warrior" | "gnoll_warrior" | "ogre"
+        | "gladiator" | "troll" => Some((None, None, Some(AnimStyle::Berserker))),
+        "bandit_captain" | "pirate_captain" | "noble" => {
+            Some((None, None, Some(AnimStyle::Duelist)))
+        }
+        "bandit" | "pirate" | "goblin_boss" => Some((None, None, Some(AnimStyle::DualWield))),
+        "scout" => Some((None, None, Some(AnimStyle::Archer))),
+        "goblin" | "goblin_minion" | "kobold" | "spy" | "assassin" | "bugbear_stalker" => {
+            Some((None, None, Some(AnimStyle::RogueProwl)))
+        }
+        "mage" | "archmage" | "cultist" => Some((None, None, Some(AnimStyle::ArcaneCaster))),
+        "priest" | "priest_acolyte" | "cultist_fanatic" => {
+            Some((None, None, Some(AnimStyle::DivineCaster)))
+        }
+        _ => None,
+    }
+}
+
+/// What a state plays: a single clip, a deterministic variant clip pool, a procedural motion, or
+/// another state's motion (named, so the fallback shows in the log).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StateEntry {
     Clip(String),
+    Clips(Vec<String>),
     Procedural(Procedural),
     Fallback(AnimState),
+}
+
+/// Per-species locomotion overrides and stride pace scaling (`species_locomotion`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpeciesLocomotion {
+    #[serde(default)]
+    pub walk: Option<String>,
+    #[serde(default)]
+    pub run: Option<String>,
+    #[serde(default)]
+    pub idle: Option<String>,
+    /// Multiplier on natural stride speed (`< 1.0` heavy/deliberate, `> 1.0` nimble); default 1.0.
+    #[serde(default = "as_imported")]
+    pub pace_scale: f32,
 }
 
 /// A state's motion once its fallbacks are followed.
@@ -258,6 +546,15 @@ pub struct ModelManifest {
     pub characters: BTreeMap<String, CharacterEntry>,
     pub clips: BTreeMap<String, ClipEntry>,
     pub states: BTreeMap<AnimState, StateEntry>,
+    /// Per-fighting-style overrides on top of base `states`.
+    #[serde(default)]
+    pub styles: BTreeMap<String, BTreeMap<AnimState, StateEntry>>,
+    /// Closed SRD class key -> default style key in `styles`.
+    #[serde(default)]
+    pub class_styles: BTreeMap<String, String>,
+    /// Per-species locomotion clip overrides and pace multiplier.
+    #[serde(default)]
+    pub species_locomotion: BTreeMap<String, SpeciesLocomotion>,
     pub locomotion: Locomotion,
     /// The character standing for each figure art id (`sprites.art`).
     pub art: BTreeMap<String, String>,
@@ -276,6 +573,10 @@ pub enum ModelManifestError {
     BadClipTiming { clip: String },
     /// A character names a species and size the heights table lacks.
     UnknownSpecies { character: String, species: String },
+    /// A class_styles entry points to a style not listed in `styles`.
+    UnknownStyle { class: String, style: String },
+    /// A species_locomotion entry has an out-of-range or non-finite pace_scale.
+    BadSpeciesLocomotion { species: String },
     /// A manifest file path is empty, absolute, contains traversal/backslashes/controls.
     BadPath { field: String, path: String },
 }
@@ -305,6 +606,14 @@ impl std::fmt::Display for ModelManifestError {
             Self::UnknownSpecies { character, species } => write!(
                 formatter,
                 "character {character} is a {species} of a size the heights table does not give"
+            ),
+            Self::UnknownStyle { class, style } => write!(
+                formatter,
+                "class {class} names style {style}, which is not listed"
+            ),
+            Self::BadSpeciesLocomotion { species } => write!(
+                formatter,
+                "species locomotion {species} needs a finite pace_scale between 0.5 and 2.0"
             ),
             Self::BadPath { field, path } => {
                 write!(formatter, "{field} has unsafe manifest path {path:?}")
@@ -339,31 +648,137 @@ fn is_safe_manifest_path(path: &str) -> bool {
 }
 
 impl ModelManifest {
-    /// State `state`'s motion, following its fallbacks; `None` when the table never reaches one.
+    /// State `state`'s base motion (variant 0, default profile), following its fallbacks; `None`
+    /// when the table never reaches one.
     pub fn resolve(&self, state: AnimState) -> Option<Resolved> {
+        self.resolve_for(&AnimProfile::default(), state, 0)
+    }
+
+    /// State `state`'s motion for `profile` at deterministic `variant_index`, following precedence:
+    /// 1. Explicit `profile.anim_style` in `styles`
+    /// 2. `profile.class_id` mapped via `class_styles` into `styles`
+    /// 3. `profile.species_id` locomotion clip in `species_locomotion` (for Walk / Run / Idle)
+    /// 4. Base `states`
+    ///
+    /// Variant pools (`StateEntry::Clips`) cycle deterministically via `variant_index % len`.
+    pub fn resolve_for(
+        &self,
+        profile: &AnimProfile,
+        state: AnimState,
+        variant_index: u64,
+    ) -> Option<Resolved> {
         let mut fallbacks = Vec::new();
         let mut current = state;
+        let active_style = profile
+            .anim_style
+            .as_deref()
+            .and_then(|style| self.styles.get(style))
+            .or_else(|| {
+                profile
+                    .class_id
+                    .as_deref()
+                    .and_then(|class| self.class_styles.get(class))
+                    .and_then(|style| self.styles.get(style))
+            });
+        let species_loco = profile
+            .species_id
+            .as_deref()
+            .and_then(|species| self.species_locomotion.get(species));
         for _ in 0..AnimState::ALL.len() {
-            match self.states.get(&current)? {
-                StateEntry::Clip(clip) => {
+            if let Some(entry) = active_style.and_then(|table| table.get(&current)) {
+                match self.resolve_entry(entry, variant_index)? {
+                    EntryOutcome::Motion(motion) => {
+                        return Some(Resolved { motion, fallbacks });
+                    }
+                    EntryOutcome::Fallback(next) => {
+                        fallbacks.push(current);
+                        current = next;
+                        continue;
+                    }
+                }
+            }
+            if let Some(loco) = species_loco {
+                let species_clip = match current {
+                    AnimState::Walk => loco.walk.as_deref(),
+                    AnimState::Run => loco.run.as_deref(),
+                    AnimState::Idle => loco.idle.as_deref(),
+                    _ => None,
+                };
+                if let Some(clip) = species_clip {
                     return Some(Resolved {
-                        motion: Motion::Clip(clip.clone()),
+                        motion: Motion::Clip(clip.to_owned()),
                         fallbacks,
                     });
                 }
-                StateEntry::Procedural(kind) => {
-                    return Some(Resolved {
-                        motion: Motion::Procedural(*kind),
-                        fallbacks,
-                    });
-                }
-                StateEntry::Fallback(next) => {
+            }
+            let entry = self.states.get(&current)?;
+            match self.resolve_entry(entry, variant_index)? {
+                EntryOutcome::Motion(motion) => return Some(Resolved { motion, fallbacks }),
+                EntryOutcome::Fallback(next) => {
                     fallbacks.push(current);
-                    current = *next;
+                    current = next;
                 }
             }
         }
         None
+    }
+
+    fn resolve_entry(&self, entry: &StateEntry, variant_index: u64) -> Option<EntryOutcome> {
+        match entry {
+            StateEntry::Clip(clip) => Some(EntryOutcome::Motion(Motion::Clip(clip.clone()))),
+            StateEntry::Clips(pool) => {
+                if pool.is_empty() {
+                    return None;
+                }
+                let index = usize::try_from(variant_index % (pool.len() as u64)).ok()?;
+                Some(EntryOutcome::Motion(Motion::Clip(pool[index].clone())))
+            }
+            StateEntry::Procedural(kind) => Some(EntryOutcome::Motion(Motion::Procedural(*kind))),
+            StateEntry::Fallback(next) => Some(EntryOutcome::Fallback(*next)),
+        }
+    }
+
+    /// Locomotion stride pace multiplier for `profile` (`species_locomotion[species].pace_scale`,
+    /// defaulting to `1.0`).
+    #[must_use]
+    pub fn pace_scale_for(&self, profile: &AnimProfile) -> f32 {
+        profile
+            .species_id
+            .as_deref()
+            .and_then(|species| self.species_locomotion.get(species))
+            .map_or(1.0, |loco| loco.pace_scale)
+    }
+
+    fn validate_state_entry(
+        &self,
+        state: AnimState,
+        entry: &StateEntry,
+    ) -> Result<(), ModelManifestError> {
+        match entry {
+            StateEntry::Clip(clip) => {
+                if !self.clips.contains_key(clip) {
+                    return Err(ModelManifestError::UnknownClip {
+                        state,
+                        clip: clip.clone(),
+                    });
+                }
+            }
+            StateEntry::Clips(pool) => {
+                if pool.is_empty() {
+                    return Err(ModelManifestError::UnresolvedState { state });
+                }
+                for clip in pool {
+                    if !self.clips.contains_key(clip) {
+                        return Err(ModelManifestError::UnknownClip {
+                            state,
+                            clip: clip.clone(),
+                        });
+                    }
+                }
+            }
+            StateEntry::Procedural(_) | StateEntry::Fallback(_) => {}
+        }
+        Ok(())
     }
 
     /// Checks every state plays something and every name it uses is listed.
@@ -374,6 +789,9 @@ impl ModelManifest {
                 path: self.skeletons.clone(),
             });
         }
+        for (&state, entry) in &self.states {
+            self.validate_state_entry(state, entry)?;
+        }
         for state in AnimState::ALL {
             let resolved = self
                 .resolve(state)
@@ -382,6 +800,46 @@ impl ModelManifest {
                 && !self.clips.contains_key(&clip)
             {
                 return Err(ModelManifestError::UnknownClip { state, clip });
+            }
+        }
+        for (style_key, overrides) in &self.styles {
+            let profile = AnimProfile {
+                anim_style: Some(style_key.clone()),
+                ..AnimProfile::default()
+            };
+            for (&state, entry) in overrides {
+                self.validate_state_entry(state, entry)?;
+                self.resolve_for(&profile, state, 0)
+                    .ok_or(ModelManifestError::UnresolvedState { state })?;
+            }
+        }
+        for (class_key, style_key) in &self.class_styles {
+            if !self.styles.contains_key(style_key) {
+                return Err(ModelManifestError::UnknownStyle {
+                    class: class_key.clone(),
+                    style: style_key.clone(),
+                });
+            }
+        }
+        for (species_key, loco) in &self.species_locomotion {
+            if !loco.pace_scale.is_finite() || !(0.5..=2.0).contains(&loco.pace_scale) {
+                return Err(ModelManifestError::BadSpeciesLocomotion {
+                    species: species_key.clone(),
+                });
+            }
+            for (state, clip_opt) in [
+                (AnimState::Walk, loco.walk.as_deref()),
+                (AnimState::Run, loco.run.as_deref()),
+                (AnimState::Idle, loco.idle.as_deref()),
+            ] {
+                if let Some(clip) = clip_opt
+                    && !self.clips.contains_key(clip)
+                {
+                    return Err(ModelManifestError::UnknownClip {
+                        state,
+                        clip: clip.to_owned(),
+                    });
+                }
             }
         }
         for (clip, entry) in &self.clips {
@@ -441,4 +899,9 @@ impl ModelManifest {
             .chain(self.characters.values().map(|entry| entry.model.as_str()))
             .chain(self.clips.values().map(|entry| entry.file.as_str()))
     }
+}
+
+enum EntryOutcome {
+    Motion(Motion),
+    Fallback(AnimState),
 }

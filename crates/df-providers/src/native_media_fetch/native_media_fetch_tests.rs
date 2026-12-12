@@ -279,3 +279,52 @@ fn pinned_lookup_pairs_each_host_with_its_own_addresses() {
     );
     assert!(fetch.pinned_transport("c.fal.media").is_none());
 }
+
+#[tokio::test]
+async fn fetch_fal_binary_rejects_untrusted_host_and_downloads_allowlisted_glb() {
+    let limits = crate::ProviderLimits::new(Duration::from_secs(5), 1024, 1024).build();
+    let http = NativeHttp::new(limits, true).unwrap();
+
+    // Non-fal host is refused before any network I/O.
+    let refused = fetch_fal_binary(
+        &http,
+        "https://evil.example/model.glb",
+        &["model/gltf-binary", "application/octet-stream"],
+        1024,
+        Duration::from_secs(5),
+        None,
+    )
+    .await;
+    assert_eq!(refused, Err(NativeHttpCause::InvalidEndpoint));
+
+    // Loopback fixture serving a glTF binary on an allowlisted fal locator succeeds.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let payload: &'static [u8] = b"glTF\x02\x00\x00\x00\x14\x00\x00\x00";
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = socket.read(&mut buf).await;
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: model/gltf-binary\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n",
+            payload.len()
+        );
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.write_all(payload).await.unwrap();
+    });
+
+    let (bytes, mime) = fetch_fal_binary(
+        &http,
+        "https://v3.fal.media/files/hero/model.glb",
+        &["model/gltf-binary", "application/octet-stream"],
+        1024,
+        Duration::from_secs(5),
+        Some(address),
+    )
+    .await
+    .unwrap();
+    server.await.unwrap();
+    assert_eq!(bytes, payload);
+    assert_eq!(mime, "model/gltf-binary");
+}

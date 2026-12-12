@@ -3,38 +3,52 @@
 use std::fmt;
 
 #[cfg(target_arch = "wasm32")]
-use js_sys::Uint8Array;
+use js_sys::{Function, Object, Reflect, Uint8Array};
 #[cfg(target_arch = "wasm32")]
 use serde::de::DeserializeOwned;
 #[cfg(target_arch = "wasm32")]
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen_futures::JsFuture;
 #[cfg(target_arch = "wasm32")]
 use web_sys::{RequestInit, Response};
 
-/// Extracts `/s/<session_id>` from `pathname` when it begins with a valid session segment
-/// (`16..=64` ASCII alphanumeric, `-`, or `_` characters); returns an empty string otherwise.
-fn session_prefix_from_pathname(pathname: &str) -> String {
-    let Some(rest) = pathname.strip_prefix("/s/") else {
-        return String::new();
-    };
-    let sid = rest.split('/').next().unwrap_or("");
-    if (16..=64).contains(&sid.len())
+fn is_valid_session_segment(sid: &str) -> bool {
+    (16..=64).contains(&sid.len())
         && sid
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
-        format!("/s/{sid}")
-    } else {
-        String::new()
+}
+
+/// Extracts `(prefix, session_id)` from `pathname` when hosted under `/s/<sid>`,
+/// `/gameplay/s/<sid>`, or `/sessions/<sid>`.
+fn session_route_from_pathname(pathname: &str) -> Option<(String, &str)> {
+    for mount in ["/s/", "/gameplay/s/", "/sessions/"] {
+        if let Some(rest) = pathname.strip_prefix(mount) {
+            let sid = rest.split('/').next().unwrap_or("");
+            if is_valid_session_segment(sid) {
+                return Some((format!("{mount}{sid}"), sid));
+            }
+        }
     }
+    None
+}
+
+/// Extracts the session route prefix (`/s/<session_id>`, `/gameplay/s/<session_id>`, or
+/// `/sessions/<session_id>`) from `pathname`, or an empty string otherwise.
+fn session_prefix_from_pathname(pathname: &str) -> String {
+    session_route_from_pathname(pathname)
+        .map(|(prefix, _)| prefix)
+        .unwrap_or_default()
 }
 
 /// Prefixes `/battle`, `/battle/...`, `/dev/battle/...`, and `/playground/media/...` addresses
-/// with `/s/<session_id>` extracted from `pathname`, unless `address` is already session-scoped.
+/// with the session route prefix extracted from `pathname`, unless `address` is already scoped.
 pub(crate) fn scope_with_pathname(pathname: &str, address: &str) -> String {
-    if !address.starts_with("/s/")
+    let already_scoped = address.starts_with("/s/")
+        || address.starts_with("/gameplay/s/")
+        || address.starts_with("/sessions/");
+    if !already_scoped
         && (address.starts_with("/battle/")
             || address == "/battle"
             || address.starts_with("/dev/battle/")
@@ -48,7 +62,7 @@ pub(crate) fn scope_with_pathname(pathname: &str, address: &str) -> String {
     address.to_owned()
 }
 
-/// The current browser page's `/s/<session_id>` prefix, or empty when served at the root.
+/// The current browser page's session prefix, or empty when served at the root.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn session_prefix() -> String {
     web_sys::window()
@@ -58,10 +72,35 @@ pub(crate) fn session_prefix() -> String {
 }
 
 /// Prefixes battle addresses with the current browser session prefix when hosted under
-/// `/s/<session_id>/...`.
+/// `/s/<session_id>/...`, `/gameplay/s/<session_id>/...`, or `/sessions/<session_id>/...`.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn scoped(address: &str) -> String {
     scope_with_pathname(&session_prefix(), address)
+}
+
+/// Reads the TV display bearer token stored in `sessionStorage` by `df-playground` when running
+/// inside the TV iframe so `POST /battle/vfx-log/*` authenticates even if cookies are absent.
+#[cfg(target_arch = "wasm32")]
+fn tv_display_token(window: &web_sys::Window) -> Option<String> {
+    let storage = Reflect::get(window, &JsValue::from_str("sessionStorage")).ok()?;
+    if storage.is_undefined() || storage.is_null() {
+        return None;
+    }
+    let get_item: Function = Reflect::get(&storage, &JsValue::from_str("getItem"))
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    let pathname = window.location().pathname().unwrap_or_default();
+    let key = match session_route_from_pathname(&pathname) {
+        Some((_, sid)) => format!("df-tv-display-token:{sid}"),
+        None => "df-tv-display-token".to_owned(),
+    };
+    get_item
+        .call1(&storage, &JsValue::from_str(&key))
+        .ok()
+        .and_then(|value| value.as_string())
+        .map(|token| token.trim().to_owned())
+        .filter(|token| !token.is_empty())
 }
 
 /// Why an address could not be read.
@@ -74,6 +113,22 @@ pub enum FetchError {
     Status(String, u16),
     /// The answer is not the expected JSON.
     InvalidJson(String),
+}
+
+#[cfg(target_arch = "wasm32")]
+impl FetchError {
+    /// Whether this failure is transient (network drop, `408`/`429`, or `5xx`) and safe to retry.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::Unreachable(_) => true,
+            Self::Status(_, status) => {
+                crate::audio_loader::classify_http_status(*status)
+                    == crate::audio_loader::FetchFailure::Transient
+            }
+            Self::InvalidJson(_) => false,
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -90,19 +145,45 @@ impl fmt::Display for FetchError {
 /// The bytes at `address`.
 #[cfg(target_arch = "wasm32")]
 pub async fn bytes(address: &str) -> Result<Vec<u8>, FetchError> {
-    send(address, None).await
+    send(address, None, None).await
 }
 
 /// The bytes `address` answers to `init` (a GET without one).
 #[cfg(target_arch = "wasm32")]
-async fn send(address: &str, init: Option<&RequestInit>) -> Result<Vec<u8>, FetchError> {
+async fn send(
+    address: &str,
+    init: Option<RequestInit>,
+    content_type: Option<&str>,
+) -> Result<Vec<u8>, FetchError> {
     let address = scoped(address);
     let unreachable = || FetchError::Unreachable(address.clone());
     let window = web_sys::window().ok_or_else(unreachable)?;
-    let request = match init {
-        Some(init) => window.fetch_with_str_and_init(&address, init),
-        None => window.fetch_with_str(&address),
-    };
+    let init = init.unwrap_or_default();
+    let _ = Reflect::set(
+        &init,
+        &JsValue::from_str("credentials"),
+        &JsValue::from_str("same-origin"),
+    );
+    let display_token = tv_display_token(&window);
+    if content_type.is_some() || display_token.is_some() {
+        let headers = Object::new();
+        if let Some(content_type) = content_type {
+            let _ = Reflect::set(
+                &headers,
+                &JsValue::from_str("Content-Type"),
+                &JsValue::from_str(content_type),
+            );
+        }
+        if let Some(token) = display_token {
+            let _ = Reflect::set(
+                &headers,
+                &JsValue::from_str("x-df-display"),
+                &JsValue::from_str(&token),
+            );
+        }
+        let _ = Reflect::set(&init, &JsValue::from_str("headers"), &headers);
+    }
+    let request = window.fetch_with_str_and_init(&address, &init);
     let answer = JsFuture::from(request).await.map_err(|_| unreachable())?;
     let response: Response = answer.dyn_into().map_err(|_| unreachable())?;
     if !response.ok() {
@@ -119,17 +200,19 @@ async fn send(address: &str, init: Option<&RequestInit>) -> Result<Vec<u8>, Fetc
 pub async fn post_json<T: DeserializeOwned>(address: &str) -> Result<T, FetchError> {
     let init = RequestInit::new();
     init.set_method("POST");
-    let body = send(address, Some(&init)).await?;
+    let body = send(address, Some(init), Some("application/json")).await?;
     serde_json::from_slice(&body).map_err(|_| FetchError::InvalidJson(address.to_owned()))
 }
 
-/// POSTs `body` (JSON text) to `address`; the answer's body is not read.
+/// POSTs `body` (JSON text sent as `text/plain`) to `address`; the answer's body is not read.
 #[cfg(target_arch = "wasm32")]
 pub async fn post_text(address: &str, body: &str) -> Result<(), FetchError> {
     let init = RequestInit::new();
     init.set_method("POST");
-    init.set_body(&wasm_bindgen::JsValue::from_str(body));
-    send(address, Some(&init)).await.map(|_| ())
+    init.set_body(&JsValue::from_str(body));
+    send(address, Some(init), Some("text/plain;charset=UTF-8"))
+        .await
+        .map(|_| ())
 }
 
 /// The JSON at `address`, read as `T`.
@@ -161,6 +244,20 @@ mod tests {
         assert_eq!(
             scope_with_pathname(pathname, "/dev/battle/reset?level=church"),
             "/s/sess_01234567-abcd/dev/battle/reset?level=church"
+        );
+        assert_eq!(
+            scope_with_pathname(
+                "/gameplay/s/sess_01234567-abcd/battle",
+                "/battle/vfx-log/church"
+            ),
+            "/gameplay/s/sess_01234567-abcd/battle/vfx-log/church"
+        );
+        assert_eq!(
+            scope_with_pathname(
+                "/sessions/sess_01234567-abcd/battle",
+                "/battle/vfx-log/church"
+            ),
+            "/sessions/sess_01234567-abcd/battle/vfx-log/church"
         );
     }
 

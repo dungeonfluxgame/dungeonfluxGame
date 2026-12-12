@@ -1,6 +1,6 @@
-use axum::http::{StatusCode, header};
+use axum::http::{Method, StatusCode, header};
 
-use super::fixtures::{Harness, Reply};
+use super::fixtures::{Harness, Reply, Req};
 
 const SHELL_MARKER: &str = "<div id=\"app\">";
 const EXPECTED_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
@@ -131,4 +131,92 @@ async fn an_unbuilt_bundle_answers_service_unavailable_not_an_empty_page() {
     let reply = fetch(&harness, "/app/join").await;
     assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(reply.headers.get(header::LOCATION).is_none());
+}
+
+#[tokio::test]
+async fn precompressed_wasm_prefers_brotli_honors_q0_and_falls_back_cleanly() {
+    let harness = Harness::new().await;
+    let assets = harness.bundle.0.join("assets");
+    std::fs::write(assets.join("account_app_bg.wasm.br"), b"br-account-wasm").unwrap();
+    std::fs::write(assets.join("account_app_bg.wasm.gz"), b"gz-account-wasm").unwrap();
+
+    let br = harness
+        .browser()
+        .send(
+            Req::new(Method::GET, "/app/assets/account_app_bg.wasm")
+                .accept_encoding("gzip, deflate, br"),
+        )
+        .await;
+    assert_eq!(br.status, StatusCode::OK);
+    assert_eq!(br.headers[header::CONTENT_TYPE], "application/wasm");
+    assert_eq!(br.headers[header::CONTENT_ENCODING], "br");
+    assert_eq!(br.headers[header::VARY], "Accept-Encoding");
+    assert_eq!(br.raw, b"br-account-wasm");
+    assert_hardened(&br, "/app/assets/account_app_bg.wasm (br)");
+
+    let gz = harness
+        .browser()
+        .send(
+            Req::new(Method::GET, "/app/assets/account_app_bg.wasm")
+                .accept_encoding("br;q=0, gzip"),
+        )
+        .await;
+    assert_eq!(gz.status, StatusCode::OK);
+    assert_eq!(gz.headers[header::CONTENT_TYPE], "application/wasm");
+    assert_eq!(gz.headers[header::CONTENT_ENCODING], "gzip");
+    assert_eq!(gz.headers[header::VARY], "Accept-Encoding");
+    assert_eq!(gz.raw, b"gz-account-wasm");
+
+    let star = harness
+        .browser()
+        .send(Req::new(Method::GET, "/app/assets/account_app_bg.wasm").accept_encoding("*"))
+        .await;
+    assert_eq!(star.headers[header::CONTENT_ENCODING], "br");
+
+    let raw = fetch(&harness, "/app/assets/account_app_bg.wasm").await;
+    assert_eq!(raw.status, StatusCode::OK);
+    assert_eq!(raw.headers[header::CONTENT_TYPE], "application/wasm");
+    assert!(raw.headers.get(header::CONTENT_ENCODING).is_none());
+    assert_eq!(raw.headers[header::VARY], "Accept-Encoding");
+    assert_eq!(raw.raw, b"\0asm\x01\0\0\0");
+
+    std::fs::write(assets.join("account_app_bg.wasm.br"), b"").unwrap();
+    let empty_br_fallback = harness
+        .browser()
+        .send(Req::new(Method::GET, "/app/assets/account_app_bg.wasm").accept_encoding("br, gzip"))
+        .await;
+    assert_eq!(empty_br_fallback.headers[header::CONTENT_ENCODING], "gzip");
+    assert_eq!(empty_br_fallback.raw, b"gz-account-wasm");
+
+    std::fs::remove_file(assets.join("account_app_bg.wasm.br")).unwrap();
+    std::fs::remove_file(assets.join("account_app_bg.wasm.gz")).unwrap();
+    let missing_fallback = harness
+        .browser()
+        .send(Req::new(Method::GET, "/app/assets/account_app_bg.wasm").accept_encoding("br, gzip"))
+        .await;
+    assert_eq!(missing_fallback.status, StatusCode::OK);
+    assert_eq!(
+        missing_fallback.headers[header::CONTENT_TYPE],
+        "application/wasm"
+    );
+    assert!(
+        missing_fallback
+            .headers
+            .get(header::CONTENT_ENCODING)
+            .is_none()
+    );
+    assert_eq!(missing_fallback.raw, b"\0asm\x01\0\0\0");
+}
+
+#[tokio::test]
+async fn orphan_precompressed_sibling_without_base_file_is_not_served() {
+    let harness = Harness::new().await;
+    let assets = harness.bundle.0.join("assets");
+    std::fs::write(assets.join("orphan_bg.wasm.br"), b"should-never-serve").unwrap();
+
+    let reply = harness
+        .browser()
+        .send(Req::new(Method::GET, "/app/assets/orphan_bg.wasm").accept_encoding("br"))
+        .await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
 }

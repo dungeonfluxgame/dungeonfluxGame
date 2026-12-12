@@ -17,8 +17,8 @@ use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use df_playground::look::wire::{
     LookAgainAsk, LookDetailsAsk, LookLockAsk, LookPackAsk, LookRefineAsk, LookReopenAsk,
@@ -35,6 +35,7 @@ use super::request::{
     CharacterSheet, HeroBind, HeroQuery, LookError, PoseCandidatesAsk, PoseChoose, ReferenceQuery,
 };
 use crate::blocking::run_tracked;
+use crate::creation::model_3d::{HeroModelPipeline, HeroModelStatusRecord};
 use crate::dev_http::{parse_body, read_query, reply};
 use crate::imagegen::ImageGenerator;
 #[cfg(feature = "dev-surfaces")]
@@ -64,6 +65,20 @@ pub mod path {
     /// The reference sheet of a character of a picture (GET `?character=`): the one lookup every
     /// scene picture uses, for a persona and a seated player's hero alike.
     pub const REFERENCE: &str = "/dev/look/reference";
+    /// The persisted async 3D hero model pipeline status (GET `?hero=`).
+    pub const MODEL_3D: &str = "/dev/look/model3d";
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Model3dQuery {
+    hero: u64,
+}
+
+#[derive(Serialize)]
+struct Model3dStatusReply {
+    hero_id: u64,
+    record: Option<HeroModelStatusRecord>,
 }
 
 /// The studio the services started, or `StudioClosed`.
@@ -338,6 +353,22 @@ async fn reference(
     answer(&state, "reference", result)
 }
 
+async fn model_3d_status(
+    State(state): State<Arc<AppState>>,
+    query: Result<Query<Model3dQuery>, QueryRejection>,
+) -> Response {
+    let result = async {
+        let Model3dQuery { hero } = read_query(query).map_err(LookError::InvalidQuery)?;
+        let record = studio(&state)?.model_3d_status(&state, hero).await?;
+        Ok(Model3dStatusReply {
+            hero_id: hero,
+            record,
+        })
+    }
+    .await;
+    answer(&state, "model_3d_status", result)
+}
+
 async fn start(
     studio: Arc<LookStudio>,
     state: Arc<AppState>,
@@ -540,7 +571,10 @@ pub(crate) fn start_studio(app: &Arc<AppState>) {
     let text = crate::locate::text_runtime(app);
     app.set_text(Arc::clone(&text));
     let generator = Arc::new(ImageGenerator::from_environment(app));
-    app.set_look(Arc::new(LookStudio::new(generator, Arc::clone(&text))));
+    let model_3d = Arc::new(HeroModelPipeline::from_environment(Arc::clone(&generator)));
+    app.set_look(Arc::new(
+        LookStudio::new(generator, Arc::clone(&text)).with_model_3d(model_3d),
+    ));
     let speech =
         crate::speech::Speech::from_environment(Arc::clone(app)).with_text(Arc::clone(&text));
     app.set_speech(speech.clone());
@@ -572,6 +606,7 @@ pub fn router_with(
             ),
         )
         .route(path::REFERENCE, get(reference))
+        .route(path::MODEL_3D, get(model_3d_status))
         .with_state(Arc::clone(&app))
         .merge(player_router(app))
 }

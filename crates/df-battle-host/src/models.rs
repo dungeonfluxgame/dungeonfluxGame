@@ -14,12 +14,16 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 use df_battle_script::{BattleSnapshot, FeedEvent};
-use df_battlefield::animator::{Role, action_ms, feed_acts, footing, hip_height_m, move_pace};
-use df_battlefield::models::ModelManifest;
+use df_battlefield::animator::{
+    Role, action_ms_for, feed_acts, footing, hip_height_m, move_pace_for,
+};
+use df_battlefield::figures::heights;
+use df_battlefield::models::{AnimProfile, ModelManifest};
 use df_battlefield::sprites::SpriteManifest;
-use df_battlefield::wire::{CombatantView, FeedLine, MODELS_MANIFEST_FILE};
+use df_battlefield::wire::{CombatantView, CombatantVisual, FeedLine, MODELS_MANIFEST_FILE};
 use df_rig::{Conventions, RigProfile, RiggedModel, StandardClip};
 
+use crate::custom_model::CustomModelStore;
 use crate::dice::{DicePoll, HoldClock};
 use crate::feed::{HIDDEN_EVENTS, actor_of, cue_of, path_of, target_of};
 use crate::limits::SQUARE_M;
@@ -114,6 +118,17 @@ pub struct Acting {
     pub ms: u32,
 }
 
+/// Default share of total standing height where humanoid hips sit when a custom model URL is
+/// configured without an entry in `CustomModelStore`.
+const FALLBACK_HIP_HEIGHT_SHARE: f32 = 0.54;
+
+/// Context for timing custom hero models and per-combatant animation profiles.
+pub struct TimingContext<'a> {
+    pub level: &'a str,
+    pub visuals: &'a BTreeMap<String, CombatantVisual>,
+    pub custom_models: Option<&'a CustomModelStore>,
+}
+
 impl ModelTiming {
     /// Reads the timing from `assets_directory`; a character whose model cannot be read is
     /// logged and left out.
@@ -164,24 +179,85 @@ impl ModelTiming {
         })
     }
 
-    /// The hips' height of `combatant`'s model, when it is drawn as one.
-    fn hip_height_of(&self, combatant: &CombatantView) -> Option<f32> {
+    /// The hips' height and manifest character id of `combatant`'s built-in model, if drawn as one.
+    fn built_in_character(&self, combatant: &CombatantView) -> Option<(&str, f32)> {
         let art = self
             .sprites
             .art_for(&combatant.id, &combatant.kind, combatant.size)?;
         let character = self.manifest.character_for_art(art)?;
-        self.hip_heights.get(character).copied()
+        Some((character, *self.hip_heights.get(character)?))
+    }
+
+    /// Resolves `(hip_height_m, AnimProfile)` for a combatant that is drawn as a 3D model
+    /// (custom Mixamo `.glb` or built-in character). Returns `None` for sprites/standees.
+    fn modelled_combatant(
+        &self,
+        combatant: &CombatantView,
+        context: Option<&TimingContext<'_>>,
+    ) -> Option<(f32, AnimProfile)> {
+        let visual = context.and_then(|ctx| ctx.visuals.get(&combatant.id));
+        let mut profile = AnimProfile::from_combatant(&combatant.kind, visual);
+        let has_custom_model_url = visual.and_then(|v| v.model_url.as_deref()).is_some();
+        let has_stored_custom = context
+            .and_then(|ctx| ctx.custom_models)
+            .is_some_and(|store| store.has(context.map_or("", |c| c.level), &combatant.id));
+        if has_custom_model_url || has_stored_custom {
+            let hip_height = context
+                .and_then(|ctx| {
+                    ctx.custom_models?.hip_height_m(
+                        ctx.level,
+                        &combatant.id,
+                        profile.species_id.as_deref(),
+                        combatant.size,
+                    )
+                })
+                .unwrap_or_else(|| {
+                    let height_m = profile
+                        .species_id
+                        .as_deref()
+                        .and_then(|species| heights().species_m(species, combatant.size))
+                        .unwrap_or_else(|| heights().size_m(combatant.size));
+                    height_m * FALLBACK_HIP_HEIGHT_SHARE
+                });
+            return Some((hip_height, profile));
+        }
+        let has_custom_2d =
+            visual.is_some_and(|v| v.standee_url.is_some() || v.portrait_url.is_some());
+        if has_custom_2d {
+            return None;
+        }
+        let (character, hip_height) = self.built_in_character(combatant)?;
+        if profile.species_id.is_none()
+            && let Some(entry) = self.manifest.characters.get(character)
+        {
+            profile = profile.with_species_fallback(&entry.species);
+        }
+        Some((hip_height, profile))
     }
 
     /// The longest acting out of `snapshot`'s events after `after_seq` by one modelled figure:
     /// each of its moves at its pace and each action it acts (a cast, a strike), one after
     /// another as the page plays them; `None` when no modelled figure moves or acts.
     pub fn acting(&self, snapshot: &BattleSnapshot, after_seq: u64) -> Option<Acting> {
-        let hip_heights: BTreeMap<String, f32> = snapshot
+        self.acting_with_context(snapshot, after_seq, None)
+    }
+
+    /// Like [`Self::acting`], using custom hero `.glb` hip heights and per-combatant animation
+    /// profiles from `context` when present.
+    pub fn acting_with_context(
+        &self,
+        snapshot: &BattleSnapshot,
+        after_seq: u64,
+        context: Option<&TimingContext<'_>>,
+    ) -> Option<Acting> {
+        let modelled: BTreeMap<String, (f32, AnimProfile)> = snapshot
             .combatants
             .iter()
             .filter_map(|combatant| combatant_view(combatant).ok())
-            .filter_map(|view| Some((view.id.clone(), self.hip_height_of(&view)?)))
+            .filter_map(|view| {
+                let info = self.modelled_combatant(&view, context)?;
+                Some((view.id, info))
+            })
             .collect();
         let shown: Vec<&FeedEvent> = snapshot
             .feed
@@ -207,11 +283,12 @@ impl ModelTiming {
             };
             if let Some(actor) = &line.actor
                 && !line.path.is_empty()
-                && let Some(&hip_height) = hip_heights.get(actor)
-                && let Some(pace) = move_pace(
+                && let Some((hip_height, profile)) = modelled.get(actor)
+                && let Some(pace) = move_pace_for(
                     &self.manifest,
                     &self.clips,
-                    hip_height,
+                    profile,
+                    *hip_height,
                     line.path.len(),
                     SQUARE_M,
                 )
@@ -222,8 +299,9 @@ impl ModelTiming {
             }
             for act in feed_acts(&line) {
                 if act.role == Role::Actor
-                    && hip_heights.contains_key(&act.id)
-                    && let Some(action_ms) = action_ms(&self.manifest, &self.clips, act.state)
+                    && let Some((_, profile)) = modelled.get(&act.id)
+                    && let Some(action_ms) =
+                        action_ms_for(&self.manifest, &self.clips, profile, act.state, line.seq)
                 {
                     acted.entry(act.id).or_default().1 += action_ms;
                 }
@@ -260,6 +338,31 @@ impl MoveHold {
         snapshot: &BattleSnapshot,
         now: Instant,
     ) -> Option<Acting> {
+        self.note_with_dice_hold(timing, snapshot, 0, now)
+    }
+
+    /// Like [`Self::note`], suppressing redundant stationary (`squares == 0`) move holds when
+    /// this tick already started a `dice_hold_ms > 0` dice hold covering the attack animation.
+    pub fn note_with_dice_hold(
+        &mut self,
+        timing: &ModelTiming,
+        snapshot: &BattleSnapshot,
+        dice_hold_ms: u32,
+        now: Instant,
+    ) -> Option<Acting> {
+        self.note_with_context(timing, snapshot, None, dice_hold_ms, now)
+    }
+
+    /// Like [`Self::note_with_dice_hold`], resolving custom hero `.glb` models and per-combatant
+    /// animation profiles from `context`.
+    pub fn note_with_context(
+        &mut self,
+        timing: &ModelTiming,
+        snapshot: &BattleSnapshot,
+        context: Option<&TimingContext<'_>>,
+        dice_hold_ms: u32,
+        now: Instant,
+    ) -> Option<Acting> {
         let newest = snapshot.feed.iter().map(|event| event.seq).max()?;
         if newest < self.seen_seq {
             // The battle began again: its sequence numbers start over.
@@ -268,8 +371,11 @@ impl MoveHold {
         let seen = self.seen_seq;
         self.seen_seq = newest;
         let acting = timing
-            .acting(snapshot, seen)
+            .acting_with_context(snapshot, seen, context)
             .filter(|acting| acting.ms > 0)?;
+        if acting.squares == 0 && dice_hold_ms > 0 {
+            return None;
+        }
         self.clock.extend(acting.ms, now);
         Some(acting)
     }

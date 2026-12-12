@@ -29,6 +29,11 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
 use super::audit::playground_line;
+#[cfg(feature = "dev-surfaces")]
+use super::encoding::{
+    ContentEncoding, PreferredEncodings, encoding_etag, is_compressible_extension,
+    open_precompressed_file, preferred_encodings_from_headers,
+};
 use crate::blocking::run_blocking;
 #[cfg(feature = "dev-surfaces")]
 use crate::limits::MAXIMUM_PACKAGE_FILE_BYTES;
@@ -615,8 +620,14 @@ pub(super) async fn boot(State(state): State<Arc<AppState>>) -> Response {
 /// What a read of a file the page keeps found: the page's copy is current, or the current file
 /// (`body`). Either way `tag` is the current file's entity tag.
 enum TaggedRead<T> {
-    Unchanged { tag: String },
-    Changed { body: T, tag: String },
+    Unchanged {
+        tag: String,
+    },
+    Changed {
+        body: T,
+        tag: String,
+        encoding: Option<ContentEncoding>,
+    },
 }
 
 /// The entity tag of the copy the page already has (`If-None-Match`), when it names one.
@@ -644,17 +655,53 @@ fn not_modified(tag: &str) -> Response {
 }
 
 #[cfg(feature = "dev-surfaces")]
+/// Opens the best pre-compressed sibling (`<name>.br` / `<name>.gz`) within `directory` when
+/// accepted and valid, otherwise falls back to `base_file`.
+fn select_disk_variant(
+    directory: &Path,
+    name: &str,
+    base_file: std::fs::File,
+    preferred: PreferredEncodings,
+    maximum_bytes: u64,
+) -> Result<(std::fs::File, std::fs::Metadata, Option<ContentEncoding>), FileError> {
+    if is_compressible_extension(name) {
+        let base_path = directory.join(name);
+        for encoding in preferred.iter() {
+            if let Some((sibling, metadata)) =
+                open_precompressed_file(directory, &base_path, encoding, maximum_bytes)
+            {
+                return Ok((sibling, metadata, Some(encoding)));
+            }
+        }
+    }
+    let metadata = base_file.metadata().map_err(FileError::from)?;
+    Ok((base_file, metadata, None))
+}
+
+#[cfg(feature = "dev-surfaces")]
 /// The theme, unless `held` is its current entity tag. The tag and the bytes come from one open
 /// handle, so a file replaced meanwhile cannot pair one version's tag with another's bytes.
-fn read_theme(assets: &Path, held: Option<&str>) -> Result<TaggedRead<Vec<u8>>, FileError> {
-    let file = open_asset_file(assets, THEME_FILE, &ASSET_EXTENSIONS)?;
-    let tag = entity_tag(&file.metadata()?)?;
+fn read_theme(
+    assets: &Path,
+    held: Option<&str>,
+    preferred: PreferredEncodings,
+) -> Result<TaggedRead<Vec<u8>>, FileError> {
+    let base_file = open_asset_file(assets, THEME_FILE, &ASSET_EXTENSIONS)?;
+    let (file, metadata, encoding) = select_disk_variant(
+        assets,
+        THEME_FILE,
+        base_file,
+        preferred,
+        MAXIMUM_ASSET_FILE_BYTES,
+    )?;
+    let tag = encoding_etag(&entity_tag(&metadata)?, encoding);
     if held == Some(tag.as_str()) {
         return Ok(TaggedRead::Unchanged { tag });
     }
     Ok(TaggedRead::Changed {
         body: read_whole(file)?,
         tag,
+        encoding,
     })
 }
 
@@ -662,20 +709,39 @@ fn read_theme(assets: &Path, held: Option<&str>) -> Result<TaggedRead<Vec<u8>>, 
 pub(super) async fn theme(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let files = state.playground().files().clone();
     let held = held_tag(&headers);
+    let preferred = preferred_encodings_from_headers(&headers);
     let read = run_blocking(
-        move || read_theme(&files.assets, held.as_deref()),
+        move || read_theme(&files.assets, held.as_deref(), preferred),
         FileError::Stopped,
     )
     .await;
     match read {
-        Ok(TaggedRead::Unchanged { tag }) => not_modified(&tag),
-        Ok(TaggedRead::Changed { body, tag }) => {
+        Ok(TaggedRead::Unchanged { tag }) => {
+            let mut response = not_modified(&tag);
+            response
+                .headers_mut()
+                .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+            response
+        }
+        Ok(TaggedRead::Changed {
+            body,
+            tag,
+            encoding,
+        }) => {
             let mut response = respond(
                 &state,
                 ServedFileKind::Theme,
                 Some(THEME_FILE),
                 Ok((body, content_type(THEME_FILE))),
             );
+            let response_headers = response.headers_mut();
+            if let Some(encoding) = encoding {
+                response_headers.insert(
+                    header::CONTENT_ENCODING,
+                    HeaderValue::from_static(encoding.header_value()),
+                );
+            }
+            response_headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
             checked_by_tag(&mut response, &tag);
             response
         }
@@ -741,19 +807,27 @@ pub(super) async fn package_file(
 ) -> Response {
     let files = state.playground().files().clone();
     let held = held_tag(&headers);
+    let preferred = preferred_encodings_from_headers(&headers);
     let opened = {
         let name = name.clone();
         run_blocking(
-            move || open_package_file(&files.package, &name, held.as_deref()),
+            move || open_package_file(&files.package, &name, held.as_deref(), preferred),
             FileError::Stopped,
         )
         .await
     };
     match opened {
-        Ok(TaggedRead::Unchanged { tag }) => not_modified(&tag),
+        Ok(TaggedRead::Unchanged { tag }) => {
+            let mut response = not_modified(&tag);
+            response
+                .headers_mut()
+                .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+            response
+        }
         Ok(TaggedRead::Changed {
             body: (file, length),
             tag,
+            encoding,
         }) => {
             // The package is the biggest file there is: it is streamed in chunks, never held whole.
             let mut response = Response::new(Body::from_stream(read_in_chunks(file, length)));
@@ -763,6 +837,13 @@ pub(super) async fn package_file(
                 HeaderValue::from_static(content_type(&name)),
             );
             headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+            if let Some(encoding) = encoding {
+                headers.insert(
+                    header::CONTENT_ENCODING,
+                    HeaderValue::from_static(encoding.header_value()),
+                );
+            }
+            headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
             checked_by_tag(&mut response, &tag);
             response
         }
@@ -771,25 +852,34 @@ pub(super) async fn package_file(
 }
 
 #[cfg(feature = "dev-surfaces")]
-/// Opens the package file `name` and measures it, if it is a plain name with a package extension
-/// and at most `MAXIMUM_PACKAGE_FILE_BYTES`, unless `held` is its current entity tag.
+/// Opens the package file `name` (or its pre-compressed `.br`/`.gz` sibling when accepted) and
+/// measures it, if it is a plain name with a package extension and at most
+/// `MAXIMUM_PACKAGE_FILE_BYTES`, unless `held` is its current entity tag.
 fn open_package_file(
     directory: &Path,
     name: &str,
     held: Option<&str>,
+    preferred: PreferredEncodings,
 ) -> Result<TaggedRead<(std::fs::File, u64)>, FileError> {
     if !is_plain_file_name(name) || !has_extension(name, &PACKAGE_EXTENSIONS) {
         return Err(FileError::InvalidName);
     }
-    let file = open_plain_file(&directory.join(name), MAXIMUM_PACKAGE_FILE_BYTES)?;
-    let metadata = file.metadata().map_err(FileError::from)?;
-    let tag = entity_tag(&metadata)?;
+    let base_file = open_plain_file(&directory.join(name), MAXIMUM_PACKAGE_FILE_BYTES)?;
+    let (file, metadata, encoding) = select_disk_variant(
+        directory,
+        name,
+        base_file,
+        preferred,
+        MAXIMUM_PACKAGE_FILE_BYTES,
+    )?;
+    let tag = encoding_etag(&entity_tag(&metadata)?, encoding);
     if held == Some(tag.as_str()) {
         return Ok(TaggedRead::Unchanged { tag });
     }
     Ok(TaggedRead::Changed {
         body: (file, metadata.len()),
         tag,
+        encoding,
     })
 }
 

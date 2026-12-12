@@ -22,6 +22,8 @@ pub mod animator;
 pub mod audio;
 pub mod audio_cues;
 pub mod audio_levels;
+#[cfg(any(target_arch = "wasm32", test))]
+mod audio_loader;
 pub mod audio_music;
 pub mod bases;
 pub mod beats;

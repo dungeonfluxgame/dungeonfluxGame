@@ -5,6 +5,7 @@
 //! SAM3 layout if present), Story tab transcript, active player prompt, and engine play stage
 //! without dropping the table back to an empty lobby.
 
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -331,6 +332,17 @@ pub(crate) struct WitnessedBeat {
     pub(crate) text: String,
 }
 
+/// Per-seat active `Act` prompt and suggested action cards persisted across restarts (`ALPHA-111`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct PersistedSeatAsk {
+    pub(crate) prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) note: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) cards: Vec<SuggestedLine>,
+}
+
 /// Atomic JSON checkpoint of a live standalone play session (`<players_dir>/live-state.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -360,6 +372,38 @@ pub(crate) struct LiveSessionCheckpoint {
     pub(crate) story_leads: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_camera_shot: Option<String>,
+}
+
+/// Wire envelope serialized to `<players_dir>/live-state.json`, combining the canonical
+/// [`LiveSessionCheckpoint`] fields with optional per-seat active `Act` asks (`ALPHA-111`)
+/// while remaining 100% backward-compatible with legacy `live-state.json` files and existing
+/// `LiveSessionCheckpoint` struct initializers.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct LiveSessionCheckpointWire {
+    #[serde(flatten)]
+    checkpoint: LiveSessionCheckpoint,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    active_seat_asks: BTreeMap<u64, PersistedSeatAsk>,
+}
+
+/// Captures per-seat active `Act` prompts and cards currently open in `state.seats().talk()`.
+fn capture_seat_asks(state: &AppState) -> BTreeMap<u64, PersistedSeatAsk> {
+    let talk = state.seats().talk();
+    let mut seat_asks = BTreeMap::new();
+    for seat in 1..=crate::engine::limits::DEV_SEAT_COUNT {
+        if let Some(ask) = talk.ask_of(seat) {
+            seat_asks.insert(
+                seat,
+                PersistedSeatAsk {
+                    prompt: ask.prompt.clone(),
+                    note: ask.note.clone(),
+                    cards: ask.cards.clone(),
+                },
+            );
+        }
+    }
+    seat_asks
 }
 
 /// Path to `<players_dir>/live-state.json` for `state`.
@@ -398,10 +442,16 @@ pub(crate) fn snapshot_from_state(state: &AppState, adventure_mode: &str) -> Liv
                 text: line.text,
             })
             .collect();
-        let ask = (1..=crate::engine::limits::DEV_SEAT_COUNT).find_map(|seat| talk.ask_of(seat));
-        let prompt = ask.map(|ask| ask.prompt.clone());
-        let note = ask.and_then(|ask| ask.note.clone());
-        let cards = ask.map(|ask| ask.cards.clone()).unwrap_or_default();
+        let mut first_ask = None;
+        for seat in 1..=crate::engine::limits::DEV_SEAT_COUNT {
+            if let Some(ask) = talk.ask_of(seat) {
+                first_ask = Some(ask.clone());
+                break;
+            }
+        }
+        let prompt = first_ask.as_ref().map(|ask| ask.prompt.clone());
+        let note = first_ask.as_ref().and_then(|ask| ask.note.clone());
+        let cards = first_ask.map(|ask| ask.cards).unwrap_or_default();
         (heard, prompt, note, cards)
     };
     LiveSessionCheckpoint {
@@ -473,31 +523,38 @@ pub(crate) fn clear_clues_state(state: &AppState) {
     }
 }
 
-/// Atomically saves `checkpoint` to `<players_dir>/live-state.json` (best-effort; never panics),
+/// Atomically saves `checkpoint` (together with any per-seat active `Act` asks currently open on
+/// `state.seats().talk()`) to `<players_dir>/live-state.json` (best-effort; never panics),
 /// pruning any `story_leads` that match dismissed or absorbed clues in `clues-state.json`.
 pub(crate) fn save_checkpoint(state: &AppState, checkpoint: &LiveSessionCheckpoint) {
     let dir = state.seats().directory();
     let clues = load_clues_state_from_dir(dir);
+    let active_seat_asks = capture_seat_asks(state);
     if !clues.dismissed_clues.is_empty() || !clues.absorbed_ids.is_empty() {
         let mut pruned = checkpoint.clone();
         pruned
             .story_leads
             .retain(|lead| !clues.is_lead_dismissed(lead));
-        if let Err(reason) = save_checkpoint_to_dir(dir, &pruned) {
+        if let Err(reason) = save_checkpoint_wire_to_dir(dir, &pruned, active_seat_asks) {
             state.record_line(format!("SEAT live_state_save_failed reason={reason}"));
         }
         return;
     }
-    if let Err(reason) = save_checkpoint_to_dir(dir, checkpoint) {
+    if let Err(reason) = save_checkpoint_wire_to_dir(dir, checkpoint, active_seat_asks) {
         state.record_line(format!("SEAT live_state_save_failed reason={reason}"));
     }
 }
 
-fn save_checkpoint_to_dir(
+fn save_checkpoint_wire_to_dir(
     directory: &Path,
     checkpoint: &LiveSessionCheckpoint,
+    active_seat_asks: BTreeMap<u64, PersistedSeatAsk>,
 ) -> Result<(), &'static str> {
-    let bytes = serde_json::to_vec_pretty(checkpoint).map_err(|_| "serialize")?;
+    let wire = LiveSessionCheckpointWire {
+        checkpoint: checkpoint.clone(),
+        active_seat_asks,
+    };
+    let bytes = serde_json::to_vec_pretty(&wire).map_err(|_| "serialize")?;
     crate::atomic_file::write_atomically(directory, LIVE_STATE_FILE, &bytes).map_err(|_| "io")
 }
 
@@ -507,7 +564,7 @@ pub(crate) fn load_checkpoint(state: &AppState) -> Option<LiveSessionCheckpoint>
     load_checkpoint_from_dir(state.seats().directory())
 }
 
-fn load_checkpoint_from_dir(directory: &Path) -> Option<LiveSessionCheckpoint> {
+fn load_checkpoint_wire_from_dir(directory: &Path) -> Option<LiveSessionCheckpointWire> {
     let path = directory.join(LIVE_STATE_FILE);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
@@ -517,8 +574,18 @@ fn load_checkpoint_from_dir(directory: &Path) -> Option<LiveSessionCheckpoint> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Deletes `<players_dir>/live-state.json` and `<players_dir>/clues-state.json` (called on
-/// `PauseSave` back to lobby or `EndSession`).
+fn load_checkpoint_from_dir(directory: &Path) -> Option<LiveSessionCheckpoint> {
+    load_checkpoint_wire_from_dir(directory).map(|wire| wire.checkpoint)
+}
+
+fn load_seat_asks_from_dir(directory: &Path) -> BTreeMap<u64, PersistedSeatAsk> {
+    load_checkpoint_wire_from_dir(directory)
+        .map(|wire| wire.active_seat_asks)
+        .unwrap_or_default()
+}
+
+/// Deletes `<players_dir>/live-state.json`, `<players_dir>/clues-state.json`, and
+/// `<players_dir>/story-spine.json` (called on `PauseSave` back to lobby or `EndSession`).
 pub(crate) fn clear_checkpoint(state: &AppState) {
     let path = checkpoint_path(state);
     if let Err(error) = std::fs::remove_file(&path)
@@ -530,6 +597,7 @@ pub(crate) fn clear_checkpoint(state: &AppState) {
         ));
     }
     clear_clues_state(state);
+    crate::narrative::clear_story_spine(state);
 }
 
 /// Loads an existing SAM3 `<media>.layout.json` from `assets/layouts/` (digest-verified) or
@@ -644,6 +712,7 @@ pub(crate) async fn restore_live_session(
         })
         .collect();
     let stt_on = state.playground().snapshot().controls.stt_on;
+    let active_seat_asks = load_seat_asks_from_dir(state.seats().directory());
     {
         let mut talk = state.seats().talk();
         talk.restore_heard(&seat_ids, &saved_lines);
@@ -653,28 +722,74 @@ pub(crate) async fn restore_live_session(
             }
         }
         if !seat_ids.is_empty() {
-            let prompt = checkpoint
+            let shared_prompt = checkpoint
                 .active_ask_prompt
                 .as_deref()
                 .map(str::trim)
                 .filter(|text| !text.is_empty())
                 .unwrap_or(DEFAULT_RESTORED_PROMPT)
                 .to_owned();
-            let note = checkpoint
+            let shared_note = checkpoint
                 .active_ask_note
                 .as_deref()
                 .map(str::trim)
                 .filter(|text| !text.is_empty())
                 .map(str::to_owned);
-            talk.ask(
-                &seat_ids,
-                Asking {
-                    kind: AskKind::Line,
-                    prompt,
-                    cards: checkpoint.active_cards.clone(),
-                    note,
-                },
-            );
+            let has_distinct_seat_asks = !active_seat_asks.is_empty()
+                && seat_ids
+                    .iter()
+                    .any(|seat| active_seat_asks.contains_key(seat));
+            if has_distinct_seat_asks {
+                for &seat in &seat_ids {
+                    let asking = match active_seat_asks.get(&seat) {
+                        Some(saved) => {
+                            let prompt = {
+                                let trimmed = saved.prompt.trim();
+                                if trimmed.is_empty() {
+                                    shared_prompt.clone()
+                                } else {
+                                    trimmed.to_owned()
+                                }
+                            };
+                            let note = saved
+                                .note
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|text| !text.is_empty())
+                                .map(str::to_owned)
+                                .or_else(|| shared_note.clone());
+                            let cards = if saved.cards.is_empty() {
+                                checkpoint.active_cards.clone()
+                            } else {
+                                saved.cards.clone()
+                            };
+                            Asking {
+                                kind: AskKind::Line,
+                                prompt,
+                                cards,
+                                note,
+                            }
+                        }
+                        None => Asking {
+                            kind: AskKind::Line,
+                            prompt: shared_prompt.clone(),
+                            cards: checkpoint.active_cards.clone(),
+                            note: shared_note.clone(),
+                        },
+                    };
+                    talk.ask(&[seat], asking);
+                }
+            } else {
+                talk.ask(
+                    &seat_ids,
+                    Asking {
+                        kind: AskKind::Line,
+                        prompt: shared_prompt,
+                        cards: checkpoint.active_cards.clone(),
+                        note: shared_note,
+                    },
+                );
+            }
         }
     }
 
@@ -1155,5 +1270,103 @@ mod tests {
             board.notes.iter().all(|note| note.name != "Old Rumour"),
             "dismissed clue must not reappear on restart"
         );
+    }
+
+    #[tokio::test]
+    async fn live_state_persists_and_restores_per_seat_asks_with_legacy_compatibility() {
+        let (_dir, state) = test_state();
+        let key_one = KeyHash::of(&hex_digits(&[0x11; 32]));
+        let key_two = KeyHash::of(&hex_digits(&[0x22; 32]));
+        {
+            let mut open = state.seats().open().await.unwrap();
+            open.books().seat(&key_one, 1, Holder::Guest, "Alice", 10);
+            let h1 = open
+                .books()
+                .add_hero(1, "Kaelen", "Human", "Fighter")
+                .unwrap();
+            open.books().choose_hero(&key_one, h1.id).unwrap();
+            open.books().seat(&key_two, 2, Holder::Guest, "Bob", 11);
+            let h2 = open.books().add_hero(2, "Lyra", "Elf", "Wizard").unwrap();
+            open.books().choose_hero(&key_two, h2.id).unwrap();
+            open.books().set_host_seat(Some(1));
+            open.save(Book::Seats).await.unwrap();
+            open.save(Book::Heroes).await.unwrap();
+        }
+
+        // Legacy JSON lacking `active_seat_asks` still deserializes cleanly.
+        let legacy: LiveSessionCheckpointWire = serde_json::from_str(concat!(
+            r#"{"in_play":true,"adventure_title":"Legacy","adventure_mode":"free_roam","#,
+            r#""current_location":"Crossroads","turn_number":2,"turns_since_last_plate":0,"#,
+            r#""scene_npcs":[],"recent_rolls":[],"heard":[],"active_ask_prompt":"What next?"}"#,
+        ))
+        .expect("legacy live-state.json deserializes");
+        assert!(legacy.active_seat_asks.is_empty());
+
+        // Post distinct per-seat asks on the live table, then save live-state.json.
+        {
+            let mut talk = state.seats().talk();
+            talk.ask(
+                &[1],
+                Asking {
+                    kind: AskKind::Line,
+                    prompt: "Kaelen holds the doorway. How do you brace?".to_owned(),
+                    note: None,
+                    cards: vec![SuggestedLine {
+                        label: "Bar the door".to_owned(),
+                        line: "I wedge my shield across the oak door.".to_owned(),
+                        thing: None,
+                    }],
+                },
+            );
+            talk.ask(
+                &[2],
+                Asking {
+                    kind: AskKind::Line,
+                    prompt: "Lyra senses arcane static behind the ledger.".to_owned(),
+                    note: Some("Arcane resonance".to_owned()),
+                    cards: vec![SuggestedLine {
+                        label: "Detect Magic".to_owned(),
+                        line: "I weave Detect Magic over the ledger seal.".to_owned(),
+                        thing: None,
+                    }],
+                },
+            );
+        }
+        let checkpoint = LiveSessionCheckpoint {
+            in_play: true,
+            adventure_title: "Lantern Crossroads".to_owned(),
+            adventure_mode: "free_roam".to_owned(),
+            current_location: "Wayfarer's Rest".to_owned(),
+            turn_number: 5,
+            active_ask_prompt: Some("What does the party do?".to_owned()),
+            ..LiveSessionCheckpoint::default()
+        };
+        save_checkpoint(&state, &checkpoint);
+        let raw_json =
+            std::fs::read_to_string(checkpoint_path(&state)).expect("reads live-state.json");
+        assert!(
+            raw_json.contains("\"active_seat_asks\""),
+            "live-state.json must persist per-seat active_seat_asks"
+        );
+        let loaded_wire =
+            load_checkpoint_wire_from_dir(state.seats().directory()).expect("loads wire");
+        assert_eq!(loaded_wire.active_seat_asks.len(), 2);
+
+        // Clear live asks before restoring to prove restore rebuilds them from live-state.json.
+        {
+            let mut talk = state.seats().talk();
+            talk.clear_ask(1);
+            talk.clear_ask(2);
+        }
+        let loaded = load_checkpoint(&state).expect("loads per-seat checkpoint");
+        assert!(restore_live_session(&state, &loaded).await);
+        let talk = state.seats().talk();
+        let ask1 = talk.ask_of(1).expect("seat 1 restored");
+        let ask2 = talk.ask_of(2).expect("seat 2 restored");
+        assert_eq!(ask1.prompt, "Kaelen holds the doorway. How do you brace?");
+        assert_eq!(ask1.cards[0].label, "Bar the door");
+        assert_eq!(ask2.prompt, "Lyra senses arcane static behind the ledger.");
+        assert_eq!(ask2.cards[0].label, "Detect Magic");
+        assert_eq!(ask2.note.as_deref(), Some("Arcane resonance"));
     }
 }

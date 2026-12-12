@@ -89,9 +89,13 @@ const MAXIMUM_ENCOUNTER_ENEMIES_TOTAL: usize = 12;
 const MAXIMUM_ENCOUNTER_ALLIES: usize = 4;
 const MAXIMUM_ENEMY_GROUP_COUNT: u8 = 6;
 const MAXIMUM_RECENT_TRANSCRIPT_BEATS: usize = 12;
-const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(2_000);
+const BATTLE_SPEND_SYNC_FILE: &str = "battle_spend_sync.json";
+const MAX_SPEND_WATERMARK_LEVELS: usize = 128;
+const MAX_BILLED_SPEND_IDS_PER_LEVEL: usize = 1_024;
 const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_STANDEE_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
+const MAX_MODEL_GLB_UPLOAD_BYTES: usize = 24 * 1024 * 1024;
 
 static NEXT_ENCOUNTER_OPERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -254,7 +258,8 @@ pub struct EncounterSpec {
     pub allies: Vec<EncounterAllySpec>,
 }
 
-/// Wire-compatible per-combatant visual override forwarded to `df-battle-host` (`ALPHA-153`).
+/// Wire-compatible per-combatant visual override forwarded to `df-battle-host`
+/// (`ALPHA-153`, `ALPHA-154`, `ALPHA-171`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CombatantVisualPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -263,6 +268,146 @@ pub struct CombatantVisualPayload {
     pub standee_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visual_condition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub species_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anim_style: Option<String>,
+}
+
+/// Normalizes a hero sheet's SRD 5.2.1 class field to its closed snake_case key.
+fn normalize_srd_class(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "barbarian" => Some("barbarian"),
+        "bard" => Some("bard"),
+        "cleric" => Some("cleric"),
+        "druid" => Some("druid"),
+        "fighter" => Some("fighter"),
+        "monk" => Some("monk"),
+        "paladin" => Some("paladin"),
+        "ranger" => Some("ranger"),
+        "rogue" => Some("rogue"),
+        "sorcerer" => Some("sorcerer"),
+        "warlock" => Some("warlock"),
+        "wizard" => Some("wizard"),
+        _ => None,
+    }
+}
+
+/// Normalizes a hero sheet's SRD 5.2.1 species field to its closed snake_case key.
+fn normalize_srd_species(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "human" => Some("human"),
+        "elf" => Some("elf"),
+        "dwarf" => Some("dwarf"),
+        "halfling" => Some("halfling"),
+        "gnome" => Some("gnome"),
+        "dragonborn" => Some("dragonborn"),
+        "goliath" => Some("goliath"),
+        "orc" => Some("orc"),
+        "tiefling" => Some("tiefling"),
+        _ => None,
+    }
+}
+
+/// Derives a closed animation style key from a hero's SRD 5.2.1 `class_id` and structured sheet
+/// loadout (`attacks[*].id` and `equipment` shield check — zero prose keyword matching).
+fn derive_hero_anim_style(class_id: &str, sheet: Option<&serde_json::Value>) -> &'static str {
+    let attack_ids: Vec<String> = sheet
+        .and_then(|s| s.get("attacks"))
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("id").and_then(serde_json::Value::as_str))
+                .map(|id| id.trim().to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    let has_shield = sheet
+        .and_then(|s| s.get("equipment"))
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|items| {
+            items.iter().any(|item| {
+                item.as_str()
+                    .is_some_and(|name| name.trim().eq_ignore_ascii_case("shield"))
+            })
+        });
+    let has_any = |ids: &[&str]| attack_ids.iter().any(|id| ids.contains(&id.as_str()));
+    let has_bow = has_any(&["longbow", "shortbow", "light_crossbow", "heavy_crossbow"]);
+    let has_heavy = has_any(&[
+        "greataxe",
+        "greatsword",
+        "maul",
+        "halberd",
+        "glaive",
+        "pike",
+    ]);
+    let has_rapier = has_any(&["rapier"]);
+    let light_melee_count = attack_ids
+        .iter()
+        .filter(|id| {
+            matches!(
+                id.as_str(),
+                "scimitar" | "shortsword" | "handaxe" | "dagger" | "light_hammer" | "sickle"
+            )
+        })
+        .count();
+
+    match class_id {
+        "barbarian" => "berserker",
+        "bard" => "bard_flair",
+        "cleric" | "druid" => "divine_caster",
+        "monk" => "monk",
+        "paladin" => "heavy_knight",
+        "rogue" => "rogue_prowl",
+        "sorcerer" | "warlock" | "wizard" => "arcane_caster",
+        "ranger" => {
+            if !has_bow && light_melee_count >= 2 && !has_shield {
+                "dual_wield"
+            } else {
+                "archer"
+            }
+        }
+        "fighter" => {
+            if has_heavy && !has_shield {
+                "berserker"
+            } else if has_bow && attack_ids.len() == 1 {
+                "archer"
+            } else if !has_shield && light_melee_count >= 2 {
+                "dual_wield"
+            } else if !has_shield && has_rapier {
+                "duelist"
+            } else {
+                "heavy_knight"
+            }
+        }
+        _ => "heavy_knight",
+    }
+}
+
+/// Maps a closed SRD 5.2.1 monster stat block id to its default `(anim_style, species_id)`.
+fn derive_srd_archetype_visual(statblock_id: &str) -> (Option<&'static str>, Option<&'static str>) {
+    match statblock_id.trim() {
+        "knight" | "guard" | "guard_captain" | "warrior_infantry" | "warrior_veteran"
+        | "hobgoblin_warrior" | "hobgoblin_captain" | "shield_guardian" | "skeleton" => {
+            (Some("heavy_knight"), None)
+        }
+        "berserker" | "tough" | "tough_boss" | "bugbear_warrior" | "gnoll_warrior" | "ogre"
+        | "gladiator" | "troll" => (Some("berserker"), None),
+        "bandit_captain" | "pirate_captain" | "noble" => (Some("duelist"), None),
+        "bandit" | "pirate" | "goblin_boss" => (Some("dual_wield"), None),
+        "scout" => (Some("archer"), None),
+        "goblin" | "goblin_minion" | "kobold" | "spy" | "assassin" | "bugbear_stalker" => {
+            (Some("rogue_prowl"), None)
+        }
+        "mage" | "archmage" | "cultist" => (Some("arcane_caster"), None),
+        "priest" | "priest_acolyte" | "cultist_fanatic" | "druid" => (Some("divine_caster"), None),
+        _ => (None, None),
+    }
 }
 
 /// Curated SRD 5.2.1 stat block catalog tiered by minimum party level (verified against
@@ -745,8 +890,9 @@ struct PlannedEncounter {
     title: String,
     preferred_level: String,
     wire_encounter: serde_json::Value,
-    /// `(combatant_id, display_name)` for every spawned enemy and ally so NPC portraits attach.
-    npc_combatants: Vec<(String, String)>,
+    /// `(combatant_id, display_name, srd_statblock_id)` for every spawned enemy and ally so NPC
+    /// portraits and animation styles attach.
+    npc_combatants: Vec<(String, String, String)>,
 }
 
 fn compile_planned_encounter(spec: &EncounterSpec) -> PlannedEncounter {
@@ -762,11 +908,15 @@ fn compile_planned_encounter(spec: &EncounterSpec) -> PlannedEncounter {
             id_base.clone()
         };
         if count == 1 {
-            npc_combatants.push((entry_id.clone(), enemy.name.clone()));
+            npc_combatants.push((
+                entry_id.clone(),
+                enemy.name.clone(),
+                enemy.srd_statblock_id.clone(),
+            ));
         } else {
             for idx in 1..=count {
                 let cid = allocate_unique_combatant_id(&format!("{id_base}_{idx}"), &mut used_ids);
-                npc_combatants.push((cid, enemy.name.clone()));
+                npc_combatants.push((cid, enemy.name.clone(), enemy.srd_statblock_id.clone()));
             }
         }
         let mut obj = serde_json::Map::new();
@@ -793,7 +943,11 @@ fn compile_planned_encounter(spec: &EncounterSpec) -> PlannedEncounter {
     for ally in &spec.allies {
         let id_base = slugify_combatant_id(&ally.name, &ally.srd_statblock_id);
         let entry_id = allocate_unique_combatant_id(&id_base, &mut used_ids);
-        npc_combatants.push((entry_id.clone(), ally.name.clone()));
+        npc_combatants.push((
+            entry_id.clone(),
+            ally.name.clone(),
+            ally.srd_statblock_id.clone(),
+        ));
         let mut obj = serde_json::Map::new();
         obj.insert("id".to_owned(), serde_json::Value::String(entry_id));
         obj.insert(
@@ -833,6 +987,12 @@ struct StandeeSource {
     combatant_id: String,
     file_name: String,
     mode: &'static str,
+}
+
+#[derive(Debug, Clone)]
+struct ModelUploadSource {
+    combatant_id: String,
+    path: std::path::PathBuf,
 }
 
 fn signed_media_url(app: &AppState, media_name: &str) -> Option<String> {
@@ -890,37 +1050,64 @@ fn find_npc_portrait_and_condition(
     (portrait, condition)
 }
 
-/// Collects seated hero Look Studio portraits/turnaround sheets and active scene NPC portraits
-/// from the tabletop media library into wire-ready [`CombatantVisualPayload`] entries plus
-/// standee upload tasks.
+/// Collects seated hero Look Studio portraits/sheets, animation profiles (`class_id`,
+/// `species_id`, `anim_style`), ready custom rigged `.glb` models, and active scene NPC portraits
+/// into wire-ready [`CombatantVisualPayload`] entries plus upload tasks.
 async fn collect_hero_and_npc_visuals(
     app: &AppState,
+    party_sheets: &[serde_json::Value],
     seated_hero_ids: &BTreeMap<u64, String>,
-    npc_combatants: &[(String, String)],
+    npc_combatants: &[(String, String, String)],
     atlas: Option<&WorldAtlas>,
-) -> (BTreeMap<String, CombatantVisualPayload>, Vec<StandeeSource>) {
+) -> (
+    BTreeMap<String, CombatantVisualPayload>,
+    Vec<StandeeSource>,
+    Vec<ModelUploadSource>,
+) {
     let media_dir = crate::media_library::media_directory(app.playground().files());
     let mut visuals: BTreeMap<String, CombatantVisualPayload> = BTreeMap::new();
     let mut uploads: Vec<StandeeSource> = Vec::new();
+    let mut model_uploads: Vec<ModelUploadSource> = Vec::new();
 
     for (&seat, hero_id) in seated_hero_ids {
         let hero_num = parse_hero_numeric_id(hero_id);
-        let sheet_pack = crate::creation::hero_sheet(app, seat)
-            .await
-            .ok()
-            .flatten()
-            .map(|sheet| sheet.pack);
+        let sheet_json = party_sheets.iter().find(|sheet| {
+            sheet.get("id").and_then(serde_json::Value::as_str) == Some(hero_id.as_str())
+        });
+        let sheet_view = crate::creation::hero_sheet(app, seat).await.ok().flatten();
+        let sheet_pack = sheet_view.as_ref().map(|sheet| &sheet.pack);
+
+        let class_id = sheet_json
+            .and_then(|s| s.get("class").and_then(serde_json::Value::as_str))
+            .or_else(|| sheet_view.as_ref().map(|v| v.class.as_str()))
+            .and_then(normalize_srd_class)
+            .map(ToOwned::to_owned);
+        let species_id = sheet_json
+            .and_then(|s| s.get("species").and_then(serde_json::Value::as_str))
+            .or_else(|| sheet_view.as_ref().map(|v| v.species.as_str()))
+            .and_then(normalize_srd_species)
+            .map(ToOwned::to_owned);
+        let anim_style = class_id
+            .as_deref()
+            .map(|class| derive_hero_anim_style(class, sheet_json).to_owned());
+
+        if let Some(num) = hero_num {
+            let glb_path = crate::creation::model_3d::hero_glb_path(app.players_dir(), num);
+            if glb_path.is_file() {
+                model_uploads.push(ModelUploadSource {
+                    combatant_id: hero_id.clone(),
+                    path: glb_path,
+                });
+            }
+        }
 
         let pack_head = sheet_pack
-            .as_ref()
             .and_then(|pack| pack.headshot.picture())
             .map(ToOwned::to_owned);
         let pack_portrait = sheet_pack
-            .as_ref()
             .and_then(|pack| pack.portrait.picture())
             .map(ToOwned::to_owned);
         let pack_sheet = sheet_pack
-            .as_ref()
             .and_then(|pack| pack.sheet.picture())
             .map(ToOwned::to_owned);
 
@@ -980,49 +1167,120 @@ async fn collect_hero_and_npc_visuals(
             });
         }
 
-        if let Some(portrait_name) = portrait_file
-            && let Some(url) = signed_media_url(app, &portrait_name)
+        let portrait_url = portrait_file
+            .as_deref()
+            .and_then(|portrait_name| signed_media_url(app, portrait_name));
+        if portrait_url.is_some()
+            || class_id.is_some()
+            || species_id.is_some()
+            || anim_style.is_some()
         {
             visuals.insert(
                 hero_id.clone(),
                 CombatantVisualPayload {
-                    portrait_url: Some(url),
+                    portrait_url,
                     standee_url: None,
                     visual_condition: None,
+                    model_url: None,
+                    class_id,
+                    species_id,
+                    anim_style,
                 },
             );
         }
     }
 
-    if let Some(atlas) = atlas {
-        for (combatant_id, display_name) in npc_combatants {
-            let (portrait_media, visual_condition) =
-                find_npc_portrait_and_condition(atlas, display_name);
-            let portrait_file = first_existing_media(&media_dir, &[portrait_media.as_deref()]);
-            let portrait_url = portrait_file
-                .as_deref()
-                .and_then(|name| signed_media_url(app, name));
-            if let Some(file_name) = portrait_file {
-                uploads.push(StandeeSource {
-                    combatant_id: combatant_id.clone(),
-                    file_name,
-                    mode: "portrait_bust",
-                });
-            }
-            if portrait_url.is_some() || visual_condition.is_some() {
-                visuals.insert(
-                    combatant_id.clone(),
-                    CombatantVisualPayload {
-                        portrait_url,
-                        standee_url: None,
-                        visual_condition,
-                    },
-                );
-            }
+    for (combatant_id, display_name, statblock_id) in npc_combatants {
+        let (portrait_media, visual_condition) = atlas
+            .map(|a| find_npc_portrait_and_condition(a, display_name))
+            .unwrap_or((None, None));
+        let portrait_file = first_existing_media(&media_dir, &[portrait_media.as_deref()]);
+        let portrait_url = portrait_file
+            .as_deref()
+            .and_then(|name| signed_media_url(app, name));
+        if let Some(file_name) = portrait_file {
+            uploads.push(StandeeSource {
+                combatant_id: combatant_id.clone(),
+                file_name,
+                mode: "portrait_bust",
+            });
+        }
+        let (anim_style, species_id) = derive_srd_archetype_visual(statblock_id);
+        if portrait_url.is_some()
+            || visual_condition.is_some()
+            || anim_style.is_some()
+            || species_id.is_some()
+        {
+            visuals.insert(
+                combatant_id.clone(),
+                CombatantVisualPayload {
+                    portrait_url,
+                    standee_url: None,
+                    visual_condition,
+                    model_url: None,
+                    class_id: None,
+                    species_id: species_id.map(ToOwned::to_owned),
+                    anim_style: anim_style.map(ToOwned::to_owned),
+                },
+            );
         }
     }
 
-    (visuals, uploads)
+    (visuals, uploads, model_uploads)
+}
+
+async fn upload_models_to_battle_host(
+    app: &AppState,
+    battle_url: &str,
+    level: &str,
+    uploads: &[ModelUploadSource],
+    visuals: &mut BTreeMap<String, CombatantVisualPayload>,
+) {
+    if uploads.is_empty() {
+        return;
+    }
+    let host_grant = host_grant_header(app, level);
+    let grant_header = host_grant
+        .as_deref()
+        .map(|token| (BATTLE_SEAT_GRANT_HEADER, token));
+    for source in uploads {
+        let Ok(raw_bytes) = tokio::fs::read(&source.path).await else {
+            continue;
+        };
+        if raw_bytes.len() < 12
+            || raw_bytes.len() > MAX_MODEL_GLB_UPLOAD_BYTES
+            || raw_bytes.get(0..4) != Some(b"glTF".as_slice())
+        {
+            continue;
+        }
+        let upload_path = format!("/battle/model/{level}/{}", source.combatant_id);
+        let Ok((status, body)) = http_exchange_raw(
+            battle_url,
+            "POST",
+            &upload_path,
+            Some((&raw_bytes, "model/gltf-binary")),
+            grant_header,
+        )
+        .await
+        else {
+            continue;
+        };
+        if !(200..300).contains(&status) {
+            continue;
+        }
+        let model_url = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|val| {
+                val.get("model_url")
+                    .and_then(serde_json::Value::as_str)
+                    .map(ToOwned::to_owned)
+            })
+            .unwrap_or_else(|| format!("/battle/model/{level}/{}.glb", source.combatant_id));
+        visuals
+            .entry(source.combatant_id.clone())
+            .or_default()
+            .model_url = Some(model_url);
+    }
 }
 
 async fn upload_standees_to_battle_host(
@@ -1168,6 +1426,12 @@ struct ActiveSession {
     billed_spend_ids: Arc<Mutex<BTreeSet<u64>>>,
 }
 
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct PersistedBattleSpendSync {
+    #[serde(default)]
+    high_water_by_level: BTreeMap<String, u64>,
+}
+
 #[derive(Default)]
 struct Inner {
     active: Option<ActiveSession>,
@@ -1177,12 +1441,16 @@ struct Inner {
     last_result: Option<BattleSummary>,
     watcher: Option<AbortHandle>,
     spend_drainer: Option<AbortHandle>,
+    spend_watermarks: BTreeMap<String, u64>,
+    spend_watermarks_loaded: bool,
+    spend_billed_by_level: BTreeMap<String, Arc<Mutex<BTreeSet<u64>>>>,
 }
 
 /// Shared battle-bridge state owned by [`AppState`]. Aborts any running watcher on drop.
 pub struct BattleSession {
     inner: Mutex<Inner>,
     seat_secret: Zeroizing<String>,
+    spend_sync_lock: tokio::sync::Mutex<()>,
 }
 
 impl Default for BattleSession {
@@ -1317,7 +1585,46 @@ impl BattleSession {
         Self {
             inner: Mutex::new(Inner::default()),
             seat_secret: resolve_battle_seat_secret(),
+            spend_sync_lock: tokio::sync::Mutex::new(()),
         }
+    }
+
+    fn spend_watermark(&self, level: &str) -> u64 {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.spend_watermarks.get(level).copied().unwrap_or(0)
+    }
+
+    fn spend_cursor_for_level(&self, level: &str) -> (Arc<Mutex<BTreeSet<u64>>>, u64) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let high_water = guard.spend_watermarks.get(level).copied().unwrap_or(0);
+        if !guard.spend_billed_by_level.contains_key(level)
+            && guard.spend_billed_by_level.len() >= MAX_SPEND_WATERMARK_LEVELS
+            && let Some(oldest_key) = guard.spend_billed_by_level.keys().next().cloned()
+        {
+            guard.spend_billed_by_level.remove(&oldest_key);
+        }
+        let billed = guard
+            .spend_billed_by_level
+            .entry(level.to_owned())
+            .or_insert_with(|| Arc::new(Mutex::new(BTreeSet::new())))
+            .clone();
+        (billed, high_water)
+    }
+
+    fn advance_spend_watermark(&self, level: &str, new_id: u64) -> Option<BTreeMap<String, u64>> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let current = guard.spend_watermarks.get(level).copied().unwrap_or(0);
+        if new_id <= current {
+            return None;
+        }
+        if !guard.spend_watermarks.contains_key(level)
+            && guard.spend_watermarks.len() >= MAX_SPEND_WATERMARK_LEVELS
+            && let Some(oldest_key) = guard.spend_watermarks.keys().next().cloned()
+        {
+            guard.spend_watermarks.remove(&oldest_key);
+        }
+        guard.spend_watermarks.insert(level.to_owned(), new_id);
+        Some(guard.spend_watermarks.clone())
     }
 
     /// Returns the active HMAC seat-grant secret shared with `df-battle-host`.
@@ -1419,6 +1726,7 @@ impl BattleSession {
         upstream_url: String,
         seat_actors: BTreeMap<u64, String>,
     ) {
+        let (billed_spend_ids, _) = self.spend_cursor_for_level(level);
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.active = Some(ActiveSession {
             battle: ActiveBattle {
@@ -1430,7 +1738,7 @@ impl BattleSession {
             },
             upstream_url,
             seat_actors,
-            billed_spend_ids: Arc::new(Mutex::new(BTreeSet::new())),
+            billed_spend_ids,
         });
     }
 
@@ -1710,19 +2018,34 @@ async fn launch_battle_with_plan(
         }
     }
 
-    // Collect real Look Studio portraits/sheets for seated heroes and cached portraits for active
-    // scene NPCs, uploading standee cutouts to df-battle-host before launching the arena.
+    // Collect real Look Studio portraits/sheets, animation profiles, custom rigged hero `.glb`
+    // models, and cached portraits for active scene NPCs, uploading standees and ready 3D models
+    // to df-battle-host before launching the arena.
     let atlas = app.narrative().atlas_snapshot();
-    let npc_combatants: &[(String, String)] = planned
+    let npc_combatants: &[(String, String, String)] = planned
         .as_ref()
         .map_or(&[], |plan| plan.npc_combatants.as_slice());
-    let (mut visuals, standee_uploads) =
-        collect_hero_and_npc_visuals(app, &seated_hero_ids, npc_combatants, atlas.as_ref()).await;
+    let (mut visuals, standee_uploads, model_uploads) = collect_hero_and_npc_visuals(
+        app,
+        &party_sheets,
+        &seated_hero_ids,
+        npc_combatants,
+        atlas.as_ref(),
+    )
+    .await;
     upload_standees_to_battle_host(
         app,
         &battle_url,
         &resolved_level,
         &standee_uploads,
+        &mut visuals,
+    )
+    .await;
+    upload_models_to_battle_host(
+        app,
+        &battle_url,
+        &resolved_level,
+        &model_uploads,
         &mut visuals,
     )
     .await;
@@ -1873,11 +2196,22 @@ async fn launch_battle_with_plan(
     .await
     .map_err(|error| BattleSessionError::Scene(format!("{error:?}")))?;
 
+    // Load persisted per-level spend high-water marks so repeated battles and host restarts
+    // never re-bill earlier spend records (`ALPHA-159`).
+    load_spend_watermarks_once(app).await;
+    let (billed_spend_ids, last_billed_id) =
+        app.battle_session().spend_cursor_for_level(&resolved_level);
+
     // Push the live session pool budget, enforcement state, and dynamic profit margin to
     // df-battle-host before combat starts so paid finisher/narration/music calls enforce the pool.
-    push_battle_pool_budget(app, &battle_url, &resolved_level, None).await;
+    push_battle_pool_budget(
+        app,
+        &battle_url,
+        &resolved_level,
+        (last_billed_id > 0).then_some(last_billed_id),
+    )
+    .await;
 
-    let billed_spend_ids = Arc::new(Mutex::new(BTreeSet::new()));
     let app_for_watch = Arc::clone(app);
     let level_for_watch = resolved_level.clone();
     let url_for_watch = battle_url.clone();
@@ -2162,6 +2496,91 @@ pub(crate) async fn sync_battle_video_spend(
         .0
 }
 
+fn battle_spend_sync_path(app: &AppState) -> std::path::PathBuf {
+    app.players_dir().join(BATTLE_SPEND_SYNC_FILE)
+}
+
+async fn load_spend_watermarks_once(app: &AppState) {
+    {
+        let guard = app
+            .battle_session()
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.spend_watermarks_loaded {
+            return;
+        }
+    }
+    let path = battle_spend_sync_path(app);
+    let loaded = crate::blocking::run_blocking(
+        move || {
+            let Ok(bytes) = std::fs::read(&path) else {
+                return Ok::<_, ()>(BTreeMap::new());
+            };
+            let parsed = serde_json::from_slice::<PersistedBattleSpendSync>(&bytes)
+                .map(|sync| sync.high_water_by_level)
+                .unwrap_or_default();
+            Ok(parsed)
+        },
+        (),
+    )
+    .await
+    .unwrap_or_default();
+    let mut guard = app
+        .battle_session()
+        .inner
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    for (level, id) in loaded {
+        if id == 0 {
+            continue;
+        }
+        let entry = guard.spend_watermarks.entry(level).or_insert(0);
+        *entry = (*entry).max(id);
+    }
+    while guard.spend_watermarks.len() > MAX_SPEND_WATERMARK_LEVELS {
+        let Some(oldest) = guard.spend_watermarks.keys().next().cloned() else {
+            break;
+        };
+        guard.spend_watermarks.remove(&oldest);
+    }
+    guard.spend_watermarks_loaded = true;
+}
+
+async fn persist_spend_watermarks(app: &AppState, watermarks: BTreeMap<String, u64>) {
+    let path = battle_spend_sync_path(app);
+    let Ok(bytes) = serde_json::to_vec_pretty(&PersistedBattleSpendSync {
+        high_water_by_level: watermarks,
+    }) else {
+        return;
+    };
+    let seq = NEXT_ENCOUNTER_OPERATION.fetch_add(1, Ordering::Relaxed);
+    let _ = crate::blocking::run_blocking(
+        move || {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let tmp = path.with_extension(format!("json.tmp.{}.{seq}", std::process::id()));
+            if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+                let _ = std::fs::write(&path, &bytes);
+                let _ = std::fs::remove_file(&tmp);
+            }
+            Ok::<_, ()>(())
+        },
+        (),
+    )
+    .await;
+}
+
+fn bound_billed_spend_ids(billed_ids: &mut BTreeSet<u64>) {
+    while billed_ids.len() > MAX_BILLED_SPEND_IDS_PER_LEVEL {
+        let Some(&smallest) = billed_ids.iter().next() else {
+            break;
+        };
+        billed_ids.remove(&smallest);
+    }
+}
+
 /// Like [`sync_battle_video_spend`], also returning `pending_count` (in-flight paid battle AI
 /// jobs still running on `df-battle-host`) and refreshing `df-battle-host`'s synced pool budget.
 pub(crate) async fn sync_battle_spend_with_pending(
@@ -2170,6 +2589,14 @@ pub(crate) async fn sync_battle_spend_with_pending(
     level: &str,
     billed_ids: &mut BTreeSet<u64>,
 ) -> (usize, usize) {
+    load_spend_watermarks_once(app).await;
+    let persisted_high_water = app.battle_session().spend_watermark(level);
+    let after_id = billed_ids
+        .iter()
+        .next_back()
+        .copied()
+        .unwrap_or(0)
+        .max(persisted_high_water);
     let grant = mint_battle_seat_grant(
         app.battle_session().seat_secret(),
         1,
@@ -2177,7 +2604,11 @@ pub(crate) async fn sync_battle_spend_with_pending(
         level,
         now_epoch_ms().saturating_add(30_000),
     );
-    let path = format!("/battle/spend/{level}");
+    let path = if after_id > 0 {
+        format!("/battle/spend/{level}?after_id={after_id}")
+    } else {
+        format!("/battle/spend/{level}")
+    };
     let header = grant
         .as_deref()
         .map(|token| (BATTLE_SEAT_GRANT_HEADER, token));
@@ -2191,10 +2622,10 @@ pub(crate) async fn sync_battle_spend_with_pending(
         return (0, 0);
     };
     let mut billed_count = 0usize;
-    let mut highest_seen_id = billed_ids.iter().next_back().copied();
+    let mut highest_seen_id = (after_id > 0).then_some(after_id);
     for item in payload.records {
         highest_seen_id = Some(highest_seen_id.map_or(item.id, |prev| prev.max(item.id)));
-        if !billed_ids.insert(item.id) {
+        if item.id <= persisted_high_water || !billed_ids.insert(item.id) {
             continue;
         }
         if item.supplier_micro_usd == 0 {
@@ -2222,6 +2653,12 @@ pub(crate) async fn sync_battle_spend_with_pending(
             remaining,
         ));
     }
+    bound_billed_spend_ids(billed_ids);
+    if let Some(highest) = highest_seen_id
+        && let Some(snapshot) = app.battle_session().advance_spend_watermark(level, highest)
+    {
+        persist_spend_watermarks(app, snapshot).await;
+    }
     push_battle_pool_budget(app, battle_url, level, highest_seen_id).await;
     (billed_count, payload.pending_count)
 }
@@ -2232,10 +2669,14 @@ async fn sync_battle_spend_shared(
     level: &str,
     billed_ids: &Arc<Mutex<BTreeSet<u64>>>,
 ) -> (usize, usize) {
+    // Serialize spend polls per session so watch_battle_until_end and finish_battle cannot
+    // concurrently debit the same record id.
+    let _sync_guard = app.battle_session().spend_sync_lock.lock().await;
     let mut snapshot_ids = billed_ids.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let result = sync_battle_spend_with_pending(app, battle_url, level, &mut snapshot_ids).await;
     let mut guard = billed_ids.lock().unwrap_or_else(|e| e.into_inner());
     guard.extend(snapshot_ids);
+    bound_billed_spend_ids(&mut guard);
     result
 }
 
@@ -2276,24 +2717,31 @@ async fn watch_battle_until_end(
     billed_ids: Arc<Mutex<BTreeSet<u64>>>,
 ) {
     let state_path = format!("/battle/state/{level}");
-    let mut poll_ticks = 0u64;
+    let mut last_etag: Option<String> = None;
     loop {
         tokio::time::sleep(WATCH_POLL_INTERVAL).await;
-        poll_ticks = poll_ticks.saturating_add(1);
-        if poll_ticks.is_multiple_of(4) {
-            let _ = sync_battle_spend_shared(&app, &battle_url, &level, &billed_ids).await;
-        }
+        let _ = sync_battle_spend_shared(&app, &battle_url, &level, &billed_ids).await;
         let poll_grant = host_grant_header(&app, &level);
-        let poll_header = poll_grant
-            .as_deref()
-            .map(|token| (BATTLE_SEAT_GRANT_HEADER, token));
-        let Ok((status, body)) =
-            http_exchange(&battle_url, "GET", &state_path, None, poll_header).await
+        let mut headers = Vec::with_capacity(2);
+        if let Some(token) = poll_grant.as_deref() {
+            headers.push((BATTLE_SEAT_GRANT_HEADER, token));
+        }
+        if let Some(etag) = last_etag.as_deref() {
+            headers.push(("If-None-Match", etag));
+        }
+        let Ok((status, body, response_etag)) =
+            http_exchange_with_etag(&battle_url, "GET", &state_path, None, &headers).await
         else {
             continue;
         };
+        if status == 304 {
+            continue;
+        }
         if !(200..300).contains(&status) {
             continue;
+        }
+        if let Some(etag) = response_etag {
+            last_etag = Some(etag);
         }
         let Ok(snapshot) = serde_json::from_str::<BattleSnapshot>(&body) else {
             continue;
@@ -2652,6 +3100,18 @@ async fn http_exchange_raw(
     body: Option<(&[u8], &str)>,
     extra_header: Option<(&str, &str)>,
 ) -> Result<(u16, String), BattleSessionError> {
+    let headers: Vec<(&str, &str)> = extra_header.into_iter().collect();
+    let (status, text, _) = http_exchange_with_etag(base_url, method, path, body, &headers).await?;
+    Ok((status, text))
+}
+
+async fn http_exchange_with_etag(
+    base_url: &str,
+    method: &str,
+    path: &str,
+    body: Option<(&[u8], &str)>,
+    extra_headers: &[(&str, &str)],
+) -> Result<(u16, String, Option<String>), BattleSessionError> {
     let (host, port) = parse_http_host_port(base_url)?;
     let addr = format!("{host}:{port}");
     let body_len = body.map_or(0, |(bytes, _)| bytes.len());
@@ -2659,10 +3119,13 @@ async fn http_exchange_raw(
         Some((_, mime)) => format!("Content-Type: {mime}\r\n"),
         None => String::new(),
     };
-    let extra = match extra_header {
-        Some((name, value)) => format!("{name}: {value}\r\n"),
-        None => String::new(),
-    };
+    let mut extra = String::new();
+    for (name, value) in extra_headers {
+        extra.push_str(name);
+        extra.push_str(": ");
+        extra.push_str(value);
+        extra.push_str("\r\n");
+    }
     let request = format!(
         "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
          {extra}{content_type}Content-Length: {body_len}\r\n\r\n"
@@ -2700,14 +3163,16 @@ async fn http_exchange_raw(
             }
             raw.extend_from_slice(&chunk[..n]);
         }
-        parse_http_response(&raw)
+        parse_http_response_with_etag(&raw)
     };
     tokio::time::timeout(HTTP_TIMEOUT, fut)
         .await
         .map_err(|_| BattleSessionError::Unreachable(format!("{addr}: timed out")))?
 }
 
-fn parse_http_response(raw: &[u8]) -> Result<(u16, String), BattleSessionError> {
+fn parse_http_response_with_etag(
+    raw: &[u8],
+) -> Result<(u16, String, Option<String>), BattleSessionError> {
     let split = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -2723,6 +3188,13 @@ fn parse_http_response(raw: &[u8]) -> Result<(u16, String), BattleSessionError> 
         .nth(1)
         .and_then(|code| code.parse::<u16>().ok())
         .ok_or_else(|| BattleSessionError::BadPayload(format!("bad status line: {status_line}")))?;
+    let etag = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("etag")
+            .then(|| value.trim().to_owned())
+            .filter(|tag| !tag.is_empty())
+    });
     let is_chunked = head.lines().any(|line| {
         let lower = line.to_ascii_lowercase();
         lower.starts_with("transfer-encoding:") && lower.contains("chunked")
@@ -2735,6 +3207,12 @@ fn parse_http_response(raw: &[u8]) -> Result<(u16, String), BattleSessionError> 
     };
     let body = String::from_utf8(decoded)
         .map_err(|error| BattleSessionError::BadPayload(error.to_string()))?;
+    Ok((status, body, etag))
+}
+
+#[cfg(test)]
+fn parse_http_response(raw: &[u8]) -> Result<(u16, String), BattleSessionError> {
+    let (status, body, _) = parse_http_response_with_etag(raw)?;
     Ok((status, body))
 }
 
@@ -4072,10 +4550,40 @@ mod tests {
 
         let mut seated = BTreeMap::new();
         seated.insert(1, "hero-3".to_owned());
-        let npcs = vec![("orrin_pike".to_owned(), "Orrin Pike".to_owned())];
+        let party_sheets = vec![serde_json::json!({
+            "id": "hero-3",
+            "class": "Fighter",
+            "species": "Elf",
+            "attacks": [{ "id": "rapier", "kind": "melee" }],
+            "equipment": ["Leather Armor"]
+        })];
+        let npcs = vec![(
+            "orrin_pike".to_owned(),
+            "Orrin Pike".to_owned(),
+            "tough".to_owned(),
+        )];
 
-        let (mut visuals, uploads) =
-            collect_hero_and_npc_visuals(&app, &seated, &npcs, Some(&atlas)).await;
+        let (mut visuals, uploads, model_uploads) =
+            collect_hero_and_npc_visuals(&app, &party_sheets, &seated, &npcs, Some(&atlas)).await;
+        assert!(model_uploads.is_empty());
+        assert_eq!(
+            visuals.get("hero-3").and_then(|v| v.class_id.as_deref()),
+            Some("fighter")
+        );
+        assert_eq!(
+            visuals.get("hero-3").and_then(|v| v.species_id.as_deref()),
+            Some("elf")
+        );
+        assert_eq!(
+            visuals.get("hero-3").and_then(|v| v.anim_style.as_deref()),
+            Some("duelist")
+        );
+        assert_eq!(
+            visuals
+                .get("orrin_pike")
+                .and_then(|v| v.anim_style.as_deref()),
+            Some("berserker")
+        );
         assert!(
             visuals
                 .get("hero-3")
@@ -4136,6 +4644,269 @@ mod tests {
             Some("/battle/standee/34eb266d/orrin_pike.png")
         );
         assert_eq!(uploaded_ids.lock().unwrap().len(), 2);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn collect_hero_and_npc_visuals_uploads_ready_hero_glb_and_falls_back_when_absent() {
+        use axum::body::Bytes;
+        use axum::extract::Path as UrlPath;
+        use axum::http::HeaderMap;
+        use axum::routing::post;
+        use tokio::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let files = crate::playground::PlaygroundFiles::new(
+            dir.path().join("assets"),
+            dir.path().join("pkg"),
+        );
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let app = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::testkit::registry_from(&[
+                df_table::testkit::MARKER_KIND,
+            ])),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+
+        // Write a rigged GLB for hero-1 only; hero-2 has none yet and must keep standee fallback.
+        let hero_one_glb = crate::creation::model_3d::hero_glb_path(app.players_dir(), 1);
+        std::fs::create_dir_all(hero_one_glb.parent().unwrap()).unwrap();
+        let fake_glb = b"glTF\x02\x00\x00\x00\x14\x00\x00\x00fake-glb-payload".to_vec();
+        std::fs::write(&hero_one_glb, &fake_glb).unwrap();
+
+        let mut seated = BTreeMap::new();
+        seated.insert(1_u64, "hero-1".to_owned());
+        seated.insert(2_u64, "hero-2".to_owned());
+        let party_sheets = vec![
+            serde_json::json!({
+                "id": "hero-1",
+                "class": "Paladin",
+                "species": "Dwarf",
+                "attacks": [{ "id": "longsword", "kind": "melee" }],
+                "equipment": ["Chain Mail", "Shield"]
+            }),
+            serde_json::json!({
+                "id": "hero-2",
+                "class": "Wizard",
+                "species": "Gnome",
+                "attacks": [{ "id": "fire_bolt", "kind": "ranged" }],
+                "equipment": ["Quarterstaff"]
+            }),
+        ];
+
+        let (mut visuals, _standees, model_uploads) =
+            collect_hero_and_npc_visuals(&app, &party_sheets, &seated, &[], None).await;
+        assert_eq!(model_uploads.len(), 1);
+        assert_eq!(model_uploads[0].combatant_id, "hero-1");
+        assert_eq!(
+            visuals.get("hero-1").and_then(|v| v.anim_style.as_deref()),
+            Some("heavy_knight")
+        );
+        assert_eq!(
+            visuals.get("hero-2").and_then(|v| v.anim_style.as_deref()),
+            Some("arcane_caster")
+        );
+
+        let received: Arc<Mutex<Vec<(String, String, usize)>>> = Arc::new(Mutex::new(Vec::new()));
+        let received_slot = Arc::clone(&received);
+        let mock_router = axum::Router::new().route(
+            "/battle/model/{level}/{combatant}",
+            post(
+                move |UrlPath((level, combatant)): UrlPath<(String, String)>,
+                      headers: HeaderMap,
+                      body: Bytes| {
+                    let slot = Arc::clone(&received_slot);
+                    async move {
+                        let ct = headers
+                            .get(axum::http::header::CONTENT_TYPE)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_owned();
+                        slot.lock()
+                            .unwrap()
+                            .push((combatant.clone(), ct, body.len()));
+                        Json(serde_json::json!({
+                            "model_url": format!("/battle/model/{level}/{combatant}.glb")
+                        }))
+                    }
+                },
+            ),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_router).await;
+        });
+        let base_url = format!("http://{addr}");
+
+        upload_models_to_battle_host(&app, &base_url, "34eb266d", &model_uploads, &mut visuals)
+            .await;
+
+        assert_eq!(
+            visuals.get("hero-1").and_then(|v| v.model_url.as_deref()),
+            Some("/battle/model/34eb266d/hero-1.glb")
+        );
+        assert_eq!(
+            visuals.get("hero-2").and_then(|v| v.model_url.as_deref()),
+            None,
+            "absent hero GLB leaves model_url None so standee fallback renders"
+        );
+        let uploaded = received.lock().unwrap();
+        assert_eq!(uploaded.len(), 1);
+        assert_eq!(uploaded[0].0, "hero-1");
+        assert_eq!(uploaded[0].1, "model/gltf-binary");
+        assert_eq!(uploaded[0].2, fake_glb.len());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn repeated_battles_and_restarts_bill_only_new_spend_records_with_after_id() {
+        use axum::extract::Query;
+        use axum::routing::{get, post};
+        use tokio::net::TcpListener;
+
+        #[derive(Deserialize)]
+        struct SpendCursorQuery {
+            #[serde(default)]
+            after_id: Option<u64>,
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let make_app = || {
+            let files = crate::playground::PlaygroundFiles::new(
+                dir.path().join("assets"),
+                dir.path().join("pkg"),
+            );
+            let log = Arc::new(crate::event_log::EventLog::default());
+            let app = Arc::new(AppState::new(
+                df_table::canvas::Canvas::new(df_table::testkit::registry_from(&[
+                    df_table::testkit::MARKER_KIND,
+                ])),
+                crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+                None,
+                dir.path().to_path_buf(),
+                files,
+            ));
+            app.spend().set_enforced(true);
+            app.spend().set_account_balance("seat-1", 10_000_000);
+            app.spend().contribute("seat-1", 500).unwrap();
+            app
+        };
+
+        let spend_records: Arc<Mutex<Vec<serde_json::Value>>> =
+            Arc::new(Mutex::new(vec![serde_json::json!({
+                "id": 1,
+                "kind": "music",
+                "tier": "combat",
+                "provider": "elevenlabs",
+                "model": "music_v2",
+                "supplier_micro_usd": 460_000
+            })]));
+        let seen_after_ids: Arc<Mutex<Vec<Option<u64>>>> = Arc::new(Mutex::new(Vec::new()));
+        let records_for_route = Arc::clone(&spend_records);
+        let queries_for_route = Arc::clone(&seen_after_ids);
+
+        let mock_router = axum::Router::new()
+            .route(
+                "/battle/spend/church",
+                get(move |Query(query): Query<SpendCursorQuery>| {
+                    let records_slot = Arc::clone(&records_for_route);
+                    let queries_slot = Arc::clone(&queries_for_route);
+                    async move {
+                        queries_slot.lock().unwrap().push(query.after_id);
+                        // Intentionally return full cumulative history even when after_id is
+                        // passed to prove client-side high-water deduplication also prevents
+                        // double-billing alongside the server filter.
+                        let records = records_slot.lock().unwrap().clone();
+                        Json(serde_json::json!({
+                            "level": "church",
+                            "pending_count": 0,
+                            "records": records
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/battle/pool/church",
+                post(|| async { StatusCode::NO_CONTENT }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_router).await;
+        });
+        let base_url = format!("http://{addr}");
+
+        // Battle #1: bills record id=1 ($0.552 = 552_000 micro-USD at 20% margin).
+        let app = make_app();
+        app.battle_session()
+            .set_test_active_level_url("church", base_url.clone(), BTreeMap::new());
+        let _ = finish_battle(&app, None).await;
+        assert_eq!(app.spend().snapshot().entries.len(), 1);
+        assert_eq!(app.spend().snapshot().total_billed_micro_usd, 552_000);
+
+        // Battle #2 adds record id=2 (cumulative history now has [1, 2]).
+        // Must send ?after_id=1 and bill ONLY id=2 (never re-billing id=1!).
+        spend_records.lock().unwrap().push(serde_json::json!({
+            "id": 2,
+            "kind": "music",
+            "tier": "combat",
+            "provider": "elevenlabs",
+            "model": "music_v2",
+            "supplier_micro_usd": 460_000
+        }));
+        app.battle_session()
+            .set_test_active_level_url("church", base_url.clone(), BTreeMap::new());
+        let _ = finish_battle(&app, None).await;
+        assert_eq!(app.spend().snapshot().entries.len(), 2);
+        assert_eq!(
+            app.spend().snapshot().total_billed_micro_usd,
+            1_104_000,
+            "Battle #2 must bill ONLY id=2 ($0.552), never re-billing Battle #1's id=1"
+        );
+        assert_eq!(
+            seen_after_ids.lock().unwrap().as_slice(),
+            &[None, Some(1)],
+            "Battle #2 must send ?after_id=1"
+        );
+
+        // Simulate a host restart: brand-new AppState reading the same players_dir must load
+        // battle_spend_sync.json (watermark=2), send ?after_id=2, and bill ONLY id=3.
+        spend_records.lock().unwrap().push(serde_json::json!({
+            "id": 3,
+            "kind": "music",
+            "tier": "combat",
+            "provider": "elevenlabs",
+            "model": "music_v2",
+            "supplier_micro_usd": 460_000
+        }));
+        let restarted_app = make_app();
+        assert_eq!(
+            restarted_app.spend().snapshot().entries.len(),
+            2,
+            "persisted session pool retains Battle #1 and #2 entries across restart"
+        );
+        restarted_app.battle_session().set_test_active_level_url(
+            "church",
+            base_url,
+            BTreeMap::new(),
+        );
+        let _ = finish_battle(&restarted_app, None).await;
+        assert_eq!(
+            restarted_app.spend().snapshot().entries.len(),
+            3,
+            "restarted host bills only new record id=3, skipping persisted ids 1..=2"
+        );
+        assert_eq!(
+            restarted_app.spend().snapshot().total_billed_micro_usd,
+            1_656_000,
+            "total across 3 battles + restart is exactly 3 * $0.552"
+        );
+        assert_eq!(seen_after_ids.lock().unwrap().last(), Some(&Some(2)));
+
         server.abort();
     }
 }

@@ -36,19 +36,19 @@ use crate::aa::{
     self, AaMode, LAYER_CLEAR, LAYER_COLOUR, LAYER_DEPTH, LAYER_RESOLVED, LayerKind, LayerTarget,
 };
 use crate::animator::{
-    Animator, BodyAnchors, FigureInput, Footing, Pace, aim_turn, body_anchors, change_entry,
-    failure_entry, figure_matrix, footing, ground_lift, hip_height_m, load_entry, move_pace,
-    release_hand, release_ms, release_pose,
+    Animator, BodyAnchors, FigureInput, Footing, Pace, aim_turn_for, body_anchors, change_entry,
+    failure_entry, figure_matrix, footing, ground_lift, hip_height_m, load_entry, move_pace_for,
+    release_hand, release_ms_for, release_pose_for,
 };
 use crate::camera::CameraFrame;
 use crate::controls::{ControlPanel, Toggle};
 use crate::fetch;
-use crate::figures::{Pose, label_over_head};
-use crate::models::{AnimState, CharacterEntry, ModelManifest};
+use crate::figures::{Pose, heights, label_over_head};
+use crate::models::{AnimProfile, AnimState, CharacterEntry, ModelManifest};
 use crate::motion_blur::VELOCITY_FORMAT;
 use crate::post::SCENE_FORMAT;
 use crate::vfx_stage::{DrawTargets, ModelLook, mip_levels, sprite_array, write_layer};
-use crate::wire::{MODELS_MANIFEST_FILE, VfxLogEntry, model_file_address};
+use crate::wire::{CreatureSize, MODELS_MANIFEST_FILE, VfxLogEntry, model_file_address};
 
 const SHADER: &str = include_str!("model.wgsl");
 /// The figures' layer laid over the scene (`aa`).
@@ -133,11 +133,24 @@ struct Drawn {
     reach: ([f32; 3], f32),
 }
 
+/// Prefix separating dynamic per-hero `.glb` URLs from built-in manifest character ids.
+const CUSTOM_MODEL_KEY_PREFIX: &str = "url:";
+/// Default bone convention used for custom hero `.glb` models rigged via Meshy Mixamo.
+const CUSTOM_MODEL_CONVENTION: &str = "mixamo";
+
+fn custom_model_key(url: &str) -> String {
+    format!("{CUSTOM_MODEL_KEY_PREFIX}{url}")
+}
+
 /// One modelled figure this frame.
 pub struct ModelInput<'a> {
     pub id: &'a str,
-    /// Its art id (`sprites::SpriteManifest::art_for`), which names its character.
-    pub art: &'a str,
+    /// Its art id (`sprites::SpriteManifest::art_for`), which names its built-in character.
+    pub art: Option<&'a str>,
+    /// Optional custom Mixamo-rigged `.glb` URL (`CombatantVisual::model_url`).
+    pub model_url: Option<&'a str>,
+    /// Per-combatant closed animation profile (`class_id`, `species_id`, `anim_style`).
+    pub profile: AnimProfile,
     pub base: [f32; 3],
     pub heading: f32,
     pub pose: Pose,
@@ -201,6 +214,8 @@ pub struct ModelStage {
     shared: Option<Shared>,
     /// The art ids the battle's figures have, whose characters are loaded once the manifest is.
     wanted: BTreeSet<String>,
+    /// Custom per-hero `.glb` URLs mapped to their target standing height in metres.
+    wanted_custom: BTreeMap<String, f32>,
     characters: BTreeMap<String, Slot>,
     animators: BTreeMap<String, Animator>,
     drawn: BTreeMap<String, Drawn>,
@@ -208,9 +223,9 @@ pub struct ModelStage {
     /// points (`figures::label_over_head`).
     anchors: BTreeMap<String, BodyAnchors>,
     plates: BTreeMap<String, [f32; 3]>,
-    /// Each character's anchors in its own space at each action's release (`release_pose`),
-    /// worked out once.
-    releases: BTreeMap<(String, AnimState), Option<BodyAnchors>>,
+    /// Each character's anchors in its own space at each resolved motion's release
+    /// (`release_pose_for`), worked out once per `(character_key, motion_log_name)`.
+    releases: BTreeMap<(String, String), Option<BodyAnchors>>,
     log: Vec<VfxLogEntry>,
     locals: Vec<Transform>,
     worlds: Vec<Mat4>,
@@ -382,6 +397,7 @@ impl ModelStage {
             inbox,
             shared: None,
             wanted: BTreeSet::new(),
+            wanted_custom: BTreeMap::new(),
             characters: BTreeMap::new(),
             animators: BTreeMap::new(),
             drawn: BTreeMap::new(),
@@ -403,7 +419,20 @@ impl ModelStage {
         }
     }
 
-    /// Starts loading each wanted character not yet asked for, all at once.
+    /// A battle figure carries a custom Mixamo-rigged `.glb` at `url`: fetches and rigs it once
+    /// the shared conventions table is ready, scaling it to `species_id` / `size` height.
+    pub fn want_custom_model(&mut self, url: &str, species_id: Option<&str>, size: CreatureSize) {
+        let target_height_m = species_id
+            .and_then(|species| heights().species_m(species, size))
+            .unwrap_or_else(|| heights().size_m(size));
+        let is_new = !self.wanted_custom.contains_key(url);
+        self.wanted_custom.insert(url.to_owned(), target_height_m);
+        if is_new {
+            self.request();
+        }
+    }
+
+    /// Starts loading each wanted built-in character and custom hero `.glb` not yet asked for.
     fn request(&mut self) {
         let Some(shared) = &self.shared else {
             return;
@@ -425,7 +454,10 @@ impl ModelStage {
             spawn_local(async move {
                 let started_ms = clock_ms();
                 let loaded = match convention {
-                    Ok(convention) => load_character(&entry, &convention).await,
+                    Ok(convention) => {
+                        let address = model_file_address(&entry.model);
+                        load_glb(&address, &convention).await
+                    }
                     Err(error) => Err(error.to_string()),
                 };
                 let load_ms = clock_ms() - started_ms;
@@ -433,6 +465,25 @@ impl ModelStage {
                     .borrow_mut()
                     .characters
                     .push((character, loaded, load_ms));
+            });
+        }
+        for url in self.wanted_custom.keys() {
+            let key = custom_model_key(url);
+            if self.characters.contains_key(&key) {
+                continue;
+            }
+            self.characters.insert(key.clone(), Slot::Loading);
+            let convention = shared.conventions.get(CUSTOM_MODEL_CONVENTION).cloned();
+            let inbox = Rc::clone(&self.inbox);
+            let address = url.clone();
+            spawn_local(async move {
+                let started_ms = clock_ms();
+                let loaded = match convention {
+                    Ok(convention) => load_glb(&address, &convention).await,
+                    Err(error) => Err(error.to_string()),
+                };
+                let load_ms = clock_ms() - started_ms;
+                inbox.borrow_mut().characters.push((key, loaded, load_ms));
             });
         }
     }
@@ -475,12 +526,20 @@ impl ModelStage {
         for (character, loaded, load_ms) in characters {
             let slot = match (loaded, &self.shared) {
                 (Ok(decoded), Some(shared)) => {
-                    let height_m = shared
-                        .manifest
-                        .characters
-                        .get(&character)
-                        .and_then(CharacterEntry::height_m)
-                        .unwrap_or(decoded.footing.height);
+                    let height_m =
+                        if let Some(url) = character.strip_prefix(CUSTOM_MODEL_KEY_PREFIX) {
+                            self.wanted_custom
+                                .get(url)
+                                .copied()
+                                .unwrap_or(decoded.footing.height)
+                        } else {
+                            shared
+                                .manifest
+                                .characters
+                                .get(&character)
+                                .and_then(CharacterEntry::height_m)
+                                .unwrap_or(decoded.footing.height)
+                        };
                     self.log.push(load_entry(
                         &character,
                         decoded.profile.matched_bones(),
@@ -608,51 +667,100 @@ impl ModelStage {
         }
     }
 
-    /// The character standing for art `art`, once its model is ready.
-    fn ready(&self, art: &str) -> Option<&Character> {
+    /// Resolves the character slot key for a built-in `art` or custom `model_url`.
+    fn character_key(&self, art: Option<&str>, model_url: Option<&str>) -> Option<String> {
+        if let Some(url) = model_url {
+            return Some(custom_model_key(url));
+        }
+        let art = art?;
+        self.shared
+            .as_ref()?
+            .manifest
+            .character_for_art(art)
+            .map(ToOwned::to_owned)
+    }
+
+    /// Enriches `profile` with a built-in character's manifest species when `species_id` is unset.
+    fn effective_profile(&self, character_key: &str, profile: &AnimProfile) -> AnimProfile {
+        if profile.species_id.is_some() {
+            return profile.clone();
+        }
+        self.shared
+            .as_ref()
+            .and_then(|shared| shared.manifest.characters.get(character_key))
+            .map_or_else(
+                || profile.clone(),
+                |entry| profile.with_species_fallback(&entry.species),
+            )
+    }
+
+    /// The character standing for built-in `art` or custom `model_url`, once ready on the GPU.
+    fn ready_for(&self, art: Option<&str>, model_url: Option<&str>) -> Option<&Character> {
         if self.pipeline_check != PipelineCheck::Valid {
             return None;
         }
-        let character = self.shared.as_ref()?.manifest.character_for_art(art)?;
-        match self.characters.get(character)? {
+        let key = self.character_key(art, model_url)?;
+        match self.characters.get(&key)? {
             Slot::Ready(character) => Some(character),
             Slot::Loading | Slot::Failed => None,
         }
     }
 
-    /// Whether a figure with art `art` is drawn as its model.
-    pub fn is_ready(&self, art: &str) -> bool {
-        self.ready(art).is_some()
+    /// Whether a figure with built-in `art` or custom `model_url` is drawn as its 3D model.
+    pub fn is_ready_for(&self, art: Option<&str>, model_url: Option<&str>) -> bool {
+        self.ready_for(art, model_url).is_some()
     }
 
-    /// How tall a figure with art `art` is drawn standing, in metres (its species' height,
-    /// `models::CharacterEntry::height_m`); `None` until its model is ready (its picture stands
-    /// at its size's height).
-    pub fn height_m(&self, art: &str) -> Option<f32> {
-        self.ready(art)
+    /// How tall a figure with built-in `art` or custom `model_url` stands, in metres; `None`
+    /// until its model is ready.
+    pub fn height_m_for(&self, art: Option<&str>, model_url: Option<&str>) -> Option<f32> {
+        self.ready_for(art, model_url)
             .map(|character| character.footing.height * character.scale)
     }
 
-    /// How a figure with art `art` walks a move of `squares` squares `square_m` wide; `None`
-    /// until its model is ready (it walks as a sprite).
-    pub fn pace(&self, art: &str, squares: usize, square_m: f32) -> Option<Pace> {
+    /// How a figure walks a move of `squares` squares `square_m` wide under `profile`; `None`
+    /// until its model is ready.
+    pub fn pace_for(
+        &self,
+        art: Option<&str>,
+        model_url: Option<&str>,
+        profile: &AnimProfile,
+        squares: usize,
+        square_m: f32,
+    ) -> Option<Pace> {
         let shared = self.shared.as_ref()?;
-        let character = self.ready(art)?;
-        move_pace(
+        let key = self.character_key(art, model_url)?;
+        let character = self.ready_for(art, model_url)?;
+        let effective = self.effective_profile(&key, profile);
+        move_pace_for(
             &shared.manifest,
             &shared.clips,
+            &effective,
             character.hip_height_m,
             squares,
             square_m,
         )
     }
 
-    /// When the effect of action `state` by a figure with art `art` leaves it, in milliseconds
-    /// from the action's start (`animator::release_ms`); `None` while it is not drawn as its model
-    /// (a sprite's effect keeps its own timing).
-    pub fn release_ms(&self, art: &str, state: AnimState) -> Option<f64> {
-        self.ready(art)?;
-        Some(release_ms(&self.shared.as_ref()?.manifest, state))
+    /// When the effect of action `state` (`variant_index`) leaves a modelled figure under
+    /// `profile`, in milliseconds from the action's start; `None` while not drawn as its model.
+    pub fn release_ms_for(
+        &self,
+        art: Option<&str>,
+        model_url: Option<&str>,
+        profile: &AnimProfile,
+        state: AnimState,
+        variant_index: u64,
+    ) -> Option<f64> {
+        let key = self.character_key(art, model_url)?;
+        self.ready_for(art, model_url)?;
+        let effective = self.effective_profile(&key, profile);
+        Some(release_ms_for(
+            &self.shared.as_ref()?.manifest,
+            &effective,
+            state,
+            variant_index,
+        ))
     }
 
     /// How many figures are drawn as their models.
@@ -707,32 +815,42 @@ impl ModelStage {
         self.plates.get(id).copied()
     }
 
-    /// Where the effect of action `state` by a figure with art `art` standing at `base` facing
-    /// `heading` leaves it: between its hands at a cast's release, its weapon hand as a strike's
-    /// blow lands; `None` while it is not drawn as its model or the action has no such moment.
-    pub fn release_point(
+    /// Where the effect of action `state` (`variant_index`) leaves a modelled figure standing at
+    /// `base` facing `heading`; `None` while it is not drawn as its model or has no release moment.
+    pub fn release_point_for(
         &mut self,
-        art: &str,
-        state: AnimState,
+        target: (Option<&str>, Option<&str>),
+        profile: &AnimProfile,
+        action: (AnimState, u64),
         base: [f32; 3],
         heading: f32,
     ) -> Option<[f32; 3]> {
+        let (art, model_url) = target;
+        let (state, variant_index) = action;
+        let name = self.character_key(art, model_url)?;
+        let effective = self.effective_profile(&name, profile);
         let shared = self.shared.as_ref()?;
-        let name = shared.manifest.character_for_art(art)?.to_owned();
         let Some(Slot::Ready(character)) = self.characters.get(&name) else {
             return None;
         };
-        // A bow is drawn side-on: the figure stands turned off its aim (`aim_turn`).
-        let turned = heading + aim_turn(&shared.manifest, state);
+        let motion_key = shared
+            .manifest
+            .resolve_for(&effective, state, variant_index)?
+            .motion
+            .log_name();
+        // A bow is drawn side-on: the figure stands turned off its aim (`aim_turn_for`).
+        let turned = heading + aim_turn_for(&shared.manifest, &effective, state, variant_index);
         let own = *self
             .releases
-            .entry((name, state))
+            .entry((name, motion_key))
             .or_insert_with(|| {
-                let pose = release_pose(
+                let pose = release_pose_for(
                     &shared.manifest,
                     &shared.clips,
                     character.profile.bind_pose(),
+                    &effective,
                     state,
+                    variant_index,
                 )?;
                 let rig = &character.model.rig;
                 let mut locals = Vec::new();
@@ -751,18 +869,34 @@ impl ModelStage {
         )
     }
 
-    /// Figure `id` (art `art`) acts `state` at `at_ms`, when it is drawn as its model.
-    pub fn act(&mut self, id: &str, art: &str, state: AnimState, at_ms: f64) {
-        if !self.is_ready(art) {
+    /// Figure `id` acts `state` (`variant_index`) at `at_ms` under `profile`, when drawn as a 3D
+    /// model.
+    pub fn act_for(
+        &mut self,
+        id: &str,
+        target: (Option<&str>, Option<&str>),
+        profile: &AnimProfile,
+        action: (AnimState, u64),
+        at_ms: f64,
+    ) {
+        let (art, model_url) = target;
+        let (state, variant_index) = action;
+        if !self.is_ready_for(art, model_url) {
             return;
         }
+        let Some(key) = self.character_key(art, model_url) else {
+            return;
+        };
+        let effective = self.effective_profile(&key, profile);
         let Some(shared) = &self.shared else {
             return;
         };
-        self.animators
+        let animator = self
+            .animators
             .entry(id.to_owned())
-            .or_insert_with(|| Animator::new(&shared.manifest, at_ms))
-            .act(state, at_ms);
+            .or_insert_with(|| Animator::with_profile(&shared.manifest, effective.clone(), at_ms));
+        animator.set_profile(&shared.manifest, effective, at_ms);
+        animator.act_variant(state, at_ms, variant_index);
     }
 
     /// Poses and places this frame's modelled `figures` at `now_ms`; the others are forgotten.
@@ -773,10 +907,7 @@ impl ModelStage {
         figures: &[ModelInput<'_>],
         now_ms: f64,
     ) {
-        let Some(shared) = &self.shared else {
-            return;
-        };
-        if self.pipeline_check != PipelineCheck::Valid {
+        if self.shared.is_none() || self.pipeline_check != PipelineCheck::Valid {
             return;
         }
         let mode = self.aa_mode();
@@ -786,18 +917,23 @@ impl ModelStage {
         }
         let mut old_drawn = std::mem::take(&mut self.drawn);
         for figure in figures {
-            let Some(name) = shared.manifest.character_for_art(figure.art) else {
+            let Some(name) = self.character_key(figure.art, figure.model_url) else {
                 continue;
             };
-            let Some(Slot::Ready(character)) = self.characters.get(name) else {
+            let effective = self.effective_profile(&name, &figure.profile);
+            let Some(shared) = &self.shared else {
+                continue;
+            };
+            let Some(Slot::Ready(character)) = self.characters.get(&name) else {
                 continue;
             };
             let animator = if let Some(animator) = self.animators.get_mut(figure.id) {
+                animator.set_profile(&shared.manifest, effective, now_ms);
                 animator
             } else {
                 self.animators
                     .entry(figure.id.to_owned())
-                    .or_insert_with(|| Animator::new(&shared.manifest, now_ms))
+                    .or_insert_with(|| Animator::with_profile(&shared.manifest, effective, now_ms))
             };
             let input = FigureInput {
                 pose: figure.pose,
@@ -853,10 +989,10 @@ impl ModelStage {
             }
             let (key, mut state) = match old_drawn.remove_entry(figure.id) {
                 Some((key, state)) if state.character == name => (key, state),
-                Some((key, _)) => (key, self.new_drawn(device, name, self.joints.len())),
+                Some((key, _)) => (key, self.new_drawn(device, &name, self.joints.len())),
                 None => (
                     figure.id.to_owned(),
-                    self.new_drawn(device, name, self.joints.len()),
+                    self.new_drawn(device, &name, self.joints.len()),
                 ),
             };
             let (before, joints_before) = match &state.previous {
@@ -1479,12 +1615,10 @@ async fn load_shared() -> Result<Shared, String> {
     })
 }
 
-/// Reads character `entry`'s rigged model, profiles it by `convention` and decodes its picture.
-async fn load_character(
-    entry: &CharacterEntry,
-    convention: &df_rig::Convention,
-) -> Result<Decoded, String> {
-    let glb = fetch::bytes(&model_file_address(&entry.model))
+/// Reads a rigged `.glb` at same-origin `address`, profiles it by `convention`, and decodes its
+/// base colour and material textures.
+async fn load_glb(address: &str, convention: &df_rig::Convention) -> Result<Decoded, String> {
+    let glb = fetch::bytes(address)
         .await
         .map_err(|error| error.to_string())?;
     let model = RiggedModel::from_glb(&glb).map_err(|error| error.to_string())?;

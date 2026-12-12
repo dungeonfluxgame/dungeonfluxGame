@@ -14,10 +14,14 @@
 //! standard bones a rig lacks (their change is carried by the next bone down the chain).
 use crate::convention::Convention;
 use crate::error::RigError;
-use crate::math::{Quat, Transform, Vec3};
+use crate::math::{Mat4, Quat, Transform, Vec3};
 use crate::pose::StandardPose;
 use crate::rig::Rig;
 use crate::skeleton::{BONE_COUNT, StandardBone};
+use crate::socket::{
+    BindContext, HandMetric, ProfileSockets, SOCKET_COUNT, SocketFrame, WeaponSocket,
+    build_profile_sockets,
+};
 
 /// Stack buffer capacity for per-frame node rotation evaluation before falling back to the heap.
 const STACK_NODES: usize = 128;
@@ -34,6 +38,7 @@ pub struct RigProfile {
     hips_rest_position: Vec3,
     hip_height_m: f32,
     bind: StandardPose,
+    sockets: ProfileSockets,
 }
 
 /// The nodes `convention` names for each standard bone in `rig`.
@@ -108,14 +113,25 @@ impl RigProfile {
         })
         .map(|node| position(node).y)
         .fold(hips_rest_position.y, f32::min);
+        // A rig whose hips sit on its feet still scales travel by something.
+        let hip_height_m = (hips_rest_position.y - ground).max(1e-3);
+        let sockets = build_profile_sockets(&BindContext {
+            rig,
+            convention,
+            nodes: &nodes,
+            aligned: &aligned,
+            worlds: &worlds,
+            rotations: &rotations,
+            hip_height_m,
+        });
         let mut profile = Self {
             nodes,
             bones,
             aligned,
             hips_rest_position,
-            // A rig whose hips sit on its feet still scales travel by something.
-            hip_height_m: (hips_rest_position.y - ground).max(1e-3),
+            hip_height_m,
             bind: StandardPose::REST,
+            sockets,
         };
         profile.bind = profile.standard_pose(rig, &rig.rest);
         Ok(profile)
@@ -139,6 +155,58 @@ impl RigProfile {
     /// The rig's own bind pose as a standard pose.
     pub fn bind_pose(&self) -> &StandardPose {
         &self.bind
+    }
+
+    /// Precomputed bind-pose hand palm metric for the right hand.
+    #[must_use]
+    pub fn right_hand_metric(&self) -> HandMetric {
+        self.sockets.right_hand
+    }
+
+    /// Precomputed bind-pose hand palm metric for the left hand.
+    #[must_use]
+    pub fn left_hand_metric(&self) -> HandMetric {
+        self.sockets.left_hand
+    }
+
+    /// Evaluates one strictly rigid orthonormal world-space [`SocketFrame`] (`scale = 1.0`) for
+    /// `socket` from the rig's posed node `worlds`, the figure's `figure_placed` matrix, and the
+    /// figure's unit `figure_rotation`.
+    #[must_use]
+    pub fn socket_frame(
+        &self,
+        socket: WeaponSocket,
+        worlds: &[Mat4],
+        figure_placed: &Mat4,
+        figure_rotation: Quat,
+    ) -> Option<SocketFrame> {
+        self.sockets.evaluate_one(
+            socket,
+            &self.aligned,
+            worlds,
+            figure_placed,
+            figure_rotation,
+        )
+    }
+
+    /// Evaluates all seven canonical [`SocketFrame`]s indexed by [`WeaponSocket::index`].
+    #[must_use]
+    pub fn socket_frames(
+        &self,
+        worlds: &[Mat4],
+        figure_placed: &Mat4,
+        figure_rotation: Quat,
+    ) -> [Option<SocketFrame>; SOCKET_COUNT] {
+        WeaponSocket::ALL
+            .map(|socket| self.socket_frame(socket, worlds, figure_placed, figure_rotation))
+    }
+
+    pub(crate) fn aligned_rotation(&self, bone: StandardBone) -> Quat {
+        self.aligned[bone.index()]
+    }
+
+    pub(crate) fn socket_local_offset(&self, socket: WeaponSocket) -> Option<Vec3> {
+        self.sockets.bindings[socket.index()].map(|binding| binding.local_offset)
     }
 
     /// Each standard bone's world turn in `pose`, parents first.

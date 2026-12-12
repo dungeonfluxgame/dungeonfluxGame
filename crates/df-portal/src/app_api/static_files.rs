@@ -5,6 +5,8 @@
 //! bundle directory is ever read.
 
 use std::{
+    ffi::OsString,
+    io::Read,
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
@@ -12,7 +14,7 @@ use std::{
 use axum::{
     Router,
     extract::{Path as UrlPath, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -61,10 +63,190 @@ fn is_safe_relative(path: &str) -> bool {
         && path.split('/').all(|segment| !segment.is_empty())
 }
 
-fn file_response(status: StatusCode, content_type: &'static str, bytes: Vec<u8>) -> Response {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContentEncoding {
+    Brotli,
+    Gzip,
+}
+
+impl ContentEncoding {
+    const fn header_value(self) -> &'static str {
+        match self {
+            Self::Brotli => "br",
+            Self::Gzip => "gzip",
+        }
+    }
+
+    const fn extension(self) -> &'static str {
+        match self {
+            Self::Brotli => "br",
+            Self::Gzip => "gz",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PreferredEncodings {
+    items: [ContentEncoding; 2],
+    len: usize,
+}
+
+impl PreferredEncodings {
+    const EMPTY: Self = Self {
+        items: [ContentEncoding::Brotli, ContentEncoding::Gzip],
+        len: 0,
+    };
+
+    fn iter(&self) -> std::iter::Copied<std::slice::Iter<'_, ContentEncoding>> {
+        self.items[..self.len].iter().copied()
+    }
+}
+
+/// Parses RFC 9110 §12.5.3 `Accept-Encoding` headers, preferring `br` over `gzip` on equal
+/// quality and failing closed on explicit `q=0` refusals.
+fn preferred_encodings_from_headers(headers: &HeaderMap) -> PreferredEncodings {
+    let mut brotli_permille: Option<u16> = None;
+    let mut gzip_permille: Option<u16> = None;
+    let mut wildcard_permille: Option<u16> = None;
+
+    for raw in headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        for item in raw.split(',') {
+            let trimmed = item.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Some((coding, quality_permille)) = parse_encoding_entry(trimmed) else {
+                continue;
+            };
+            if coding.eq_ignore_ascii_case("br") {
+                record_quality(&mut brotli_permille, quality_permille);
+            } else if coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip") {
+                record_quality(&mut gzip_permille, quality_permille);
+            } else if coding == "*" {
+                record_quality(&mut wildcard_permille, quality_permille);
+            }
+        }
+    }
+
+    let br_q = brotli_permille.or(wildcard_permille).unwrap_or(0);
+    let gz_q = gzip_permille.or(wildcard_permille).unwrap_or(0);
+    match (br_q > 0, gz_q > 0) {
+        (false, false) => PreferredEncodings::EMPTY,
+        (true, false) => PreferredEncodings {
+            items: [ContentEncoding::Brotli, ContentEncoding::Gzip],
+            len: 1,
+        },
+        (false, true) => PreferredEncodings {
+            items: [ContentEncoding::Gzip, ContentEncoding::Brotli],
+            len: 1,
+        },
+        (true, true) if br_q >= gz_q => PreferredEncodings {
+            items: [ContentEncoding::Brotli, ContentEncoding::Gzip],
+            len: 2,
+        },
+        (true, true) => PreferredEncodings {
+            items: [ContentEncoding::Gzip, ContentEncoding::Brotli],
+            len: 2,
+        },
+    }
+}
+
+fn record_quality(slot: &mut Option<u16>, quality_permille: u16) {
+    *slot = Some(match *slot {
+        Some(0) => 0,
+        _ if quality_permille == 0 => 0,
+        Some(existing) => existing.max(quality_permille),
+        None => quality_permille,
+    });
+}
+
+fn parse_encoding_entry(entry: &str) -> Option<(&str, u16)> {
+    let mut parts = entry.split(';');
+    let coding = parts.next()?.trim();
+    if coding.is_empty() {
+        return None;
+    }
+    let mut quality_permille: u16 = 1_000;
+    for parameter in parts {
+        let param = parameter.trim();
+        if param.is_empty() {
+            continue;
+        }
+        let (key, value) = param.split_once('=')?;
+        if key.trim().eq_ignore_ascii_case("q") {
+            quality_permille = parse_qvalue_permille(value.trim())?;
+        }
+    }
+    Some((coding, quality_permille))
+}
+
+fn parse_qvalue_permille(raw: &str) -> Option<u16> {
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some((whole, frac)) = raw.split_once('.') {
+        if frac.len() > 3 || !frac.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        match whole {
+            "1" if frac.bytes().all(|byte| byte == b'0') => Some(1_000),
+            "0" => {
+                let mut value: u16 = 0;
+                let mut scale: u16 = 100;
+                for byte in frac.bytes() {
+                    value += u16::from(byte - b'0') * scale;
+                    scale /= 10;
+                }
+                Some(value)
+            }
+            _ => None,
+        }
+    } else {
+        match raw {
+            "0" => Some(0),
+            "1" => Some(1_000),
+            _ => None,
+        }
+    }
+}
+
+fn is_compressible_extension(path: &str) -> bool {
+    matches!(
+        path.rsplit_once('.').map(|(_, extension)| extension),
+        Some("html" | "js" | "mjs" | "wasm" | "css" | "svg" | "json")
+    )
+}
+
+fn sibling_path(path: &Path, encoding: ContentEncoding) -> PathBuf {
+    let mut name = OsString::from(path.as_os_str());
+    name.push(".");
+    name.push(encoding.extension());
+    PathBuf::from(name)
+}
+
+fn file_response(
+    status: StatusCode,
+    content_type: &'static str,
+    bytes: Vec<u8>,
+    encoding: Option<ContentEncoding>,
+    compressible: bool,
+) -> Response {
     let mut response = (status, bytes).into_response();
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    if let Some(encoding) = encoding {
+        headers.insert(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_static(encoding.header_value()),
+        );
+    }
+    if compressible {
+        headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
@@ -87,42 +269,95 @@ fn plain(status: StatusCode, text: &'static str) -> Response {
         status,
         "text/plain; charset=utf-8",
         text.as_bytes().to_vec(),
+        None,
+        false,
     )
 }
 
-/// Reads a regular, non-symlink file inside the bundle off the async threads with a hard byte cap;
-/// `None` when missing, a symlink, or larger than `MAXIMUM_FILE_BYTES`.
-async fn read_file(root: Arc<PathBuf>, relative: String) -> Option<Vec<u8>> {
-    use std::io::Read;
+/// Validates that `path` is a non-symlink regular file canonically contained in `canonical_root`
+/// and within `MAXIMUM_FILE_BYTES`, returning its canonical path.
+fn validate_contained_file(
+    canonical_root: &Path,
+    path: &Path,
+    require_non_empty: bool,
+) -> Option<PathBuf> {
+    let sym = std::fs::symlink_metadata(path).ok()?;
+    if sym.file_type().is_symlink() || !sym.is_file() || sym.len() > MAXIMUM_FILE_BYTES {
+        return None;
+    }
+    if require_non_empty && sym.len() == 0 {
+        return None;
+    }
+    let canonical = std::fs::canonicalize(path).ok()?;
+    if !canonical.starts_with(canonical_root) {
+        return None;
+    }
+    Some(canonical)
+}
 
+fn read_contained_bytes(
+    canonical_root: &Path,
+    path: &Path,
+    require_non_empty: bool,
+) -> Option<Vec<u8>> {
+    let canonical = validate_contained_file(canonical_root, path, require_non_empty)?;
+    let file = std::fs::File::open(&canonical).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAXIMUM_FILE_BYTES {
+        return None;
+    }
+    if require_non_empty && meta.len() == 0 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity((meta.len() as usize).min(64 * 1024));
+    file.take(MAXIMUM_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if (bytes.len() as u64) > MAXIMUM_FILE_BYTES || (require_non_empty && bytes.is_empty()) {
+        return None;
+    }
+    Some(bytes)
+}
+
+/// Reads a regular, non-symlink file inside the bundle off the async threads with a hard byte cap,
+/// preferring a valid pre-compressed `.br` or `.gz` sibling when accepted; `None` when missing, a
+/// symlink, outside `root`, or larger than `MAXIMUM_FILE_BYTES`.
+async fn read_file(
+    root: Arc<PathBuf>,
+    relative: String,
+    preferred: PreferredEncodings,
+    compressible: bool,
+) -> Option<(Vec<u8>, Option<ContentEncoding>)> {
     tokio::task::spawn_blocking(move || {
-        let path = root.join(relative);
-        let sym = std::fs::symlink_metadata(&path).ok()?;
-        if sym.file_type().is_symlink() || !sym.is_file() || sym.len() > MAXIMUM_FILE_BYTES {
-            return None;
+        let canonical_root = std::fs::canonicalize(&*root).ok()?;
+        let base_path = root.join(relative);
+        validate_contained_file(&canonical_root, &base_path, false)?;
+        if compressible {
+            for encoding in preferred.iter() {
+                let sibling = sibling_path(&base_path, encoding);
+                if let Some(bytes) = read_contained_bytes(&canonical_root, &sibling, true) {
+                    return Some((bytes, Some(encoding)));
+                }
+            }
         }
-        let file = std::fs::File::open(&path).ok()?;
-        let meta = file.metadata().ok()?;
-        if !meta.is_file() || meta.len() > MAXIMUM_FILE_BYTES {
-            return None;
-        }
-        let mut bytes = Vec::with_capacity((meta.len() as usize).min(64 * 1024));
-        file.take(MAXIMUM_FILE_BYTES.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .ok()?;
-        if (bytes.len() as u64) > MAXIMUM_FILE_BYTES {
-            return None;
-        }
-        Some(bytes)
+        let bytes = read_contained_bytes(&canonical_root, &base_path, false)?;
+        Some((bytes, None))
     })
     .await
     .ok()
     .flatten()
 }
 
-async fn shell(State(root): State<Arc<PathBuf>>) -> Response {
-    match read_file(root, INDEX_FILE.to_owned()).await {
-        Some(bytes) => file_response(StatusCode::OK, "text/html; charset=utf-8", bytes),
+async fn shell(State(root): State<Arc<PathBuf>>, headers: HeaderMap) -> Response {
+    let preferred = preferred_encodings_from_headers(&headers);
+    match read_file(root, INDEX_FILE.to_owned(), preferred, true).await {
+        Some((bytes, encoding)) => file_response(
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            bytes,
+            encoding,
+            true,
+        ),
         None => plain(
             StatusCode::SERVICE_UNAVAILABLE,
             "The account app is not built yet.",
@@ -133,6 +368,7 @@ async fn shell(State(root): State<Arc<PathBuf>>) -> Response {
 async fn file_or_shell(
     State(root): State<Arc<PathBuf>>,
     UrlPath(path): UrlPath<String>,
+    headers: HeaderMap,
 ) -> Response {
     if path == API_PREFIX || path.starts_with("api/") {
         return ApiFailure::of(ErrorCode::NotFound).into_response();
@@ -142,15 +378,23 @@ async fn file_or_shell(
     if !is_safe_relative(&path) {
         return plain(StatusCode::NOT_FOUND, "Not found.");
     }
-    if let Some(kind) = content_type(&path)
-        && let Some(bytes) = read_file(root.clone(), path.clone()).await
-    {
-        return file_response(StatusCode::OK, kind, bytes);
+    if let Some(kind) = content_type(&path) {
+        let compressible = is_compressible_extension(&path);
+        let preferred = if compressible {
+            preferred_encodings_from_headers(&headers)
+        } else {
+            PreferredEncodings::EMPTY
+        };
+        if let Some((bytes, encoding)) =
+            read_file(root.clone(), path.clone(), preferred, compressible).await
+        {
+            return file_response(StatusCode::OK, kind, bytes, encoding, compressible);
+        }
     }
     if is_asset || content_type(&path).is_some() {
         return plain(StatusCode::NOT_FOUND, "Not found.");
     }
-    shell(State(root)).await
+    shell(State(root), headers).await
 }
 
 /// The bundle at `/app/`: the shell for every non-asset, non-API path, and the files under it.

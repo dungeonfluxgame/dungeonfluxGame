@@ -790,15 +790,48 @@ impl IntroPlayer {
         self.post(&report);
     }
 
-    /// Posts `report` to the host's effect log at once.
+    /// Posts `report` to the host's effect log, retrying transient failures (e.g. `429`/`5xx`/
+    /// network drops) with short backoff so opening `start`/`end`/`skip` acks reach the host.
     fn post(&self, report: &VfxLogReport) {
         let Ok(body) = serde_json::to_string(report) else {
             return;
         };
         let address = vfx_log_address(&self.level);
+        let critical = report.entries.iter().any(|entry| {
+            entry.recipe == INTRO_RECIPE
+                && matches!(
+                    entry.part.as_str(),
+                    INTRO_START_PART | INTRO_END_PART | INTRO_SKIP_PART
+                )
+        });
+        let window = self.document.default_view();
         spawn_local(async move {
-            // Without the report the host's hold ends on its own timeout.
-            let _ = fetch::post_text(&address, &body).await;
+            let delays: &[Option<u32>] = if critical {
+                &[Some(250), Some(600), Some(1_200), None]
+            } else {
+                &[None]
+            };
+            for next_delay in delays {
+                match fetch::post_text(&address, &body).await {
+                    Ok(()) => return,
+                    Err(error) => {
+                        if let Some(delay_ms) = next_delay
+                            && error.is_transient()
+                            && let Some(window) = &window
+                        {
+                            crate::app::sleep_ms(window, *delay_ms).await;
+                            continue;
+                        }
+                        if critical {
+                            web_sys::console::warn_1(
+                                &format!("BATTLE intro report_failed address={address} {error}")
+                                    .into(),
+                            );
+                        }
+                        return;
+                    }
+                }
+            }
         });
     }
 }

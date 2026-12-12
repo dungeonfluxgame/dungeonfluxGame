@@ -26,6 +26,7 @@ mod desk;
     allow(dead_code, unused_imports, reason = "dev-only")
 )]
 mod format;
+pub mod model_3d;
 pub mod narrative_magic;
 pub mod request;
 #[cfg(feature = "dev-surfaces")]
@@ -53,6 +54,11 @@ pub(crate) use self::desk::{
     reopen_after_unready, seat_error, sheet_file, start_claimed, start_committed,
     start_intent_stale, start_play,
 };
+pub use self::model_3d::{
+    BattleModelCause, BattleModelError, BattleModelPort, FakeBattleModelAdapter,
+    FalBattleModelAdapter, HeroModelPipeline, HeroModelStatus, HeroModelStatusRecord,
+    TriggerOutcome, hero_glb_path, hero_model_status, hero_status_path, hero_tpose_paths,
+};
 pub use self::narrative_magic::{
     HeroFeatureSnapshot, HeroMagicSnapshot, HeroPreparedSpellSnapshot, HeroSpellSlotSnapshot,
     LAY_ON_HANDS, NarrativeMagicAction, NarrativeMagicOutcome, collect_hero_magic_facts,
@@ -71,6 +77,8 @@ pub use self::vitals::{apply_vitals, hero_gear, hero_vitals};
 mod cast_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod creation_tests;
+#[cfg(test)]
+mod model_3d_tests;
 #[cfg(test)]
 mod narrative_magic_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]

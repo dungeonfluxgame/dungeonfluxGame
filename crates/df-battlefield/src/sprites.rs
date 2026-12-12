@@ -83,8 +83,9 @@ pub struct SpriteManifest {
 }
 
 impl SpriteManifest {
-    /// The art id of combatant `id` of creature `kind` and `size`: its own, its kind's, or its
-    /// size's silhouette; `None` when none of those names art the manifest has.
+    /// The art id of combatant `id` of creature `kind` and `size`: its own, its kind's, its
+    /// size's silhouette, or any available silhouette; `None` only when no art or silhouette
+    /// exists in the manifest.
     pub fn art_for(&self, id: &str, kind: &str, size: CreatureSize) -> Option<&str> {
         [
             self.combatants.get(id),
@@ -93,6 +94,7 @@ impl SpriteManifest {
         ]
         .into_iter()
         .flatten()
+        .chain(self.silhouettes.values())
         .find(|art| self.art.contains_key(*art))
         .map(String::as_str)
     }
@@ -104,6 +106,7 @@ impl SpriteManifest {
         [self.kinds.get(kind), self.silhouettes.get(size.key())]
             .into_iter()
             .flatten()
+            .chain(self.silhouettes.values())
             .find(|art| self.art.contains_key(*art))
             .map(String::as_str)
     }
@@ -117,6 +120,24 @@ impl SpriteManifest {
             .filter(|art| !self.art.contains_key(*art))
             .cloned()
             .collect()
+    }
+
+    /// Art ids that lack both a direct manifest entry and any valid silhouette fallback (entries
+    /// that would actually render invisible on the battlefield).
+    pub fn unresolved_art(&self) -> Vec<String> {
+        let has_silhouette = self
+            .silhouettes
+            .values()
+            .any(|art| self.art.contains_key(art));
+        if has_silhouette {
+            self.silhouettes
+                .values()
+                .filter(|art| !self.art.contains_key(*art))
+                .cloned()
+                .collect()
+        } else {
+            self.missing_art()
+        }
     }
 
     /// The width of a picture as a share of its height.

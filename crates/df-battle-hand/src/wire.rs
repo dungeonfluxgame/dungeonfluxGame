@@ -41,8 +41,9 @@ pub fn view_address(level: &str, hero: Option<&str>) -> String {
     }
 }
 
-/// Optional per-combatant presentation override supplied on launch (`ALPHA-153`).
-/// Never influences Lua rules; drives Phone Hand portraits and visual condition hints.
+/// Optional per-combatant presentation override supplied on launch (`ALPHA-153`, `ALPHA-154`).
+/// Never influences Lua rules; drives Phone Hand portraits, visual condition hints, and animation
+/// profile metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CombatantVisual {
     /// Same-origin URL to a square headshot for Phone Hand headers, hero pickers, and turn order.
@@ -54,6 +55,19 @@ pub struct CombatantVisual {
     /// Optional visual condition badge or tint hint carried from tabletop narrative (`ALPHA-141`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visual_condition: Option<String>,
+    /// Same-origin URL to a custom Mixamo-rigged 3D `.glb`
+    /// (`/battle/model/{level}/{combatant}.glb`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_url: Option<String>,
+    /// Closed SRD 5.2.1 class key (`"barbarian"`, `"bard"`, ..., `"wizard"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_id: Option<String>,
+    /// Closed SRD 5.2.1 species key (`"human"`, `"elf"`, ..., `"tiefling"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub species_id: Option<String>,
+    /// Closed animation style key (`"heavy_knight"`, `"berserker"`, ..., `"bard_flair"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anim_style: Option<String>,
 }
 
 /// A battle as one phone sees it.

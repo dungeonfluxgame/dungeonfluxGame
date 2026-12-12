@@ -325,11 +325,18 @@ impl BattleSpendLedger {
 
     /// Returns all completed spend records and active in-flight job count for `level`.
     pub fn records_for_level(&self, level: &str) -> BattleSpendList {
+        self.records_for_level_after(level, None)
+    }
+
+    /// Returns completed spend records for `level` with `id > after_id` (or all records when
+    /// `after_id` is `None`), together with the active in-flight job count for `level`.
+    pub fn records_for_level_after(&self, level: &str, after_id: Option<u64>) -> BattleSpendList {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let cutoff = after_id.unwrap_or(0);
         let records = state
             .records
             .iter()
-            .filter(|record| record.level == level)
+            .filter(|record| record.level == level && record.id > cutoff)
             .cloned()
             .collect();
         let pending_count = state
@@ -559,5 +566,49 @@ mod tests {
                 required_micro_usd: 480_000,
             })
         );
+    }
+
+    #[test]
+    fn records_for_level_after_returns_only_records_strictly_above_high_water_id() {
+        let ledger = BattleSpendLedger::new();
+        let first = ledger
+            .reserve("church", 460_000)
+            .expect("music 1 admitted")
+            .commit(BattleSpendCharge {
+                kind: ModelKind::Music,
+                level: "church".to_owned(),
+                clip: "combat-1.mp3".to_owned(),
+                tier: "combat".to_owned(),
+                provider: "elevenlabs".to_owned(),
+                model: "music_v2".to_owned(),
+                fallback_from: None,
+                resolution_height_px: 0,
+                duration_seconds: 90,
+                supplier_micro_usd: 460_000,
+                timestamp_ms: 1_000,
+            });
+        let second = ledger
+            .reserve("church", 460_000)
+            .expect("music 2 admitted")
+            .commit(BattleSpendCharge {
+                kind: ModelKind::Music,
+                level: "church".to_owned(),
+                clip: "combat-2.mp3".to_owned(),
+                tier: "combat".to_owned(),
+                provider: "elevenlabs".to_owned(),
+                model: "music_v2".to_owned(),
+                fallback_from: None,
+                resolution_height_px: 0,
+                duration_seconds: 90,
+                supplier_micro_usd: 460_000,
+                timestamp_ms: 2_000,
+            });
+
+        assert_eq!(ledger.records_for_level("church").records.len(), 2);
+        let after_first = ledger.records_for_level_after("church", Some(first.id));
+        assert_eq!(after_first.records.len(), 1);
+        assert_eq!(after_first.records[0].id, second.id);
+        let after_second = ledger.records_for_level_after("church", Some(second.id));
+        assert!(after_second.records.is_empty());
     }
 }

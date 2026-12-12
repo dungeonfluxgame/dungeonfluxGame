@@ -376,6 +376,10 @@ pub struct Advance {
     pub error: Option<String>,
     /// The tick re-simulated a recorded step and it differed from the recording.
     pub diverged: bool,
+    /// Whether the tick actually mutated or stepped the battle state.
+    pub changed: bool,
+    /// Whether the battle is now in `phase == "ended"`.
+    pub ended: bool,
 }
 
 /// A battle's recording and the point of it the runtime shows.
@@ -526,12 +530,15 @@ impl Timeline {
             return Ok(Advance {
                 error: played.trace.error.clone(),
                 diverged: !matched,
+                changed: true,
+                ended: false,
             });
         }
         if hand::holds(runtime)? {
             return Ok(Advance::default());
         }
         let played = self.play_live(runtime, Vec::new())?;
+        let ended = battle_ended(runtime)?;
         Ok(Advance {
             error: played.and_then(|step| {
                 self.recording
@@ -539,6 +546,8 @@ impl Timeline {
                     .and_then(|entry| entry.trace.error.clone())
             }),
             diverged: false,
+            changed: played.is_some(),
+            ended,
         })
     }
 
