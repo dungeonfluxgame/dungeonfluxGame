@@ -118,7 +118,16 @@ impl Config {
         .flatten()
         .any(|is_test_mode| !is_test_mode);
         let configured = self.stripe.is_some() || self.paypal.is_some();
-        let catalog = crate::finance::customer_prices_summary(&self.customer_prices).ok();
+        let catalog = match crate::finance::customer_prices_summary(&self.customer_prices) {
+            Ok(summary) => Some(summary),
+            Err(error) => {
+                df_observe::record_audit_line(
+                    "CONFIG",
+                    format!("CONFIG customer_prices_unreadable error={error:?}"),
+                );
+                None
+            }
+        };
         let approved = catalog.as_ref().is_some_and(|summary| summary.approved);
         let profile = match self.profile {
             Profile::Development => "development",

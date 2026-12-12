@@ -1,3 +1,5 @@
+use crate::hex::decode_hex_lowercase_exact;
+
 /// Length in bytes of every canonical identity.
 const IDENTITY_BYTES: usize = 16;
 
@@ -32,25 +34,12 @@ fn parse_canonical_hex(text: &str) -> Result<[u8; IDENTITY_BYTES], TextIdentityE
         });
     }
 
-    let mut bytes = [0_u8; IDENTITY_BYTES];
-    let (digit_pairs, _) = encoded.as_chunks::<2>();
-    for (byte, [high, low]) in bytes.iter_mut().zip(digit_pairs) {
-        let high = hex_nibble(*high).ok_or(TextIdentityError::Malformed)?;
-        let low = hex_nibble(*low).ok_or(TextIdentityError::Malformed)?;
-        *byte = (high << 4) | low;
-    }
+    let bytes =
+        decode_hex_lowercase_exact::<IDENTITY_BYTES>(text).ok_or(TextIdentityError::Malformed)?;
     if bytes == [0; IDENTITY_BYTES] {
         return Err(TextIdentityError::Zero);
     }
     Ok(bytes)
-}
-
-fn hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        _ => None,
-    }
 }
 
 // The distinct contracts share canonical byte validation, not interchangeability.

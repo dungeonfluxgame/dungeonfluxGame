@@ -60,35 +60,12 @@ pub fn operation_issued_at_ms(operation: &OperationId) -> u64 {
     u64::from_be_bytes(time)
 }
 
-pub(crate) fn push_hex(out: &mut String, bytes: &[u8]) {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    for byte in bytes {
-        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
-    }
-}
-
 pub(crate) fn hex(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len() * 2);
-    push_hex(&mut text, bytes);
-    text
+    df_types::hex::encode_hex(bytes)
 }
 
 pub(crate) fn parse_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
-    let encoded = text.as_bytes();
-    if encoded.len() != N * 2 {
-        return None;
-    }
-    let nibble = |byte: u8| match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        _ => None,
-    };
-    let mut bytes = [0_u8; N];
-    for (index, [high, low]) in encoded.as_chunks::<2>().0.iter().enumerate() {
-        bytes[index] = (nibble(*high)? << 4) | nibble(*low)?;
-    }
-    Some(bytes)
+    df_types::hex::decode_hex_lowercase_exact::<N>(text)
 }
 
 /// SHA-256 of a token: what stores keep and look up.

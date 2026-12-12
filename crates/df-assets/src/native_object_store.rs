@@ -15,6 +15,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 
+#[cfg(unix)]
+use df_types::regular_file::ELOOP_ERRNO;
+use df_types::regular_file::{apply_no_follow_flags, is_symlink_or_reparse};
+
 use crate::native_file_store::sync_directory;
 use crate::object_store::{
     ConditionalWrites, Deadline, ListPage, ListedObject, ObjectKey, ObjectPrefix, ObjectStore,
@@ -35,92 +39,6 @@ const MAXIMUM_PAGE_PREALLOCATION: usize = 1024;
 const MAXIMUM_HEAD_BYTES: u64 = 512 * 1024 * 1024;
 /// Fixed stack buffer size used when stream-hashing version files in `head`.
 const HEAD_HASH_CHUNK_BYTES: usize = 8 * 1024;
-
-#[cfg(unix)]
-pub(crate) const O_NOFOLLOW: i32 = {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-    ))]
-    {
-        0x0100
-    }
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(target_arch = "arm", target_arch = "aarch64"),
-    ))]
-    {
-        0o100_000
-    }
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        not(any(target_arch = "arm", target_arch = "aarch64")),
-    ))]
-    {
-        0o400_000
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "linux",
-        target_os = "android",
-    )))]
-    {
-        0
-    }
-};
-
-#[cfg(unix)]
-pub(crate) const ELOOP_ERRNO: i32 = {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-    ))]
-    {
-        62
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-    )))]
-    {
-        40
-    }
-};
-
-#[cfg(windows)]
-pub(crate) const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-#[cfg(windows)]
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-
-pub(crate) fn is_symlink_or_reparse(metadata: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        metadata.file_type().is_symlink()
-            || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
-}
 
 /// Walks every relative component of `target` beneath `root` and refuses any symlink or
 /// reparse point along the path. When `allow_missing` is true, stops once a non-existent
@@ -181,18 +99,7 @@ fn open_regular_file_nofollow(
 
     let mut options = fs::OpenOptions::new();
     options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        if O_NOFOLLOW != 0 {
-            options.custom_flags(O_NOFOLLOW);
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
+    apply_no_follow_flags(&mut options);
     let file = options.open(path).map_err(|error| {
         #[cfg(unix)]
         if error.raw_os_error() == Some(ELOOP_ERRNO) {

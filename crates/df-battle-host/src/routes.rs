@@ -21,7 +21,8 @@ use sha2::{Digest, Sha256};
 
 use df_battle_hand::wire::{HandReply, path as hand_path};
 use df_battle_script::{
-    BattleConfig, BattleGrid, BattleSnapshot, FeedEvent, HeroBattleState, extract_hero_states,
+    BattleConfig, BattleGrid, BattleSnapshot, ENDED_PHASE, FeedEvent, HeroBattleState,
+    extract_hero_states,
 };
 use df_battlefield::finisher::path as finisher_path;
 use df_battlefield::timeline::{self, SeekTarget};
@@ -53,8 +54,6 @@ use crate::weapons;
 
 /// The page's file in the package directory.
 const PAGE_FILE: &str = "index.html";
-/// `battle.state.phase` once the battle is over.
-const ENDED_PHASE: &str = "ended";
 /// A level's collision voxel files, beside its manifest.
 const VOXEL_METADATA_FILE: &str = "scene.voxel.json";
 const VOXEL_TREE_FILE: &str = "scene.voxel.bin";
@@ -1425,11 +1424,7 @@ impl CachePolicy {
 
 fn etag_for_bytes(bytes: &[u8], suffix: Option<&str>) -> String {
     let digest = Sha256::digest(bytes);
-    let mut hex = String::with_capacity(24);
-    for byte in digest.iter().take(12) {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
+    let hex = df_types::hex::encode_hex(&digest[..12]);
     match suffix {
         Some(tag) => format!("\"{hex}-{tag}\""),
         None => format!("\"{hex}\""),

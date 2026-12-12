@@ -227,7 +227,11 @@ impl SessionRegistry {
                     ));
                 }
                 crate::look::routes::start_studio(&state);
-                let _ = crate::playground::reconcile_fixtures(&state);
+                if let Err(error) = crate::playground::reconcile_fixtures(&state) {
+                    state.record_line(format!(
+                        "SESSION reconcile_fixtures_failed session={session_id} error={error:?}"
+                    ));
+                }
                 let router =
                     crate::player::session_routes(Arc::clone(&state), Arc::clone(&self.traffic));
                 let created = SessionEntry {

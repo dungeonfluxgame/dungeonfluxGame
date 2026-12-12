@@ -16,13 +16,14 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
 use df_assets::{ImageRejection, validate_image};
+use df_types::regular_file::{is_symlink_or_reparse, open_regular_file_no_follow};
 
 use crate::output::OutputFormat;
 
@@ -243,24 +244,6 @@ fn windows_starts_with(path: &str, root: &str) -> bool {
     path == root || path.starts_with(&format!("{root}\\"))
 }
 
-#[cfg(windows)]
-const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-#[cfg(windows)]
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-
-fn is_symlink_or_reparse(metadata: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        metadata.file_type().is_symlink()
-            || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
-}
-
 /// Walks every relative component beneath `root` and refuses any symlink or reparse point.
 fn verify_no_symlink_segments<I, S>(root: &Path, segments: I) -> Result<(), ArtifactError>
 where
@@ -369,41 +352,12 @@ pub(crate) fn contained_path(raw: &str, root: &Path) -> Result<PathBuf, Artifact
 /// Opens a regular file without following symlinks or reparse points, and re-verifies handle
 /// identity and metadata after opening.
 fn open_regular_file_nofollow(path: &Path) -> Result<File, ArtifactError> {
-    let link_meta = std::fs::symlink_metadata(path).map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => ArtifactError::Missing,
-        _ => ArtifactError::Unreadable,
-    })?;
-    if !link_meta.is_file() || is_symlink_or_reparse(&link_meta) {
-        return Err(ArtifactError::Unreadable);
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(path).map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => ArtifactError::Missing,
-        _ => ArtifactError::Unreadable,
-    })?;
-    let metadata = file.metadata().map_err(|_| ArtifactError::Unreadable)?;
-    if !metadata.is_file() || is_symlink_or_reparse(&metadata) {
-        return Err(ArtifactError::Unreadable);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        if metadata.dev() != link_meta.dev() || metadata.ino() != link_meta.ino() {
-            return Err(ArtifactError::Unreadable);
-        }
-    }
-    Ok(file)
+    open_regular_file_no_follow(path)
+        .map(|(file, _)| file)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => ArtifactError::Missing,
+            _ => ArtifactError::Unreadable,
+        })
 }
 
 /// Reads one open regular-file handle under a max-plus-one bound with checked

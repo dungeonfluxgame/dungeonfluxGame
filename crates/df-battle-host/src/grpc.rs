@@ -841,15 +841,39 @@ pub async fn ws_upgrade(
                 upgrade_seat_grant,
             );
             let server_task = tokio::spawn(async move {
-                let _ = serve_grpc(incoming, service).await;
+                if let Err(error) = serve_grpc(incoming, service).await {
+                    df_observe::record_audit_line(
+                        "BATTLE_GRPC",
+                        format!("BATTLE_GRPC serve_ended error={error:?}"),
+                    );
+                }
             });
-            let _ = tokio::time::timeout(
+            match tokio::time::timeout(
                 MAX_GRPC_TUNNEL_LIFETIME,
                 conn_permit
                     .accept_websocket_measured(socket, Arc::new(ConnectionMetrics::new(false))),
             )
-            .await;
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    df_observe::record_audit_line(
+                        "BATTLE_GRPC",
+                        format!("BATTLE_GRPC tunnel_failed error_kind={:?}", error.kind()),
+                    );
+                }
+                Err(_) => {
+                    df_observe::record_audit_line(
+                        "BATTLE_GRPC",
+                        format!(
+                            "BATTLE_GRPC tunnel_expired max_lifetime_s={}",
+                            MAX_GRPC_TUNNEL_LIFETIME.as_secs()
+                        ),
+                    );
+                }
+            }
             server_task.abort();
+            // Joining an aborted background server task always yields `Cancelled` or `Ok`.
             let _ = server_task.await;
         })
 }

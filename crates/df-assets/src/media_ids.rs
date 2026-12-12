@@ -106,32 +106,14 @@ fn parse_hex_id(text: &str) -> Result<[u8; 16], MediaIdError> {
     if text.len() != 32 {
         return Err(MediaIdError::InvalidLength { actual: text.len() });
     }
-    let mut value = [0_u8; 16];
-    for (index, pair) in text.as_bytes().as_chunks::<2>().0.iter().enumerate() {
-        let high = hex_digit(pair[0]).ok_or(MediaIdError::NotLowercaseHex)?;
-        let low = hex_digit(pair[1]).ok_or(MediaIdError::NotLowercaseHex)?;
-        value[index] = (high << 4) | low;
-    }
+    let value = df_types::hex::decode_hex_lowercase_exact::<16>(text)
+        .ok_or(MediaIdError::NotLowercaseHex)?;
     nonzero_id(&value)
-}
-
-fn hex_digit(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        _ => None,
-    }
 }
 
 /// Lowercase hexadecimal of any byte string.
 pub(crate) fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        text.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
-    }
-    text
+    df_types::hex::encode_hex(bytes)
 }
 
 /// A deterministic source for tests: 1, 2, 3, ... in the last eight bytes.

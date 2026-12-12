@@ -36,20 +36,12 @@ impl RequestKey {
     /// and the epoch (what the `Broker` port knows). FNV-1a over those facts: stable across runs,
     /// and not a security boundary.
     pub fn of_operation(purpose: &PurposeName, correlation: &Correlation, epoch: Epoch) -> Self {
-        const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-        const PRIME: u64 = 0x0000_0100_0000_01b3;
-        let mut hash = OFFSET;
-        let mut mix = |bytes: &[u8]| {
-            for byte in bytes {
-                hash ^= u64::from(*byte);
-                hash = hash.wrapping_mul(PRIME);
-            }
-        };
-        mix(purpose.as_str().as_bytes());
-        mix(&[0]);
-        mix(correlation.operation_id.as_bytes());
-        mix(&epoch.get().to_le_bytes());
-        Self(hash)
+        let mut hasher = df_types::Fnv1a64::new();
+        hasher.write_bytes(purpose.as_str().as_bytes());
+        hasher.write_byte(0);
+        hasher.write_bytes(correlation.operation_id.as_bytes());
+        hasher.write_u64_le(epoch.get());
+        Self(hasher.digest())
     }
 }
 

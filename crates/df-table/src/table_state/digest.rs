@@ -12,35 +12,27 @@ use serde_json::Value;
 use crate::effects::BeatName;
 use crate::identity::{MachineId, SessionRevision};
 use crate::machine::slot::MachineSlot;
+use crate::plate::digest::PlateDigest;
 use crate::table_state::facts::Facts;
 
-const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-const PRIME: u64 = 0x0000_0100_0000_01b3;
-
-/// FNV-1a over a fixed walk of the facts.
-pub(super) struct Digest(u64);
+/// FNV-1a over a fixed walk of the facts, backed by [`PlateDigest`].
+pub(super) struct Digest(PlateDigest);
 
 impl Digest {
     pub(super) fn new() -> Self {
-        Self(OFFSET_BASIS)
+        Self(PlateDigest::new())
     }
 
     pub(super) fn finish(&self) -> u64 {
-        self.0
+        self.0.finish()
     }
 
     pub(super) fn byte(&mut self, byte: u8) {
-        self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(PRIME);
-    }
-
-    pub(super) fn bytes(&mut self, bytes: &[u8]) {
-        for byte in bytes {
-            self.byte(*byte);
-        }
+        self.0.byte(byte);
     }
 
     pub(super) fn number(&mut self, value: u64) {
-        self.bytes(&value.to_le_bytes());
+        self.0.number(value);
     }
 
     pub(super) fn count(&mut self, value: usize) {
@@ -48,8 +40,7 @@ impl Digest {
     }
 
     pub(super) fn text(&mut self, text: &str) {
-        self.count(text.len());
-        self.bytes(text.as_bytes());
+        self.0.text(text);
     }
 
     /// A tag byte then the value, so `None` and `Some` never collide.

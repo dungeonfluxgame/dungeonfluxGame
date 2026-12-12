@@ -8,28 +8,26 @@
 
 use std::hash::Hasher;
 
-/// FNV-1a, 64 bits.
-pub(crate) struct Fnv(u64);
+use crate::plate::digest::PlateDigest;
+
+/// FNV-1a, 64 bits, backed by the crate's single [`PlateDigest`] implementation.
+pub(crate) struct Fnv(PlateDigest);
 
 impl Fnv {
-    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0000_0100_0000_01b3;
-
     pub(crate) fn new() -> Self {
-        Self(Self::OFFSET_BASIS)
+        Self(PlateDigest::new())
     }
 }
 
 impl Hasher for Fnv {
     fn write(&mut self, bytes: &[u8]) {
-        for byte in bytes {
-            self.0 ^= u64::from(*byte);
-            self.0 = self.0.wrapping_mul(Self::PRIME);
+        for &byte in bytes {
+            self.0.byte(byte);
         }
     }
 
     fn finish(&self) -> u64 {
-        self.0
+        self.0.finish()
     }
 }
 

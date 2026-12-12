@@ -25,7 +25,7 @@ use crate::app_api::ports::{
     FinancePort, FinanceSummary, FundingTarget, OperatorAct, PortError, PortResult,
 };
 
-pub(super) const MICRO_DOLLARS_PER_CENT: u64 = 10_000;
+pub(super) use df_types::MICRO_DOLLARS_PER_CENT;
 /// The promotional trial every newly verified account receives (decision 3).
 pub const TRIAL_MICRO_DOLLARS: u64 = 10_000_000;
 const STATEMENT_PAGE_LINES: usize = 20;

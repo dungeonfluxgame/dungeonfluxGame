@@ -128,7 +128,10 @@ pub async fn admit_startup_with_adventure(
                 waits += 1;
                 let seconds = previous_owner_lease_seconds(client, cold.basis().session).await?;
                 if seconds > 0 {
-                    println!("SESSION waiting for the previous owner's lease, {seconds} s");
+                    df_observe::record_audit_line(
+                        "SESSION",
+                        format!("SESSION waiting_for_owner_lease remaining_s={seconds}"),
+                    );
                     let seconds = u64::try_from(seconds)
                         .map_err(|_| error("owner_wait", RepositoryError::Capacity))?;
                     tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;

@@ -184,7 +184,19 @@ impl OpenAiImageClient {
         )
         .build();
         let https_only = !is_loopback_base_url(&config.base_url);
-        let client = hardened_client_builder(&limits, https_only).build().ok();
+        let client = match hardened_client_builder(&limits, https_only).build() {
+            Ok(client) => Some(client),
+            Err(error) => {
+                df_observe::record_audit_line(
+                    "PROVIDER",
+                    format!(
+                        "PROVIDER client_init_failed provider=openai_image https_only={https_only} \
+                         error={error}"
+                    ),
+                );
+                None
+            }
+        };
         Self {
             config,
             client,

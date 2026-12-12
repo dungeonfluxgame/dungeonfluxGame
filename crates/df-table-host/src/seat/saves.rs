@@ -15,8 +15,6 @@
 //! `SEAT adventure_deleted id=..`.
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -24,6 +22,9 @@ use serde::{Deserialize, Serialize};
 
 use df_playground::seat::wire::SavedAdventureSummary;
 use df_table::ports::Clock;
+use df_types::regular_file::{
+    is_windows_reserved_device_name, read_bounded_regular_file as read_bounded_regular_bytes,
+};
 
 use super::request::SeatError;
 use super::talk::SavedLine;
@@ -241,153 +242,6 @@ impl SavedAdventure {
 
 /// Hard upper bound on bytes read from a single saved-adventure JSON file (`16 MiB`).
 const MAX_SAVE_FILE_BYTES: u64 = 16 * 1024 * 1024;
-
-#[cfg(unix)]
-const O_NOFOLLOW: i32 = {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-    ))]
-    {
-        0x0100
-    }
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(target_arch = "arm", target_arch = "aarch64"),
-    ))]
-    {
-        0o100_000
-    }
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        not(any(target_arch = "arm", target_arch = "aarch64")),
-    ))]
-    {
-        0o400_000
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "linux",
-        target_os = "android",
-    )))]
-    {
-        0
-    }
-};
-
-#[cfg(windows)]
-const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-#[cfg(windows)]
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-
-fn is_symlink_or_reparse(metadata: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        metadata.file_type().is_symlink()
-            || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
-}
-
-fn is_windows_reserved_device_name(name: &str) -> bool {
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or(name)
-        .trim_end_matches([' ', '.']);
-    matches!(
-        stem.to_ascii_lowercase().as_str(),
-        "con"
-            | "prn"
-            | "aux"
-            | "nul"
-            | "com1"
-            | "com2"
-            | "com3"
-            | "com4"
-            | "com5"
-            | "com6"
-            | "com7"
-            | "com8"
-            | "com9"
-            | "lpt1"
-            | "lpt2"
-            | "lpt3"
-            | "lpt4"
-            | "lpt5"
-            | "lpt6"
-            | "lpt7"
-            | "lpt8"
-            | "lpt9"
-    )
-}
-
-fn read_bounded_regular_bytes(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
-    let link_meta = std::fs::symlink_metadata(path)?;
-    if is_symlink_or_reparse(&link_meta) || !link_meta.file_type().is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "save path is not a regular file",
-        ));
-    }
-    if link_meta.len() > max_bytes {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "save file exceeded maximum size",
-        ));
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        if O_NOFOLLOW != 0 {
-            options.custom_flags(O_NOFOLLOW);
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(path)?;
-    let opened_meta = file.metadata()?;
-    if is_symlink_or_reparse(&opened_meta) || !opened_meta.file_type().is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "save path is not a regular file",
-        ));
-    }
-    if opened_meta.len() > max_bytes {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "save file exceeded maximum size",
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "save file exceeded maximum size",
-        ));
-    }
-    Ok(bytes)
-}
 
 /// Whether `id` is a safe save identifier (`[a-z0-9_-]{1,64}` and never a Windows reserved DOS
 /// device name).
@@ -938,24 +792,41 @@ pub(crate) async fn restore_live(
     }
     // Restore each party hero's live vitals and backstory enhancements.
     for hero in &save.party {
-        if let Some(vitals) = hero.vitals.clone() {
-            let _ = crate::creation::restore_vitals(app, hero.hero_id, vitals).await;
+        if let Some(vitals) = hero.vitals.clone()
+            && let Err(error) = crate::creation::restore_vitals(app, hero.hero_id, vitals).await
+        {
+            app.record_line(format!(
+                "SEAT adventure_resume_step_failed id={} step=restore_vitals hero={} \
+                 error={error:?}",
+                save.id, hero.hero_id
+            ));
         }
     }
-    if let Ok(mut open) = app.seats().open().await {
-        let mut changed_heroes = false;
-        for hero in &save.party {
-            if !hero.backstory.is_empty()
-                && open
-                    .books()
-                    .set_backstory(hero.hero_id, hero.backstory.clone())
-                    .is_ok()
-            {
-                changed_heroes = true;
+    match app.seats().open().await {
+        Ok(mut open) => {
+            let mut changed_heroes = false;
+            for hero in &save.party {
+                if !hero.backstory.is_empty()
+                    && open
+                        .books()
+                        .set_backstory(hero.hero_id, hero.backstory.clone())
+                        .is_ok()
+                {
+                    changed_heroes = true;
+                }
+            }
+            if changed_heroes && let Err(error) = open.save(super::book::Book::Heroes).await {
+                app.record_line(format!(
+                    "SEAT adventure_resume_step_failed id={} step=save_heroes error={error:?}",
+                    save.id
+                ));
             }
         }
-        if changed_heroes {
-            let _ = open.save(super::book::Book::Heroes).await;
+        Err(error) => {
+            app.record_line(format!(
+                "SEAT adventure_resume_step_failed id={} step=open_heroes error={error:?}",
+                save.id
+            ));
         }
     }
     let lines = app.seats().talk().restore_heard(seats, &save.transcript);
@@ -966,12 +837,17 @@ pub(crate) async fn restore_live(
         stalled: false,
     };
     let notes = crate::persona::story_clues::board(&save.story, &empty_found);
-    if !notes.is_empty() {
-        let _ = crate::playground::apply_scene_changes(
+    if !notes.is_empty()
+        && let Err(error) = crate::playground::apply_scene_changes(
             app,
             vec![df_playground::scene::SceneChange::Clues { notes }],
         )
-        .await;
+        .await
+    {
+        app.record_line(format!(
+            "SEAT adventure_resume_step_failed id={} step=apply_clues error={error:?}",
+            save.id
+        ));
     }
     crate::persona::story_mark::show_story_mark(app, &save.story).await;
     app.record_line(format!(

@@ -20,20 +20,28 @@
 //! tenant_only(AccountId::from_bytes(&[1; 16]).unwrap());
 //! ```
 mod duration;
+pub mod fnv1a;
+pub mod hex;
 mod identity;
 mod locale;
 mod money;
 mod provenance;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod regular_file;
 mod revision;
 
 pub use duration::saturating_millis;
+pub use fnv1a::Fnv1a64;
 pub use identity::{
     AccountId, CampaignId, CheckoutId, ClientBindingId, IdentityError, MemberId, OperationId,
     OperatorId, PaidInvoiceId, PriceVersion, RunId, SessionId, SubscriptionId, TenantId,
     TextIdentityError, WebSessionId,
 };
 pub use locale::{LocaleTag, LocaleTagError};
-pub use money::{Currency, LiabilityRate, Money, MoneyError, Usage, UsageUnit};
+pub use money::{
+    Currency, LiabilityRate, MICRO_DOLLARS_PER_CENT, MICRO_DOLLARS_PER_DOLLAR, Money, MoneyError,
+    Usage, UsageUnit,
+};
 pub use provenance::{
     BuildIdentity, BuildIdentityError, BuildRevision, RevisionLabel, RevisionLabelError,
 };

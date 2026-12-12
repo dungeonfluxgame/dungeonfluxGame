@@ -24,6 +24,7 @@ mod hand_draw_tests;
 #[cfg(test)]
 mod lua_tests;
 
+pub use battle::ENDED_PHASE;
 pub use checkpoint::BattleCheckpoint;
 pub use grid::{BattleGrid, Cover, FlatGrid, GridSquare};
 pub use runtime::{BattleConfig, BattleError, BattleRuntime};

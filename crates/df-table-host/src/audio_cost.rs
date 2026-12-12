@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::atomic_file::write_atomically;
 
-/// One US dollar in micro-dollars.
-pub const MICRO_DOLLARS_PER_DOLLAR: u64 = 1_000_000;
+/// One US dollar in micro-dollars (re-exported from `df_types`).
+pub use df_types::MICRO_DOLLARS_PER_DOLLAR;
 /// Default daily TTS budget: `$20.00`.
 pub const DEFAULT_TTS_DAILY_BUDGET_MICRO_DOLLARS: u64 = 20 * MICRO_DOLLARS_PER_DOLLAR;
 /// Default TTS rate: `$0.15` per 1,000 characters (`150` micro-dollars/character).
@@ -169,8 +169,20 @@ impl AudioPersistQueue {
         if revision <= *last_written {
             return;
         }
-        let _ = save_ledger(&self.path, persisted);
-        *last_written = revision;
+        match save_ledger(&self.path, persisted) {
+            Ok(()) => {
+                *last_written = revision;
+            }
+            Err(error) => {
+                df_observe::record_audit_line(
+                    "AUDIO_COST",
+                    format!(
+                        "AUDIO_COST persist_failed revision={revision} error_kind={:?}",
+                        error.kind()
+                    ),
+                );
+            }
+        }
     }
 
     fn schedule(self: &Arc<Self>, revision: u64, persisted: PersistedAudioLedger) {

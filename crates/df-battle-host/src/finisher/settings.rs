@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use df_battlefield::finisher::Drama;
+use df_types::MICRO_DOLLARS_PER_DOLLAR;
 
 /// `off`, `fake` or `fal`: which video the finisher asks for clips (default `off`).
 pub const FINISHER_VARIABLE: &str = "DF_BATTLE_FINISHER";
@@ -67,8 +68,6 @@ pub const DEFAULT_CLIPS_DIRECTORY: &str = "artifacts/battle/finisher-clips";
 /// Accepted finisher clip lengths, in seconds (HappyWan 2..=45, Wan 3.0 2..=30, Wan 2.7 2..=10,
 /// Seedance 2 4..=15; per-model bounds are enforced by `df_providers`).
 const CLIP_SECONDS: std::ops::RangeInclusive<u32> = 2..=45;
-/// One US dollar in micro-dollars.
-const MICRO_DOLLARS_PER_DOLLAR: u64 = 1_000_000;
 
 /// Output resolution tier for finishing-move clips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

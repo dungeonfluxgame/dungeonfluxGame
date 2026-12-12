@@ -14,7 +14,7 @@
 //! is never changed after it is written: resuming live play from an earlier point, or past the end
 //! of a loaded replay, starts a new replay that branches from it.
 use std::collections::BTreeMap;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -22,9 +22,12 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use df_battle_script::{BattleCheckpoint, BattleError, BattleRuntime, TickTrace};
+use df_battle_script::{BattleCheckpoint, BattleError, BattleRuntime, ENDED_PHASE, TickTrace};
 use df_battlefield::timeline::{
     DivergenceView, ReplayEntry, ReplayList, SeekTarget, TimelineMode, TimelineStep, TimelineView,
+};
+use df_types::regular_file::{
+    is_symlink_or_reparse, is_windows_reserved_device_name, open_regular_file_no_follow,
 };
 
 use crate::hand;
@@ -38,8 +41,6 @@ use crate::narration::NarratedLine;
 pub const REPLAY_FORMAT_VERSION: u32 = 1;
 /// A replay file's extension.
 const REPLAY_EXTENSION: &str = "jsonl";
-/// The `battle.state` phase of a battle that is over.
-const ENDED_PHASE: &str = "ended";
 /// The resource holding the battle's phase.
 const STATE_RESOURCE: &str = "battle.state";
 
@@ -1071,132 +1072,6 @@ fn replay_path(directory: &Path, id: &str) -> PathBuf {
 /// Hard upper bound on bytes read when loading a saved replay file (`32 MiB`).
 const MAX_REPLAY_READ_BYTES: u64 = 32 * 1024 * 1024;
 
-#[cfg(unix)]
-const O_NOFOLLOW: i32 = {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-    ))]
-    {
-        0x0100
-    }
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(target_arch = "arm", target_arch = "aarch64"),
-    ))]
-    {
-        0o100_000
-    }
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        not(any(target_arch = "arm", target_arch = "aarch64")),
-    ))]
-    {
-        0o400_000
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "linux",
-        target_os = "android",
-    )))]
-    {
-        0
-    }
-};
-
-#[cfg(windows)]
-const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-#[cfg(windows)]
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-
-fn is_symlink_or_reparse(metadata: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        metadata.file_type().is_symlink()
-            || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
-}
-
-fn open_regular_file_no_follow(path: &Path) -> std::io::Result<File> {
-    let link_meta = std::fs::symlink_metadata(path)?;
-    if is_symlink_or_reparse(&link_meta) || !link_meta.file_type().is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "replay path is not a regular file",
-        ));
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        if O_NOFOLLOW != 0 {
-            options.custom_flags(O_NOFOLLOW);
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(path)?;
-    let opened_meta = file.metadata()?;
-    if is_symlink_or_reparse(&opened_meta) || !opened_meta.file_type().is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "replay path is not a regular file",
-        ));
-    }
-    Ok(file)
-}
-
-fn is_windows_reserved_device_name(name: &str) -> bool {
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or(name)
-        .trim_end_matches([' ', '.']);
-    matches!(
-        stem.to_ascii_lowercase().as_str(),
-        "con"
-            | "prn"
-            | "aux"
-            | "nul"
-            | "com1"
-            | "com2"
-            | "com3"
-            | "com4"
-            | "com5"
-            | "com6"
-            | "com7"
-            | "com8"
-            | "com9"
-            | "lpt1"
-            | "lpt2"
-            | "lpt3"
-            | "lpt4"
-            | "lpt5"
-            | "lpt6"
-            | "lpt7"
-            | "lpt8"
-            | "lpt9"
-    )
-}
-
 /// Whether `id` can name a replay file: letters, digits, `-` and `_`, not too long, and never a
 /// Windows reserved DOS device name.
 pub fn is_replay_id(id: &str) -> bool {
@@ -1243,14 +1118,14 @@ fn read_replay_with_limit(
     if link_meta.len() > max_bytes {
         return Err(ReplayError::TooLarge(id.to_owned()));
     }
-    let file = open_regular_file_no_follow(&path).map_err(|error| {
+    let (file, opened_meta) = open_regular_file_no_follow(&path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             ReplayError::Unknown(id.to_owned())
         } else {
             unreadable(error.to_string())
         }
     })?;
-    if file.metadata().is_ok_and(|meta| meta.len() > max_bytes) {
+    if opened_meta.len() > max_bytes {
         return Err(ReplayError::TooLarge(id.to_owned()));
     }
     let mut raw = Vec::new();

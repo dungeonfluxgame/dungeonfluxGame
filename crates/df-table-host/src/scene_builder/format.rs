@@ -8,6 +8,7 @@
 use df_table::plate::buffer::BufferReport;
 use df_table::plate::cost::{CostBasis, CostView, StagePrice};
 use df_table::plate::scheduler::SchedulerReport;
+use df_types::{MICRO_DOLLARS_PER_CENT, MICRO_DOLLARS_PER_DOLLAR};
 
 use super::report::{AnchorReport, CardReport, JobReport, LocateReport, SceneReport};
 use super::request::{
@@ -15,9 +16,6 @@ use super::request::{
     TimedLine, TimingReply,
 };
 use crate::broker::report::QueuesReport;
-
-const MICRO_DOLLARS_PER_DOLLAR: u64 = 1_000_000;
-const MICRO_DOLLARS_PER_CENT: u64 = 10_000;
 
 pub(super) fn numbered(lines: impl IntoIterator<Item = String>) -> String {
     lines

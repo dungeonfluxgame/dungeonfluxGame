@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// The `battle.state` phase after which ticks do nothing.
-const ENDED_PHASE: &str = "ended";
+pub const ENDED_PHASE: &str = "ended";
 
 pub(crate) struct Battle {
     engine: Engine,

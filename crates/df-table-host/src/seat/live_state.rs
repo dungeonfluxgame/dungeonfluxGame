@@ -665,7 +665,9 @@ pub(crate) async fn restore_live_session(
     if !checkpoint.in_play {
         return false;
     }
-    let _ = super::lobby::engine_started(state).await;
+    if !super::lobby::engine_started(state).await {
+        state.record_line("SESSION restore_step_failed step=engine_started".to_owned());
+    }
 
     // 1. Open seat book (restoring persisted host_seat) and ensure seated personas are bound.
     let (seat_ids, hero_ids) = match state.seats().open().await {
@@ -694,12 +696,19 @@ pub(crate) async fn restore_live_session(
                     }
                 }
             }
-            if changed {
-                let _ = open.save(Book::Seats).await;
+            if changed && let Err(error) = open.save(Book::Seats).await {
+                state.record_line(format!(
+                    "SESSION restore_step_failed step=save_seats error={error:?}"
+                ));
             }
             (seat_ids, hero_ids)
         }
-        Err(_) => (Vec::new(), Vec::new()),
+        Err(error) => {
+            state.record_line(format!(
+                "SESSION restore_step_failed step=open_seats error={error:?}"
+            ));
+            (Vec::new(), Vec::new())
+        }
     };
 
     // 2. Seat and ready every player in the standalone engine, then transition lobby -> play.
@@ -707,16 +716,28 @@ pub(crate) async fn restore_live_session(
         && !seat_ids.is_empty()
     {
         for &seat in &seat_ids {
-            let _ = super::table::sit_down(engine, seat).await;
-            let _ = super::table::act(engine, seat, LobbyAction::Ready).await;
+            if let Err(error) = super::table::sit_down(engine, seat).await {
+                state.record_line(format!(
+                    "SESSION restore_step_failed step=sit_down seat={seat} error={error:?}"
+                ));
+            }
+            if let Err(error) = super::table::act(engine, seat, LobbyAction::Ready).await {
+                state.record_line(format!(
+                    "SESSION restore_step_failed step=ready seat={seat} error={error:?}"
+                ));
+            }
         }
         let starter = state
             .seats()
             .host_seat()
             .filter(|host| seat_ids.contains(host))
             .or_else(|| seat_ids.first().copied());
-        if let Some(seat) = starter {
-            let _ = super::table::act(engine, seat, LobbyAction::Start).await;
+        if let Some(seat) = starter
+            && let Err(error) = super::table::act(engine, seat, LobbyAction::Start).await
+        {
+            state.record_line(format!(
+                "SESSION restore_step_failed step=start seat={seat} error={error:?}"
+            ));
         }
     }
 
@@ -728,8 +749,11 @@ pub(crate) async fn restore_live_session(
             .snapshot()
             .inventories
             .contains_key(&owner)
+            && !crate::creation::hydrate_missing_hero_inventory(state, &owner).await
         {
-            let _ = crate::creation::hydrate_missing_hero_inventory(state, &owner).await;
+            state.record_line(format!(
+                "SESSION restore_step_failed step=hydrate_inventory hero={hero_id}"
+            ));
         }
     }
 

@@ -26,8 +26,6 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::fs::OpenOptions;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -721,114 +719,9 @@ const CODEX_ENV_ALLOWLIST: &[&str] = &[
     "LC_ALL",
 ];
 
-#[cfg(unix)]
-const O_NOFOLLOW: i32 = {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-    ))]
-    {
-        0x0100
-    }
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(target_arch = "arm", target_arch = "aarch64"),
-    ))]
-    {
-        0o100_000
-    }
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        not(any(target_arch = "arm", target_arch = "aarch64")),
-    ))]
-    {
-        0o400_000
-    }
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "linux",
-        target_os = "android",
-    )))]
-    {
-        0
-    }
-};
-
-#[cfg(windows)]
-const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-#[cfg(windows)]
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-
-fn is_symlink_or_reparse(metadata: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        metadata.file_type().is_symlink()
-            || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
-}
-
 fn read_bounded_regular_file(path: &Path, max_bytes: usize) -> std::io::Result<String> {
-    let link_meta = std::fs::symlink_metadata(path)?;
-    if is_symlink_or_reparse(&link_meta) || !link_meta.file_type().is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "last message path is not a regular file",
-        ));
-    }
     let max_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
-    if link_meta.len() > max_u64 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "last message exceeded maximum size",
-        ));
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        if O_NOFOLLOW != 0 {
-            options.custom_flags(O_NOFOLLOW);
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(path)?;
-    let opened_meta = file.metadata()?;
-    if is_symlink_or_reparse(&opened_meta) || !opened_meta.file_type().is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "last message path is not a regular file",
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.take(max_u64.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > max_bytes {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "last message exceeded maximum size",
-        ));
-    }
-    String::from_utf8(bytes)
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "non-UTF-8 last message"))
+    df_types::regular_file::read_bounded_regular_file_string(path, max_u64)
 }
 
 fn is_codex_allowed_env_name(name: &str) -> bool {

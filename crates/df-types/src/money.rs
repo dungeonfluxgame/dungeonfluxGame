@@ -1,5 +1,11 @@
 //! Exact nonnegative money and usage values, without quote or settlement authority.
 
+/// Micro-dollars (`10^-6` USD) in one US cent (`$0.01`).
+pub const MICRO_DOLLARS_PER_CENT: u64 = 10_000;
+
+/// Micro-dollars (`10^-6` USD) in one whole US dollar (`$1.00`).
+pub const MICRO_DOLLARS_PER_DOLLAR: u64 = 1_000_000;
+
 /// A value validation or checked arithmetic rejection, without supplied payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MoneyError {

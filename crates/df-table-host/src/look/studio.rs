@@ -540,22 +540,39 @@ impl LookStudio {
         };
         let hero = cancelled_hero?;
         self.model_3d.cancel_hero(hero);
-        if let Ok(mut open) = app.seats().open().await {
-            let pending_items: Vec<PackItem> = open
-                .books()
-                .hero(hero)
-                .map(|record| {
-                    PackItem::ALL
-                        .into_iter()
-                        .filter(|item| *record.pack.get(*item) == PackStatus::Pending)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if !pending_items.is_empty() {
-                for item in pending_items {
-                    let _ = open.books().set_pack(hero, item, PackStatus::Missing);
+        match app.seats().open().await {
+            Ok(mut open) => {
+                let pending_items: Vec<PackItem> = open
+                    .books()
+                    .hero(hero)
+                    .map(|record| {
+                        PackItem::ALL
+                            .into_iter()
+                            .filter(|item| *record.pack.get(*item) == PackStatus::Pending)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !pending_items.is_empty() {
+                    for item in pending_items {
+                        if let Err(error) = open.books().set_pack(hero, item, PackStatus::Missing) {
+                            app.record_line(format!(
+                                "LOOK pack_cancel_reset_failed seat={seat} hero={hero} \
+                                 item={} error={error:?}",
+                                item.key()
+                            ));
+                        }
+                    }
+                    if let Err(error) = open.save(Book::Heroes).await {
+                        app.record_line(format!(
+                            "LOOK pack_cancel_save_failed seat={seat} hero={hero} error={error:?}"
+                        ));
+                    }
                 }
-                let _ = open.save(Book::Heroes).await;
+            }
+            Err(error) => {
+                app.record_line(format!(
+                    "LOOK pack_cancel_open_failed seat={seat} hero={hero} error={error:?}"
+                ));
             }
         }
         app.record_line_and_echo(format!("LOOK pack_cancelled seat={seat} hero={hero}"));

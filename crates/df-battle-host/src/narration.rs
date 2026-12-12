@@ -844,11 +844,11 @@ impl Narration {
         let text_ms = millis(worded - asked);
         let voice = self.manifest.voice.clone();
         let name = hex_digest(format!("{voice}\n{}", text.line).as_bytes());
-        if let Some((clip, bytes)) = self.kept(&name).await {
+        if let Some((clip, duration_ms)) = self.kept(&name).await {
             return Ok(Voiced {
                 text: text.line,
                 clip,
-                duration_ms: bytes,
+                duration_ms,
                 text_ms,
                 voice_ms: millis(worded.elapsed()),
                 characters: 0,

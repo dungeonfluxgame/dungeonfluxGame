@@ -23,7 +23,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 
-use df_battle_script::{BattleSnapshot, FeedEvent};
+use df_battle_script::{BattleSnapshot, ENDED_PHASE, FeedEvent};
 use df_battlefield::wire::{
     CombatantView, MusicCueView, MusicView, Side, StingerView, music_address,
 };
@@ -48,9 +48,8 @@ pub(crate) fn record(line: String) {
     df_observe::record_audit_line("BATTLE", line);
 }
 
-/// `battle.state.phase` while the fight runs, and once it is over.
+/// `battle.state.phase` while the fight runs.
 const RUNNING_PHASE: &str = "running";
-const ENDED_PHASE: &str = "ended";
 
 /// The weakest a hit's or heal's push gets, in permille of its rule: a scratch still registers.
 const MINIMUM_HIT_STRENGTH_PERMILLE: i64 = 250;

@@ -17,7 +17,6 @@ use super::catalog::LOOK_DIRECTORY;
 use super::request::{LookError, PosesView};
 use crate::dev_http::BodyError;
 use crate::io_cause::IoCause;
-use crate::seat::PLAYERS_DIRECTORY;
 
 const LOOKS_DIRECTORY: &str = "looks";
 const POSES_FILE: &str = "poses.json";
@@ -130,22 +129,6 @@ pub(crate) fn write_record_in_players_dir(
         &record_file(seat),
         record,
     )
-}
-
-/// The studio record of `seat`; an empty one when it has none. Blocking.
-#[allow(dead_code, reason = "used by look tests")]
-pub(crate) fn read_record(assets: &Path, seat: u64) -> Result<StudioRecord, LookError> {
-    read_record_in_players_dir(&assets.join(PLAYERS_DIRECTORY), seat)
-}
-
-/// Writes the studio record of `seat`. Blocking.
-#[allow(dead_code, reason = "used by look tests")]
-pub(crate) fn write_record(
-    assets: &Path,
-    seat: u64,
-    record: &StudioRecord,
-) -> Result<(), LookError> {
-    write_record_in_players_dir(&assets.join(PLAYERS_DIRECTORY), seat, record)
 }
 
 /// The frames' chosen poses; none chosen when there is no file. Blocking.

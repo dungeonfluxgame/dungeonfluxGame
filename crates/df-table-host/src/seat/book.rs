@@ -1546,8 +1546,27 @@ fn copy_media_if_needed(src_dir: &Path, dst_dir: &Path, file_name: &str) {
     {
         return;
     }
-    if let Ok(bytes) = std::fs::read(&src) {
-        let _ = crate::atomic_file::write_atomically(dst_dir, file_name, &bytes);
+    match std::fs::read(&src) {
+        Ok(bytes) => {
+            if let Err(error) = crate::atomic_file::write_atomically(dst_dir, file_name, &bytes) {
+                df_observe::record_audit_line(
+                    "SEAT",
+                    format!(
+                        "SEAT mirror_media_write_failed file={file_name} error_kind={:?}",
+                        error.kind()
+                    ),
+                );
+            }
+        }
+        Err(error) => {
+            df_observe::record_audit_line(
+                "SEAT",
+                format!(
+                    "SEAT mirror_media_read_failed file={file_name} error_kind={:?}",
+                    error.kind()
+                ),
+            );
+        }
     }
 }
 
@@ -1567,8 +1586,26 @@ pub(crate) fn mirror_account_heroes(players_dir: &Path, heroes: &[HeroRecord]) {
             continue;
         };
         let file_name = hero_mirror_filename(&mirror.name, &mirror.species, &mirror.class);
-        if let Ok(bytes) = serde_json::to_vec_pretty(&mirror) {
-            let _ = crate::atomic_file::write_atomically(&heroes_dir, &file_name, &bytes);
+        match serde_json::to_vec_pretty(&mirror) {
+            Ok(bytes) => {
+                if let Err(error) =
+                    crate::atomic_file::write_atomically(&heroes_dir, &file_name, &bytes)
+                {
+                    df_observe::record_audit_line(
+                        "SEAT",
+                        format!(
+                            "SEAT mirror_hero_write_failed file={file_name} error_kind={:?}",
+                            error.kind()
+                        ),
+                    );
+                }
+            }
+            Err(error) => {
+                df_observe::record_audit_line(
+                    "SEAT",
+                    format!("SEAT mirror_hero_encode_failed file={file_name} error={error}"),
+                );
+            }
         }
         if let Some(media_dir) = account_media_dir(&root, &mirror.account_id) {
             for media in hero_media_files(mirror.portrait.as_deref(), &mirror.pack) {
@@ -1591,8 +1628,19 @@ pub(crate) fn remove_account_hero_mirror(
     let Some(heroes_dir) = account_heroes_dir(&root, account_id) else {
         return;
     };
-    let path = heroes_dir.join(hero_mirror_filename(name, species, class));
-    let _ = std::fs::remove_file(path);
+    let file_name = hero_mirror_filename(name, species, class);
+    let path = heroes_dir.join(&file_name);
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        df_observe::record_audit_line(
+            "SEAT",
+            format!(
+                "SEAT mirror_hero_remove_failed file={file_name} error_kind={:?}",
+                error.kind()
+            ),
+        );
+    }
 }
 
 /// Loads all mirrored heroes for `account_id` from `<playground_root>/accounts/<id>/heroes/` and

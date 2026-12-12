@@ -6,6 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use sha2::{Digest, Sha256};
 
 use df_types::OperationId;
+use df_types::hex::encode_hex as hex;
+#[cfg(unix)]
+use df_types::regular_file::ELOOP_ERRNO;
+use df_types::regular_file::{apply_no_follow_flags, is_symlink_or_reparse};
 
 use crate::{
     AssetManifest, AssetReadStore, AssetStore, DurableObject, PublicationError, PublishedBinding,
@@ -339,21 +343,10 @@ fn open_backing(path: &Path) -> Result<File, StoreError> {
     let pre_meta = require_regular_backing_path(path)?;
     let mut options = OpenOptions::new();
     options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        if crate::native_object_store::O_NOFOLLOW != 0 {
-            options.custom_flags(crate::native_object_store::O_NOFOLLOW);
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        options.custom_flags(crate::native_object_store::FILE_FLAG_OPEN_REPARSE_POINT);
-    }
+    apply_no_follow_flags(&mut options);
     let file = options.open(path).map_err(|error| {
         #[cfg(unix)]
-        if error.raw_os_error() == Some(crate::native_object_store::ELOOP_ERRNO) {
+        if error.raw_os_error() == Some(ELOOP_ERRNO) {
             return StoreError::BackingIntegrity;
         }
         backing_open_error(error)
@@ -361,7 +354,7 @@ fn open_backing(path: &Path) -> Result<File, StoreError> {
     // A matching cache target must not stand in for an object in the durable root.
     require_regular_backing_path(path)?;
     let opened_meta = file.metadata()?;
-    if crate::native_object_store::is_symlink_or_reparse(&opened_meta) || !opened_meta.is_file() {
+    if is_symlink_or_reparse(&opened_meta) || !opened_meta.is_file() {
         return Err(StoreError::BackingIntegrity);
     }
     #[cfg(unix)]
@@ -379,7 +372,7 @@ fn open_backing(path: &Path) -> Result<File, StoreError> {
 fn require_regular_backing_path(path: &Path) -> Result<fs::Metadata, StoreError> {
     require_objects_dir(path.parent().ok_or(StoreError::BackingIntegrity)?)?;
     let meta = fs::symlink_metadata(path).map_err(backing_open_error)?;
-    if crate::native_object_store::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
+    if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
         return Err(StoreError::BackingIntegrity);
     }
     Ok(meta)
@@ -387,7 +380,7 @@ fn require_regular_backing_path(path: &Path) -> Result<fs::Metadata, StoreError>
 
 fn require_objects_dir(path: &Path) -> Result<(), StoreError> {
     let meta = fs::symlink_metadata(path).map_err(backing_open_error)?;
-    if crate::native_object_store::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
+    if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
         return Err(StoreError::BackingIntegrity);
     }
     Ok(())
@@ -444,16 +437,6 @@ fn same_contents_readers(
         return Err(StoreError::BackingIntegrity);
     }
     Ok(left_end == 0)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        text.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
-    }
-    text
 }
 
 fn check_object_bound(maximum: u64) -> Result<(), StoreError> {

@@ -5,29 +5,12 @@
 
 /// Lowercase hex of `bytes`.
 pub fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        text.push(char::from(DIGITS[usize::from(byte & 15)]));
-    }
-    text
+    df_types::hex::encode_hex(bytes)
 }
 
 /// The bytes a hex text stands for; `None` for a bad length or a non-hex digit.
 pub fn unhex(text: &str) -> Option<Vec<u8>> {
-    let bytes = text.as_bytes();
-    if !bytes.len().is_multiple_of(2) {
-        return None;
-    }
-    bytes
-        .chunks(2)
-        .map(|pair| {
-            let high = char::from(pair[0]).to_digit(16)?;
-            let low = char::from(pair[1]).to_digit(16)?;
-            u8::try_from(high * 16 + low).ok()
-        })
-        .collect()
+    df_types::hex::decode_hex_bytes(text)
 }
 
 macro_rules! finance_id {
@@ -47,17 +30,7 @@ macro_rules! finance_id {
             }
 
             pub fn from_hex(text: &str) -> Option<Self> {
-                let bytes = text.as_bytes();
-                if bytes.len() != 32 {
-                    return None;
-                }
-                let mut out = [0_u8; 16];
-                for (slot, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
-                    let high = char::from(pair[0]).to_digit(16)?;
-                    let low = char::from(pair[1]).to_digit(16)?;
-                    *slot = u8::try_from(high * 16 + low).ok()?;
-                }
-                Some(Self(out))
+                df_types::hex::decode_hex_exact::<16>(text).map(Self)
             }
 
             pub fn as_bytes(&self) -> &[u8; 16] {

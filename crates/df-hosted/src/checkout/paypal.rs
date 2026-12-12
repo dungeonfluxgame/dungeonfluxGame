@@ -358,8 +358,15 @@ impl Paypal {
                 // sweepable while unapproved visits never stamp `capture_started_at`.
                 if let Ok(order) = self.provider.inspect(order_id).await
                     && matches!(order.status.as_str(), "APPROVED" | "COMPLETED")
+                    && let Err(stamp_error) = self.mark_capture_started(operation).await
                 {
-                    let _ = self.mark_capture_started(operation).await;
+                    df_observe::record_audit_line(
+                        "CHECKOUT",
+                        format!(
+                            "CHECKOUT mark_capture_started_failed operation={operation_hex} \
+                             error={stamp_error:?}"
+                        ),
+                    );
                 }
                 return Err(error);
             }

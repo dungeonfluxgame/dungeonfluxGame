@@ -591,13 +591,44 @@ fn finish_ws_upgrade(
             let _unauth_permit = unauth_permit;
             let _principal_guard = principal_guard;
             let server_task = tokio::spawn(async move {
-                let _ = serve_grpc(incoming, service).await;
+                if let Err(error) = serve_grpc(incoming, service).await {
+                    df_observe::record_audit_line(
+                        "TABLE_GRPC",
+                        format!("TABLE_GRPC serve_ended error={error:?}"),
+                    );
+                }
             });
             let metrics = Arc::new(ConnectionMetrics::new(false));
             tokio::select! {
-                _ = permit.accept_websocket_measured(socket, Arc::clone(&metrics)) => {}
-                () = tokio::time::sleep(GRPC_WS_MAX_LIFETIME) => {}
-                () = watch_idle_metrics(metrics, GRPC_WS_IDLE_TIMEOUT) => {}
+                outcome = permit.accept_websocket_measured(socket, Arc::clone(&metrics)) => {
+                    if let Err(error) = outcome {
+                        df_observe::record_audit_line(
+                            "TABLE_GRPC",
+                            format!(
+                                "TABLE_GRPC tunnel_failed error_kind={:?}",
+                                error.kind()
+                            ),
+                        );
+                    }
+                }
+                () = tokio::time::sleep(GRPC_WS_MAX_LIFETIME) => {
+                    df_observe::record_audit_line(
+                        "TABLE_GRPC",
+                        format!(
+                            "TABLE_GRPC tunnel_expired max_lifetime_s={}",
+                            GRPC_WS_MAX_LIFETIME.as_secs()
+                        ),
+                    );
+                }
+                () = watch_idle_metrics(metrics, GRPC_WS_IDLE_TIMEOUT) => {
+                    df_observe::record_audit_line(
+                        "TABLE_GRPC",
+                        format!(
+                            "TABLE_GRPC tunnel_idle_timeout idle_s={}",
+                            GRPC_WS_IDLE_TIMEOUT.as_secs()
+                        ),
+                    );
+                }
             }
             server_task.abort();
         })

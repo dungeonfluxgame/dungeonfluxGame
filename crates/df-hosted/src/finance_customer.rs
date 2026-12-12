@@ -14,14 +14,12 @@ use df_account_app::wire::{
 use df_commerce::finance_ids::{OperationKey, PayerId, SessionKey, hex};
 use df_finance::customer_reads as reads;
 use df_portal::app_api::ports::{AllocationReplay, FundingTarget, PortError, PortResult};
-use df_types::{AccountId, CampaignId, OperationId, SessionId};
+use df_types::{AccountId, CampaignId, MICRO_DOLLARS_PER_CENT, OperationId, SessionId};
 
 use super::Finance;
 
 /// Statement lines in one page.
 const STATEMENT_PAGE_LINES: u32 = 50;
-/// A customer cent is this many micro-dollars.
-const MICRO_DOLLARS_PER_CENT: u64 = 10_000;
 /// The smallest hourly maximum a host may set for a custom pace, in cents: one cent.
 const CUSTOM_MINIMUM_CENTS_PER_HOUR: u32 = 1;
 
