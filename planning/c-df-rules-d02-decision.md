@@ -241,7 +241,7 @@ reviewed source identity and explicit unsupported result to this composition.
 The connecting consumer is existing `B-C-df-engine-D02`, “Define pending choice
 reaction and ruling continuations”, then `B-C-df-engine-I03`, “Implement
 pending-resolution resumption”. Those owners preserve this boundary in the engine's
-single pending continuation; its existing [D02 decision](c-df-engine-d02-decision.md)
+single pending continuation; its existing `c-df-engine-d02-decision.md` (archived)
 is a comparison boundary until coordinator approval. `df-session` supplies atomic
 commit/recovery.
 Their minimum eventual source paths are the approved private effect/trigger module

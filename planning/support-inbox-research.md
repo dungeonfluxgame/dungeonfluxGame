@@ -16,8 +16,8 @@ No customer-mailbox integration, autonomous agent, public ticket portal or gener
 | Governing source | Sections / decisions applied |
 |---|---|
 | [Coding style](coding-style.md), [Client architecture](client-architecture.md) | 2, 6-8, 10-12; thin Rust wasm, typed decisions, one meter/audit path, bounded owned work |
-| [LAUNCH decisions](../artifacts/tmp/agents/LAUNCH.md) | 21: metered Jev; 26: no supplier prices in replies; 27: F/B ownership; 28, 32-34: P app, one origin, operator MFA, host secrets/PKI |
-| [P2 brief](../artifacts/tmp/lanes/P2/brief.md) | Existing account detail tabs, scoped admin controls, opaque paging, 375 px, 700 KiB wasm budget |
+| `LAUNCH` decisions (ephemeral lane artifact) | 21: metered Jev; 26: no supplier prices in replies; 27: F/B ownership; 28, 32-34: P app, one origin, operator MFA, host secrets/PKI |
+| `P2` brief (ephemeral lane artifact) | Existing account detail tabs, scoped admin controls, opaque paging, 375 px, 700 KiB wasm budget |
 | [Finance ledger](finance-ledger-research.md) | 14.1-14.2, 18, 19-22: refund preview/outbox, disputes, idempotency, locks, restore |
 | [Account service](account-service-research.md) | 7.3, 7.5, 10, 13: verified identity, recovery, export/closure, operators and audit; newer D28/D34 override separate-login prose |
 | [Privacy review](privacy-compliance-review.md) | 4-7, 12 PRIV-04/05/08/10: processors, rights intake, retention, deletion, breach routing |

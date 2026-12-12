@@ -6,7 +6,7 @@ AI-powered tabletop adventures for a shared screen and each player's phone.
 
 **Status:** Active development; the local game is playable. Hosted accounts and billing are in development and are not deployed.
 
-DungeonFlux is an AI Dungeon Master for a living-room table. The adventure plays on a
+DungeonFlux is an AI Storyteller for a living-room table. The adventure plays on a
 shared TV or laptop display, and each player joins from their own phone, tablet or
 laptop. A Rust server owns the story, the dice and the rules, which follow the D&D
 SRD 5.2.1. The look is photographic: scenes, people and places are generated to read
@@ -25,6 +25,10 @@ The site publishes customer prices per table-hour at [pricing](docs/pricing/inde
   and `df-battle` from `df-battle-host` for 3D Gaussian-splat combat and the 5-wave high-level
   *Crucible of the Ashen Crown* gauntlet), with a shared TV display (`df-battlefield` /
   `df-playground`) and responsive player phone screens (`df-battle-hand` / `df-playground`).
+- 3D battle character and weapon pipeline: async Tripo H3.5 + Meshy `+Z` character rigs,
+  29 Mixamo class/race/style animation clips, Universal Weapon Rigging (`df-rig`) with
+  20 SRD weapons, pre-compressed Brotli/Gzip WASM delivery, WebP media caching, and optional
+  Living Storyboard Collage Mode on the TV stage.
 - Real-time **gRPC-over-WebSocket** state streaming (`df-protocol` `BattleService` +
   `df-rpc-bridge` mounted at `/battle/grpc`) replacing HTTP polling on both the 3D TV and phone
   hand WASM clients.
@@ -95,6 +99,7 @@ Git-ignored `.env` at the repository root or in your shell environment. The name
 | `DF_JEV_API_KEY` | Reading player actions, sorting portrait requests |
 | `FAL_KEY` (or `DF_FAL_KEY`) | Generated video clips, the FLUX picture option |
 | `BFL_API_KEY` | Alternate portrait route for mature character appearances |
+| `TRIPO_API_KEY` / `MESHY_API_KEY` | Async 3D hero character rig generation (`+Z` forward GLB) |
 | `WORLDLABS_API_KEY` | Explorable 3D places |
 
 Never commit keys or paste them into logs. Generated video is off by default.

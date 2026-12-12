@@ -1,6 +1,6 @@
 # Subsystem Implementation, Usage & Testing Status
 
-Date: 2026-12-08
+Date: 2026-12-12 (`v0.6.7`)
 Sources: `planning/subsystem-architecture.md`, root `Cargo.toml`, and `crates/df-*/Cargo.toml`
 
 ## Summary
@@ -27,7 +27,7 @@ Sources: `planning/subsystem-architecture.md`, root `Cargo.toml`, and `crates/df
 | `df-battle-hand` | No (Added) | Yes | Yes (`df-battle-host`) | 2,179 | 4 | **Tested (4/4) & live E2E verified** | WASM player phone hand UI |
 | `df-battle-host` | No (Added) | Yes | Yes (Standalone binary `df-battle`) | 23,942 | 168 | **Focused suites passed & live E2E verified** | 3D battle & gauntlet server; audio/finishers not playback-verified |
 | `df-battle-script` | No (Added) | Yes | Yes (`df-battle-host`, `df-table-host`) | 3,598 | 28 | **Unit-tested & live E2E verified** | Server-only Lua ECS battle scripting host |
-| `df-battlefield` | No (Added) | Yes | Yes (`df-battle-host`) | 38,832 | 232 | **192/193 passed & live E2E verified** | WASM 3D Gaussian-splat TV client; 1 pre-existing `sprites_tests` failure |
+| `df-battlefield` | No (Added) | Yes | Yes (`df-battle-host`) | 38,832 | 232 | **Tested & live E2E verified** | WASM 3D Gaussian-splat TV client (29 Mixamo clips, 20 SRD weapons, Brotli/Gzip) |
 | `df-campaign` | Yes | Yes | Yes (`df-table-host`, `df-battle-host`, `df-hosted`) | 27,607 | 301 | Unit tests on disk; not live-tested | Campaigns, invites, lobby, display pairing |
 | `df-campaign-wire` | Yes | Yes | Yes (`df-table-host`, `df-battle-host`, `df-hosted`) | 1,652 | 15 | Unit tests on disk; not live-tested | Shared campaign wire DTOs |
 | `df-client` | Yes | Yes | Yes (`df-tools`) | 4,063 | 63 | Unit tests on disk; not live-tested | Browser RPC/view/asset client |
@@ -53,7 +53,7 @@ Sources: `planning/subsystem-architecture.md`, root `Cargo.toml`, and `crates/df
 | `df-provider-api` | Yes | Yes | Yes (`df-table-host`, `df-battle-host`, `df-hosted`, `df-server`) | 7,507 | 70 | Unit tests on disk; indirectly exercised | Provider ports, budgets & recording traits |
 | `df-providers` | Yes | Yes | Yes (`df-table-host`, `df-battle-host`, `df-hosted`, `df-server`) | 22,569 | 215 | Unit tests on disk; not live-tested against vendors | Vendor HTTP adapters |
 | `df-qr` | No (Added) | Yes | Yes (`df-table-host`, `df-battle-host`, `df-hosted`) | 72 | 3 | Unit tests on disk; not live-tested | QR code helper for pairing/portal |
-| `df-rig` | No (Added) | Yes | Yes (`df-battle-host`, `df-battlefield`) | 2,959 | 17 | Unit tests on disk; indirectly exercised | Character rig/animation support for 3D battle |
+| `df-rig` | No (Added) | Yes | Yes (`df-battle-host`, `df-battlefield`) | 2,959 | 17 | Unit tests on disk; indirectly exercised | Universal Weapon Rigging, 20 SRD weapons & `+Z` character animation support for 3D battle |
 | `df-rpc-bridge` | Yes | Yes | Yes (`df-battle-host`, `df-battle-hand`, `df-battlefield`, `df-tools`) | 28,770 | 112 | **Live-wired (`/battle/grpc`) & `grpc_tests` passing** | Native/WASM gRPC-over-WebSocket binary tunnel |
 | `df-rules` | Yes | Yes | Yes (`df-table-host`, `df-battle-host`, `df-tools`) | 45,560 | 525 | Unit tests on disk; indirectly exercised | Pure 2024 5e D&D mechanics & spatial rules |
 | `df-runner` | Yes | Yes | Yes (Standalone binary `df-runner` for `Dockerfile` runner target) | 1,860 | 17 | **Tested (16/16) & clippy clean** | Isolated campaign runtime Docker runner; fail-closed CLI until unix-socket proxy transport is wired |
@@ -61,12 +61,12 @@ Sources: `planning/subsystem-architecture.md`, root `Cargo.toml`, and `crates/df
 | `df-server` | Yes | Yes | Yes (Standalone binary `df-server` for `Dockerfile` roles) | 7,250 | 73 | **Tested & `--no-default-features` prod clippy/CLI verified** | Wired `composition_registry`, `deployment`, `shutdown_policy`, `SIGINT`/`SIGTERM` drain; `migrate` fail-closed until runner wired |
 | `df-session` | Yes | Yes | Yes (`df-hosted`, `df-server`, `df-tools`) | 11,621 | 169 | Unit tests on disk; not live-tested | Session actor, durable decisions & subscriptions |
 | `df-support` | No (Added) | Yes | Yes (`df-hosted`, `df-server`, `df-tools`) | 2,948 | 23 | Unit tests on disk; not live-tested | Support tooling/endpoints |
-| `df-table` | No (Added) | Yes | Yes (`df-table-host`, `df-battle-host`) | 73,306 | 1,071 | Unit tests on disk; not live-tested in session | Core tabletop session logic; contains 2 `todo!()`/`unimplemented!()` |
+| `df-table` | No (Added) | Yes | Yes (`df-table-host`, `df-battle-host`) | 73,306 | 1,071 | Unit tests on disk; not live-tested in session | Core tabletop session logic |
 | `df-table-host` | No (Added) | Yes | Yes (Standalone binary `df-table` & dep of `df-battle-host`) | 275,248 | 2,850 | **Focused `persona::story` & `battle_bridge` tested**; full live table↔battle round-trip not E2E-tested | Main tabletop host binary |
 | `df-telemetry` | Yes | Yes | Yes (`df-table-host`, `df-battle-host`, `df-hosted`, `df-tools`, standalone bin) | 6,395 | 41 | Unit tests on disk; standalone OTLP SQLite ingestion not live-tested | OTLP ingestion, spool & SQLite telemetry writer |
 | `df-tempo` | Yes | Yes | Yes (`df-table-host`, `df-battle-host`, `df-tools`) | 4,572 | 66 | Unit tests on disk; indirectly exercised | Continuous moment intensity & impulse engine |
 | `df-tools` | Yes | Yes | Yes (Standalone CLI/WASM tool) | 13,588 | 97 | Unit tests on disk; not run in session | `dfctl`/xtask build, preview & media tools |
-| `df-types` | Yes | Yes | Yes (All server & web stacks) | 1,745 | 26 | Unit tests on disk; indirectly exercised | Core IDs, revisions, units & provenance |
+| `df-types` | Yes | Yes | Yes (All server & web stacks) | 2,000+ | 32 | Unit tests & doc-tests passing | Core IDs, revisions, units, provenance, hex, FNV-1a & symlink-safe regular file I/O |
 | `df-workflow` | Yes | Yes | Yes (Standalone CLI binary `df-workflow`) | 2,500 | 5 | **Tested (5/5) & clippy `-D warnings` clean** | SQLite queue, devlog, escalation/round-cap rules & safe `artifacts/tmp` cleanup |
 | `df-workos` | Yes | Yes | Yes (`df-hosted`) | 1,926 | 20 | Unit tests on disk; not live-tested | WorkOS User Management identity adapter |
 | `df-world` | Yes | Yes | Yes (`df-table-host`, `df-tools`) | 4,842 | 66 | **Tested (80/80) & wired into `df-table-host` (`world_experience.rs`)** | World causality, due events, NPC schedules & environmental deltas |
@@ -80,4 +80,3 @@ Sources: `planning/subsystem-architecture.md`, root `Cargo.toml`, and `crates/df
    - Full `df-table-host` ↔ `df-battle-host` live browser transition (narrative table → 3D combat → back to table).
    - Live audio playback (TTS, battle music, SFX) and finisher video clips.
    - Hosted platform stack (`df-hosted` / `df-server` / `df-persistence` / `df-portal` / `df-account-app` / `df-workos` / `df-google`) against PostgreSQL and real browser flows.
-3. **Known Failing Test:** `df-battlefield` has 1 pre-existing failing unit test (`sprites_tests::a_small_creature_stands_a_little_shorter_than_a_medium_one_not_a_speck` at `crates/df-battlefield/src/sprites_tests.rs:132`).

@@ -153,7 +153,7 @@ source-unsupported novel effects follow F47's explicit custom gate.
 
 ## Planning completion and remaining evidence
 
-The source-digested [Feature brief mapping](../development/evidence/feature-brief-mapping.json)
+The source-digested `development/evidence/feature-brief-mapping.json` (historical evidence artifact)
 retains all 15 numbered ideas, 15 priority rows, 10 table stakes and three phase
 lists. F45/F46/F47 have bounded MODEL/DELIVER/ACCEPT blueprints; four targeted
 acceptance plans extend existing implementation families. All remain pending until

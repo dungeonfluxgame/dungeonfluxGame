@@ -1,7 +1,7 @@
 # ADR 0001: SQLite-backed development workflow
 
 Date: 2026-09-29
-Status: Planning database provisioned; Rust coordinator implementation pending
+Status: Accepted (Rust CLI implemented in `crates/df-workflow` alongside `development/workflow.sqlite3`)
 
 ## Context
 

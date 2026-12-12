@@ -1,7 +1,7 @@
 # ADR 0003: Agent-written SQLite development log
 
 Date: 2026-09-29
-Status: Planning database/devlog provisioned; scoped runner implementation pending
+Status: Accepted (SQLite devlog CLI implemented in `crates/df-workflow` and `development/devlog.py`)
 
 ## Context
 

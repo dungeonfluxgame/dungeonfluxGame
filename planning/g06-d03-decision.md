@@ -9,7 +9,7 @@ Status: proposed policy decision; thresholds and recovery behavior remain to be 
 ## Decision
 
 Apply the existing per-instance native SQLite/spool topology from
-[G06-D01](g06-d01-decision.md). Preserve its one writer and distinct spool,
+`G06-D01` (see [Storage architecture](storage-architecture.md) and [Observability](observability.md)). Preserve its one writer and distinct spool,
 telemetry SQLite, workflow SQLite, PostgreSQL gameplay, and media failure
 domains. This document sets the candidate policy for the existing
 `TelemetryIngress`/receipt, `df-telemetry` ingestion-health, and `df-server`

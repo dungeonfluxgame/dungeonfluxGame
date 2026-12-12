@@ -27,7 +27,8 @@ plans, not implemented or verified game features.
   shells, incremental mounted updates, animation/resource lifetimes, recovery,
   accessibility and measured device acceptance.
 - [Subsystem architecture](subsystem-architecture.md): separate Rust crates,
-  a 41-crate map including tooling, and allowed direct dependencies.
+  planned crate map and allowed direct dependencies (see
+  [subsystem status](subsystem-status.md) for the current 53 `df-*` crates).
 - [Subsystem interfaces](subsystem-interfaces.md): public operations, ownership,
   durable commit/effect contracts, browser boundaries and integration guarantees.
 - [Feature inventory](feature-inventory.md): 44 capability areas mapped from the

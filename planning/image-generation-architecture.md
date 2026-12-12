@@ -601,20 +601,16 @@ These need an owner's decision before the phase that depends on them. Each row g
 
 ## Source anchors
 
-- [Current imagery execution](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-tools/src/gameplay/imagery.rs:1291)
-- [Creator classification and generation](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-tools/src/gameplay/creator_portraits.rs:502)
-- [Creator startup and dedicated accounts](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-tools/src/gameplay/creator_portrait_startup.rs:20)
-- [Animation frame prior-attempt guard](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-tools/src/gameplay/character_clips.rs:385)
-- [Animation direct image provider](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-tools/src/gameplay/character_clips.rs:1235)
-- [Generic fal image adapter](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-providers/src/fal_media.rs:338)
-- [Existing audience-aware request key](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-assets/src/media_request_key.rs)
-- [Existing durable catalog contract](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-assets/src/catalog_store.rs)
-- [Existing finance admission](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-finance/src/admit.rs)
-- [Existing provider outcome classification](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-provider-api/src/outcome.rs)
-- [Existing call-site/cost checks](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-tools/src/gameplay/cost_tests.rs)
-- [Existing Codex text invocation and disabled image feature](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-tools/src/gameplay/codex_cli.rs:372)
-- [Existing Codex process ownership primitives](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-tools/src/gameplay/codex_cli/windows_process.rs)
-- [Existing launcher picture settings](C:/Users/mreca/Desktop/dungeonfluxGame/config/dungeonflux.example.toml:45)
-- [Existing generation feature gates](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-tools/src/gameplay/media_policy.rs)
-- [Existing cost engine](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-tools/src/gameplay/cost.rs)
-- [Existing cost report and bill comparison](C:/Users/mreca/Desktop/dungeonfluxGame/crates/df-tools/src/gameplay/dev_control/cost.rs)
+- Legacy `df-tools` imagery execution: `crates/df-tools/src/gameplay/imagery.rs` (superseded by `df-imagery` and `df-table-host`)
+- Legacy creator classification and generation: `crates/df-tools/src/gameplay/creator_portraits.rs`
+- Legacy creator startup and dedicated accounts: `crates/df-tools/src/gameplay/creator_portrait_startup.rs`
+- Legacy animation frame guard and direct image provider: `crates/df-tools/src/gameplay/character_clips.rs`
+- [Generic fal image adapter](../crates/df-providers/src/fal_media.rs)
+- [Existing audience-aware request key](../crates/df-assets/src/media_request_key.rs)
+- [Existing durable catalog contract](../crates/df-assets/src/catalog_store.rs)
+- [Existing finance admission](../crates/df-finance/src/admit.rs)
+- [Existing provider outcome classification](../crates/df-provider-api/src/outcome.rs)
+- Legacy call-site/cost checks: `crates/df-tools/src/gameplay/cost_tests.rs`
+- Legacy Codex text invocation and process ownership: `crates/df-tools/src/gameplay/codex_cli.rs`
+- [Existing launcher picture settings](../config/dungeonflux.example.toml)
+- Legacy generation feature gates and cost engine: `crates/df-tools/src/gameplay/media_policy.rs`, `crates/df-tools/src/gameplay/cost.rs`, `crates/df-tools/src/gameplay/dev_control/cost.rs`

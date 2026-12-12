@@ -28,7 +28,7 @@ than skipping a legal trigger. An unavailable adjudicator leaves the ruling pend
 scoped decision. Neither a client input nor AI prose can inject arbitrary outcomes.
 
 `df-engine` owns the pending continuation in its candidate, according to canonical
-[engine D01](c-df-engine-d01-decision.md); required pending input stops dependent consequence work.
+`c-df-engine-d01-decision.md` (archived); required pending input stops dependent consequence work.
 `df-session` authenticates/rechecks principal, binding, owner fence and current context, resolves a
 previously committed operation before treating a retry as new input, and commits the pending change,
 draws/resources/facts atomically before publication. Client observed revision is a basis for relevant

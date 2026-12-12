@@ -16,7 +16,7 @@ setup, fairness/privacy, continuity, voice/tempo and repeat play—not crate cou
 
 “Covered” below means a concrete plan exists; it never means implemented or proved.
 The full section-4 row mapping and source digest are retained in
-[Gap brief mapping](../development/evidence/gap-brief-mapping.json).
+`development/evidence/gap-brief-mapping.json` (historical evidence artifact).
 
 | Assessment area | Disposition and canonical plans |
 | --- | --- |

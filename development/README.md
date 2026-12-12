@@ -3,8 +3,8 @@
 For the visual/media inspection workflow, see [Visual resource operations manual](visual-resource-manual.md).
 
 `workflow.sqlite3` contains the source-backed whole-project planning corpus using
-five tables: features, tasks, dependencies, attempts and append-only devlog.
-These are plans and review evidence; no Rust game or automated coordinator exists.
+five tables: features, tasks, dependencies, attempts and append-only devlog, managed
+by the Rust `df-workflow` CLI alongside the workspace's active Rust crates.
 `quality.sqlite3` is the separate installed quality skill's hash/review/finding
 cache, not an extra workflow table or a runtime telemetry database.
 
@@ -324,7 +324,7 @@ refuses startup. The startup line reads `CONTENT rating=mature` or `CONTENT rati
 DF_GAMEPLAY_CONTENT_RATING=restrained development/run-gameplay.sh
 ```
 
-- `mature`: the Dungeon Master runs a table of adults. Violence can be bloody and its
+- `mature`: the Storyteller runs a table of adults. Violence can be bloody and its
   consequences described, horror can be horrifying, villains can be cruel, interrogation and
   torture may appear as dark fiction, characters may swear when it fits them, and romance and
   seduction are played as adult scenes (an NPC still answers by its own temperament: a devout or
@@ -424,6 +424,11 @@ missing track in `data-music-state`. See `assets/music/source-manifest.json` for
 generated file and alignment metadata.
 
 ## Real Gaussian-splat scans as battle scenes
+
+> **Note (2026-12-12):** The `crates/df-render/` paths cited below refer to the archived prototype
+> renderer (`archive/pre-prune-2026-12-08`). Live 3D Gaussian-splat combat, camera framing, battle
+> feel, and Universal Weapon Rigging now live in `crates/df-battlefield/`, `crates/df-battle-host/`,
+> and `crates/df-rig/`.
 
 Real photogrammetry scans (streamed level-of-detail SOG scenes from superspl.at: `lod-meta.json`
 plus `<level>_<chunk>/` folders of WebP planes) can stage a fight. Scan data is large and some

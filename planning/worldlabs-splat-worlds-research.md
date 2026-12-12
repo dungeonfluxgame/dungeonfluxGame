@@ -61,10 +61,8 @@ the operation should be polled rather than resubmitted. Generation failures show
 up on the operation (`done` true with `error` set), not on the submit call. The
 scripts did not hit any error on disk.
 
-Sources: [Generate, saved](artifacts/tmp/worldlabs/docs/api_reference_worlds_generate.md),
-[Operations get, saved](artifacts/tmp/worldlabs/docs/api_reference_operations_get.md),
-[Export, saved](artifacts/tmp/worldlabs/docs/api_reference_worlds_export.md),
-[Errors, saved](artifacts/tmp/worldlabs/docs/api_errors.md),
+Sources: saved local snapshots `artifacts/tmp/worldlabs/docs/api_reference_worlds_generate.md`,
+`api_reference_operations_get.md`, `api_reference_worlds_export.md`, `api_errors.md`, and
 [Live errors](https://docs.worldlabs.ai/api/errors) (fetched 2026-10-17, not separately
 re-read here; the saved copy was used).
 
@@ -82,8 +80,8 @@ re-read here; the saved copy was used).
 The API default model is `marble-1.0`, but the docs say it will move to
 `marble-1.1`. The scripts always pass `model` explicitly.
 
-Sources: [Models, saved](artifacts/tmp/worldlabs/docs/api_models.md),
-[Marble models, saved](artifacts/tmp/worldlabs/docs/marble_models.md),
+Sources: saved local snapshots `artifacts/tmp/worldlabs/docs/api_models.md`,
+`marble_models.md`, and
 [API pricing, live](https://docs.worldlabs.ai/api/pricing) (fetched 2026-10-17).
 
 ### Credits and USD
@@ -132,7 +130,7 @@ user. Approved accounts can request about 30 per minute for standard models and
 about 90 per minute for draft. Limits are approximate, and they apply to starts,
 not to running jobs.
 
-Sources: [Rate limits, saved](artifacts/tmp/worldlabs/docs/api_rate-limits.md),
+Sources: saved local snapshot `artifacts/tmp/worldlabs/docs/api_rate-limits.md`, and
 [Live rate limits](https://docs.worldlabs.ai/api/rate-limits) (not re-fetched; saved copy used).
 
 ## 4. Outputs and their formats
@@ -177,9 +175,8 @@ known from disk. The GLB also carries a VEC4 unsigned-byte accessor (probably
 vertex colour) and a second VEC3 float accessor. Their meaning is not confirmed.
 
 Sources: [Export file specs, live](https://docs.worldlabs.ai/marble/export/specs) (fetched
-2026-10-17; saved copy `artifacts/tmp/worldlabs/docs/marble_export_specs.md`),
-[Export a world, saved](artifacts/tmp/worldlabs/docs/api_reference_worlds_export.md),
-[Mesh export, saved](artifacts/tmp/worldlabs/docs/marble_export_mesh.md).
+2026-10-17; saved local snapshots `artifacts/tmp/worldlabs/docs/marble_export_specs.md`,
+`api_reference_worlds_export.md`, `marble_export_mesh.md`).
 
 ## 5. The coordinate frame and scale
 
@@ -196,9 +193,8 @@ Sources: [Export file specs, live](https://docs.worldlabs.ai/marble/export/specs
 - The web viewer applies a 180 degree rotation about the X axis for generated
   assets. To move to OpenGL or Three.js, scale Y and Z by -1 and keep X.
 
-Sources: [Rendering SPZ files, saved](artifacts/tmp/worldlabs/docs/api_rendering-spz.md),
-[FAQ, saved](artifacts/tmp/worldlabs/docs/api_faq.md),
-[Export specs FAQ, live](https://docs.worldlabs.ai/marble/export/specs).
+Sources: saved local snapshots `artifacts/tmp/worldlabs/docs/api_rendering-spz.md`,
+`api_faq.md`, and [Export specs FAQ, live](https://docs.worldlabs.ai/marble/export/specs).
 
 ### A conflict in the release notes
 
@@ -210,7 +206,7 @@ today is therefore **unconfirmed**. The proof code assumes OpenCV. If the assump
 is wrong, the 180 degree flip would put the room upside down. This should be
 checked on a PLY with a known floor before the integration relies on it.
 
-Source: [Release notes, saved](artifacts/tmp/worldlabs/docs/marble_release-notes.md).
+Source: saved local snapshot `artifacts/tmp/worldlabs/docs/marble_release-notes.md`.
 
 ### What the code does
 
