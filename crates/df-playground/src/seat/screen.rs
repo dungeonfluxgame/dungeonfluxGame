@@ -8,6 +8,7 @@ use crate::phone_kit::act::ActionCard;
 use crate::phone_kit::glyph::PhoneGlyph;
 use crate::phone_kit::page::{Block, Row, Stat};
 use crate::phone_kit::shell::{ButtonKind, EmptyState, LoadingState, PhoneHeader, Pill, PillTone};
+use crate::scene::VisualDisplayMode;
 use crate::seat::wire::{
     DayEnd, HeroCard, HostChoice, HostStep, LobbyStep, RoomState, SeatCard, SeatHeroProfile,
     SeatView, StoryState, TableHero, TablePlayer, TableStage, TvScreen,
@@ -87,6 +88,8 @@ pub enum SeatTap {
     InspectHero(u64),
     /// Close the lobby hero profile inspector and return to the waiting table view.
     CloseHeroInspect,
+    /// Host phone switches the TV visual display mode (`PLAY_SEAT_VISUAL_MODE`).
+    VisualMode(VisualDisplayMode),
 }
 
 const TAP_PREFIX: &str = "seat:";
@@ -135,6 +138,7 @@ impl SeatTap {
             Self::ContributePool(cents) => format!("pool-add-{cents}"),
             Self::InspectHero(id) => format!("hero-inspect-{id}"),
             Self::CloseHeroInspect => "hero-inspect-close".to_owned(),
+            Self::VisualMode(mode) => format!("visual-mode-{}", mode.key()),
         };
         format!("{TAP_PREFIX}{word}")
     }
@@ -204,6 +208,11 @@ impl SeatTap {
                     word.strip_prefix("act-")
                         .and_then(LobbyStep::from_key)
                         .map(Self::Act)
+                })
+                .or_else(|| {
+                    word.strip_prefix("visual-mode-")
+                        .and_then(VisualDisplayMode::from_key)
+                        .map(Self::VisualMode)
                 }),
         }
     }

@@ -653,6 +653,9 @@ pub struct TvScene {
     /// An active 3D tactical battle embedded over the shared screen (see `overlay::ActiveBattle`).
     #[serde(default)]
     pub active_battle: Option<crate::overlay::ActiveBattle>,
+    /// Optional living storyboard mode and recent beat insets (`scene::StoryboardBoard`).
+    #[serde(default)]
+    pub storyboard: Option<crate::scene::StoryboardBoard>,
     pub elements: ElementSource,
 }
 

@@ -14,17 +14,21 @@ use df_battle_hand::wire::{ActRequest, HandError, HandReply, HeroRequest, RollRe
 
 use crate::arena::HandAnswer;
 use crate::hand::HandInput;
-use crate::routes::{BattleHost, send_file_within};
+use crate::routes::{BattleHost, CachePolicy, send_file_cached};
+
+/// Maximum length of a sanitized `client_request_id` idempotency key.
+const MAXIMUM_CLIENT_REQUEST_ID_BYTES: usize = 128;
 
 /// The phone page's file in the package directory.
 const PAGE_FILE: &str = "hand.html";
 
-pub async fn page(State(host): State<Arc<BattleHost>>) -> Response {
-    send_file_within(
+pub async fn page(State(host): State<Arc<BattleHost>>, headers: HeaderMap) -> Response {
+    send_file_cached(
         host.package_directory().to_path_buf(),
         host.package_path(PAGE_FILE),
         PAGE_FILE,
-        true,
+        CachePolicy::Revalidate,
+        &headers,
     )
     .await
 }
@@ -85,13 +89,34 @@ pub async fn view(
     }
 }
 
+fn sanitize_client_request_id(raw: Option<&str>) -> Option<&str> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAXIMUM_CLIENT_REQUEST_ID_BYTES
+        || !trimmed
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':' | b'.'))
+    {
+        return None;
+    }
+    Some(trimmed)
+}
+
 pub async fn claim(
     State(host): State<Arc<BattleHost>>,
     Path(level): Path<String>,
     headers: HeaderMap,
     Json(request): Json<HeroRequest>,
 ) -> Response {
-    answer(&host, &headers, &level, request.hero, HandInput::Claim).await
+    answer(
+        &host,
+        &headers,
+        &level,
+        request.hero,
+        HandInput::Claim,
+        request.client_request_id.as_deref(),
+    )
+    .await
 }
 
 pub async fn release(
@@ -100,7 +125,15 @@ pub async fn release(
     headers: HeaderMap,
     Json(request): Json<HeroRequest>,
 ) -> Response {
-    answer(&host, &headers, &level, request.hero, HandInput::Release).await
+    answer(
+        &host,
+        &headers,
+        &level,
+        request.hero,
+        HandInput::Release,
+        request.client_request_id.as_deref(),
+    )
+    .await
 }
 
 pub async fn act(
@@ -110,7 +143,15 @@ pub async fn act(
     Json(request): Json<ActRequest>,
 ) -> Response {
     let input = HandInput::Act(request.option);
-    answer(&host, &headers, &level, request.hero, input).await
+    answer(
+        &host,
+        &headers,
+        &level,
+        request.hero,
+        input,
+        request.client_request_id.as_deref(),
+    )
+    .await
 }
 
 pub async fn roll(
@@ -120,7 +161,15 @@ pub async fn roll(
     Json(request): Json<RollRequest>,
 ) -> Response {
     let input = HandInput::Roll(request.stamp);
-    answer(&host, &headers, &level, request.hero, input).await
+    answer(
+        &host,
+        &headers,
+        &level,
+        request.hero,
+        input,
+        request.client_request_id.as_deref(),
+    )
+    .await
 }
 
 /// What a request names besides its hero, for its log line.
@@ -133,13 +182,15 @@ fn named_option(input: HandInput) -> String {
 }
 
 /// Plays `input` for `hero`, when the host's seats let the phone play it, and answers with the
-/// battle after it, or why it was turned down.
+/// battle after it, or why it was turned down. Replayed `client_request_id` keys return the exact
+/// cached [`HandReply`] without re-executing the turn.
 async fn answer(
     host: &BattleHost,
     headers: &HeaderMap,
     level: &str,
     hero: String,
     input: HandInput,
+    client_request_id: Option<&str>,
 ) -> Response {
     let started = Instant::now();
     if let Err(error) = host.seats().check(headers, level, &hero).await {
@@ -148,6 +199,32 @@ async fn answer(
     let Some(arena) = host.hand_arena(level).await else {
         return rejected(host, level, &hero, Some(input), HandError::BattleFailed);
     };
+    let request_id = sanitize_client_request_id(client_request_id);
+    let arena_id = arena.id();
+    if let Some(req_id) = request_id
+        && let Some(cached) = host.hand_idempotent_lookup(level, arena_id, &hero, req_id)
+    {
+        let mut fields = serde_json::Map::new();
+        fields.insert("level".to_owned(), serde_json::json!(level));
+        fields.insert("hero".to_owned(), serde_json::json!(hero));
+        fields.insert("request".to_owned(), serde_json::json!(input.key()));
+        host.log_structured(
+            "hand",
+            "info",
+            "hand_idempotent_replay",
+            format!(
+                "hand {} replayed cached reply on {level} hero={hero}",
+                input.key()
+            ),
+            fields,
+        );
+        return match cached {
+            reply @ HandReply::Done { .. } => Json(reply).into_response(),
+            HandReply::Rejected { error, message } => {
+                (status(error), Json(HandReply::Rejected { error, message })).into_response()
+            }
+        };
+    }
     let waited_ms = match input {
         HandInput::Act(option) => arena
             .hand_waited_ms(&hero, option.stamp)
@@ -176,15 +253,29 @@ async fn answer(
                 format!("hand {} on {level} hero={hero}", input.key()),
                 fields,
             );
-            Json(HandReply::Done {
+            let reply = HandReply::Done {
                 view: Box::new(view),
-            })
-            .into_response()
+            };
+            if let Some(req_id) = request_id {
+                host.hand_idempotent_store(level, arena_id, &hero, req_id, reply.clone());
+            }
+            Json(reply).into_response()
         }
         Ok(HandAnswer {
             outcome: Err(error),
             ..
-        }) => rejected(host, level, &hero, Some(input), error),
+        }) => {
+            if let Some(req_id) = request_id
+                && error != HandError::BattleFailed
+            {
+                let reply = HandReply::Rejected {
+                    error,
+                    message: error.words().to_owned(),
+                };
+                host.hand_idempotent_store(level, arena_id, &hero, req_id, reply);
+            }
+            rejected(host, level, &hero, Some(input), error)
+        }
         Err(error) => {
             let mut fields = serde_json::Map::new();
             fields.insert("level".to_owned(), serde_json::json!(level));

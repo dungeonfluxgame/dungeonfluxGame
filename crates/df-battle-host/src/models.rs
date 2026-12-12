@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use df_battle_script::{BattleSnapshot, FeedEvent};
@@ -27,7 +27,7 @@ use crate::custom_model::CustomModelStore;
 use crate::dice::{DicePoll, HoldClock};
 use crate::feed::{HIDDEN_EVENTS, actor_of, cue_of, path_of, target_of};
 use crate::limits::SQUARE_M;
-use crate::routes::{BattleHost, sanitize_log_token, send_file_within};
+use crate::routes::{BattleHost, CachePolicy, sanitize_log_token, send_file_cached};
 use crate::view::combatant_view;
 
 /// The models' folder in the battle assets folder.
@@ -58,8 +58,12 @@ fn record(line: String) {
 }
 
 /// GET `wire::path::MODEL_FILE`: a file of the models folder, when its manifest lists it. The
-/// manifest and the clips are sent fresh; a model (megabytes) may be cached.
-pub async fn file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>) -> Response {
+/// manifest revalidates via `ETag`; static models, clips, and skeleton tables are cached.
+pub async fn file(
+    State(host): State<Arc<BattleHost>>,
+    Path(file): Path<String>,
+    headers: HeaderMap,
+) -> Response {
     let assets = host.assets_directory().to_owned();
     let listed = tokio::task::spawn_blocking(move || {
         read_manifest(&assets).map(|manifest| {
@@ -88,10 +92,14 @@ pub async fn file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>)
             "BATTLE models manifest served characters={characters}"
         ));
     }
-    let fresh = !file.ends_with(".glb");
+    let policy = if file == MODELS_MANIFEST_FILE {
+        CachePolicy::Revalidate
+    } else {
+        CachePolicy::StaticAsset
+    };
     let root = host.assets_directory().join(MODELS_DIRECTORY);
     let path: PathBuf = root.join(&file);
-    send_file_within(root, path, &file, fresh).await
+    send_file_cached(root, path, &file, policy, &headers).await
 }
 
 /// How the page times the modelled figures, read once per battle from the models manifest, its

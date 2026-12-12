@@ -258,6 +258,32 @@ pub struct EncounterSpec {
     pub allies: Vec<EncounterAllySpec>,
 }
 
+/// Wire-compatible per-combatant SRD 5.2.1 weapon, shield, and focus loadout forwarded to
+/// `df-battle-host` for 3D bone-socket attachment.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeaponLoadoutPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_hand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_hand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranged: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+    #[serde(default)]
+    pub versatile_two_handed: bool,
+}
+
+impl WeaponLoadoutPayload {
+    fn is_empty(&self) -> bool {
+        self.main_hand.is_none()
+            && self.off_hand.is_none()
+            && self.ranged.is_none()
+            && self.focus.is_none()
+    }
+}
+
 /// Wire-compatible per-combatant visual override forwarded to `df-battle-host`
 /// (`ALPHA-153`, `ALPHA-154`, `ALPHA-171`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -276,6 +302,8 @@ pub struct CombatantVisualPayload {
     pub species_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anim_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loadout: Option<WeaponLoadoutPayload>,
 }
 
 /// Normalizes a hero sheet's SRD 5.2.1 class field to its closed snake_case key.
@@ -387,6 +415,567 @@ fn derive_hero_anim_style(class_id: &str, sheet: Option<&serde_json::Value>) -> 
         }
         _ => "heavy_knight",
     }
+}
+
+/// Closed SRD 5.2.1 weapon properties used strictly by canonical ID to assemble
+/// [`WeaponLoadoutPayload`] (zero prose keyword matching).
+#[derive(Clone, Copy)]
+struct SrdWeaponTraits {
+    id: &'static str,
+    is_ranged: bool,
+    is_thrown: bool,
+    is_light: bool,
+    is_two_handed: bool,
+    is_versatile: bool,
+    is_dagger: bool,
+}
+
+const CLOSED_SRD_WEAPONS: &[SrdWeaponTraits] = &[
+    SrdWeaponTraits {
+        id: "club",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: true,
+        is_two_handed: false,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "dagger",
+        is_ranged: false,
+        is_thrown: true,
+        is_light: true,
+        is_two_handed: false,
+        is_versatile: false,
+        is_dagger: true,
+    },
+    SrdWeaponTraits {
+        id: "greatclub",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: true,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "handaxe",
+        is_ranged: false,
+        is_thrown: true,
+        is_light: true,
+        is_two_handed: false,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "javelin",
+        is_ranged: false,
+        is_thrown: true,
+        is_light: false,
+        is_two_handed: false,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "light_hammer",
+        is_ranged: false,
+        is_thrown: true,
+        is_light: true,
+        is_two_handed: false,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "mace",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: false,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "quarterstaff",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: false,
+        is_versatile: true,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "sickle",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: true,
+        is_two_handed: false,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "spear",
+        is_ranged: false,
+        is_thrown: true,
+        is_light: false,
+        is_two_handed: false,
+        is_versatile: true,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "dart",
+        is_ranged: true,
+        is_thrown: true,
+        is_light: false,
+        is_two_handed: false,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "light_crossbow",
+        is_ranged: true,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: true,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "shortbow",
+        is_ranged: true,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: true,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "sling",
+        is_ranged: true,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: false,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "battleaxe",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: false,
+        is_versatile: true,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "flail",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: false,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "glaive",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: true,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "greataxe",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: true,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "greatsword",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: true,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "halberd",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: true,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "lance",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: true,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "longsword",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: false,
+        is_versatile: true,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "maul",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: true,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "morningstar",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: false,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "pike",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: true,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "rapier",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: false,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "scimitar",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: true,
+        is_two_handed: false,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "shortsword",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: true,
+        is_two_handed: false,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "trident",
+        is_ranged: false,
+        is_thrown: true,
+        is_light: false,
+        is_two_handed: false,
+        is_versatile: true,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "warhammer",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: false,
+        is_versatile: true,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "war_pick",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: false,
+        is_versatile: true,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "whip",
+        is_ranged: false,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: false,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "blowgun",
+        is_ranged: true,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: false,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "hand_crossbow",
+        is_ranged: true,
+        is_thrown: false,
+        is_light: true,
+        is_two_handed: false,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "heavy_crossbow",
+        is_ranged: true,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: true,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "longbow",
+        is_ranged: true,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: true,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "musket",
+        is_ranged: true,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: true,
+        is_versatile: false,
+        is_dagger: false,
+    },
+    SrdWeaponTraits {
+        id: "pistol",
+        is_ranged: true,
+        is_thrown: false,
+        is_light: false,
+        is_two_handed: false,
+        is_versatile: false,
+        is_dagger: false,
+    },
+];
+
+const CLOSED_SRD_FOCUS_IDS: &[&str] = &[
+    "arcane_focus_staff",
+    "druidic_focus_wooden_staff",
+    "arcane_focus_wand",
+    "druidic_focus_yew_wand",
+    "arcane_focus_rod",
+    "arcane_focus_crystal",
+    "arcane_focus_orb",
+    "holy_symbol_reliquary",
+    "holy_symbol_amulet",
+    "holy_symbol_emblem",
+    "druidic_focus_sprig_of_mistletoe",
+    "spellbook",
+];
+
+fn lookup_closed_weapon(raw: &str) -> Option<&'static SrdWeaponTraits> {
+    let normalized = raw.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+    CLOSED_SRD_WEAPONS
+        .iter()
+        .find(|weapon| weapon.id == normalized.as_str())
+}
+
+fn lookup_closed_focus(raw: &str) -> Option<&'static str> {
+    let normalized = raw.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+    CLOSED_SRD_FOCUS_IDS
+        .iter()
+        .copied()
+        .find(|&id| id == normalized.as_str())
+}
+
+fn starter_loadout_for_class(class_id: &str) -> Option<WeaponLoadoutPayload> {
+    let mk = |main: Option<&str>, off: Option<&str>, ranged: Option<&str>, focus: Option<&str>| {
+        let versatile = main
+            .and_then(lookup_closed_weapon)
+            .is_some_and(|w| w.is_versatile)
+            && off.is_none();
+        WeaponLoadoutPayload {
+            main_hand: main.map(ToOwned::to_owned),
+            off_hand: off.map(ToOwned::to_owned),
+            ranged: ranged.map(ToOwned::to_owned),
+            focus: focus.map(ToOwned::to_owned),
+            versatile_two_handed: versatile,
+        }
+    };
+    match class_id {
+        "barbarian" => Some(mk(Some("greataxe"), None, Some("handaxe"), None)),
+        "bard" => Some(mk(Some("rapier"), Some("dagger"), None, None)),
+        "cleric" => Some(mk(
+            Some("mace"),
+            Some("shield"),
+            None,
+            Some("holy_symbol_amulet"),
+        )),
+        "druid" => Some(mk(
+            Some("quarterstaff"),
+            Some("shield"),
+            None,
+            Some("druidic_focus_wooden_staff"),
+        )),
+        "fighter" => Some(mk(Some("longsword"), Some("shield"), Some("javelin"), None)),
+        "monk" => Some(mk(Some("spear"), None, Some("dagger"), None)),
+        "paladin" => Some(mk(
+            Some("longsword"),
+            Some("shield"),
+            Some("javelin"),
+            Some("holy_symbol_amulet"),
+        )),
+        "ranger" => Some(mk(
+            Some("scimitar"),
+            Some("shortsword"),
+            Some("longbow"),
+            None,
+        )),
+        "rogue" => Some(mk(
+            Some("shortsword"),
+            Some("dagger"),
+            Some("shortbow"),
+            None,
+        )),
+        "sorcerer" => Some(mk(Some("dagger"), None, None, Some("arcane_focus_orb"))),
+        "warlock" => Some(mk(
+            Some("dagger"),
+            None,
+            Some("light_crossbow"),
+            Some("arcane_focus_wand"),
+        )),
+        "wizard" => Some(mk(Some("quarterstaff"), None, None, Some("spellbook"))),
+        _ => None,
+    }
+}
+
+/// Deterministically derives a hero's [`WeaponLoadoutPayload`] from structured sheet
+/// `attacks[*].id` and exact SRD 5.2.1 `equipment` entries
+/// (`df_rules::srd_equipment_prices::equipment`), falling back to the closed SRD 5.2.1 class
+/// starter kit when a sheet lists no weapons.
+fn derive_hero_weapon_loadout(
+    class_id: Option<&str>,
+    sheet: Option<&serde_json::Value>,
+) -> Option<WeaponLoadoutPayload> {
+    let mut weapon_ids: Vec<&'static str> = sheet
+        .and_then(|s| s.get("attacks"))
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("id").and_then(serde_json::Value::as_str))
+                .filter_map(lookup_closed_weapon)
+                .map(|w| w.id)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut has_shield = false;
+    let mut focus: Option<&'static str> = None;
+    if let Some(items) = sheet
+        .and_then(|s| s.get("equipment"))
+        .and_then(serde_json::Value::as_array)
+    {
+        for item in items.iter().filter_map(serde_json::Value::as_str) {
+            let trimmed = item.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let kebab = trimmed.to_ascii_lowercase().replace(['_', ' '], "-");
+            if let Some(entry) = df_rules::srd_equipment_prices::equipment(&kebab) {
+                match entry.category {
+                    df_rules::srd_equipment_prices::EquipmentCategory::Shield => {
+                        has_shield = true;
+                    }
+                    df_rules::srd_equipment_prices::EquipmentCategory::SimpleWeapon
+                    | df_rules::srd_equipment_prices::EquipmentCategory::MartialWeapon => {
+                        if let Some(weapon) = lookup_closed_weapon(entry.id)
+                            && !weapon_ids.contains(&weapon.id)
+                        {
+                            weapon_ids.push(weapon.id);
+                        }
+                    }
+                    _ => {}
+                }
+                if focus.is_none() {
+                    focus = lookup_closed_focus(entry.id);
+                }
+            } else if trimmed.eq_ignore_ascii_case("shield") {
+                has_shield = true;
+            } else if focus.is_none() {
+                focus = lookup_closed_focus(trimmed);
+            }
+        }
+    }
+
+    if weapon_ids.is_empty() && !has_shield && focus.is_none() {
+        return class_id.and_then(starter_loadout_for_class);
+    }
+
+    let specs: Vec<&'static SrdWeaponTraits> = weapon_ids
+        .iter()
+        .filter_map(|id| lookup_closed_weapon(id))
+        .collect();
+    let mut melee: Vec<&'static SrdWeaponTraits> =
+        specs.iter().copied().filter(|w| !w.is_ranged).collect();
+    melee.sort_by_key(|w| {
+        if w.is_two_handed {
+            0_u8
+        } else if !w.is_thrown && !w.is_dagger {
+            1_u8
+        } else if !w.is_dagger {
+            2_u8
+        } else {
+            3_u8
+        }
+    });
+
+    let main = melee.first().copied();
+    let mut off_hand = has_shield.then(|| "shield".to_owned());
+    if off_hand.is_none()
+        && let Some(primary) = main
+        && primary.is_light
+    {
+        if let Some(second) = melee.iter().skip(1).copied().find(|w| w.is_light) {
+            off_hand = Some(second.id.to_owned());
+        } else if weapon_ids.iter().filter(|&&id| id == primary.id).count() >= 2 {
+            off_hand = Some(primary.id.to_owned());
+        }
+    }
+    let ranged = specs
+        .iter()
+        .copied()
+        .find(|w| w.is_ranged)
+        .or_else(|| specs.iter().copied().find(|w| w.is_thrown))
+        .map(|w| w.id.to_owned());
+    let main_hand = main.map(|w| w.id.to_owned());
+    let versatile_two_handed = main.is_some_and(|w| w.is_versatile) && off_hand.is_none();
+
+    let loadout = WeaponLoadoutPayload {
+        main_hand,
+        off_hand,
+        ranged,
+        focus: focus.map(ToOwned::to_owned),
+        versatile_two_handed,
+    };
+    (!loadout.is_empty()).then_some(loadout)
 }
 
 /// Maps a closed SRD 5.2.1 monster stat block id to its default `(anim_style, species_id)`.
@@ -1090,6 +1679,7 @@ async fn collect_hero_and_npc_visuals(
         let anim_style = class_id
             .as_deref()
             .map(|class| derive_hero_anim_style(class, sheet_json).to_owned());
+        let loadout = derive_hero_weapon_loadout(class_id.as_deref(), sheet_json);
 
         if let Some(num) = hero_num {
             let glb_path = crate::creation::model_3d::hero_glb_path(app.players_dir(), num);
@@ -1174,6 +1764,7 @@ async fn collect_hero_and_npc_visuals(
             || class_id.is_some()
             || species_id.is_some()
             || anim_style.is_some()
+            || loadout.is_some()
         {
             visuals.insert(
                 hero_id.clone(),
@@ -1185,6 +1776,7 @@ async fn collect_hero_and_npc_visuals(
                     class_id,
                     species_id,
                     anim_style,
+                    loadout,
                 },
             );
         }
@@ -1221,6 +1813,7 @@ async fn collect_hero_and_npc_visuals(
                     class_id: None,
                     species_id: species_id.map(ToOwned::to_owned),
                     anim_style: anim_style.map(ToOwned::to_owned),
+                    loadout: None,
                 },
             );
         }
@@ -4908,5 +5501,43 @@ mod tests {
         assert_eq!(seen_after_ids.lock().unwrap().last(), Some(&Some(2)));
 
         server.abort();
+    }
+
+    #[test]
+    fn derive_hero_weapon_loadout_maps_structured_attacks_equipment_and_class_fallbacks() {
+        let fighter_sheet = serde_json::json!({
+            "attacks": [{ "id": "longsword" }, { "id": "javelin" }],
+            "equipment": ["Chain Mail", "Shield"]
+        });
+        let fighter =
+            derive_hero_weapon_loadout(Some("fighter"), Some(&fighter_sheet)).expect("fighter");
+        assert_eq!(fighter.main_hand.as_deref(), Some("longsword"));
+        assert_eq!(fighter.off_hand.as_deref(), Some("shield"));
+        assert_eq!(fighter.ranged.as_deref(), Some("javelin"));
+        assert!(!fighter.versatile_two_handed);
+
+        let ranger_sheet = serde_json::json!({
+            "attacks": [{ "id": "scimitar" }, { "id": "shortsword" }, { "id": "longbow" }],
+            "equipment": ["Studded Leather Armor"]
+        });
+        let ranger =
+            derive_hero_weapon_loadout(Some("ranger"), Some(&ranger_sheet)).expect("ranger");
+        assert_eq!(ranger.main_hand.as_deref(), Some("scimitar"));
+        assert_eq!(ranger.off_hand.as_deref(), Some("shortsword"));
+        assert_eq!(ranger.ranged.as_deref(), Some("longbow"));
+
+        let wizard_sheet = serde_json::json!({
+            "attacks": [{ "id": "quarterstaff" }],
+            "equipment": ["Spellbook"]
+        });
+        let wizard =
+            derive_hero_weapon_loadout(Some("wizard"), Some(&wizard_sheet)).expect("wizard");
+        assert_eq!(wizard.main_hand.as_deref(), Some("quarterstaff"));
+        assert_eq!(wizard.focus.as_deref(), Some("spellbook"));
+        assert!(wizard.versatile_two_handed);
+
+        let fallback = derive_hero_weapon_loadout(Some("barbarian"), None).expect("barbarian");
+        assert_eq!(fallback.main_hand.as_deref(), Some("greataxe"));
+        assert_eq!(fallback.ranged.as_deref(), Some("handaxe"));
     }
 }

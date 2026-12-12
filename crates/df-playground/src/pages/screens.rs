@@ -12,9 +12,11 @@ use crate::phone_kit::PhonePanels;
 use crate::phone_kit::nav::page_action;
 use crate::phone_kit::page::{Block, Chip, MapNode, MapWay, Mark, NodeState, PickCard, Row, Stat};
 use crate::phone_kit::shell::{
-    ButtonKind, ButtonSpec, EmptyState, MoreLink, PillTone, TabBadge, TabKey,
+    ButtonKind, ButtonSpec, EmptyState, MoreControlGroup, MoreLink, MorePillOption, PillTone,
+    TabBadge, TabKey,
 };
 use crate::phone_kit::talk::{CastMember, TalkPanel, ThreadLine};
+use crate::scene::VisualDisplayMode;
 use crate::seat::screen::SeatTap;
 use crate::seat::wire::{HostChoice, LobbyStep, SeatView, StoryLine};
 use crate::sound_plan::MUTE_TOGGLE_ACTION;
@@ -2307,6 +2309,30 @@ pub fn live_more_links(inputs: LiveMoreInputs) -> Vec<MoreLink> {
         });
     }
     out
+}
+
+/// Host-only segmented controls shown inside Phone **More -> Host controls** (returns empty for
+/// non-host players).
+pub fn live_more_host_controls(
+    is_host: bool,
+    visual_mode: VisualDisplayMode,
+) -> Vec<MoreControlGroup> {
+    if !is_host {
+        return Vec::new();
+    }
+    let options = VisualDisplayMode::ALL
+        .into_iter()
+        .map(|mode| MorePillOption {
+            label: mode.short_label().to_owned(),
+            action: SeatTap::VisualMode(mode).action(),
+            active: mode == visual_mode,
+        })
+        .collect();
+    vec![MoreControlGroup {
+        heading: "Host controls".to_owned(),
+        label: "TV display mode".to_owned(),
+        options,
+    }]
 }
 
 /// The in-app Credits & Legal sheet containing the verbatim SRD 5.2.1 CC-BY-4.0 notice.

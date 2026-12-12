@@ -44,10 +44,11 @@ use df_playground::seat::wire::{
     HeroChronicleEntry, HeroDeleteRequest, HeroExportRequest, HeroImportRequest, HeroPassportReply,
     HeroRenameRequest, HeroesReply, HostChoice, HostClaimReply, HostClaimRequest, JoinRequest,
     JoinStatus, LobbyStep, PLAY_SEAT_CLUES_COMBINE, PLAY_SEAT_CLUES_DELETE,
-    PLAY_SEAT_CLUES_ILLUSTRATE, PLAY_SEAT_CLUES_RESTORE, PoolContributeRequest, RoomPrivacyReply,
-    RoomPrivacyRequest, RoomReply, RoomState, SayKind, SeatAction, SeatCard, SeatHeroAbility,
-    SeatHeroProfile, SeatIntentReply, SeatOutcome, SeatStory, SeatStt, SeatView,
-    SessionPoolSummary, SessionPoolView, StoryLine, TableHero, TablePlayer, TableStage, TvScreen,
+    PLAY_SEAT_CLUES_ILLUSTRATE, PLAY_SEAT_CLUES_RESTORE, PLAY_SEAT_VISUAL_MODE,
+    PoolContributeRequest, RoomPrivacyReply, RoomPrivacyRequest, RoomReply, RoomState, SayKind,
+    SeatAction, SeatCard, SeatHeroAbility, SeatHeroProfile, SeatIntentReply, SeatOutcome,
+    SeatStory, SeatStt, SeatView, SessionPoolSummary, SessionPoolView, StoryLine, TableHero,
+    TablePlayer, TableStage, TvScreen, VisualModeReply, VisualModeRequest,
 };
 use df_rules::local_journey::valid_character_name;
 use df_table::lobby::LobbyAction;
@@ -1168,6 +1169,7 @@ pub(crate) async fn build_seat_view(
                 }
             }),
             party_profiles,
+            visual_mode: state.narrative().visual_mode(),
         })
     }
     .await;
@@ -2758,6 +2760,43 @@ async fn start_scenario(
     } else {
         Err(SeatError::NotApplied)
     }
+}
+
+/// `POST PLAY_SEAT_VISUAL_MODE`: switches the TV visual display mode (`full_frame`, `collage_pip`,
+/// or `collage_strip`), persists it to `live-state.json` when active, and immediately updates the
+/// TV storyboard overlay (`SceneChange::Storyboard`). Host-only (`not_host` otherwise).
+async fn seat_visual_mode(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let SeatCaller { record } = SeatCaller::of(&state, &headers).await?;
+        check_seat_custody(&state, record.seat).await?;
+        let ask: VisualModeRequest = read_body(body).map_err(SeatError::from)?;
+        require_host(&state, "visual_mode", record.seat)?;
+        let board = state.narrative().set_visual_mode(ask.mode);
+        let _ = crate::playground::apply_scene_changes(
+            &state,
+            vec![SceneChange::Storyboard {
+                board: board.clone(),
+            }],
+        )
+        .await;
+        if let Some(checkpoint) = load_checkpoint(&state) {
+            save_checkpoint(&state, &checkpoint);
+        }
+        state.announce_change();
+        state.record_line_and_echo(format!(
+            "SEAT visual_mode seat={} mode={} insets={}",
+            record.seat,
+            ask.mode.key(),
+            board.insets.len()
+        ));
+        Ok::<_, SeatError>(VisualModeReply { mode: ask.mode })
+    }
+    .await;
+    answer_phone(&state, result)
 }
 
 /// `POST PLAY_SEAT_PRIVACY`: toggles whether the TV lobby hides both the room join code and QR
@@ -4516,6 +4555,7 @@ pub(crate) fn player_router(state: Arc<AppState>) -> Router {
         .route(PLAY_SEAT_POOL, get(seat_pool))
         .route(PLAY_SEAT_POOL_CONTRIBUTE, post(seat_pool_contribute))
         .route(PLAY_SEAT_PRIVACY, post(room_privacy))
+        .route(PLAY_SEAT_VISUAL_MODE, post(seat_visual_mode))
         .route(PLAY_SEAT_HOST, post(host_claim))
         .route(path::PLAY_SEAT_HOST_SKIP, post(host_skip_seat))
         .route(path::PLAY_SEAT_HOST_KICK, post(host_kick_seat))
@@ -5875,5 +5915,217 @@ mod rate_limit_tests {
         let _ = crate::battle_session::finish_battle(&state, None).await;
         server.abort();
         battle_server.abort();
+    }
+
+    #[tokio::test]
+    async fn visual_mode_route_enforces_host_seat_and_syncs_tv_storyboard_live() {
+        use std::sync::Arc;
+
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        use crate::seat::book::Book;
+        use crate::seat::key::KeyHash;
+        use crate::state::AppState;
+        use df_playground::overlay::Edit;
+        use df_playground::scene::{StoryboardInset, VisualDisplayMode};
+        use df_playground::seat::wire::PLAY_SEAT_VISUAL_MODE;
+
+        async fn post_json(
+            addr: std::net::SocketAddr,
+            uri: &str,
+            seat_key: &str,
+            body: &str,
+        ) -> (u16, String) {
+            let mut stream = TcpStream::connect(addr).await.expect("connect");
+            let req = format!(
+                "POST {uri} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
+                 {}: {seat_key}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\n\r\n{body}",
+                df_playground::path::SEAT_KEY_HEADER,
+                body.len()
+            );
+            stream.write_all(req.as_bytes()).await.expect("write");
+            let mut raw = Vec::new();
+            stream.read_to_end(&mut raw).await.expect("read");
+            let text = String::from_utf8_lossy(&raw).into_owned();
+            let status = text
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|code| code.parse::<u16>().ok())
+                .expect("status code");
+            (status, text)
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let assets = dir.path().join("assets");
+        std::fs::create_dir_all(assets.join("fixtures")).expect("fixtures dir");
+        std::fs::write(
+            assets.join("fixtures").join("painters_day.json"),
+            r#"{
+                "name": "Lobby",
+                "description": "Test fixture",
+                "tv": {
+                    "place": "",
+                    "status": {"kind": "ok"},
+                    "caption": null,
+                    "backdrop": null,
+                    "card": null,
+                    "pills": {"logo": "inline"},
+                    "party": [],
+                    "seats": null,
+                    "roleplay": {"title": null, "bubbles": [], "caption": null},
+                    "elements": []
+                },
+                "phone": {
+                    "hero": "The painter",
+                    "goal": null,
+                    "status": {"kind": "ok"},
+                    "narration": [],
+                    "suggested": [],
+                    "groups": [],
+                    "unavailable": [],
+                    "note": null,
+                    "image": null
+                }
+            }"#,
+        )
+        .expect("writes fixture");
+        std::fs::create_dir_all(assets.join("media")).expect("media dir");
+        std::fs::write(
+            assets.join("media").join("inset-demo.png"),
+            b"\x89PNG\r\n\x1a\ndemo",
+        )
+        .expect("writes inset media");
+        std::fs::create_dir_all(dir.path().join("pkg")).expect("pkg dir");
+        let files = crate::playground::PlaygroundFiles::new(assets, dir.path().join("pkg"));
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::testkit::registry_from(&[
+                df_table::testkit::MARKER_KIND,
+            ])),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        let host_key = "3333333333333333333333333333333333333333333333333333333333333333";
+        let guest_key = "4444444444444444444444444444444444444444444444444444444444444444";
+        {
+            let mut open = state.seats().open().await.expect("opens books");
+            open.books().seat(
+                &KeyHash::of(host_key),
+                1,
+                crate::seat::book::Holder::Guest,
+                "Host",
+                10,
+            );
+            open.books().seat(
+                &KeyHash::of(guest_key),
+                2,
+                crate::seat::book::Holder::Guest,
+                "Guest",
+                11,
+            );
+            open.books().set_host_seat(Some(1));
+            open.save(Book::Seats).await.expect("saves seats");
+        }
+        let _ = state.seats().take_host(1);
+        crate::playground::go_fixture(&state, "painters_day")
+            .await
+            .expect("shows fixture");
+        state.narrative().push_storyboard_inset(StoryboardInset {
+            id: 1,
+            media: "inset-demo.png".to_owned(),
+            caption: Some("Lantern flare".to_owned()),
+            speaker: Some("Bram".to_owned()),
+            shot: Some("tight_dramatic".to_owned()),
+        });
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let app = super::player_router(Arc::clone(&state));
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // Default is FullFrame.
+        assert_eq!(
+            state.narrative().visual_mode(),
+            VisualDisplayMode::FullFrame
+        );
+
+        // Non-host seat is refused with 403 not_host.
+        let (guest_status, guest_raw) = post_json(
+            addr,
+            PLAY_SEAT_VISUAL_MODE,
+            guest_key,
+            r#"{"mode":"collage_pip"}"#,
+        )
+        .await;
+        assert_eq!(guest_status, 403, "guest must be refused: {guest_raw}");
+        assert_eq!(
+            state.narrative().visual_mode(),
+            VisualDisplayMode::FullFrame
+        );
+
+        // Host switches to CollagePip -> TV immediately receives Storyboard with kept inset.
+        let (pip_status, pip_raw) = post_json(
+            addr,
+            PLAY_SEAT_VISUAL_MODE,
+            host_key,
+            r#"{"mode":"collage_pip"}"#,
+        )
+        .await;
+        assert_eq!(pip_status, 200, "host switch to collage_pip: {pip_raw}");
+        assert_eq!(
+            state.narrative().visual_mode(),
+            VisualDisplayMode::CollagePip
+        );
+        let Edit::Set(board) = state.playground().snapshot().scene.storyboard else {
+            panic!("switching to collage_pip must push SceneChange::Storyboard");
+        };
+        assert_eq!(board.mode, VisualDisplayMode::CollagePip);
+        assert_eq!(board.insets.len(), 1);
+        assert_eq!(board.insets[0].media, "inset-demo.png");
+
+        // Host switches to CollageStrip -> TV immediately receives CollageStrip.
+        let (strip_status, strip_raw) = post_json(
+            addr,
+            PLAY_SEAT_VISUAL_MODE,
+            host_key,
+            r#"{"mode":"collage_strip"}"#,
+        )
+        .await;
+        assert_eq!(
+            strip_status, 200,
+            "host switch to collage_strip: {strip_raw}"
+        );
+        let Edit::Set(strip_board) = state.playground().snapshot().scene.storyboard else {
+            panic!("switching to collage_strip must push SceneChange::Storyboard");
+        };
+        assert_eq!(strip_board.mode, VisualDisplayMode::CollageStrip);
+        assert_eq!(strip_board.insets.len(), 1);
+
+        // Host switches back to FullFrame -> TV immediately hides active beat insets.
+        let (full_status, full_raw) = post_json(
+            addr,
+            PLAY_SEAT_VISUAL_MODE,
+            host_key,
+            r#"{"mode":"full_frame"}"#,
+        )
+        .await;
+        assert_eq!(full_status, 200, "host switch to full_frame: {full_raw}");
+        let Edit::Set(full_board) = state.playground().snapshot().scene.storyboard else {
+            panic!("switching back to full_frame must push SceneChange::Storyboard");
+        };
+        assert_eq!(full_board.mode, VisualDisplayMode::FullFrame);
+        assert!(
+            full_board.insets.is_empty(),
+            "FullFrame mode must hide active beat insets cleanly"
+        );
+
+        server.abort();
     }
 }

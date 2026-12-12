@@ -2544,3 +2544,140 @@ async fn custom_model_routes_validate_serve_and_clear_on_stop() {
         get(address, &format!("/battle/model/{LEVEL}/hero-1.glb")).await;
     assert_eq!(after_stop_status, 404);
 }
+
+async fn get_with_headers(
+    address: std::net::SocketAddr,
+    path: &str,
+    extra_headers: &[(&str, &str)],
+) -> (u16, String, Vec<u8>) {
+    let mut stream = TcpStream::connect(address).await.expect("connect");
+    let mut head = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n");
+    for (name, value) in extra_headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("Connection: close\r\n\r\n");
+    stream.write_all(head.as_bytes()).await.expect("write");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.expect("read");
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("header split");
+    let header_text = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let status: u16 = header_text[9..12].parse().expect("status");
+    let body = raw[split + 4..].to_vec();
+    (status, header_text, body)
+}
+
+fn extract_header_value(headers: &str, name: &str) -> Option<String> {
+    let needle = format!("{}:", name.to_ascii_lowercase());
+    headers.lines().find_map(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower
+            .starts_with(&needle)
+            .then(|| line[needle.len()..].trim().to_owned())
+    })
+}
+
+#[tokio::test]
+async fn weapons_route_enforces_manifest_allowlist_and_serves_immutable_cache_and_etag_304() {
+    let (host, [_levels, _package, assets]) = host(Duration::from_secs(60), TURNS);
+    let manifest_json = r#"{
+        "meshes": {
+            "longsword": {
+                "file": "longsword.glb",
+                "meta": {
+                    "id": "longsword",
+                    "class": "one_handed_blade",
+                    "length_m": 1.04,
+                    "primary_grip_m": [0.0, 0.0, 0.0],
+                    "tip_offset_m": [0.0, 0.88, 0.0],
+                    "grip_cant_deg": 14.0,
+                    "default_active_socket": "right_hand",
+                    "default_stow_socket": "left_hip"
+                }
+            }
+        },
+        "aliases": {}
+    }"#;
+    write(assets.path(), "weapons/manifest.json", manifest_json);
+    write(assets.path(), "weapons/longsword.glb", "glTF-weapon-bytes");
+    write(assets.path(), "weapons/secret.glb", "unlisted-secret");
+
+    let address = listen(play_router(Arc::new(host))).await;
+
+    // Manifest serves with no-cache + ETag and answers 304 on If-None-Match.
+    let (status, hdrs, _) = get_with_headers(address, "/battle/weapons/manifest.json", &[]).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        extract_header_value(&hdrs, "cache-control").as_deref(),
+        Some("no-cache")
+    );
+    let manifest_etag = extract_header_value(&hdrs, "etag").expect("manifest etag");
+    let (status_304, _, body_304) = get_with_headers(
+        address,
+        "/battle/weapons/manifest.json",
+        &[("If-None-Match", &manifest_etag)],
+    )
+    .await;
+    assert_eq!(status_304, 304);
+    assert!(body_304.is_empty());
+
+    // Listed weapon GLB serves with immutable 24h Cache-Control + ETag + 304.
+    let (status, hdrs, body) =
+        get_with_headers(address, "/battle/weapons/longsword.glb", &[]).await;
+    assert_eq!(status, 200);
+    assert_eq!(body, b"glTF-weapon-bytes");
+    assert_eq!(
+        extract_header_value(&hdrs, "cache-control").as_deref(),
+        Some("public, max-age=86400, immutable")
+    );
+    let glb_etag = extract_header_value(&hdrs, "etag").expect("glb etag");
+    let (status_304, _, _) = get_with_headers(
+        address,
+        "/battle/weapons/longsword.glb",
+        &[("If-None-Match", &glb_etag)],
+    )
+    .await;
+    assert_eq!(status_304, 304);
+
+    // Unlisted files and path traversal are strictly refused with 404.
+    let (unlisted, _, _) = get_with_headers(address, "/battle/weapons/secret.glb", &[]).await;
+    assert_eq!(unlisted, 404);
+    let (traversal, _, _) =
+        get_with_headers(address, "/battle/weapons/../scripts/encounter.lua", &[]).await;
+    assert_eq!(traversal, 404);
+}
+
+#[tokio::test]
+async fn static_battle_assets_serve_cache_control_and_304_instead_of_no_store() {
+    let (host, [_levels, _package, _assets]) = host(Duration::from_secs(60), TURNS);
+    let address = listen(play_router(Arc::new(host))).await;
+
+    // Static WASM package file gets public max-age=3600 + ETag + 304 (never no-store).
+    let (status, hdrs, _) = get_with_headers(address, "/pkg/df_battlefield_bg.wasm", &[]).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        extract_header_value(&hdrs, "cache-control").as_deref(),
+        Some("public, max-age=3600")
+    );
+    let wasm_etag = extract_header_value(&hdrs, "etag").expect("wasm etag");
+    let (status_304, _, _) = get_with_headers(
+        address,
+        "/pkg/df_battlefield_bg.wasm",
+        &[("If-None-Match", &wasm_etag)],
+    )
+    .await;
+    assert_eq!(status_304, 304);
+
+    // HTML entrypoint revalidates with no-cache + ETag + 304.
+    let (page_status, page_hdrs, _) = get_with_headers(address, "/", &[]).await;
+    assert_eq!(page_status, 200);
+    assert_eq!(
+        extract_header_value(&page_hdrs, "cache-control").as_deref(),
+        Some("no-cache")
+    );
+    let page_etag = extract_header_value(&page_hdrs, "etag").expect("page etag");
+    let (page_304, _, _) = get_with_headers(address, "/", &[("If-None-Match", &page_etag)]).await;
+    assert_eq!(page_304, 304);
+}

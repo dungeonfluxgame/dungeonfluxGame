@@ -36,16 +36,18 @@ use crate::overlay::NarrationBox;
 use crate::path::media_file;
 use crate::plate_fit::{PlateFit, set_stage_frame_size, stage_frame_size};
 use crate::role::PageRole;
+use crate::scene::{StoryboardBoard, StoryboardInset, VisualDisplayMode};
 use crate::view::bubble_layout::BubbleLayout;
 
 /// The parts of the shared screen, in the order they are drawn.
-pub const PARTS: [Part; 18] = [
+pub const PARTS: [Part; 19] = [
     Part::TvBackdrop,
     Part::TvGrid,
     Part::TvSam,
     Part::TvAnchors,
     Part::TvPlace,
     Part::TvCard,
+    Part::TvStoryboard,
     Part::TvPanels,
     Part::TvStatus,
     Part::TvPills,
@@ -817,6 +819,7 @@ pub fn build_part(
             .as_ref()
             .map(|image| picture(document, "tv-card", image))
             .transpose(),
+        Part::TvStoryboard => storyboard_layer(document, scene.storyboard.as_ref()),
         Part::TvPanels => crate::view::overlays::panels(document, scene),
         Part::TvStatus => status_banner(document, controls.status_for(&scene.status)),
         Part::TvPills => crate::view::pills::build(document, scene),
@@ -854,6 +857,116 @@ fn title(document: &Document, scene: &TvScene) -> Result<Option<Element>, JsValu
     layer.set_attribute("class", "kit tv-title")?;
     layer.set_attribute("aria-label", "The chapter")?;
     Ok(Some(layer))
+}
+
+/// Optional living storyboard layer (`Part::TvStoryboard`): renders nothing in `FullFrame` mode
+/// (zero DOM/layout impact on full-frame display plates), floating PiP beat inset cards docked on
+/// the right edge in `CollagePip`, and a 35% right-hand 3-beat vertical storyboard strip in
+/// `CollageStrip`.
+fn storyboard_layer(
+    document: &Document,
+    board: Option<&StoryboardBoard>,
+) -> Result<Option<Element>, JsValue> {
+    let Some(board) = board.filter(|board| board.mode.is_collage()) else {
+        return Ok(None);
+    };
+    let mode_key = board.mode.key();
+    let layer = element(
+        document,
+        "aside",
+        &format!("tv-storyboard tv-storyboard-{mode_key}"),
+    )?;
+    layer.set_attribute("data-mode", mode_key)?;
+    layer.set_attribute("aria-label", board.mode.label())?;
+    let total = board.insets.len();
+    for (index, inset) in board.insets.iter().rev().enumerate() {
+        let is_latest = index == 0;
+        let card = storyboard_card(document, inset, is_latest, total.saturating_sub(index))?;
+        append(&layer, &card)?;
+    }
+    if board.mode == VisualDisplayMode::CollageStrip && board.insets.is_empty() {
+        let placeholder = element(document, "div", "tv-storyboard-empty")?;
+        append(
+            &placeholder,
+            &text_element(
+                document,
+                "span",
+                "tv-storyboard-empty-title",
+                "Living Storyboard",
+            )?,
+        )?;
+        append(
+            &placeholder,
+            &text_element(
+                document,
+                "span",
+                "tv-storyboard-empty-hint",
+                "Beat insets will appear here as the scene unfolds.",
+            )?,
+        )?;
+        append(&layer, &placeholder)?;
+    }
+    Ok(Some(layer))
+}
+
+fn storyboard_card(
+    document: &Document,
+    inset: &StoryboardInset,
+    is_latest: bool,
+    ordinal: usize,
+) -> Result<Element, JsValue> {
+    let class = if is_latest {
+        "tv-inset-card tv-inset-latest"
+    } else {
+        "tv-inset-card"
+    };
+    let card = element(document, "figure", class)?;
+    card.set_attribute("data-inset-id", &inset.id.to_string())?;
+    card.set_attribute("data-beat-ordinal", &ordinal.to_string())?;
+    if let Some(shot) = inset.shot.as_deref() {
+        card.set_attribute("data-shot", shot)?;
+    }
+    let frame = element(document, "div", "tv-inset-frame")?;
+    let img = element(document, "img", "tv-inset-image")?;
+    img.set_attribute("src", &media_file(&inset.media))?;
+    img.set_attribute("data-media", &inset.media)?;
+    img.set_attribute("loading", "eager")?;
+    img.set_attribute("decoding", "async")?;
+    let alt = inset
+        .caption
+        .as_deref()
+        .or(inset.speaker.as_deref())
+        .unwrap_or("Scene beat inset");
+    img.set_attribute("alt", alt)?;
+    append(&frame, &img)?;
+    append(&card, &frame)?;
+    let speaker = inset
+        .speaker
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let caption = inset
+        .caption
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    if speaker.is_some() || caption.is_some() {
+        let bar = element(document, "figcaption", "tv-inset-caption")?;
+        if let Some(who) = speaker {
+            append(
+                &bar,
+                &text_element(document, "span", "tv-inset-speaker", who)?,
+            )?;
+        }
+        if let Some(text) = caption {
+            append(
+                &bar,
+                &text_element(document, "span", "tv-inset-text", text)?,
+            )?;
+        }
+        append(&card, &bar)?;
+    }
+    Ok(card)
 }
 
 /// Full-screen 3D tactical battle iframe overlay when the host launches a battle encounter.

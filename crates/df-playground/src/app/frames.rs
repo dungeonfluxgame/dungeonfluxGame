@@ -7,10 +7,15 @@
 //! one, is left. The canvas is ordered the same way (`canvas_accepts`). The decisions are in
 //! `continuity` and `decisions`, where native tests cover them.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
 
 use gloo_timers::future::TimeoutFuture;
 use wasm_bindgen_futures::spawn_local;
+
+use df_rpc_bridge::BrowserProbe;
 
 use super::assets::{load_selected_fixture, refresh_assets};
 use super::page::{render, update_stage};
@@ -29,9 +34,7 @@ use crate::decisions::{controls_effect, fixture_load_needed};
 use crate::dom::{js_message, with_continuity};
 use crate::draw_plan::{frame_action, wants_live};
 use crate::frame::{Frame, FrameCanvas, FrameReply, frame_address, parse_frame_reply};
-use crate::limits::{
-    FRAME_REQUEST_TIMEOUT_MS, HEARTBEAT_POLLS, LONGEST_BROWSER_TIMER_MS, POLL_MS, WAKE_CHECK_MS,
-};
+use crate::limits::{FRAME_REQUEST_TIMEOUT_MS, HEARTBEAT_POLLS, LONGEST_BROWSER_TIMER_MS, POLL_MS};
 use crate::net::{Call, NetError, text};
 #[cfg(feature = "studio")]
 use crate::net::{CallError, call};
@@ -276,8 +279,17 @@ async fn ensure_tv_display_cookie() {
     let _ = text(Call::post(crate::path::TV_AUTH, &Empty {})).await;
 }
 
+/// Clears the active gRPC tunnel liveness probe when `follow_frames` leaves a connection scope.
+struct ActiveProbeGuard;
+
+impl Drop for ActiveProbeGuard {
+    fn drop(&mut self) {
+        ACTIVE_PROBE.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
 /// Streams tabletop frames over gRPC-over-WebSocket (`PlaygroundService.WatchFrame`), falling
-/// back to one-shot HTTP long-poll and reconnecting with backoff if the WebSocket tunnel drops.
+/// back to one-shot HTTP long-poll and reconnecting with full-jitter backoff if the tunnel drops.
 async fn follow_frames() {
     ensure_tv_display_cookie().await;
     loop {
@@ -286,9 +298,10 @@ async fn follow_frames() {
             _ => "shared".to_owned(),
         });
         if let Some(url) = grpc_url()
-            && let Ok((_connection, channel)) =
-                df_rpc_bridge::BrowserConnection::connect(&url).await
+            && let Ok((connection, channel)) = df_rpc_bridge::BrowserConnection::connect(&url).await
         {
+            ACTIVE_PROBE.with(|slot| *slot.borrow_mut() = Some(connection.probe_handle()));
+            let _probe_guard = ActiveProbeGuard;
             let mut client =
                 df_protocol::playground::playground_service_client::PlaygroundServiceClient::new(
                     channel,
@@ -309,6 +322,8 @@ async fn follow_frames() {
                     }
                 }
             }
+            drop(_probe_guard);
+            drop(connection);
         }
         // Graceful HTTP fallback when the WebSocket stream is unavailable or drops.
         let (route, address) = with_app(|app| {
@@ -399,19 +414,33 @@ pub(super) fn wait_ms(ms: u64) -> TimeoutFuture {
     TimeoutFuture::new(u32::try_from(held).unwrap_or(u32::MAX))
 }
 
+const MAXIMUM_WAKE_WAITERS: usize = 32;
+
 thread_local! {
     /// How many times the page has been woken (`wake`).
     static WAKES: Cell<u64> = const { Cell::new(0) };
+    /// Pending `wait_or_wake` futures woken immediately on `online` or `visibilitychange`.
+    static WAKE_WAITERS: RefCell<Vec<Waker>> = const { RefCell::new(Vec::new()) };
+    /// Liveness probe for the currently connected `BrowserConnection`, if any.
+    static ACTIVE_PROBE: RefCell<Option<BrowserProbe>> = const { RefCell::new(None) };
 }
 
 /// The page is in front again (a phone back from its lock screen or another app), back online, or
-/// its link to the host is back: every loop waiting out a backoff in `wait_or_wake` stops waiting
-/// and asks the host now (a seat action that did not get through is sent again), the failures in
-/// a row are forgotten, and a report goes at once, so the host hears the page is back (its
-/// `CLIENT link client= state=heard silent_ms=` line, when it had gone quiet).
+/// its link to the host is back: every loop waiting out a backoff in `wait_or_wake` wakes at once,
+/// any live gRPC tunnel is probed immediately for silent carrier drops, consecutive failures are
+/// cleared, and a report goes at once.
 pub(super) fn wake() {
     WAKES.with(|wakes| wakes.set(wakes.get().wrapping_add(1)));
     with_app_mut(|app| app.failures = 0);
+    let waiters = WAKE_WAITERS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
+    for waiter in waiters {
+        waiter.wake();
+    }
+    ACTIVE_PROBE.with(|slot| {
+        if let Some(probe) = slot.borrow().as_ref() {
+            probe.probe();
+        }
+    });
     #[cfg(feature = "studio")]
     schedule_forced_report();
 }
@@ -437,18 +466,45 @@ pub(super) fn seat_link_back() {
     }
 }
 
-/// Waits `ms` milliseconds, or less when the page is woken meanwhile (`wake`): it looks every
-/// `WAKE_CHECK_MS`. Whether it was woken.
+struct WaitOrWake {
+    timer: TimeoutFuture,
+    wakes_before: u64,
+}
+
+impl Future for WaitOrWake {
+    type Output = bool;
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        if WAKES.with(Cell::get) != self.wakes_before {
+            return Poll::Ready(true);
+        }
+        if Pin::new(&mut self.timer).poll(context).is_ready() {
+            return Poll::Ready(false);
+        }
+        WAKE_WAITERS.with(|slot| {
+            let mut waiters = slot.borrow_mut();
+            if waiters.len() < MAXIMUM_WAKE_WAITERS
+                && !waiters
+                    .iter()
+                    .any(|existing| existing.will_wake(context.waker()))
+            {
+                waiters.push(context.waker().clone());
+            }
+        });
+        Poll::Pending
+    }
+}
+
+/// Waits `ms` milliseconds, or resolves immediately when `wake()` fires (for example on browser
+/// `online` or `visibilitychange` back to visible). Returns whether it was woken early.
 pub(super) async fn wait_or_wake(ms: u64) -> bool {
     let wakes_before = WAKES.with(Cell::get);
-    let mut left = ms;
-    while left > 0 {
-        let slice = left.min(WAKE_CHECK_MS);
-        wait_ms(slice).await;
-        left = left.saturating_sub(slice);
-        if WAKES.with(Cell::get) != wakes_before {
-            return true;
-        }
+    if ms == 0 {
+        return false;
     }
-    false
+    WaitOrWake {
+        timer: wait_ms(ms),
+        wakes_before,
+    }
+    .await
 }

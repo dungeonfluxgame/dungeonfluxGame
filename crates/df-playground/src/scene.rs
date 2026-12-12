@@ -114,6 +114,86 @@ pub struct Cue {
     pub volume_percent: u8,
 }
 
+/// How the shared TV stages scene artwork: full-frame display plates by default, or optional
+/// living storyboard collage modes combining a persistent room anchor with fast beat insets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisualDisplayMode {
+    /// Traditional full-frame display plates (default).
+    #[default]
+    FullFrame,
+    /// Full-bleed room anchor with floating right-edge PiP beat inset cards.
+    CollagePip,
+    /// 65% left room anchor paired with a 35% right-hand vertical 3-beat storyboard strip.
+    CollageStrip,
+}
+
+impl VisualDisplayMode {
+    pub const ALL: [Self; 3] = [Self::FullFrame, Self::CollagePip, Self::CollageStrip];
+
+    /// The closed serde key.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::FullFrame => "full_frame",
+            Self::CollagePip => "collage_pip",
+            Self::CollageStrip => "collage_strip",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.key() == key)
+    }
+
+    /// Full user-facing label for host settings.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::FullFrame => "Full display plates",
+            Self::CollagePip => "Collage · Floating PiP",
+            Self::CollageStrip => "Collage · 65/35 Beat Strip",
+        }
+    }
+
+    /// Compact segmented-pill label for phone host controls.
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::FullFrame => "Full plates",
+            Self::CollagePip => "Collage · PiP",
+            Self::CollageStrip => "Collage · Strip",
+        }
+    }
+
+    /// Whether a living storyboard collage layout is active.
+    pub const fn is_collage(self) -> bool {
+        matches!(self, Self::CollagePip | Self::CollageStrip)
+    }
+}
+
+/// One fast focused beat inset panel shown alongside the persistent room anchor in collage modes.
+/// Uses field name `media` so `media_links.rs` automatically signs it for authenticated clients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoryboardInset {
+    pub id: u64,
+    pub media: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shot: Option<String>,
+}
+
+/// Authoritative TV storyboard layout state: chosen display mode and up to
+/// `limits::MAXIMUM_STORYBOARD_INSETS` recent beat insets for the current room.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoryboardBoard {
+    #[serde(default)]
+    pub mode: VisualDisplayMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub insets: Vec<StoryboardInset>,
+}
+
 /// The changes drawn on top of a fixture: one `Edit` per slot, where `Keep` leaves the fixture's
 /// own. A kept slot is left out of the JSON, and a key this type does not know is refused, so a
 /// reader of another version fails loudly instead of dropping a change.
@@ -197,6 +277,9 @@ pub struct SceneOverlay {
     /// An active 3D tactical battle overlay on the shared screen, set by the host, or cleared.
     #[serde(skip_serializing_if = "Edit::is_keep")]
     pub active_battle: Edit<crate::overlay::ActiveBattle>,
+    /// Optional living storyboard mode and recent beat insets on the shared screen.
+    #[serde(skip_serializing_if = "Edit::is_keep")]
+    pub storyboard: Edit<StoryboardBoard>,
     /// How many cues there have ever been. It only rises, so a page can tell a new cue from one it
     /// has played even after a reset.
     pub cue_count: u64,
@@ -336,6 +419,12 @@ pub enum SceneChange {
     },
     /// Tears down the embedded 3D tactical battle overlay and returns to the tabletop scene.
     ClearActiveBattle {},
+    /// Sets the living storyboard layout mode and beat insets on the shared screen.
+    Storyboard {
+        board: StoryboardBoard,
+    },
+    /// Clears the living storyboard overlay back to the default full-frame display plate mode.
+    ClearStoryboard {},
     /// Plays a sound once.
     Sound {
         media: String,
@@ -616,7 +705,7 @@ impl SceneOverlay {
             .collect()
     }
 
-    fn slot_flags(&self) -> [(&'static str, bool); 27] {
+    fn slot_flags(&self) -> [(&'static str, bool); 28] {
         let Self {
             caption,
             party,
@@ -645,6 +734,7 @@ impl SceneOverlay {
             shown_clue,
             title_card,
             active_battle,
+            storyboard,
             cue_count: _,
             slide_count: _,
             camera_count: _,
@@ -679,6 +769,7 @@ impl SceneOverlay {
             ("shown_clue", shown_clue.is_keep()),
             ("title_card", title_card.is_keep()),
             ("active_battle", active_battle.is_keep()),
+            ("storyboard", storyboard.is_keep()),
         ]
     }
 
@@ -745,6 +836,7 @@ impl SceneOverlay {
             shown_clue,
             title_card,
             active_battle,
+            storyboard,
             cue_count: _,
             slide_count: _,
             camera_count: _,
@@ -780,5 +872,6 @@ impl SceneOverlay {
         shown_clue.apply_to(&mut fixture.tv.shown_clue);
         title_card.apply_to(&mut fixture.tv.title_card);
         active_battle.apply_to(&mut fixture.tv.active_battle);
+        storyboard.apply_to(&mut fixture.tv.storyboard);
     }
 }

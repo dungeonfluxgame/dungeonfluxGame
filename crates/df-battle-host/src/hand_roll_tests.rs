@@ -112,6 +112,7 @@ async fn roll(address: std::net::SocketAddr, stamp: u64) -> (u16, HandReply) {
     let body = serde_json::to_string(&RollRequest {
         hero: "hero".to_owned(),
         stamp,
+        client_request_id: None,
     })
     .expect("json");
     let (status, reply) = post_json(address, &format!("/battle/hand/{LEVEL}/roll"), &body).await;

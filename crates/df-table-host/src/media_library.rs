@@ -16,13 +16,15 @@
 //! add or remove, `media_missing` for a file a page asked for that is not there, and
 //! `media_unreadable` for one that could not be read.
 
+use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Path as UrlPath, State};
+use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 #[cfg(feature = "dev-surfaces")]
@@ -33,6 +35,8 @@ use base64::Engine;
 use futures_util::Stream;
 #[cfg(feature = "dev-surfaces")]
 use futures_util::StreamExt;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::Sender;
 use tokio::task::JoinHandle;
 
@@ -65,6 +69,161 @@ use crate::wire::MediaAdd;
 use crate::wire::{MediaRemove, path};
 
 const MEDIA_DIRECTORY: &str = "media";
+const WEBP_CACHE_DIRECTORY: &str = ".webp-cache";
+const WEBP_SCENE_QUALITY: f32 = 82.0;
+const WEBP_THUMBNAIL_QUALITY: f32 = 80.0;
+const IMMUTABLE_MEDIA_CACHE_CONTROL: &str = "private, max-age=3600, immutable";
+const MUTABLE_MEDIA_CACHE_CONTROL: &str = "no-cache";
+const IMMUTABLE_MEDIA_PREFIXES: [&str; 12] = [
+    "plate-",
+    "voice-",
+    "head-",
+    "ref-",
+    "clue-",
+    "inset-",
+    "cast-",
+    "story-",
+    "item-",
+    "explore-",
+    "portrait-",
+    "look-",
+];
+const PORTRAIT_MEDIA_PREFIXES: [&str; 6] =
+    ["head-", "portrait-", "ref-", "cast-", "clue-", "inset-"];
+static WEBP_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Optional query parameters on media fetches: bounded downscale width (`256`, `512`, or `1024`)
+/// and `fmt=raw` to bypass WebP negotiation.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct MediaQuery {
+    #[serde(default)]
+    pub(crate) w: Option<String>,
+    #[serde(default)]
+    pub(crate) fmt: Option<String>,
+}
+
+/// Closed allowlist of responsive downscale widths so arbitrary query values cannot bomb the cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AllowedWidth {
+    W256,
+    W512,
+    W1024,
+}
+
+impl AllowedWidth {
+    fn parse(raw: Option<&str>) -> Option<Self> {
+        match raw.map(str::trim) {
+            Some("256") => Some(Self::W256),
+            Some("512") => Some(Self::W512),
+            Some("1024") => Some(Self::W1024),
+            _ => None,
+        }
+    }
+
+    const fn pixels(self) -> u32 {
+        match self {
+            Self::W256 => 256,
+            Self::W512 => 512,
+            Self::W1024 => 1024,
+        }
+    }
+
+    const fn key(self) -> &'static str {
+        match self {
+            Self::W256 => "256",
+            Self::W512 => "512",
+            Self::W1024 => "1024",
+        }
+    }
+}
+
+fn is_transcodable_image(name: &str) -> bool {
+    matches!(
+        name.rsplit_once('.')
+            .map(|(_, ext)| ext.to_ascii_lowercase())
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg")
+    )
+}
+
+fn wants_raw_format(query: &MediaQuery) -> bool {
+    query
+        .fmt
+        .as_deref()
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("raw"))
+}
+
+fn cache_control_for(name: &str) -> &'static str {
+    if IMMUTABLE_MEDIA_PREFIXES
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+    {
+        IMMUTABLE_MEDIA_CACHE_CONTROL
+    } else {
+        MUTABLE_MEDIA_CACHE_CONTROL
+    }
+}
+
+fn webp_quality_for(name: &str, width: Option<AllowedWidth>) -> f32 {
+    if width.is_some()
+        || PORTRAIT_MEDIA_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+    {
+        WEBP_THUMBNAIL_QUALITY
+    } else {
+        WEBP_SCENE_QUALITY
+    }
+}
+
+fn accepts_webp(headers: &HeaderMap) -> bool {
+    for raw in headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        for entry in raw.split(',') {
+            let mut parts = entry.split(';');
+            let Some(media_type) = parts.next().map(str::trim) else {
+                continue;
+            };
+            if !media_type.eq_ignore_ascii_case("image/webp") {
+                continue;
+            }
+            let mut rejected = false;
+            for param in parts {
+                let Some((key, value)) = param.split_once('=') else {
+                    continue;
+                };
+                if key.trim().eq_ignore_ascii_case("q") {
+                    let trimmed = value.trim();
+                    if let Ok(q) = trimmed.parse::<f32>()
+                        && q <= 0.0
+                    {
+                        rejected = true;
+                    }
+                }
+            }
+            if !rejected {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn etag_matches(if_none_match: &str, current_tag: &str) -> bool {
+    let trimmed = if_none_match.trim();
+    if trimmed == "*" {
+        return true;
+    }
+    let current_bare = current_tag.strip_prefix("W/").unwrap_or(current_tag);
+    trimmed.split(',').any(|candidate| {
+        let candidate = candidate.trim();
+        let candidate_bare = candidate.strip_prefix("W/").unwrap_or(candidate);
+        candidate == current_tag || candidate_bare == current_bare
+    })
+}
 
 /// Where the library is on disk.
 pub fn media_directory(files: &PlaygroundFiles) -> PathBuf {
@@ -175,12 +334,55 @@ pub(crate) fn entity_tag(metadata: &std::fs::Metadata) -> Result<String, FileErr
     Ok(format!("\"{:x}-{:x}\"", metadata.len(), modified))
 }
 
+fn entity_tag_with_suffix(
+    metadata: &std::fs::Metadata,
+    suffix: Option<&str>,
+) -> Result<String, FileError> {
+    let base = entity_tag(metadata)?;
+    match suffix {
+        Some(suffix) => Ok(format!("{}-{suffix}\"", base.trim_end_matches('"'))),
+        None => Ok(base),
+    }
+}
+
+fn mtime_hash(metadata: &std::fs::Metadata) -> Result<String, FileError> {
+    let modified = metadata
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| FileError::ModifiedBeforeEpoch)?
+        .as_nanos();
+    let mut hasher = Sha256::new();
+    hasher.update(metadata.len().to_le_bytes());
+    hasher.update(modified.to_le_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(16);
+    for byte in &digest[..8] {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+fn webp_cache_file_name(name: &str, width: Option<AllowedWidth>, hash: &str) -> String {
+    let width_label = width.map_or("orig", AllowedWidth::key);
+    if name.len() <= 180 {
+        format!("{name}-{width_label}-{hash}.webp")
+    } else {
+        let digest = Sha256::digest(name.as_bytes());
+        let mut name_hex = String::with_capacity(16);
+        for byte in &digest[..8] {
+            let _ = write!(&mut name_hex, "{byte:02x}");
+        }
+        format!("{name_hex}-{width_label}-{hash}.webp")
+    }
+}
+
 /// The request headers that decide how a media file is answered.
 #[derive(Debug, Default)]
 struct Conditions {
     if_none_match: Option<String>,
     range: Option<String>,
     if_range: Option<String>,
+    accepts_webp: bool,
 }
 
 impl Conditions {
@@ -195,6 +397,7 @@ impl Conditions {
             if_none_match: text(header::IF_NONE_MATCH),
             range: text(header::RANGE),
             if_range: text(header::IF_RANGE),
+            accepts_webp: accepts_webp(headers),
         }
     }
 }
@@ -311,6 +514,16 @@ fn serve_file(
     head: bool,
     limits: &MediaLimits,
 ) -> Result<Served, FileError> {
+    serve_file_with_suffix(file, conditions, head, limits, None)
+}
+
+fn serve_file_with_suffix(
+    file: File,
+    conditions: &Conditions,
+    head: bool,
+    limits: &MediaLimits,
+    tag_suffix: Option<&str>,
+) -> Result<Served, FileError> {
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(FileError::NotFound);
@@ -321,8 +534,12 @@ fn serve_file(
             maximum_bytes: limits.maximum_file_bytes,
         });
     }
-    let tag = entity_tag(&metadata)?;
-    if conditions.if_none_match.as_deref() == Some(tag.as_str()) {
+    let tag = entity_tag_with_suffix(&metadata, tag_suffix)?;
+    if conditions
+        .if_none_match
+        .as_deref()
+        .is_some_and(|candidate| etag_matches(candidate, &tag))
+    {
         return Ok(Served::NotModified(tag));
     }
     match requested_range(conditions, &tag, file_bytes) {
@@ -340,25 +557,138 @@ fn serve_file(
     }
 }
 
+struct OpenedMedia {
+    served: Served,
+    content_type: &'static str,
+    cache_control: &'static str,
+    vary_accept: bool,
+}
+
+fn read_source_bytes(file: &mut File, limit_bytes: u64) -> Result<Vec<u8>, FileError> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    file.take(limit_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if (bytes.len() as u64) > limit_bytes {
+        return Err(FileError::TooLarge {
+            maximum_bytes: limit_bytes,
+        });
+    }
+    Ok(bytes)
+}
+
+fn open_or_build_webp_cache(
+    directory: &Path,
+    name: &str,
+    source_file: &mut File,
+    source_metadata: &std::fs::Metadata,
+    width: Option<AllowedWidth>,
+) -> Option<File> {
+    let hash = mtime_hash(source_metadata).ok()?;
+    let cache_dir = directory.join(WEBP_CACHE_DIRECTORY);
+    let cache_path = cache_dir.join(webp_cache_file_name(name, width, &hash));
+    if let Ok(cached) = File::open(&cache_path) {
+        return Some(cached);
+    }
+    let source_bytes =
+        read_source_bytes(source_file, MediaLimits::DEFAULT.maximum_file_bytes).ok()?;
+    let quality = webp_quality_for(name, width);
+    let encoded = df_imagery::transcode_image_to_webp(
+        &source_bytes,
+        width.map(AllowedWidth::pixels),
+        quality,
+    )
+    .ok()?;
+    if std::fs::create_dir_all(&cache_dir).is_err() {
+        return None;
+    }
+    let counter = WEBP_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_path = cache_dir.join(format!(".tmp-{}-{counter}.webp", std::process::id()));
+    let write_ok = File::create(&temp_path).and_then(|mut out| {
+        out.write_all(&encoded)?;
+        out.flush()
+    });
+    if write_ok.is_err() {
+        let _ = std::fs::remove_file(&temp_path);
+        return None;
+    }
+    if std::fs::rename(&temp_path, &cache_path).is_err() {
+        let _ = std::fs::remove_file(&temp_path);
+    }
+    File::open(&cache_path).ok()
+}
+
 fn open_media(
     directory: &Path,
     name: &str,
+    query: &MediaQuery,
     conditions: &Conditions,
     head: bool,
-) -> Result<Served, FileError> {
+) -> Result<OpenedMedia, FileError> {
     if media_kind(name).is_none() {
         return Err(FileError::InvalidName);
     }
-    let file = File::open(directory.join(name))?;
-    serve_file(file, conditions, head, &MediaLimits::DEFAULT)
+    let mut file = File::open(directory.join(name))?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(FileError::NotFound);
+    }
+    if metadata.len() > MediaLimits::DEFAULT.maximum_file_bytes {
+        return Err(FileError::TooLarge {
+            maximum_bytes: MediaLimits::DEFAULT.maximum_file_bytes,
+        });
+    }
+    let cache_control = cache_control_for(name);
+    let transcodable = is_transcodable_image(name) && !wants_raw_format(query);
+    if transcodable && conditions.accepts_webp {
+        let width = AllowedWidth::parse(query.w.as_deref());
+        if let Some(cached) = open_or_build_webp_cache(directory, name, &mut file, &metadata, width)
+        {
+            let suffix = match width {
+                Some(width) => format!("webp-{}", width.key()),
+                None => "webp-orig".to_owned(),
+            };
+            let served = serve_file_with_suffix(
+                cached,
+                conditions,
+                head,
+                &MediaLimits::DEFAULT,
+                Some(&suffix),
+            )?;
+            return Ok(OpenedMedia {
+                served,
+                content_type: "image/webp",
+                cache_control,
+                vary_accept: true,
+            });
+        }
+    }
+    let served = serve_file(file, conditions, head, &MediaLimits::DEFAULT)?;
+    Ok(OpenedMedia {
+        served,
+        content_type: content_type(name),
+        cache_control,
+        vary_accept: transcodable,
+    })
 }
 
-fn media_headers(response: &mut Response, content: &'static str, tag: &str) {
+fn media_headers(
+    response: &mut Response,
+    content: &'static str,
+    cache_control: &'static str,
+    vary_accept: bool,
+    tag: &str,
+) {
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content));
-    // The page checks with the tag each time; an unchanged file costs a short answer, not a file.
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if vary_accept {
+        headers.insert(header::VARY, HeaderValue::from_static("Accept"));
+    }
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -374,7 +704,13 @@ fn set_content_range(response: &mut Response, text: &str) {
     }
 }
 
-fn served_response(served: Served, content: &'static str) -> Response {
+fn served_response(opened: OpenedMedia) -> Response {
+    let OpenedMedia {
+        served,
+        content_type,
+        cache_control,
+        vary_accept,
+    } = opened;
     let (mut response, tag) = match served {
         Served::NotModified(tag) => (StatusCode::NOT_MODIFIED.into_response(), tag),
         Served::File { payload, tag } => (payload.into_response(StatusCode::OK), tag),
@@ -397,7 +733,13 @@ fn served_response(served: Served, content: &'static str) -> Response {
             (response, tag)
         }
     };
-    media_headers(&mut response, content, &tag);
+    media_headers(
+        &mut response,
+        content_type,
+        cache_control,
+        vary_accept,
+        &tag,
+    );
     response
 }
 
@@ -434,6 +776,7 @@ fn record_media_refusal(state: &AppState, name: &str, error: FileError) {
 pub(crate) async fn media_file(
     State(state): State<Arc<AppState>>,
     UrlPath(name): UrlPath<String>,
+    Query(query): Query<MediaQuery>,
     method: Method,
     headers: HeaderMap,
 ) -> Response {
@@ -443,13 +786,13 @@ pub(crate) async fn media_file(
     let served = {
         let name = name.clone();
         run_blocking(
-            move || open_media(&directory, &name, &conditions, head),
+            move || open_media(&directory, &name, &query, &conditions, head),
             FileError::Stopped,
         )
         .await
     };
     match served {
-        Ok(served) => served_response(served, content_type(&name)),
+        Ok(opened) => served_response(opened),
         Err(error) => {
             record_media_refusal(&state, &name, error);
             refuse_file(error)

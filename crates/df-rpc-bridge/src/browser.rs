@@ -423,6 +423,83 @@ impl AsyncWrite for WebSocketIo {
     }
 }
 
+/// Interval between browser-initiated HTTP/2 PING keepalives (below 30s mobile carrier NAT drops).
+const BROWSER_PING_INTERVAL_MS: u32 = 20_000;
+/// Maximum wait for an HTTP/2 PONG after a periodic ping (20s + 15s = 35s total dead-socket bound).
+const BROWSER_PONG_TIMEOUT_MS: u32 = 15_000;
+/// Short deadline for an on-demand liveness probe triggered by `online` or `visibilitychange`.
+const BROWSER_PROBE_TIMEOUT_MS: u32 = 2_000;
+
+struct ProbeState {
+    pending: bool,
+    waker: Option<Waker>,
+}
+
+/// Lightweight handle that triggers an immediate HTTP/2 PING liveness probe on an active
+/// [`BrowserConnection`] (for example when a phone unlocks or regains network connectivity).
+#[derive(Clone)]
+pub struct BrowserProbe {
+    state: Rc<RefCell<ProbeState>>,
+}
+
+impl BrowserProbe {
+    fn new() -> Self {
+        Self {
+            state: Rc::new(RefCell::new(ProbeState {
+                pending: false,
+                waker: None,
+            })),
+        }
+    }
+
+    /// Requests an immediate HTTP/2 PING probe; silently dead sockets tear down within 2 seconds.
+    pub fn probe(&self) {
+        let mut state = self.state.borrow_mut();
+        state.pending = true;
+        if let Some(waker) = state.waker.take() {
+            waker.wake();
+        }
+    }
+}
+
+async fn run_browser_watchdog(ping_pong: &mut h2::PingPong, probe: BrowserProbe) -> io::Result<()> {
+    loop {
+        let wait_timer =
+            gloo_timers::future::TimeoutFuture::new(BROWSER_PING_INTERVAL_MS).boxed_local();
+        let wait_probe = poll_fn(|context| {
+            let mut state = probe.state.borrow_mut();
+            if state.pending {
+                state.pending = false;
+                return Poll::Ready(());
+            }
+            state.waker = Some(context.waker().clone());
+            Poll::Pending
+        })
+        .boxed_local();
+        let pong_timeout_ms = match futures::future::select(wait_timer, wait_probe).await {
+            futures::future::Either::Left(((), _)) => BROWSER_PONG_TIMEOUT_MS,
+            futures::future::Either::Right(((), _)) => BROWSER_PROBE_TIMEOUT_MS,
+        };
+        ping_pong
+            .send_ping(h2::Ping::opaque())
+            .map_err(io::Error::other)?;
+        let pong = poll_fn(|context| ping_pong.poll_pong(context)).boxed_local();
+        let deadline = gloo_timers::future::TimeoutFuture::new(pong_timeout_ms).boxed_local();
+        match futures::future::select(pong, deadline).await {
+            futures::future::Either::Left((Ok(_), _)) => {}
+            futures::future::Either::Left((Err(error), _)) => {
+                return Err(io::Error::other(error));
+            }
+            futures::future::Either::Right(((), _)) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "browser HTTP/2 keepalive ping timed out",
+                ));
+            }
+        }
+    }
+}
+
 struct AbortOnDrop(AbortHandle);
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -435,6 +512,7 @@ pub struct BrowserConnection {
     driver: AbortOnDrop,
     metrics: Arc<ConnectionMetrics>,
     cancellation: Rc<ConnectionCancellation>,
+    probe: BrowserProbe,
 }
 impl Drop for BrowserConnection {
     fn drop(&mut self) {
@@ -446,7 +524,7 @@ impl BrowserConnection {
     pub async fn connect(url: &str) -> io::Result<(Self, BrowserChannel)> {
         let metrics = Arc::new(ConnectionMetrics::new(true));
         let socket = WebSocketIo::connect(url, metrics.clone()).await?;
-        let (sender, connection) = h2::client::Builder::new()
+        let (sender, mut connection) = h2::client::Builder::new()
             .initial_window_size(MESSAGE_BYTES as u32)
             .initial_connection_window_size(RECEIVE_BYTES as u32)
             .max_frame_size(FRAME_BYTES as u32)
@@ -457,6 +535,9 @@ impl BrowserConnection {
             .handshake(socket)
             .await
             .map_err(io::Error::other)?;
+        let ping_pong = connection.ping_pong();
+        let probe = BrowserProbe::new();
+        let watchdog_probe = probe.clone();
         let (abort, registration) = AbortHandle::new_pair();
         let driver_metrics = metrics.clone();
         let cancellation = Rc::new(ConnectionCancellation::new());
@@ -469,7 +550,19 @@ impl BrowserConnection {
         };
         let mut span = df_observe::begin(&context, "bridge.driver");
         wasm_bindgen_futures::spawn_local(async move {
-            let result = Abortable::new(connection, registration).await;
+            let driven = async move {
+                let Some(mut ping_pong) = ping_pong else {
+                    return connection.await.map_err(io::Error::other);
+                };
+                let watchdog = run_browser_watchdog(&mut ping_pong, watchdog_probe);
+                match futures::future::select(connection.boxed_local(), watchdog.boxed_local())
+                    .await
+                {
+                    futures::future::Either::Left((result, _)) => result.map_err(io::Error::other),
+                    futures::future::Either::Right((result, _)) => result,
+                }
+            };
+            let result = Abortable::new(driven, registration).await;
             driver_cancellation.cancel();
             let status = match &result {
                 Ok(Ok(())) => "closed",
@@ -487,6 +580,7 @@ impl BrowserConnection {
                 driver: AbortOnDrop(abort),
                 metrics: metrics.clone(),
                 cancellation: cancellation.clone(),
+                probe,
             },
             BrowserChannel {
                 sender,
@@ -494,6 +588,14 @@ impl BrowserConnection {
                 closed: cancellation.subscribe(),
             },
         ))
+    }
+    /// Returns a clonable handle to trigger an immediate HTTP/2 PING liveness probe.
+    pub fn probe_handle(&self) -> BrowserProbe {
+        self.probe.clone()
+    }
+    /// Triggers an immediate HTTP/2 PING liveness probe on this connection.
+    pub fn probe(&self) {
+        self.probe.probe();
     }
     /// Current and peak resource measurements owned by this connection.
     pub fn snapshot(&self) -> io::Result<ConnectionSnapshot> {

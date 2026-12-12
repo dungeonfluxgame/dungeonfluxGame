@@ -25,8 +25,10 @@ use crate::hud::{element, text_child};
 
 /// The page looks at the clip this often, in milliseconds.
 const TICK_MS: u32 = 250;
-/// It reads the host's list every this many looks (once a second).
-const LIST_EVERY_TICKS: u32 = 4;
+/// Active polling cadence when a finisher is pending, queued, or playing (1 second).
+const ACTIVE_LIST_EVERY_TICKS: u32 = 4;
+/// Idle polling cadence when no finisher activity has been signalled (10 seconds).
+const IDLE_LIST_EVERY_TICKS: u32 = 40;
 /// The name of the error `play()` refuses an unplayable source with (a DOM exception name).
 const UNPLAYABLE_ERROR: &str = "NotSupportedError";
 /// The class that shows the frame (`static/battle-theme.css`).
@@ -71,11 +73,22 @@ struct Player {
     showing: Option<Showing>,
     /// Set by the video's and the viewer's listeners; read on the next look.
     ending: Rc<Cell<Option<Ending>>>,
+    /// Signalled by the battlefield app when a lethal blow or battle end occurs so polling wakes
+    /// immediately instead of waiting for the idle backoff window.
+    wake: Rc<Cell<bool>>,
+    /// Remaining ticks of fast 1s polling after a wake or active clip before backing off to idle.
+    active_ticks: u32,
     log: Vec<FinisherLogEntry>,
 }
 
-/// Puts the finisher frame on the page for `level` and starts reading its clips.
-pub(crate) fn start(document: &Document, window: &Window, level: &str) -> Result<(), String> {
+/// Puts the finisher frame on the page for `level` and starts reading its clips, waking
+/// immediately whenever `wake` is set.
+pub(crate) fn start(
+    document: &Document,
+    window: &Window,
+    level: &str,
+    wake: Rc<Cell<bool>>,
+) -> Result<(), String> {
     let refused = || "the page refused the finisher frame".to_owned();
     let root = element(document, "div", "finisher").ok_or_else(refused)?;
     root.set_attribute("aria-hidden", "true")
@@ -125,6 +138,8 @@ pub(crate) fn start(document: &Document, window: &Window, level: &str) -> Result
         queue: FinisherQueue::default(),
         showing: None,
         ending,
+        wake,
+        active_ticks: 0,
         log: Vec::new(),
     };
     spawn_local(run(player, listeners));
@@ -184,21 +199,40 @@ impl Listeners {
     }
 }
 
-/// Looks at the clip every tick and reads the list every second, until the finisher is off.
+/// Looks at the clip every tick and reads the list on demand: every second while a finisher is
+/// active or recently triggered, backing off to every 10 seconds when idle, and stopping when
+/// disabled.
 async fn run(mut player: Player, listeners: Listeners) {
-    let mut tick = 0u32;
+    let mut ticks_since_poll = IDLE_LIST_EVERY_TICKS;
     loop {
-        if tick.is_multiple_of(LIST_EVERY_TICKS) {
+        let woken = player.wake.replace(false);
+        if woken {
+            // Stay on fast 1s polling for 20 seconds after a lethal blow / battle end.
+            player.active_ticks = 80;
+        }
+        let cadence = if player.showing.is_some() || player.active_ticks > 0 {
+            ACTIVE_LIST_EVERY_TICKS
+        } else {
+            IDLE_LIST_EVERY_TICKS
+        };
+        if woken || ticks_since_poll >= cadence {
+            ticks_since_poll = 0;
             match fetch::json::<FinisherList>(&list_address(&player.level)).await {
                 Ok(list) if !list.enabled => break,
-                Ok(list) => player.read(&list),
-                // A missed read is tried again next second.
+                Ok(list) => {
+                    if !list.finishers.is_empty() {
+                        player.active_ticks = player.active_ticks.max(40);
+                    }
+                    player.read(&list);
+                }
+                // A missed read is tried again on the next poll tick.
                 Err(_) => {}
             }
         }
         player.look();
         player.report().await;
-        tick = tick.wrapping_add(1);
+        player.active_ticks = player.active_ticks.saturating_sub(1);
+        ticks_since_poll = ticks_since_poll.saturating_add(1);
         sleep_ms(&player.window, TICK_MS).await;
     }
     listeners.remove();

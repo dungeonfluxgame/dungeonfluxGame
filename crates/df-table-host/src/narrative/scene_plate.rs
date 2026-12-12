@@ -33,7 +33,7 @@ use df_playground::fixture::PlateKind;
 use df_playground::lobby::change::{RoleplayEdit, ScreenEdit};
 use df_playground::lobby::model::BubbleTone;
 use df_playground::overlay::{Edit, Glyph};
-use df_playground::scene::{ImageSlot, SceneChange};
+use df_playground::scene::{ImageSlot, SceneChange, StoryboardInset, VisualDisplayMode};
 use df_scene_layout::{CharacterCue, CueKind, SceneLayout};
 
 use super::story_spine::WorldClock;
@@ -61,6 +61,12 @@ pub(super) const PAINTING_SCENE_TITLE: &str = "Painting the scene...";
 pub(super) const UPDATING_SCENE_TITLE: &str = "Updating the scene...";
 /// Maximum time waited for one live scene-plate render before releasing the waiter task.
 pub(super) const SCENE_PLATE_TIMEOUT: Duration = Duration::from_secs(180);
+/// Maximum time waited for one fast 1:1 living-storyboard beat inset render.
+const BEAT_INSET_TIMEOUT: Duration = Duration::from_secs(120);
+/// Maximum focal character/NPC reference pictures attached to one beat inset render.
+const MAXIMUM_BEAT_INSET_REFS: usize = 2;
+/// Maximum characters kept in a beat inset's caption pill on the shared TV.
+const MAXIMUM_INSET_CAPTION_CHARS: usize = 96;
 /// Maximum time waited for one background NPC portrait render (`ALPHA-113`).
 const NPC_PORTRAIT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Maximum new background NPC portrait jobs spawned on a single turn (`ALPHA-113`).
@@ -180,6 +186,9 @@ impl fmt::Debug for InFlightPlateJob {
 pub(super) struct PlateSlot {
     render_task: Mutex<Option<JoinHandle<()>>>,
     in_flight_job: Mutex<Option<InFlightPlateJob>>,
+    beat_task: Mutex<Option<JoinHandle<()>>>,
+    beat_in_flight_job: Mutex<Option<InFlightPlateJob>>,
+    beat_generation: AtomicU64,
     scan_task: Mutex<Option<JoinHandle<()>>>,
     portrait_claimed: Mutex<HashSet<String>>,
     portrait_tasks: Mutex<Vec<JoinHandle<()>>>,
@@ -199,11 +208,12 @@ impl PlateSlot {
     }
 
     /// Bumps the generation counter and aborts any in-flight plate render (including cancelling
-    /// its underlying `ImageGenerator` job via `ALPHA-162`) or SAM3 scan task without cancelling
-    /// independent cached NPC portrait jobs.
+    /// its underlying `ImageGenerator` job via `ALPHA-162`), beat inset task, or SAM3 scan task
+    /// without cancelling independent cached NPC portrait jobs.
     fn stop_plate_tasks(&self) {
         let next_generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.cancel_in_flight_job_older_than(next_generation);
+        self.stop_beat_tasks();
         if let Some(handle) = self
             .render_task
             .lock()
@@ -348,6 +358,102 @@ impl PlateSlot {
         if let Some(earlier) = earlier {
             earlier.cancel();
         }
+    }
+
+    /// Bumps the beat-inset generation and aborts any in-flight beat inset task without touching
+    /// the room anchor render task.
+    pub(super) fn stop_beat_tasks(&self) {
+        let next_beat_gen = self.beat_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.cancel_beat_job_older_than(next_beat_gen);
+        if let Some(handle) = self
+            .beat_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            handle.abort();
+        }
+    }
+
+    fn current_beat_generation(&self) -> u64 {
+        self.beat_generation.load(Ordering::SeqCst)
+    }
+
+    fn record_beat_in_flight_job(
+        &self,
+        generation: u64,
+        job_id: u64,
+        generator: Weak<ImageGenerator>,
+    ) -> bool {
+        let mut guard = self
+            .beat_in_flight_job
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.beat_generation.load(Ordering::SeqCst) != generation {
+            drop(guard);
+            if let Some(image_generator) = generator.upgrade() {
+                image_generator.cancel(job_id);
+            }
+            return false;
+        }
+        let earlier = guard.replace(InFlightPlateJob {
+            generation,
+            job_id,
+            generator,
+        });
+        drop(guard);
+        if let Some(earlier) = earlier {
+            earlier.cancel();
+        }
+        true
+    }
+
+    fn clear_beat_in_flight_job(&self, generation: u64) {
+        let mut guard = self
+            .beat_in_flight_job
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if guard
+            .as_ref()
+            .is_some_and(|job| job.generation == generation)
+        {
+            *guard = None;
+        }
+    }
+
+    fn cancel_beat_job_older_than(&self, min_generation: u64) {
+        let earlier = {
+            let mut guard = self
+                .beat_in_flight_job
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if guard
+                .as_ref()
+                .is_some_and(|job| job.generation < min_generation)
+            {
+                guard.take()
+            } else {
+                None
+            }
+        };
+        if let Some(earlier) = earlier {
+            earlier.cancel();
+        }
+    }
+
+    fn replace_beat_task(&self, generation: u64, handle: JoinHandle<()>) -> bool {
+        self.cancel_beat_job_older_than(generation);
+        let earlier = self
+            .beat_task
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(handle);
+        if let Some(earlier) = earlier {
+            let was_running = !earlier.is_finished();
+            earlier.abort();
+            return was_running;
+        }
+        false
     }
 
     /// Claims one-shot portrait generation ownership for `slug` in this session (`ALPHA-113`).
@@ -823,6 +929,65 @@ pub(super) fn native_plate_aspect() -> Aspect {
         .ok()
         .and_then(Aspect::of_size)
         .unwrap_or(Aspect::WIDE)
+}
+
+/// Square `1:1` framing used for fast living-storyboard beat inset panels.
+pub(super) fn square_inset_aspect() -> Aspect {
+    Aspect::new(1, 1).unwrap_or(Aspect::PORTRAIT)
+}
+
+/// Returns `true` when `camera_shot` is an intimate, detail, two-shot, or heroic action beat
+/// suited for a fast `1:1` storyboard inset panel rather than replacing the whole room anchor.
+pub(super) const fn is_beat_inset_shot(camera_shot: CameraShot) -> bool {
+    matches!(
+        camera_shot,
+        CameraShot::TightDramatic
+            | CameraShot::DetailInsert
+            | CameraShot::TwoShot
+            | CameraShot::LowAngleHeroic
+    )
+}
+
+/// Pure decision helper: whether a turn should render a fast `1:1` living-storyboard Beat Inset
+/// panel instead of re-rendering the entire `3:2` room anchor plate.
+///
+/// Always returns `false` in [`VisualDisplayMode::FullFrame`] (preserving full-frame display
+/// plates with zero behavior change) and whenever the party enters a new room or has no anchor
+/// plate yet.
+pub(super) const fn should_render_beat_inset(
+    mode: VisualDisplayMode,
+    location_changed: bool,
+    has_room_anchor: bool,
+    camera_shot: CameraShot,
+    model_requested: bool,
+) -> bool {
+    mode.is_collage()
+        && !location_changed
+        && has_room_anchor
+        && (is_beat_inset_shot(camera_shot) || model_requested)
+}
+
+/// Pure decision helper wrapping [`should_render_clock_plate`] with visual display mode awareness:
+/// skips 60s background clock room re-renders whenever a collage mode is active so the room anchor
+/// stays rock-solid and background image spend drops sharply.
+pub(super) fn should_render_clock_plate_for_mode(
+    mode: VisualDisplayMode,
+    policy: ScenePlatePolicy,
+    elapsed_since_last_plate: Option<Duration>,
+    idle_since_last_activity: Duration,
+    render_in_flight: bool,
+    has_seated_players: bool,
+) -> bool {
+    if mode.is_collage() {
+        return false;
+    }
+    should_render_clock_plate(
+        policy,
+        elapsed_since_last_plate,
+        idle_since_last_activity,
+        render_in_flight,
+        has_seated_players,
+    )
 }
 
 /// Runtime scene-plate policy loaded from environment variables on each turn so restarting a
@@ -2732,6 +2897,354 @@ pub(super) fn spawn_scene_plate_render_with_title(
     if plate_slot.replace_render_task(my_generation, handle) {
         app.record_line(format!(
             "NARRATIVE plate_cancelled kind={kind} superseded_by={my_generation}"
+        ));
+    }
+}
+
+/// Safe unique media stem (`inset-<sid>-<place>-<epoch>-<ord>`) for one fast `1:1` living
+/// storyboard beat inset panel (`ImageGenerator::start` stores it as `<stem>.png`).
+pub(super) fn next_inset_media_name(app: &AppState, place_id: &str) -> String {
+    let ordinal = NEXT_PLATE_ORDINAL.fetch_add(1, Ordering::Relaxed);
+    let epoch_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs());
+    let sid = app
+        .session_tag()
+        .filter(|tag| {
+            !tag.is_empty()
+                && tag
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+        })
+        .unwrap_or("session");
+    let slug = crate::world::atlas::plate_place_slug(place_id);
+    format!("inset-{sid}-{slug}-{epoch_secs}-{ordinal}")
+}
+
+fn push_unique_inset_ref(refs: &mut Vec<String>, media_dir: &Path, file: &str) {
+    if refs.len() < MAXIMUM_BEAT_INSET_REFS
+        && is_existing_media_picture(media_dir, file)
+        && !refs.iter().any(|existing| existing == file)
+    {
+        refs.push(file.to_owned());
+    }
+}
+
+/// Selects at most [`MAXIMUM_BEAT_INSET_REFS`] (`1–2`) focal character/NPC reference pictures for
+/// a beat inset panel (0 refs for pure prop `DetailInsert` with no named speaker) so beat insets
+/// stay fast, sharp, and never require a full party Cast Sheet.
+pub(super) fn select_beat_inset_refs(
+    media_dir: &Path,
+    atlas: Option<&crate::world::atlas::WorldAtlas>,
+    camera_shot: CameraShot,
+    heroes: &[SeatedHeroVisual],
+    scene_npcs: &[SceneNpc],
+    actor_seat: Option<u64>,
+    speaker_name: Option<&str>,
+) -> Vec<String> {
+    let mut refs = Vec::with_capacity(MAXIMUM_BEAT_INSET_REFS);
+
+    if let Some(speaker) = speaker_name.map(str::trim).filter(|name| !name.is_empty()) {
+        if let Some(portrait) = atlas.and_then(|world| world.npc_portrait(speaker)) {
+            push_unique_inset_ref(&mut refs, media_dir, portrait);
+        }
+        if let Some(hero) = heroes
+            .iter()
+            .find(|hero| hero.display_name.eq_ignore_ascii_case(speaker))
+            && let Some(picture) = hero.reference_picture.as_deref()
+        {
+            push_unique_inset_ref(&mut refs, media_dir, picture);
+        }
+    }
+
+    if camera_shot == CameraShot::DetailInsert {
+        return refs;
+    }
+
+    if let Some(seat) = actor_seat
+        && let Some(actor) = heroes.iter().find(|hero| hero.seat == Some(seat))
+        && let Some(picture) = actor.reference_picture.as_deref()
+    {
+        push_unique_inset_ref(&mut refs, media_dir, picture);
+    }
+
+    if refs.is_empty()
+        && let Some(first_hero) = heroes
+            .iter()
+            .find_map(|hero| hero.reference_picture.as_deref())
+    {
+        push_unique_inset_ref(&mut refs, media_dir, first_hero);
+    }
+
+    if refs.len() < MAXIMUM_BEAT_INSET_REFS
+        && matches!(camera_shot, CameraShot::TwoShot)
+        && let Some(world) = atlas
+    {
+        for npc in scene_npcs {
+            if let Some(portrait) = world.npc_portrait(&npc.name) {
+                push_unique_inset_ref(&mut refs, media_dir, portrait);
+            }
+            if refs.len() >= MAXIMUM_BEAT_INSET_REFS {
+                break;
+            }
+        }
+    }
+
+    refs
+}
+
+/// Structured inputs for [`build_beat_inset_prompt`].
+pub(super) struct BeatInsetPromptInput<'a> {
+    pub(super) location: &'a str,
+    pub(super) visual_beat: &'a str,
+    pub(super) camera_shot: CameraShot,
+    pub(super) blueprint: Option<&'a RoomBlueprint>,
+    pub(super) world_clock: Option<&'a WorldClock>,
+    pub(super) focal_hero: Option<&'a SeatedHeroVisual>,
+    pub(super) focal_npc: Option<&'a SceneNpc>,
+}
+
+/// Builds a concise, tightly framed `1:1` cinematic beat inset prompt focused strictly on the
+/// beat's subject (speaker close-up, clue prop, or action clash) while matching the current room's
+/// lighting and palette. Never embeds proper names or readable text.
+pub(super) fn build_beat_inset_prompt(input: BeatInsetPromptInput<'_>) -> String {
+    let style = BriefStyle::default();
+    let place = input.location.trim();
+    let beat = truncate_at_word_boundary(input.visual_beat.trim(), MAXIMUM_VISUAL_BEAT_CHARS);
+    let mut parts = vec![format!(
+        "Tight 1:1 cinematic beat inset close-up panel. Camera & framing: {}. {} {place}.",
+        input.camera_shot.lens_spec(),
+        style.direction
+    )];
+    if let Some(clock) = input.world_clock {
+        parts.push(clock.plate_time_weather_line());
+    }
+    if !beat.is_empty() {
+        let end = if beat.ends_with('.') { "" } else { "." };
+        parts.push(format!("Focused subject & beat: {beat}{end}"));
+    }
+    let mut subjects = Vec::new();
+    if let Some(npc) = input.focal_npc {
+        let look = npc_look_with_profile(
+            &npc.look,
+            Some(npc.voice_gender.key()),
+            Some(npc.voice_age.key()),
+        );
+        subjects.push(truncate_at_word_boundary(&look, MAXIMUM_HERO_INLINE_CHARS));
+    }
+    if let Some(hero) = input.focal_hero {
+        let desc = truncate_at_word_boundary(hero.description.trim(), MAXIMUM_HERO_INLINE_CHARS);
+        if !desc.is_empty() {
+            subjects.push(format!("a person ({desc})"));
+        }
+    }
+    if !subjects.is_empty() {
+        parts.push(format!("Focal figure(s): {}.", subjects.join("; ")));
+    }
+    if let Some(bp) = input.blueprint {
+        let mut mood_bits = Vec::new();
+        if !bp.lighting.trim().is_empty() {
+            mood_bits.push(format!("Lighting: {}", bp.lighting.trim()));
+        }
+        if !bp.palette.trim().is_empty() {
+            mood_bits.push(format!("Tones: {}", bp.palette.trim()));
+        }
+        if !mood_bits.is_empty() {
+            parts.push(format!("{}.", mood_bits.join("; ")));
+        }
+    }
+    parts.push(format!(
+        "Single continuous close-up frame matching the room's natural lighting—never a collage, \
+         border, or split panel. {} {HOUSE_PHOTOREALISM_CLOSING}",
+        style.writing
+    ));
+    truncate_at_word_boundary(&parts.join(" "), MAXIMUM_SCENE_PROMPT_CHARS)
+}
+
+/// Extracts a concise single-sentence caption pill for a beat inset panel.
+pub(super) fn concise_inset_caption(visual_beat: &str, narration: &str) -> Option<String> {
+    let source = if !visual_beat.trim().is_empty() {
+        visual_beat.trim()
+    } else {
+        narration.trim()
+    };
+    if source.is_empty() {
+        return None;
+    }
+    let first_sentence = source
+        .split(['.', '!', '?'])
+        .next()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or(source);
+    let clean = truncate_at_word_boundary(first_sentence, MAXIMUM_INSET_CAPTION_CHARS);
+    (!clean.is_empty()).then_some(clean)
+}
+
+/// Parameters for spawning one fast `1:1` living-storyboard beat inset render job.
+pub(super) struct BeatInsetRenderSpec {
+    pub(super) place_id: String,
+    pub(super) location: String,
+    pub(super) camera_shot: CameraShot,
+    pub(super) prompt: String,
+    pub(super) caption: Option<String>,
+    pub(super) speaker: Option<String>,
+    pub(super) attached_refs: Vec<String>,
+}
+
+/// Spawns a bounded, session-owned task that renders a fast `1:1` beat inset panel metered 100%
+/// through `ImageGenerator::start(...)`, appends it to the room's 3-panel FIFO storyboard strip,
+/// persists it to `live-state.json`, and emits `SceneChange::Storyboard` to the TV.
+///
+/// Uses `PlateSlot::beat_task` independently from `PlateSlot::render_task` so a beat inset never
+/// aborts an in-flight Room Anchor render and never disrupts SAM3 speaker bubbles on the anchor.
+pub(super) fn spawn_beat_inset_render(
+    app: Arc<AppState>,
+    plate_slot: Arc<PlateSlot>,
+    spec: BeatInsetRenderSpec,
+) {
+    let generator = app.image_generator();
+    if !generator.generates() {
+        app.record_line("NARRATIVE beat_inset_skipped reason=disabled".to_owned());
+        return;
+    }
+
+    let media_dir = media_directory(app.playground().files());
+    let attached_refs: Vec<String> = spec
+        .attached_refs
+        .into_iter()
+        .filter(|file| is_existing_media_picture(&media_dir, file))
+        .take(MAXIMUM_BEAT_INSET_REFS)
+        .collect();
+    let my_generation = plate_slot.beat_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let media_name = next_inset_media_name(&app, &spec.place_id);
+    let shot_key = spec.camera_shot.key();
+    let location = spec.location;
+    let prompt = spec.prompt;
+    let caption = spec.caption;
+    let speaker = spec.speaker;
+
+    app.record_line(format!(
+        "NARRATIVE beat_inset_request media={media_name} shot={shot_key} refs={} \
+         generation={my_generation}",
+        attached_refs.len()
+    ));
+
+    let task_app = Arc::clone(&app);
+    let task_slot = Arc::clone(&plate_slot);
+    let handle = tokio::spawn(async move {
+        let avoid = house_avoid_terms(false);
+        let sheet_pick = (!attached_refs.is_empty()).then_some(SheetPick::Front);
+        let built = ImageRequest::new(
+            &prompt,
+            &media_name,
+            Some(Purpose::Plate),
+            Some(square_inset_aspect()),
+        )
+        .and_then(|request| request.following(&attached_refs))
+        .map(|request| request.showing_sheets(sheet_pick).avoiding(&avoid));
+
+        let request = match built {
+            Ok(request) => request,
+            Err(error) => {
+                task_app.record_line_and_echo(format!(
+                    "NARRATIVE beat_inset_failed shot={shot_key} reason={}",
+                    error.key()
+                ));
+                return;
+            }
+        };
+
+        let started = match generator.start(&task_app, request).await {
+            Ok(started) => started,
+            Err(error) => {
+                task_app.record_line_and_echo(format!(
+                    "NARRATIVE beat_inset_failed shot={shot_key} reason={}",
+                    error.key()
+                ));
+                return;
+            }
+        };
+        let job_id = started.view.job;
+        if !task_slot.record_beat_in_flight_job(my_generation, job_id, Arc::downgrade(&generator)) {
+            return;
+        }
+
+        let outcome = tokio::time::timeout(BEAT_INSET_TIMEOUT, started.finished).await;
+        task_slot.clear_beat_in_flight_job(my_generation);
+        match outcome {
+            Ok(Ok(Ok(JobView {
+                state: JobState::Stored { provenance, .. },
+                ..
+            }))) => {
+                let stale_room = task_slot.active_location().is_some_and(|shown| {
+                    !clean_phrase(&shown).eq_ignore_ascii_case(&clean_phrase(&location))
+                });
+                if task_slot.current_beat_generation() != my_generation || stale_room {
+                    task_app.record_line_and_echo(format!(
+                        "NARRATIVE inset_discarded media={} shot={shot_key} \
+                         generation={my_generation} stale_room={stale_room}",
+                        provenance.media_file
+                    ));
+                    return;
+                }
+                let inset = StoryboardInset {
+                    id: task_app.narrative().next_storyboard_inset_id(),
+                    media: provenance.media_file.clone(),
+                    caption,
+                    speaker,
+                    shot: Some(shot_key.to_owned()),
+                };
+                let board = task_app.narrative().push_storyboard_inset(inset);
+                let _ = crate::narrative::sync_storyboard_to_tv(&task_app).await;
+                if let Some(checkpoint) = crate::seat::live_state::load_checkpoint(&task_app)
+                    && checkpoint.in_play
+                {
+                    crate::seat::live_state::save_checkpoint(&task_app, &checkpoint);
+                }
+                task_app.record_line_and_echo(format!(
+                    "NARRATIVE beat_inset_ready media={} shot={shot_key} refs={} insets={}",
+                    provenance.media_file,
+                    attached_refs.len(),
+                    board.insets.len()
+                ));
+            }
+            Ok(Ok(Ok(JobView {
+                state: JobState::Failed { error, .. },
+                ..
+            }))) => {
+                task_app.record_line_and_echo(format!(
+                    "NARRATIVE beat_inset_failed shot={shot_key} reason={}",
+                    error.key()
+                ));
+            }
+            Ok(Ok(Err(error))) => {
+                task_app.record_line_and_echo(format!(
+                    "NARRATIVE beat_inset_failed shot={shot_key} reason={}",
+                    error.key()
+                ));
+            }
+            Ok(Ok(Ok(JobView {
+                state: JobState::Running,
+                ..
+            })))
+            | Ok(Err(_)) => {
+                task_app.record_line_and_echo(format!(
+                    "NARRATIVE beat_inset_failed shot={shot_key} reason=stopped"
+                ));
+            }
+            Err(_) => {
+                generator.cancel(job_id);
+                task_app.record_line_and_echo(format!(
+                    "NARRATIVE beat_inset_failed shot={shot_key} reason=timeout"
+                ));
+            }
+        }
+    });
+
+    if plate_slot.replace_beat_task(my_generation, handle) {
+        app.record_line(format!(
+            "NARRATIVE beat_inset_cancelled shot={shot_key} superseded_by={my_generation}"
         ));
     }
 }

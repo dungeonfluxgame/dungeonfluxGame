@@ -1237,3 +1237,37 @@ fn phone_clues_tab_renders_combine_delete_undo_and_multi_image_gallery_controls(
         )
     );
 }
+
+#[test]
+fn more_host_controls_exposes_three_pill_visual_mode_selector_only_for_host() {
+    use super::screens::live_more_host_controls;
+    use crate::scene::VisualDisplayMode;
+    use crate::seat::screen::SeatTap;
+
+    assert!(
+        live_more_host_controls(false, VisualDisplayMode::FullFrame).is_empty(),
+        "non-host players must not see host visual mode controls"
+    );
+
+    let groups = live_more_host_controls(true, VisualDisplayMode::CollagePip);
+    assert_eq!(groups.len(), 1);
+    let group = &groups[0];
+    assert_eq!(group.heading, "Host controls");
+    assert_eq!(group.label, "TV display mode");
+    assert_eq!(group.options.len(), 3);
+    assert_eq!(
+        group.options[0].action,
+        SeatTap::VisualMode(VisualDisplayMode::FullFrame).action()
+    );
+    assert!(!group.options[0].active);
+    assert_eq!(
+        group.options[1].action,
+        SeatTap::VisualMode(VisualDisplayMode::CollagePip).action()
+    );
+    assert!(group.options[1].active);
+    assert_eq!(
+        group.options[2].action,
+        SeatTap::VisualMode(VisualDisplayMode::CollageStrip).action()
+    );
+    assert!(!group.options[2].active);
+}

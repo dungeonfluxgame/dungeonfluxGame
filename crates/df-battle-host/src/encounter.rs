@@ -535,6 +535,10 @@ pub fn sanitize_visuals(
                 .as_deref()
                 .and_then(AnimStyle::from_key)
                 .map(|style| style.key().to_owned()),
+            loadout: visual
+                .loadout
+                .as_ref()
+                .and_then(df_battlefield::weapons::sanitize_loadout),
         };
         if !cleaned.is_empty() {
             out.insert(clean_id.to_owned(), cleaned);

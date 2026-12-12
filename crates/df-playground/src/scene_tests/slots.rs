@@ -312,6 +312,16 @@ fn all_set() -> SceneOverlay {
             actor_id: None,
             encounter_id: Some("enc_gate_dusk_tide".to_owned()),
         }),
+        storyboard: Edit::Set(crate::scene::StoryboardBoard {
+            mode: crate::scene::VisualDisplayMode::CollagePip,
+            insets: vec![crate::scene::StoryboardInset {
+                id: 1,
+                media: "inset-live.png".to_owned(),
+                caption: Some("A sudden glint".to_owned()),
+                speaker: Some("Bram".to_owned()),
+                shot: Some("detail_insert".to_owned()),
+            }],
+        }),
         cue_count: 0,
         slide_count: 0,
         camera_count: 0,
@@ -350,6 +360,7 @@ fn all_clear() -> SceneOverlay {
         shown_clue: Edit::Clear,
         title_card: Edit::Clear,
         active_battle: Edit::Clear,
+        storyboard: Edit::Clear,
         cue_count: 0,
         slide_count: 0,
         camera_count: 0,
@@ -416,6 +427,7 @@ fn every_tv_field_is_patched_or_fixture_only() {
         shown_clue,
         title_card,
         active_battle,
+        storyboard,
         elements: _,
     } = tv;
     let PhoneScene {
@@ -451,6 +463,7 @@ fn every_tv_field_is_patched_or_fixture_only() {
     assert_eq!(shown_clue.as_ref(), overlay.shown_clue.set_value());
     assert_eq!(title_card.as_ref(), overlay.title_card.set_value());
     assert_eq!(active_battle.as_ref(), overlay.active_battle.set_value());
+    assert_eq!(storyboard.as_ref(), overlay.storyboard.set_value());
     assert_eq!(Some(&suggested), overlay.suggested.set_value());
     assert_eq!(Some(&groups), overlay.groups.set_value());
     assert_eq!(Some(&unavailable), overlay.unavailable.set_value());
@@ -494,6 +507,7 @@ fn every_slot_clears() {
         shown_clue,
         title_card,
         active_battle,
+        storyboard,
         elements: _,
     } = tv;
     let PhoneScene {
@@ -529,6 +543,7 @@ fn every_slot_clears() {
     assert_eq!(shown_clue, None);
     assert_eq!(title_card, None);
     assert_eq!(active_battle, None);
+    assert_eq!(storyboard, None);
     assert!(suggested.is_empty());
     assert!(groups.is_empty());
     assert!(unavailable.is_empty());
@@ -553,11 +568,11 @@ fn changed_slots_match_wire_names() {
         })
         .collect();
     let mut slots = overlay.changed_slots();
-    assert_eq!(slots.len(), 27, "{slots:?}");
+    assert_eq!(slots.len(), 28, "{slots:?}");
     slots.sort_unstable();
     keys.sort_unstable();
     assert_eq!(slots, keys);
-    assert_eq!(all_clear().changed_slots().len(), 27);
+    assert_eq!(all_clear().changed_slots().len(), 28);
     assert!(!overlay.is_empty() && !all_clear().is_empty());
 }
 

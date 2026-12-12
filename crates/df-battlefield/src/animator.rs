@@ -476,6 +476,25 @@ impl Animator {
         self.playing.state
     }
 
+    /// Clip-space playback time in seconds for the currently playing action, when one is active.
+    pub fn action_clip_time_s(&self, now_ms: f64) -> Option<f32> {
+        let clip = self.playing.clip.as_ref()?;
+        let elapsed_s = ((now_ms - self.playing.started_ms).max(0.0) / 1000.0) as f32;
+        Some(clip.from_s.unwrap_or(0.0) + elapsed_s * self.playing.rate)
+    }
+
+    /// The clip metadata of the currently playing motion, when it plays a clip.
+    pub fn playing_clip(&self) -> Option<&ClipEntry> {
+        self.playing.clip.as_ref()
+    }
+
+    /// Whether a finite one-shot action is currently in progress at `now_ms`.
+    pub fn is_acting(&self, now_ms: f64) -> bool {
+        self.playing
+            .until_ms
+            .is_some_and(|until_ms| now_ms < until_ms)
+    }
+
     /// How far the figure has lain down, 0 standing to 1 lying.
     pub fn lie_share(&self) -> f32 {
         self.lie_share

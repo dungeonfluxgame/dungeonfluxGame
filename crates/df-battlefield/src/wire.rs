@@ -54,6 +54,9 @@ pub mod path {
     /// the manifest ([`super::MODELS_MANIFEST_FILE`]) and the convention table, models and clips
     /// it lists.
     pub const MODEL_FILE: &str = "/battle/models/{*file}";
+    /// GET: one file of the battle's weapon library (`assets/battle/weapons/`), by its path there:
+    /// the manifest ([`super::WEAPON_MANIFEST_FILE`]) and the normalized `.glb` meshes it lists.
+    pub const WEAPON_FILE: &str = "/battle/weapons/{*file}";
     /// GET/POST: a custom `256x384` RGBA standee cutout for one combatant (`ALPHA-153`).
     pub const STANDEE: &str = "/battle/standee/{level}/{combatant}";
     /// GET/POST: a custom Mixamo-rigged 3D `.glb` model for one combatant (`ALPHA-154`).
@@ -92,6 +95,15 @@ pub const MODELS_MANIFEST_FILE: &str = "manifest.json";
 /// The address of `file` (a path inside the models folder, such as `manifest.json`).
 pub fn model_file_address(file: &str) -> String {
     format!("/battle/models/{file}")
+}
+
+/// The weapon library's manifest (`weapons::WeaponManifest`), the one file of it the page asks for
+/// by name: every starter mesh and SRD 5.2.1 weapon alias is found through it.
+pub const WEAPON_MANIFEST_FILE: &str = "manifest.json";
+
+/// The address of `file` (a path inside the weapons folder, such as `manifest.json`).
+pub fn weapon_file_address(file: &str) -> String {
+    format!("/battle/weapons/{file}")
 }
 
 /// The address of a custom `256x384` RGBA standee PNG for `combatant` on `level`.
@@ -446,6 +458,39 @@ impl GridView {
     }
 }
 
+/// Closed per-combatant weapon, shield, and spellcasting-focus loadout for 3D bone-socket
+/// attachment and dynamic combat stowing (`planning/battle-weapon-rigging-architecture.md`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeaponLoadout {
+    /// Canonical snake_case SRD 5.2.1 main-hand melee weapon id (`"longsword"`, `"greataxe"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_hand: Option<String>,
+    /// Canonical snake_case off-hand weapon or `"shield"` id (`"shield"`, `"shortsword"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_hand: Option<String>,
+    /// Canonical snake_case ranged weapon id (`"longbow"`, `"light_crossbow"`, `"javelin"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranged: Option<String>,
+    /// Canonical snake_case spellcasting focus or tome id (`"arcane_focus_wand"`, `"spellbook"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+    /// True when a `versatile` `main_hand` weapon is gripped two-handed (empty `off_hand`).
+    #[serde(default)]
+    pub versatile_two_handed: bool,
+}
+
+impl WeaponLoadout {
+    /// Whether no weapon, shield, or focus slot is populated.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.main_hand.is_none()
+            && self.off_hand.is_none()
+            && self.ranged.is_none()
+            && self.focus.is_none()
+    }
+}
+
 /// Optional per-combatant presentation override supplied on launch (`ALPHA-153`, `ALPHA-154`).
 /// Never influences Lua rules; drives TV 3D rigged models, cutout standees, animation profiles,
 /// HUD portraits, and Phone Hand cards.
@@ -473,6 +518,9 @@ pub struct CombatantVisual {
     /// Closed animation style key (`"heavy_knight"`, `"berserker"`, ..., `"bard_flair"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anim_style: Option<String>,
+    /// Closed SRD 5.2.1 weapon, shield, and focus loadout for 3D bone-socket attachment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loadout: Option<WeaponLoadout>,
 }
 
 impl CombatantVisual {
@@ -486,6 +534,7 @@ impl CombatantVisual {
             && self.class_id.is_none()
             && self.species_id.is_none()
             && self.anim_style.is_none()
+            && self.loadout.as_ref().is_none_or(WeaponLoadout::is_empty)
     }
 }
 

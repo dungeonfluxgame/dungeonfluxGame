@@ -3,7 +3,7 @@
 //! phones' requests), [`dev_router`] the development controls it does not mount (reset, step,
 //! pause, seek, resume and loading a replay). [`BattleHost`] is also what the table calls to
 //! start, read and stop a battle (planning/battle-integration.md).
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,8 +17,9 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-use df_battle_hand::wire::path as hand_path;
+use df_battle_hand::wire::{HandReply, path as hand_path};
 use df_battle_script::{
     BattleConfig, BattleGrid, BattleSnapshot, FeedEvent, HeroBattleState, extract_hero_states,
 };
@@ -48,6 +49,7 @@ use crate::scene::{default_level, grid_fit_for, manifests_fingerprint, scene_for
 use crate::serve::log_party;
 use crate::vfx;
 use crate::view::{ViewContext, battle_view, inspect_view};
+use crate::weapons;
 
 /// The page's file in the package directory.
 const PAGE_FILE: &str = "index.html";
@@ -106,6 +108,39 @@ struct CachedBattleView {
 
 type LevelViewCacheSlot = Arc<tokio::sync::Mutex<Option<CachedBattleView>>>;
 
+/// Maximum cached `df-battle-hand` idempotency replies kept per host (FIFO ring eviction).
+const MAXIMUM_HAND_IDEMPOTENCY_ENTRIES: usize = 128;
+
+type HandIdempotencyKey = (String, u64, String, String);
+
+/// Bounded FIFO cache mapping `(level, arena_id, hero, client_request_id) -> HandReply` so
+/// retried mobile `act`/`roll`/`claim`/`release` requests never double-fire a combat turn.
+#[derive(Default)]
+struct HandIdempotencyCache {
+    order: VecDeque<HandIdempotencyKey>,
+    replies: HashMap<HandIdempotencyKey, HandReply>,
+}
+
+impl HandIdempotencyCache {
+    fn get(&self, key: &HandIdempotencyKey) -> Option<HandReply> {
+        self.replies.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: HandIdempotencyKey, reply: HandReply) {
+        if let Some(existing) = self.replies.get_mut(&key) {
+            *existing = reply;
+            return;
+        }
+        while self.order.len() >= MAXIMUM_HAND_IDEMPOTENCY_ENTRIES {
+            if let Some(evicted) = self.order.pop_front() {
+                self.replies.remove(&evicted);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.replies.insert(key, reply);
+    }
+}
+
 /// What the routes serve: the catalog, each level's floor grid, the battles started on them and
 /// the page's package.
 pub struct BattleHost {
@@ -154,6 +189,8 @@ pub struct BattleHost {
     standees: Arc<crate::standee::StandeeStore>,
     /// Bounded cache of validated Mixamo-rigged hero `.glb` models per `(level, combatant_id)`.
     custom_models: Arc<crate::custom_model::CustomModelStore>,
+    /// Bounded idempotency reply cache for retried mobile `df-battle-hand` requests.
+    hand_idempotency: std::sync::Mutex<HandIdempotencyCache>,
 }
 
 /// Owned reservation of one global + per-key `/battle/grpc` WebSocket tunnel slot, released on
@@ -344,6 +381,7 @@ rows={rows}",
             srd_monsters,
             standees: Arc::new(crate::standee::StandeeStore::new()),
             custom_models: Arc::new(crate::custom_model::CustomModelStore::new()),
+            hand_idempotency: std::sync::Mutex::new(HandIdempotencyCache::default()),
         }
     }
 
@@ -1230,6 +1268,7 @@ pub fn play_router(host: Arc<BattleHost>) -> Router {
         .route(path::INSPECT, get(inspect))
         .route(path::VFX_FILE, get(vfx::file))
         .route(path::MODEL_FILE, get(models::file))
+        .route(path::WEAPON_FILE, get(weapons::file))
         .route(
             path::STANDEE,
             get(crate::standee::get_standee)
@@ -1363,26 +1402,86 @@ fn content_type(file: &str) -> &'static str {
     }
 }
 
+/// Cache policy applied to files served by [`send_file_cached`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CachePolicy {
+    /// Content-immutable battle assets (normalized starter weapon `.glb` meshes).
+    Immutable,
+    /// Static battle assets (`/pkg/*`, `.glb`, `.clip.json`, `.webp`, audio, splats).
+    StaticAsset,
+    /// Manifests and HTML entrypoints that must revalidate via `ETag` (`304 Not Modified`).
+    Revalidate,
+}
+
+impl CachePolicy {
+    fn header_value(self) -> HeaderValue {
+        match self {
+            Self::Immutable => HeaderValue::from_static("public, max-age=86400, immutable"),
+            Self::StaticAsset => HeaderValue::from_static("public, max-age=3600"),
+            Self::Revalidate => HeaderValue::from_static("no-cache"),
+        }
+    }
+}
+
+fn etag_for_bytes(bytes: &[u8], suffix: Option<&str>) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(24);
+    for byte in digest.iter().take(12) {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    match suffix {
+        Some(tag) => format!("\"{hex}-{tag}\""),
+        None => format!("\"{hex}\""),
+    }
+}
+
+fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|raw| {
+            raw.split(',').map(str::trim).any(|candidate| {
+                candidate == "*" || candidate == etag || candidate.strip_prefix("W/") == Some(etag)
+            })
+        })
+}
+
 /// Sends the file at `candidate` after verifying canonical containment inside `root` (named `file`
-/// for its Content-Type); `fresh` asks the browser not to cache it.
-pub(crate) async fn send_file_within(
+/// for its Content-Type), emitting a strong `ETag`, answering `304 Not Modified` on
+/// `If-None-Match`, and applying `policy`.
+pub(crate) async fn send_file_cached(
     root: PathBuf,
     candidate: PathBuf,
     file: &str,
-    fresh: bool,
+    policy: CachePolicy,
+    headers: &HeaderMap,
 ) -> Response {
     let read = tokio::task::spawn_blocking(move || {
-        read_bounded_within(&root, &candidate, MAXIMUM_LEVEL_FILE_BYTES)
+        read_bounded_within(&root, &candidate, MAXIMUM_LEVEL_FILE_BYTES).map(|bytes| {
+            let etag = etag_for_bytes(&bytes, None);
+            (bytes, etag)
+        })
     })
     .await;
     match read {
-        Ok(Ok(bytes)) => {
+        Ok(Ok((bytes, etag))) => {
+            let cache_control = policy.header_value();
+            if if_none_match_matches(headers, &etag) {
+                let mut response = StatusCode::NOT_MODIFIED.into_response();
+                let resp_headers = response.headers_mut();
+                if let Ok(value) = HeaderValue::from_str(&etag) {
+                    resp_headers.insert(header::ETAG, value);
+                }
+                resp_headers.insert(header::CACHE_CONTROL, cache_control);
+                return response;
+            }
             let mut response =
                 ([(header::CONTENT_TYPE, content_type(file))], bytes).into_response();
-            if fresh {
-                response
-                    .headers_mut()
-                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            let resp_headers = response.headers_mut();
+            resp_headers.insert(header::CACHE_CONTROL, cache_control);
+            if let Ok(value) = HeaderValue::from_str(&etag) {
+                resp_headers.insert(header::ETAG, value);
             }
             response
         }
@@ -1392,12 +1491,13 @@ pub(crate) async fn send_file_within(
     }
 }
 
-async fn page(State(host): State<Arc<BattleHost>>) -> Response {
-    send_file_within(
+async fn page(State(host): State<Arc<BattleHost>>, headers: HeaderMap) -> Response {
+    send_file_cached(
         host.package_directory.clone(),
         host.package_directory.join(PAGE_FILE),
         PAGE_FILE,
-        true,
+        CachePolicy::Revalidate,
+        &headers,
     )
     .await
 }
@@ -1435,19 +1535,42 @@ async fn package_file(
             {
                 let mut compressed = Vec::with_capacity(metadata.len() as usize);
                 if sibling.read_to_end(&mut compressed).is_ok() && !compressed.is_empty() {
-                    return Ok((compressed, Some(encoding)));
+                    let etag = etag_for_bytes(&compressed, Some(encoding.header_value()));
+                    return Ok((compressed, Some(encoding), etag));
                 }
             }
         }
-        Ok((base_bytes, None))
+        let etag = etag_for_bytes(&base_bytes, None);
+        Ok((base_bytes, None, etag))
     })
     .await;
     match read {
-        Ok(Ok((bytes, encoding))) => {
+        Ok(Ok((bytes, encoding, etag))) => {
+            let policy = if file.ends_with(".html") {
+                CachePolicy::Revalidate
+            } else {
+                CachePolicy::StaticAsset
+            };
+            let cache_control = policy.header_value();
+            if if_none_match_matches(&headers, &etag) {
+                let mut response = StatusCode::NOT_MODIFIED.into_response();
+                let resp_headers = response.headers_mut();
+                resp_headers.insert(header::CACHE_CONTROL, cache_control);
+                if let Ok(value) = HeaderValue::from_str(&etag) {
+                    resp_headers.insert(header::ETAG, value);
+                }
+                if df_table_host::playground::encoding::is_compressible_extension(&file) {
+                    resp_headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+                }
+                return response;
+            }
             let mut response =
                 ([(header::CONTENT_TYPE, content_type(&file))], bytes).into_response();
             let resp_headers = response.headers_mut();
-            resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp_headers.insert(header::CACHE_CONTROL, cache_control);
+            if let Ok(value) = HeaderValue::from_str(&etag) {
+                resp_headers.insert(header::ETAG, value);
+            }
             if df_table_host::playground::encoding::is_compressible_extension(&file) {
                 resp_headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
             }
@@ -1482,13 +1605,14 @@ async fn levels(State(host): State<Arc<BattleHost>>) -> Response {
 async fn level_file(
     State(host): State<Arc<BattleHost>>,
     Path((level, file)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Response {
     match host.catalog.file_path(&level, &file) {
         Ok(path) => {
             let Some(root) = host.catalog.level_directory(&level) else {
                 return StatusCode::NOT_FOUND.into_response();
             };
-            send_file_within(root, path, &file, false).await
+            send_file_cached(root, path, &file, CachePolicy::StaticAsset, &headers).await
         }
         Err(error) => {
             let reason = match error {
@@ -1764,6 +1888,48 @@ impl BattleHost {
         }
     }
 
+    /// Looks up a previously completed `df-battle-hand` reply for
+    /// `(level, arena_id, hero, req_id)`.
+    pub(crate) fn hand_idempotent_lookup(
+        &self,
+        level: &str,
+        arena_id: u64,
+        hero: &str,
+        request_id: &str,
+    ) -> Option<HandReply> {
+        let key = (
+            level.to_owned(),
+            arena_id,
+            hero.to_owned(),
+            request_id.to_owned(),
+        );
+        self.hand_idempotency
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&key)
+    }
+
+    /// Stores a completed `df-battle-hand` reply under `(level, arena_id, hero, req_id)`.
+    pub(crate) fn hand_idempotent_store(
+        &self,
+        level: &str,
+        arena_id: u64,
+        hero: &str,
+        request_id: &str,
+        reply: HandReply,
+    ) {
+        let key = (
+            level.to_owned(),
+            arena_id,
+            hero.to_owned(),
+            request_id.to_owned(),
+        );
+        self.hand_idempotency
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(key, reply);
+    }
+
     fn apply_combatant_visuals(
         &self,
         level: &str,
@@ -1771,7 +1937,24 @@ impl BattleHost {
         combatants: &mut [df_battlefield::wire::CombatantView],
     ) {
         for combatant in combatants {
-            combatant.visual = self.resolved_visual(level, arena, &combatant.id);
+            let stats_loadout = combatant
+                .visual
+                .as_mut()
+                .and_then(|existing| existing.loadout.take());
+            let mut resolved = self.resolved_visual(level, arena, &combatant.id);
+            if let Some(loadout) = stats_loadout {
+                match &mut resolved {
+                    Some(visual) if visual.loadout.is_none() => visual.loadout = Some(loadout),
+                    Some(_) => {}
+                    None => {
+                        resolved = Some(CombatantVisual {
+                            loadout: Some(loadout),
+                            ..CombatantVisual::default()
+                        });
+                    }
+                }
+            }
+            combatant.visual = resolved;
         }
     }
 
@@ -1791,6 +1974,15 @@ impl BattleHost {
             class_id: visual.class_id,
             species_id: visual.species_id,
             anim_style: visual.anim_style,
+            loadout: visual
+                .loadout
+                .map(|loadout| df_battle_hand::wire::WeaponLoadout {
+                    main_hand: loadout.main_hand,
+                    off_hand: loadout.off_hand,
+                    ranged: loadout.ranged,
+                    focus: loadout.focus,
+                    versatile_two_handed: loadout.versatile_two_handed,
+                }),
         };
         for hero in &mut view.heroes {
             hero.visual = self.resolved_visual(level, arena, &hero.id).map(to_hand);

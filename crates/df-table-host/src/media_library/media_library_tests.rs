@@ -296,3 +296,253 @@ async fn a_media_file_a_page_did_not_get_is_recorded_as_missing_or_unreadable() 
         ]
     );
 }
+
+fn synthetic_png(width: u32, height: u32) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity((width * height * 3) as usize);
+    // Smooth continuous-tone lighting with subtle film grain mimics painterly/photographic plates:
+    // PNG struggles to compress non-repeating continuous tones while lossy WebP compresses >90%.
+    let mut rng: u64 = 0x9e37_79b9_7f4a_7c15;
+    for y in 0..height {
+        let fy = f64::from(y) / f64::from(height.max(1));
+        for x in 0..width {
+            let fx = f64::from(x) / f64::from(width.max(1));
+            rng = rng
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let grain = ((rng >> 56) as i32 % 9) - 4;
+            let wave = ((fx * 6.0).sin() * (fy * 5.0).cos() * 48.0) as i32;
+            let r = ((fx * 180.0 + 35.0) as i32 + wave + grain).clamp(0, 255) as u8;
+            let g = ((fy * 160.0 + 45.0) as i32 - wave / 2 + grain).clamp(0, 255) as u8;
+            let b = (((1.0 - fx) * 170.0 + 40.0) as i32 + grain).clamp(0, 255) as u8;
+            pixels.extend_from_slice(&[r, g, b]);
+        }
+    }
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("writes png header");
+    writer.write_image_data(&pixels).expect("writes png pixels");
+    drop(writer);
+    out
+}
+
+async fn call_media(
+    running: &crate::test_support::Running,
+    name: &str,
+    query: super::MediaQuery,
+    headers: axum::http::HeaderMap,
+) -> (axum::http::StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    use axum::extract::{Path as UrlPath, Query, State};
+    use axum::http::Method;
+
+    let response = super::media_file(
+        State(std::sync::Arc::clone(&running.state)),
+        UrlPath(name.to_owned()),
+        Query(query),
+        Method::GET,
+        headers,
+    )
+    .await;
+    let status = response.status();
+    let resp_headers = response.headers().clone();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("reads body")
+        .to_vec();
+    (status, resp_headers, bytes)
+}
+
+#[tokio::test]
+async fn accept_image_webp_serves_cached_webp_below_quarter_of_png_bytes_and_honors_if_none_match()
+{
+    use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+
+    let running = crate::test_support::start(&crate::test_support::STARTER_FILES).await;
+    let media_dir = super::media_directory(running.state.playground().files());
+    std::fs::create_dir_all(&media_dir).expect("creates media dir");
+    let png_bytes = synthetic_png(640, 480);
+    std::fs::write(media_dir.join("plate-harbor.png"), &png_bytes).expect("writes png");
+
+    let mut webp_headers = HeaderMap::new();
+    webp_headers.insert(
+        header::ACCEPT,
+        HeaderValue::from_static("image/avif,image/webp,image/png,*/*;q=0.8"),
+    );
+    let (status, headers, webp_bytes) = call_media(
+        &running,
+        "plate-harbor.png",
+        super::MediaQuery::default(),
+        webp_headers.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "image/webp");
+    assert_eq!(headers[header::VARY], "Accept");
+    assert_eq!(
+        headers[header::CACHE_CONTROL],
+        "private, max-age=3600, immutable"
+    );
+    assert!(webp_bytes.starts_with(b"RIFF") && &webp_bytes[8..12] == b"WEBP");
+    assert!(
+        webp_bytes.len() * 4 < png_bytes.len(),
+        "expected WebP ({} B) to be <25% of PNG ({} B)",
+        webp_bytes.len(),
+        png_bytes.len()
+    );
+    let etag = headers[header::ETAG].to_str().expect("etag").to_owned();
+
+    // Cached rendition lives under .webp-cache and original PNG remains intact on disk.
+    let cache_dir = media_dir.join(super::WEBP_CACHE_DIRECTORY);
+    assert!(std::fs::read_dir(&cache_dir).expect("cache dir").count() == 1);
+    assert_eq!(
+        std::fs::read(media_dir.join("plate-harbor.png")).expect("reads png"),
+        png_bytes
+    );
+
+    // Matching If-None-Match returns 304 Not Modified with empty body.
+    let mut conditional = webp_headers.clone();
+    conditional.insert(
+        header::IF_NONE_MATCH,
+        HeaderValue::from_str(&etag).expect("etag header"),
+    );
+    let (status_304, headers_304, body_304) = call_media(
+        &running,
+        "plate-harbor.png",
+        super::MediaQuery::default(),
+        conditional,
+    )
+    .await;
+    assert_eq!(status_304, StatusCode::NOT_MODIFIED);
+    assert!(body_304.is_empty());
+    assert_eq!(headers_304[header::ETAG], etag.as_str());
+
+    // ?fmt=raw bypasses WebP transcoding and serves the original PNG.
+    let (raw_status, raw_headers, raw_bytes) = call_media(
+        &running,
+        "plate-harbor.png",
+        super::MediaQuery {
+            w: None,
+            fmt: Some("raw".to_owned()),
+        },
+        webp_headers,
+    )
+    .await;
+    assert_eq!(raw_status, StatusCode::OK);
+    assert_eq!(raw_headers[header::CONTENT_TYPE], "image/png");
+    assert_eq!(raw_bytes, png_bytes);
+}
+
+#[tokio::test]
+async fn responsive_width_downscales_cleanly_and_unlisted_widths_are_ignored() {
+    use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+
+    let running = crate::test_support::start(&crate::test_support::STARTER_FILES).await;
+    let media_dir = super::media_directory(running.state.playground().files());
+    std::fs::create_dir_all(&media_dir).expect("creates media dir");
+    let png_bytes = synthetic_png(640, 480);
+    std::fs::write(media_dir.join("head-4.png"), &png_bytes).expect("writes png");
+
+    let mut webp_headers = HeaderMap::new();
+    webp_headers.insert(header::ACCEPT, HeaderValue::from_static("image/webp"));
+
+    let (status, headers, thumb_bytes) = call_media(
+        &running,
+        "head-4.png",
+        super::MediaQuery {
+            w: Some("256".to_owned()),
+            fmt: None,
+        },
+        webp_headers.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "image/webp");
+    let thumb_header = df_imagery::source_header(&thumb_bytes).expect("decodes webp header");
+    assert_eq!(thumb_header.dimensions.width_px(), 256);
+    assert_eq!(thumb_header.dimensions.height_px(), 192);
+    assert!(
+        thumb_bytes.len() * 10 < png_bytes.len(),
+        "expected 256px WebP ({} B) to be <10% of PNG ({} B)",
+        thumb_bytes.len(),
+        png_bytes.len()
+    );
+
+    // Unlisted width (?w=9999) is ignored safely and falls back to original dimensions.
+    let (status_unlisted, headers_unlisted, full_bytes) = call_media(
+        &running,
+        "head-4.png",
+        super::MediaQuery {
+            w: Some("9999".to_owned()),
+            fmt: None,
+        },
+        webp_headers,
+    )
+    .await;
+    assert_eq!(status_unlisted, StatusCode::OK);
+    assert_eq!(headers_unlisted[header::CONTENT_TYPE], "image/webp");
+    let full_header = df_imagery::source_header(&full_bytes).expect("decodes webp header");
+    assert_eq!(full_header.dimensions.width_px(), 640);
+    assert_eq!(full_header.dimensions.height_px(), 480);
+
+    let cache_names: Vec<String> = std::fs::read_dir(media_dir.join(super::WEBP_CACHE_DIRECTORY))
+        .expect("cache dir")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert!(
+        cache_names.iter().all(|name| !name.contains("9999")),
+        "unlisted width must never create a cache entry: {cache_names:?}"
+    );
+}
+
+#[tokio::test]
+async fn client_without_webp_accept_receives_original_png_and_appropriate_cache_control() {
+    use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+
+    let running = crate::test_support::start(&crate::test_support::STARTER_FILES).await;
+    let media_dir = super::media_directory(running.state.playground().files());
+    std::fs::create_dir_all(&media_dir).expect("creates media dir");
+    let png_bytes = synthetic_png(320, 240);
+    std::fs::write(media_dir.join("tavern.png"), &png_bytes).expect("writes mutable png");
+    std::fs::write(media_dir.join("ref-9.png"), &png_bytes).expect("writes immutable png");
+
+    let mut png_only = HeaderMap::new();
+    png_only.insert(
+        header::ACCEPT,
+        HeaderValue::from_static("image/png,*/*;q=0.8"),
+    );
+
+    let (status, headers, body) = call_media(
+        &running,
+        "tavern.png",
+        super::MediaQuery::default(),
+        png_only.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_TYPE], "image/png");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
+    assert_eq!(headers[header::VARY], "Accept");
+    assert_eq!(body, png_bytes);
+
+    let (imm_status, imm_headers, imm_body) = call_media(
+        &running,
+        "ref-9.png",
+        super::MediaQuery::default(),
+        png_only,
+    )
+    .await;
+    assert_eq!(imm_status, StatusCode::OK);
+    assert_eq!(imm_headers[header::CONTENT_TYPE], "image/png");
+    assert_eq!(
+        imm_headers[header::CACHE_CONTROL],
+        "private, max-age=3600, immutable"
+    );
+    assert_eq!(imm_body, png_bytes);
+}

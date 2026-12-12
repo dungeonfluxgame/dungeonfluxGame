@@ -31,7 +31,7 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::{Document, Element, Event, HtmlInputElement, KeyboardEvent, Window};
 
 use super::events::action_of;
-use super::frames::{seat_link_back, seat_link_lost, wait_or_wake};
+use super::frames::{seat_link_back, seat_link_lost, wait_or_wake, wake};
 use super::kept_in_storage;
 use super::page::{redraw_part, render};
 use super::state::{ROOT_ID, log_error, with_app, with_app_mut};
@@ -40,7 +40,7 @@ use crate::dev_reply::ErrorTag;
 use crate::dev_reply::Rejection;
 use crate::dom::{append, clear, element, js_message, text_element};
 use crate::draw_plan::Part;
-use crate::limits::{SEAT_POLL_MS, WORK_REQUEST_TIMEOUT_MS};
+use crate::limits::WORK_REQUEST_TIMEOUT_MS;
 use crate::lobby::model::room_code;
 use crate::net::{Call, CallError, NetError, call};
 use crate::pages::screens::{
@@ -56,6 +56,7 @@ use crate::path::{
     url_param_value,
 };
 use crate::phone_kit::shell::PhoneHeader;
+use crate::scene::VisualDisplayMode;
 use crate::seat::play::{RollSeen, play_of};
 use crate::seat::screen::{
     JoinScreen, LobbyTap, SeatTap, code_screen, hero_header, lobby_viewer, screen_of,
@@ -65,9 +66,10 @@ use crate::seat::wire::{
     ClueIllustrateRequest, ClueRestoreReply, ClueRestoreRequest, CodeCheck, CodeTaken, HelloReply,
     HeroesReply, HostChoice, HostClaimReply, HostClaimRequest, JoinRequest, JoinStatus, LobbyStep,
     PLAY_SEAT_CLUES_COMBINE, PLAY_SEAT_CLUES_DELETE, PLAY_SEAT_CLUES_ILLUSTRATE,
-    PLAY_SEAT_CLUES_RESTORE, RoomPrivacyReply, RoomPrivacyRequest, RoomReply, SAID_TIME_SHIFT,
-    SEAT_TROUBLE_WORDS, SayKind, SeatAction, SeatActionErrorKind, SeatErrorKind, SeatOutcome,
-    SeatView, hex_digits, is_seat_key,
+    PLAY_SEAT_CLUES_RESTORE, PLAY_SEAT_VISUAL_MODE, RoomPrivacyReply, RoomPrivacyRequest,
+    RoomReply, SAID_TIME_SHIFT, SEAT_TROUBLE_WORDS, SayKind, SeatAction, SeatActionErrorKind,
+    SeatErrorKind, SeatOutcome, SeatPollDecision, SeatView, VisualModeReply, VisualModeRequest,
+    hex_digits, is_seat_key, seat_background_poll_decision, seat_poll_wait_ms,
 };
 use crate::seat::{HeroPickerPanel, SeatEvent, SeatMachine, SeatPoll, SeatState, Unsettled};
 use crate::timeline::ErrorSource;
@@ -121,6 +123,8 @@ struct SeatPage {
     initiative_error: Option<String>,
     /// Last observed `active_battle.is_some()` state so Roll tab refreshes when combat toggles.
     last_battle_active: bool,
+    /// Last observed TV visual display mode so More -> Host controls refreshes when toggled.
+    last_visual_mode: VisualDisplayMode,
     /// Interactive Phone `Clues` tab state (selection, delete confirm, undo, visual gallery).
     clue_ui: ClueTabUi,
     /// Last observed `tv.clues` board identity so live visual completions refresh the Clues tab.
@@ -139,6 +143,13 @@ thread_local! {
     static UNSETTLED_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether a single in-app browser history guard entry is pushed so OS Back pops in-app first.
     static BROWSER_HISTORY_GUARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// True while `watch_seat_grpc()` holds a live healthy `WatchSeat` stream so `run()`
+    /// suppresses redundant 2s background REST polls.
+    static WS_SEAT_HEALTHY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Last `(revision, story_lines, battle_active)` fingerprint synced to `pages::poll()` from
+    /// `watch_seat_grpc()` so duplicate stream snapshots never trigger redundant REST page reads.
+    static WS_LAST_PAGES_SYNC: std::cell::Cell<Option<(u64, usize, bool)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Pushes a single non-URL-changing `history.pushState` guard entry whenever the phone enters a
@@ -325,6 +336,17 @@ pub(crate) fn clues_tab_view() -> CluesTabView {
             .unwrap_or_default()
     });
     build_clues_tab(board.as_ref(), on_table.as_deref(), &ui)
+}
+
+/// Active TV visual display mode reported by the host (defaults to `FullFrame`).
+pub(crate) fn visual_mode() -> VisualDisplayMode {
+    SEAT.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .and_then(|page| page.machine.view())
+            .map(|view| view.visual_mode)
+            .unwrap_or_default()
+    })
 }
 
 /// Current session pool balance in micro-USD, if reported by the host.
@@ -1003,6 +1025,7 @@ pub fn start(document: &Document, window: &Window) -> Result<(), JsValue> {
             initiative_rolling: false,
             initiative_error: None,
             last_battle_active: false,
+            last_visual_mode: VisualDisplayMode::default(),
             clue_ui: ClueTabUi::default(),
             last_clue_board_id: None,
             _listeners: [
@@ -1439,6 +1462,15 @@ fn follow_play() {
             }
             needs_refresh = true;
         }
+        let current_visual_mode = page
+            .machine
+            .view()
+            .map(|view| view.visual_mode)
+            .unwrap_or_default();
+        if page.last_visual_mode != current_visual_mode {
+            page.last_visual_mode = current_visual_mode;
+            needs_refresh = true;
+        }
         if page.last_clue_board_id != clue_board_id {
             page.last_clue_board_id = clue_board_id;
             page.clue_ui.illustrating.clear();
@@ -1462,6 +1494,7 @@ fn sync_host_table_bar() {
     }
     struct HostBarState {
         battle_active: bool,
+        visual_mode: VisualDisplayMode,
         others: Vec<HostOtherSeat>,
     }
 
@@ -1481,6 +1514,7 @@ fn sync_host_table_bar() {
                 .collect();
             Some(HostBarState {
                 battle_active: view.active_battle.is_some(),
+                visual_mode: view.visual_mode,
                 others,
             })
         }
@@ -1497,6 +1531,7 @@ fn sync_host_table_bar() {
     let existing = document.get_element_by_id("phone-host-controls");
     let Some(HostBarState {
         battle_active,
+        visual_mode,
         others,
     }) = host_state
     else {
@@ -1507,7 +1542,8 @@ fn sync_host_table_bar() {
     };
 
     let sig = format!(
-        "battle:{battle_active}|{}",
+        "battle:{battle_active}|visual:{}|{}",
+        visual_mode.key(),
         others
             .iter()
             .map(|other| format!("{}:{}:{}", other.seat, other.name, other.present))
@@ -1545,6 +1581,39 @@ fn sync_host_table_bar() {
     }
     if let Ok(list) = document.create_element("div") {
         let _ = list.set_attribute("class", "phone-host-list");
+        if let Ok(row) = document.create_element("div") {
+            let _ = row.set_attribute("class", "phone-host-row phone-host-row-stack");
+            if let Ok(label) = document.create_element("span") {
+                let _ = label.set_attribute("class", "phone-host-name");
+                label.set_text_content(Some("TV display mode"));
+                let _ = row.append_child(&label);
+            }
+            if let Ok(seg) = document.create_element("div") {
+                let _ = seg.set_attribute("class", "phone-host-segmented");
+                let _ = seg.set_attribute("role", "group");
+                let _ = seg.set_attribute("aria-label", "TV display mode");
+                for option in VisualDisplayMode::ALL {
+                    if let Ok(pill) = document.create_element("button") {
+                        let active = option == visual_mode;
+                        let class = if active {
+                            "phone-host-seg-pill phone-host-seg-pill-active"
+                        } else {
+                            "phone-host-seg-pill"
+                        };
+                        let _ = pill.set_attribute("type", "button");
+                        let _ = pill.set_attribute("class", class);
+                        let _ = pill
+                            .set_attribute("aria-pressed", if active { "true" } else { "false" });
+                        let _ = pill
+                            .set_attribute("data-action", &SeatTap::VisualMode(option).action());
+                        pill.set_text_content(Some(option.short_label()));
+                        let _ = seg.append_child(&pill);
+                    }
+                }
+                let _ = row.append_child(&seg);
+            }
+            let _ = list.append_child(&row);
+        }
         if let Ok(row) = document.create_element("div") {
             let _ = row.set_attribute("class", "phone-host-row");
             if let Ok(label) = document.create_element("span") {
@@ -2009,36 +2078,52 @@ async fn poll_once() -> bool {
             let viewed = settle(get::<SeatView>(PLAY_SEAT_VIEW).await, |v| {
                 SeatEvent::ViewLoaded(Box::new(v))
             });
-            // A seat that plays a character has its live pages beside its view.
-            if seat_view().is_some_and(|view| view.story.is_some()) {
-                super::pages::poll().await;
-            }
-            // A seat that may build a hero has its build beside its view.
-            let building = with_seat(|page| match page.machine.state() {
-                SeatState::Seated {
-                    seat,
-                    view: Some(view),
-                } => super::pages::may_build(seat, view),
-                _ => false,
-            });
-            if building == Some(true) {
-                super::pages::poll_build().await;
-            }
+            sync_seat_side_pages().await;
             viewed
         }
         None => true,
     }
 }
 
+fn is_document_hidden() -> bool {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .is_some_and(|document| document.hidden())
+}
+
+async fn sync_seat_side_pages() {
+    if seat_view().is_some_and(|view| view.story.is_some()) {
+        super::pages::poll().await;
+    }
+    let building = with_seat(|page| match page.machine.state() {
+        SeatState::Seated {
+            seat,
+            view: Some(view),
+        } => super::pages::may_build(seat, view),
+        _ => false,
+    });
+    if building == Some(true) {
+        super::pages::poll_build().await;
+    }
+}
+
 /// Streams `SeatView` updates over gRPC-over-WebSocket (`PlaygroundService.WatchSeat`) while the
-/// phone is seated, pushing real-time updates without waiting for the HTTP poll timer.
+/// phone is seated, pushing real-time updates without waiting for the HTTP poll timer. While the
+/// stream is live and healthy (`WS_SEAT_HEALTHY`), `run()` suppresses redundant 2s background REST
+/// polling and automatically falls back whenever this stream disconnects.
 async fn watch_seat_grpc() {
+    let mut ws_failures = 0_u32;
     loop {
         let ready = with_seat(|page| {
             (page.machine.poll() == Some(SeatPoll::SeatView)).then(|| page.key.clone())
         })
         .flatten();
         let Some(key) = ready else {
+            if WS_SEAT_HEALTHY.replace(false) {
+                WS_LAST_PAGES_SYNC.set(None);
+                wake();
+            }
+            ws_failures = 0;
             gloo_timers::future::TimeoutFuture::new(500).await;
             continue;
         };
@@ -2050,6 +2135,7 @@ async fn watch_seat_grpc() {
             let path = crate::path::scoped_path("/playground/grpc");
             Some(format!("{scheme}://{host}{path}"))
         });
+        let mut received_message = false;
         if let Some(url) = url
             && let Ok((_conn, channel)) = df_rpc_bridge::BrowserConnection::connect(&url).await
         {
@@ -2063,8 +2149,11 @@ async fn watch_seat_grpc() {
                 .watch_seat(df_protocol::playground::WatchSeatRequest { seat_key: key })
                 .await
             {
+                WS_SEAT_HEALTHY.set(true);
                 let mut stream = response.into_inner();
                 while let Ok(Some(event)) = stream.message().await {
+                    received_message = true;
+                    ws_failures = 0;
                     #[derive(serde::Deserialize)]
                     struct StreamMediaLinks {
                         #[serde(default)]
@@ -2077,28 +2166,67 @@ async fn watch_seat_grpc() {
                         crate::path::remember_media_links(links);
                     }
                     if let Ok(view) = serde_json::from_slice::<SeatView>(&event.seat_view_json) {
+                        let fingerprint = (
+                            view.revision,
+                            view.story.as_ref().map_or(0, |story| story.lines.len()),
+                            view.active_battle.is_some(),
+                        );
                         apply(SeatEvent::ViewLoaded(Box::new(view)));
+                        if WS_LAST_PAGES_SYNC.get() != Some(fingerprint) {
+                            WS_LAST_PAGES_SYNC.set(Some(fingerprint));
+                            sync_seat_side_pages().await;
+                        }
                     }
                 }
             }
         }
-        gloo_timers::future::TimeoutFuture::new(1_000).await;
+        let was_healthy = WS_SEAT_HEALTHY.replace(false);
+        WS_LAST_PAGES_SYNC.set(None);
+        if was_healthy {
+            // Stream disconnected: wake `run()` immediately so REST fallback resumes without delay.
+            wake();
+        }
+        ws_failures = if received_message {
+            1
+        } else {
+            ws_failures.saturating_add(1)
+        };
+        wait_or_wake(retry_delay_ms(ws_failures)).await;
     }
 }
 
-/// Polls the host, waiting longer after each failure in a row as the frame loop does; a page woken
-/// (shown again, back online) asks at once and forgets its failures.
+/// Polls the host when needed, suppressing redundant 2s REST polls while `watch_seat_grpc()` is
+/// live and healthy, slowing fallback polls while `document.hidden == true`, and resyncing
+/// immediately when woken (`visibilitychange` -> visible, `online`, or stream disconnect).
 async fn run() {
     spawn_local(watch_seat_grpc());
     let mut failures = 0_u32;
+    let mut woken = false;
     loop {
         claim_host().await;
-        failures = if poll_once().await {
-            0
-        } else {
-            failures.saturating_add(1)
-        };
-        if wait_or_wake(SEAT_POLL_MS.max(retry_delay_ms(failures))).await {
+        let poll_kind = with_seat(|page| page.machine.poll()).flatten();
+        let has_poll = poll_kind.is_some();
+        let polling_seat_view = poll_kind == Some(SeatPoll::SeatView);
+        let grpc_healthy = WS_SEAT_HEALTHY.get();
+        let hidden = is_document_hidden();
+        let decision =
+            seat_background_poll_decision(has_poll, polling_seat_view, grpc_healthy, hidden, woken);
+        if decision == SeatPollDecision::Poll {
+            failures = if poll_once().await {
+                0
+            } else {
+                failures.saturating_add(1)
+            };
+        }
+        let poll_kind_after = with_seat(|page| page.machine.poll()).flatten();
+        let wait_ms = seat_poll_wait_ms(
+            poll_kind_after == Some(SeatPoll::SeatView),
+            WS_SEAT_HEALTHY.get(),
+            is_document_hidden(),
+            retry_delay_ms(failures),
+        );
+        woken = wait_or_wake(wait_ms).await;
+        if woken {
             failures = 0;
         }
     }
@@ -2244,6 +2372,19 @@ async fn on_tap(tap: SeatTap) {
                 );
             }
             poll_once().await;
+        }
+        SeatTap::VisualMode(mode) => {
+            let answer =
+                post::<_, VisualModeReply>(PLAY_SEAT_VISUAL_MODE, &VisualModeRequest { mode })
+                    .await;
+            if let Err(error) = answer {
+                log_error(
+                    ErrorSource::Net,
+                    &format!("could not update TV display mode: {}", player_words(&error)),
+                );
+            }
+            poll_once().await;
+            crate::phone_kit::draw::nav::refresh();
         }
         SeatTap::Host(choice) => {
             // The host's own story is the words in the box.

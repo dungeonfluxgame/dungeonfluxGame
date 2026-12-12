@@ -11,6 +11,7 @@ fn bar(active: TabKey, tabs: &[TabKey]) -> TabBar {
         more_open: false,
         working: Vec::new(),
         links: Vec::new(),
+        more_groups: Vec::new(),
     }
 }
 

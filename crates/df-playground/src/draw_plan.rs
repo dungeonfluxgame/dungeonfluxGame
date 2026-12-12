@@ -39,6 +39,8 @@ pub enum Part {
     TvShownClue,
     /// An embedded 3D tactical battle overlay (`TvScene::active_battle`).
     TvBattle,
+    /// Optional living storyboard collage layer (`TvScene::storyboard`).
+    TvStoryboard,
     PhoneHead,
     PhoneStatus,
     PhoneImage,
@@ -71,6 +73,7 @@ impl Part {
             Self::TvTitle => "tv-title",
             Self::TvShownClue => "tv-shown-clue",
             Self::TvBattle => "tv-battle",
+            Self::TvStoryboard => "tv-storyboard",
             Self::PhoneHead => "phone-head",
             Self::PhoneStatus => "phone-status",
             Self::PhoneImage => "phone-image",
@@ -170,10 +173,14 @@ impl DrawPlan {
         self.compare_tv(old, new);
         let choices_differ = self.compare_phone(old, new);
         // The camera can aim at a character of the backdrop's layout, so a new layout reframes.
+        // Changing storyboard layout mode can change stage framing and bubble keep-out boxes.
+        let before_mode = before.tv.storyboard.as_ref().map(|board| board.mode);
+        let after_mode = after.tv.storyboard.as_ref().map(|board| board.mode);
         self.stage |= before.tv.elements != after.tv.elements
             || !same_camera(before.tv.camera.as_ref(), after.tv.camera.as_ref())
             || before.tv.backdrop_layout() != after.tv.backdrop_layout()
-            || before_controls.zoom_limit != after_controls.zoom_limit;
+            || before_controls.zoom_limit != after_controls.zoom_limit
+            || before_mode != after_mode;
         let words_differ = (&before.name, &before.description) != (&after.name, &after.description);
         // The notes list where the scenario breaks the choice rules, so they follow the choices.
         let warnings_differ =
@@ -260,6 +267,10 @@ impl DrawPlan {
         self.mark(
             Part::TvBattle,
             before.tv.active_battle != after.tv.active_battle,
+        );
+        self.mark(
+            Part::TvStoryboard,
+            before.tv.storyboard != after.tv.storyboard,
         );
     }
 

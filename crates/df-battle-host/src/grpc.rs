@@ -364,12 +364,12 @@ impl BattleService for BattleGrpcService {
             hero: hero.clone(),
         };
         let weak_host = Arc::downgrade(&host);
-        let initial_capacity = initial_bytes.max(1024);
+        let initial_sent_json = initial_event.hand_view_json.clone();
         let stream = futures::stream::unfold(
             (
                 Some(initial_event),
                 false,
-                initial_capacity,
+                initial_sent_json,
                 rx,
                 weak_host,
                 level,
@@ -380,7 +380,7 @@ impl BattleService for BattleGrpcService {
             |(
                 initial,
                 terminated,
-                mut last_bytes,
+                mut last_sent_json,
                 mut rx,
                 weak_host,
                 level,
@@ -410,78 +410,110 @@ impl BattleService for BattleGrpcService {
                     return Some((
                         Ok(event),
                         (
-                            None, false, last_bytes, rx, weak_host, level, hero, headers, guard,
+                            None,
+                            false,
+                            last_sent_json,
+                            rx,
+                            weak_host,
+                            level,
+                            hero,
+                            headers,
+                            guard,
                         ),
                     ));
                 }
-                if rx.changed().await.is_err() {
-                    return None;
-                }
-                let version = *rx.borrow_and_update();
-                let host = weak_host.upgrade()?;
-                let auth = match hero.as_deref() {
-                    Some(hero_id) => host.seats().check(&headers, &level, hero_id).await,
-                    None => {
-                        host.seats()
-                            .check_telemetry_for_level(&headers, &level)
-                            .await
+                loop {
+                    if rx.changed().await.is_err() {
+                        return None;
                     }
-                };
-                if let Err(error) = auth {
-                    return Some((
-                        Err(hand_error_status(error)),
-                        (
-                            None, true, last_bytes, rx, weak_host, level, hero, headers, guard,
-                        ),
-                    ));
-                }
-                let allow_spawn = host
-                    .seats()
-                    .check_host_for_level(&headers, &level)
-                    .await
-                    .is_ok();
-                let item = match host
-                    .build_hand_view(&level, hero.clone(), allow_spawn)
-                    .await
-                {
-                    Ok(view) => {
-                        let mut hand_view_json = Vec::with_capacity(last_bytes);
-                        match serde_json::to_writer(&mut hand_view_json, &view) {
-                            Ok(()) => {
-                                last_bytes = hand_view_json.len().max(1024);
-                                let mut fields = serde_json::Map::new();
-                                fields.insert("level".to_owned(), serde_json::json!(level));
-                                fields.insert("hero".to_owned(), serde_json::json!(hero));
-                                fields.insert("version".to_owned(), serde_json::json!(version));
-                                fields.insert(
-                                    "bytes".to_owned(),
-                                    serde_json::json!(hand_view_json.len()),
-                                );
-                                guard.log_sink.record_event(
-                                    "grpc",
-                                    "debug",
-                                    "watch_hand_push",
-                                    format!("WatchHand push v{version} on {level}"),
-                                    fields,
-                                );
-                                Ok(HandSnapshotEvent {
-                                    version,
-                                    hand_view_json,
-                                })
-                            }
-                            Err(error) => {
-                                Err(Status::internal(format!("serialize hand view: {error}")))
+                    let version = *rx.borrow_and_update();
+                    let host = weak_host.upgrade()?;
+                    let auth = match hero.as_deref() {
+                        Some(hero_id) => host.seats().check(&headers, &level, hero_id).await,
+                        None => {
+                            host.seats()
+                                .check_telemetry_for_level(&headers, &level)
+                                .await
+                        }
+                    };
+                    if let Err(error) = auth {
+                        return Some((
+                            Err(hand_error_status(error)),
+                            (
+                                None,
+                                true,
+                                last_sent_json,
+                                rx,
+                                weak_host,
+                                level,
+                                hero,
+                                headers,
+                                guard,
+                            ),
+                        ));
+                    }
+                    let allow_spawn = host
+                        .seats()
+                        .check_host_for_level(&headers, &level)
+                        .await
+                        .is_ok();
+                    let item = match host
+                        .build_hand_view(&level, hero.clone(), allow_spawn)
+                        .await
+                    {
+                        Ok(view) => {
+                            let mut hand_view_json =
+                                Vec::with_capacity(last_sent_json.len().max(1024));
+                            match serde_json::to_writer(&mut hand_view_json, &view) {
+                                Ok(()) => {
+                                    // Byte deduplication: never resend identical snapshots on
+                                    // unrelated ticks or idle levels.
+                                    if hand_view_json == last_sent_json {
+                                        continue;
+                                    }
+                                    last_sent_json.clone_from(&hand_view_json);
+                                    let mut fields = serde_json::Map::new();
+                                    fields.insert("level".to_owned(), serde_json::json!(level));
+                                    fields.insert("hero".to_owned(), serde_json::json!(hero));
+                                    fields.insert("version".to_owned(), serde_json::json!(version));
+                                    fields.insert(
+                                        "bytes".to_owned(),
+                                        serde_json::json!(hand_view_json.len()),
+                                    );
+                                    guard.log_sink.record_event(
+                                        "grpc",
+                                        "debug",
+                                        "watch_hand_push",
+                                        format!("WatchHand push v{version} on {level}"),
+                                        fields,
+                                    );
+                                    Ok(HandSnapshotEvent {
+                                        version,
+                                        hand_view_json,
+                                    })
+                                }
+                                Err(error) => {
+                                    Err(Status::internal(format!("serialize hand view: {error}")))
+                                }
                             }
                         }
-                    }
-                    Err(error) => Err(host_error_status(error)),
-                };
-                Some((
-                    item,
-                    (
-                        None, false, last_bytes, rx, weak_host, level, hero, headers, guard,
-                    ),
-                ))
+                        Err(error) => Err(host_error_status(error)),
+                    };
+                    return Some((
+                        item,
+                        (
+                            None,
+                            false,
+                            last_sent_json,
+                            rx,
+                            weak_host,
+                            level,
+                            hero,
+                            headers,
+                            guard,
+                        ),
+                    ));
+                }
             },
         );
         Ok(RpcResponse::new(Box::pin(stream)))

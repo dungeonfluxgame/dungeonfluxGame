@@ -912,11 +912,13 @@ fn while_the_card_is_up_the_narration_is_a_low_strip_on_the_foot_left_of_the_car
         .expect("the roll card section");
     let section = &THEME[start..];
     let strip = &section[section
-        .find(":has(.tv-roll:not(.roll-gone)) .tv-caption.tv-narration {")
+        .find(":has(.tv-roll:not(.roll-left)) .tv-caption.tv-narration {")
         .expect("the strip's rule")..];
     let strip = &strip[..strip.find('}').expect("ends")];
     assert!(strip.contains("bottom: 0;") && strip.contains("left: 0;"));
-    let glass = &section[section.find(".kit-narration {").expect("the strip's glass")..];
+    let glass = &section[section
+        .find(":has(.tv-roll:not(.roll-left)) .tv-caption.tv-narration .kit-narration {")
+        .expect("the strip's glass")..];
     let glass = &glass[..glass.find('}').expect("ends")];
     let width: f64 = glass
         .lines()
@@ -925,9 +927,9 @@ fn while_the_card_is_up_the_narration_is_a_low_strip_on_the_foot_left_of_the_car
         .expect("a width in cqw")
         .parse()
         .expect("a number");
-    // The card begins 2.6cqw + 33cqw in from the right edge of the 100cqw screen.
+    // The 70%-scaled card begins 2.6cqw + 23.1cqw in from the right edge of the 100cqw screen.
     assert!(
-        width <= 100.0 - 2.6 - 33.0 - 2.0,
+        width <= 100.0 - 2.6 - (33.0 * 0.7) - 2.0,
         "the strip clears the card"
     );
     assert!(glass.contains("--kit-rim: var(--kit-rim-gold);"));

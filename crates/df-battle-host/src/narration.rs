@@ -1147,6 +1147,7 @@ pub fn installed() -> Option<Arc<Narration>> {
 /// GET `wire::path::NARRATION_FILE`: a kept clip of the narration.
 pub(crate) async fn clip_file(
     axum::extract::Path(clip): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     let Some((root, path)) = installed().and_then(|narration| {
@@ -1156,7 +1157,14 @@ pub(crate) async fn clip_file(
         record(format!("BATTLE narration file refused clip={clip:?}"));
         return axum::http::StatusCode::NOT_FOUND.into_response();
     };
-    crate::routes::send_file_within(root, path, &clip, false).await
+    crate::routes::send_file_cached(
+        root,
+        path,
+        &clip,
+        crate::routes::CachePolicy::StaticAsset,
+        &headers,
+    )
+    .await
 }
 
 #[cfg(test)]

@@ -29,7 +29,9 @@ use wgpu::util::DeviceExt;
 
 use countersplat_render::camera::Mat4 as ViewMatrix;
 use df_rig::{
-    Conventions, Mat4, Picture, PictureKind, RigProfile, RiggedModel, StandardClip, Transform,
+    BowAimInput, Conventions, Mat4, Picture, PictureKind, Quat, RigProfile, RiggedModel, RigidMesh,
+    SocketFrame, StandardClip, Transform, TwoBoneIkConfig, Vec3, WeaponSocket, solve_bow_aim,
+    solve_two_bone_arm_ik, solve_two_hand_chord, wielder_weapon_scale,
 };
 
 use crate::aa::{
@@ -48,7 +50,14 @@ use crate::models::{AnimProfile, AnimState, CharacterEntry, ModelManifest};
 use crate::motion_blur::VELOCITY_FORMAT;
 use crate::post::SCENE_FORMAT;
 use crate::vfx_stage::{DrawTargets, ModelLook, mip_levels, sprite_array, write_layer};
-use crate::wire::{CreatureSize, MODELS_MANIFEST_FILE, VfxLogEntry, model_file_address};
+use crate::weapons::{
+    BowstringDraw, LoadoutContext, LoadoutStance, WeaponAnchors, WeaponManifest, WeaponSlotKind,
+    WeaponTrail, WeaponUseMode, resolve_loadout_placements,
+};
+use crate::wire::{
+    CreatureSize, CueView, MODELS_MANIFEST_FILE, VfxLogEntry, WEAPON_MANIFEST_FILE, WeaponLoadout,
+    model_file_address, weapon_file_address,
+};
 
 const SHADER: &str = include_str!("model.wgsl");
 /// The figures' layer laid over the scene (`aa`).
@@ -87,6 +96,13 @@ struct Decoded {
     footing: Footing,
 }
 
+/// A rigid weapon `.glb` read and decoded, not yet on the GPU.
+struct DecodedWeapon {
+    mesh: RigidMesh,
+    picture: Option<(Vec<u8>, [u32; 2])>,
+    material: Option<(Vec<u8>, Vec<u8>, [u32; 2])>,
+}
+
 /// Loads finished since the last frame.
 #[derive(Default)]
 struct Inbox {
@@ -95,8 +111,46 @@ struct Inbox {
     /// Whether it accepted the anti-aliasing pipelines (`AaPipelines`), or why not.
     aa_pipelines: Option<Result<(), String>>,
     shared: Option<Result<Shared, String>>,
+    /// Optional weapon library manifest (`assets/battle/weapons/manifest.json`).
+    weapon_manifest: Option<Result<WeaponManifest, String>>,
     /// Each character with its load, or why it failed, and how long it took.
     characters: Vec<(String, Result<Decoded, String>, f64)>,
+    /// Each starter weapon mesh with its load, or why it failed, and how long it took.
+    weapons: Vec<(String, Result<DecodedWeapon, String>, f64)>,
+}
+
+/// A rigid weapon mesh on the GPU sharing `model.wgsl`'s 6-stream vertex layout and 1-joint
+/// identity skinning buffer (`self.weapon_joints`).
+struct WeaponMeshGpu {
+    base_colour_factor: [f32; 4],
+    vertices: [wgpu::Buffer; 6],
+    indices: wgpu::Buffer,
+    index_count: u32,
+    pictures: wgpu::BindGroup,
+}
+
+enum WeaponSlot {
+    Loading,
+    Ready(Box<WeaponMeshGpu>),
+    Failed,
+}
+
+/// Per-combatant stance and cue tracking for live weapon draw/stow switching.
+#[derive(Debug, Clone)]
+struct LoadoutState {
+    stance: LoadoutStance,
+    active_attack_id: Option<String>,
+    aim_target_id: Option<String>,
+}
+
+/// One weapon instance drawn on a modelled figure this frame.
+struct WeaponInstanceGpu {
+    slot: WeaponSlotKind,
+    mesh_id: String,
+    uniform: wgpu::Buffer,
+    group: wgpu::BindGroup,
+    previous: Option<Mat4>,
+    active_this_frame: bool,
 }
 
 /// A character on the GPU.
@@ -129,8 +183,10 @@ struct Drawn {
     group: wgpu::BindGroup,
     /// Its placement and joints on the last frame, for its motion.
     previous: Option<(Mat4, Vec<[f32; 16]>)>,
-    /// The world sphere its posed body stays in this frame (centre, radius in metres).
+    /// The world sphere its posed body and weapons stay in this frame (centre, radius in metres).
     reach: ([f32; 3], f32),
+    /// Rigid weapon attachments bound to this figure's sockets.
+    weapons: Vec<WeaponInstanceGpu>,
 }
 
 /// Prefix separating dynamic per-hero `.glb` URLs from built-in manifest character ids.
@@ -157,6 +213,10 @@ pub struct ModelInput<'a> {
     /// Its walk's pace while it walks.
     pub moving: Option<Pace>,
     pub look: ModelLook,
+    /// Closed SRD 5.2.1 weapon, shield, and focus loadout attached via `df-rig` sockets.
+    pub loadout: Option<&'a WeaponLoadout>,
+    /// Optional world-space target chest position for `BowAimSolver` during ranged shots.
+    pub aim_target: Option<[f32; 3]>,
 }
 
 /// Whether the browser accepted the figures' pipeline. Until it has, no figure is drawn as its
@@ -209,19 +269,32 @@ pub struct ModelStage {
     camera_group: wgpu::BindGroup,
     picture_layout: wgpu::BindGroupLayout,
     figure_layout: wgpu::BindGroupLayout,
+    /// Shared 1-joint identity storage buffer (`[I, I]`, 128 bytes) for rigid weapon meshes.
+    weapon_joints: wgpu::Buffer,
     sampler: wgpu::Sampler,
     inbox: Rc<RefCell<Inbox>>,
     shared: Option<Shared>,
+    weapon_manifest: Option<WeaponManifest>,
     /// The art ids the battle's figures have, whose characters are loaded once the manifest is.
     wanted: BTreeSet<String>,
     /// Custom per-hero `.glb` URLs mapped to their target standing height in metres.
     wanted_custom: BTreeMap<String, f32>,
+    /// Starter weapon mesh ids needed by active combatants.
+    wanted_weapons: BTreeSet<String>,
     characters: BTreeMap<String, Slot>,
+    weapons: BTreeMap<String, WeaponSlot>,
     animators: BTreeMap<String, Animator>,
+    loadout_states: BTreeMap<String, LoadoutState>,
     drawn: BTreeMap<String, Drawn>,
     /// Each drawn figure's posed hands, chest and head this frame, and where its name plate
     /// points (`figures::label_over_head`).
     anchors: BTreeMap<String, BodyAnchors>,
+    /// Each armed figure's live primary weapon anchors (grip, blade base, tip) this frame.
+    weapon_anchors: BTreeMap<String, WeaponAnchors>,
+    /// Bounded 10-sample blade swing history per combatant for live `VfxStage` ribbons.
+    weapon_trails: BTreeMap<String, WeaponTrail>,
+    /// Live world-space bowstring endpoints for archers carrying an active bow.
+    bowstrings: BTreeMap<String, BowstringDraw>,
     plates: BTreeMap<String, [f32; 3]>,
     /// Each character's anchors in its own space at each resolved motion's release
     /// (`release_pose_for`), worked out once per `(character_key, motion_log_name)`.
@@ -377,6 +450,20 @@ impl ModelStage {
             let shared = load_shared().await;
             shared_inbox.borrow_mut().shared = Some(shared);
         });
+        let weapon_inbox = Rc::clone(&inbox);
+        spawn_local(async move {
+            let manifest = load_weapon_manifest().await;
+            weapon_inbox.borrow_mut().weapon_manifest = Some(manifest);
+        });
+        let mut identity_joints = Vec::with_capacity(128);
+        for value in Mat4::IDENTITY.0.iter().chain(&Mat4::IDENTITY.0) {
+            identity_joints.extend_from_slice(&value.to_le_bytes());
+        }
+        let weapon_joints = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("battlefield weapon identity joints"),
+            contents: &identity_joints,
+            usage: wgpu::BufferUsages::STORAGE,
+        });
         Self {
             device: device.clone(),
             pipeline,
@@ -393,15 +480,23 @@ impl ModelStage {
             camera_group,
             picture_layout,
             figure_layout,
+            weapon_joints,
             sampler,
             inbox,
             shared: None,
+            weapon_manifest: None,
             wanted: BTreeSet::new(),
             wanted_custom: BTreeMap::new(),
+            wanted_weapons: BTreeSet::new(),
             characters: BTreeMap::new(),
+            weapons: BTreeMap::new(),
             animators: BTreeMap::new(),
+            loadout_states: BTreeMap::new(),
             drawn: BTreeMap::new(),
             anchors: BTreeMap::new(),
+            weapon_anchors: BTreeMap::new(),
+            weapon_trails: BTreeMap::new(),
+            bowstrings: BTreeMap::new(),
             plates: BTreeMap::new(),
             releases: BTreeMap::new(),
             log: Vec::new(),
@@ -488,15 +583,18 @@ impl ModelStage {
         }
     }
 
-    /// Takes the loads finished since the last frame at `now_ms`, putting characters on the GPU.
+    /// Takes the loads finished since the last frame at `now_ms`, putting characters and starter
+    /// weapons on the GPU.
     pub fn receive(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, now_ms: f64) {
-        let (pipeline, aa_pipelines, shared, characters) = {
+        let (pipeline, aa_pipelines, shared, weapon_manifest, characters, weapons) = {
             let mut inbox = self.inbox.borrow_mut();
             (
                 inbox.pipeline.take(),
                 inbox.aa_pipelines.take(),
                 inbox.shared.take(),
+                inbox.weapon_manifest.take(),
                 std::mem::take(&mut inbox.characters),
+                std::mem::take(&mut inbox.weapons),
             )
         };
         match aa_pipelines {
@@ -522,6 +620,32 @@ impl ModelStage {
             }
             Some(Err(error)) => self.log.push(failure_entry("manifest", &error, now_ms)),
             None => {}
+        }
+        match weapon_manifest {
+            Some(Ok(manifest)) => {
+                self.weapon_manifest = Some(manifest);
+                self.request_weapons();
+            }
+            Some(Err(error)) => {
+                self.log
+                    .push(failure_entry("weapons_manifest", &error, now_ms));
+            }
+            None => {}
+        }
+        for (mesh_id, loaded, load_ms) in weapons {
+            let slot = match loaded {
+                Ok(decoded) => {
+                    self.log
+                        .push(load_entry(&format!("weapon:{mesh_id}"), 1, now_ms, load_ms));
+                    WeaponSlot::Ready(Box::new(self.upload_weapon(device, queue, decoded)))
+                }
+                Err(error) => {
+                    self.log
+                        .push(failure_entry(&format!("weapon:{mesh_id}"), &error, now_ms));
+                    WeaponSlot::Failed
+                }
+            };
+            self.weapons.insert(mesh_id, slot);
         }
         for (character, loaded, load_ms) in characters {
             let slot = match (loaded, &self.shared) {
@@ -665,6 +789,171 @@ impl ModelStage {
             indices,
             pictures,
         }
+    }
+
+    /// Starts loading every wanted starter weapon mesh listed in [`Self::weapon_manifest`].
+    fn request_weapons(&mut self) {
+        let Some(manifest) = &self.weapon_manifest else {
+            return;
+        };
+        for mesh_id in &self.wanted_weapons {
+            if self.weapons.contains_key(mesh_id) {
+                continue;
+            }
+            let Some(entry) = manifest.meshes.get(mesh_id) else {
+                continue;
+            };
+            self.weapons.insert(mesh_id.clone(), WeaponSlot::Loading);
+            let address = weapon_file_address(&entry.file);
+            let inbox = Rc::clone(&self.inbox);
+            let id = mesh_id.clone();
+            spawn_local(async move {
+                let started_ms = clock_ms();
+                let loaded = load_weapon_glb(&address).await;
+                let load_ms = clock_ms() - started_ms;
+                inbox.borrow_mut().weapons.push((id, loaded, load_ms));
+            });
+        }
+    }
+
+    /// Uploads a decoded rigid weapon `.glb` onto the GPU using `model.wgsl`'s 6-stream layout
+    /// with constant identity skinning (`joints = [0, 0, 0, 0]`, `weights = [1, 0, 0, 0]`).
+    fn upload_weapon(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        decoded: DecodedWeapon,
+    ) -> WeaponMeshGpu {
+        let mesh = &decoded.mesh;
+        let vertex = |label: &str, bytes: Vec<u8>| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: &bytes,
+                usage: wgpu::BufferUsages::VERTEX,
+            })
+        };
+        let floats = |rows: &[f32]| rows.iter().flat_map(|value| value.to_le_bytes()).collect();
+        let count = mesh.positions.len();
+        let joints_bytes = vec![0_u8; count * 8];
+        let mut weights_bytes = Vec::with_capacity(count * 16);
+        for _ in 0..count {
+            for value in [1.0_f32, 0.0, 0.0, 0.0] {
+                weights_bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        let vertices = [
+            vertex(
+                "battlefield weapon positions",
+                floats(mesh.positions.as_flattened()),
+            ),
+            vertex(
+                "battlefield weapon normals",
+                floats(mesh.normals.as_flattened()),
+            ),
+            vertex(
+                "battlefield weapon tangents",
+                floats(mesh.tangents.as_flattened()),
+            ),
+            vertex("battlefield weapon uvs", floats(mesh.uvs.as_flattened())),
+            vertex("battlefield weapon joints", joints_bytes),
+            vertex("battlefield weapon weights", weights_bytes),
+        ];
+        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("battlefield weapon indices"),
+            contents: &mesh
+                .indices
+                .iter()
+                .flat_map(|index| index.to_le_bytes())
+                .collect::<Vec<u8>>(),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        let (rgba, size) = match &decoded.picture {
+            Some((rgba, size)) => (rgba.as_slice(), *size),
+            None => (&[255_u8; 4][..], [1, 1]),
+        };
+        let texture = sprite_array(device, size, 1);
+        write_layer(queue, &texture, size, 0, rgba);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let (normal, roughness, material_size) = match &decoded.material {
+            Some((normal, roughness, size)) => (normal.as_slice(), roughness.as_slice(), *size),
+            None => (&FLAT_NORMAL[..], &PLAIN_ROUGHNESS[..], [1, 1]),
+        };
+        let material = linear_array(device, material_size, 2);
+        write_layer(queue, &material, material_size, 0, normal);
+        write_layer(queue, &material, material_size, 1, roughness);
+        let material_view = material.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let pictures = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("battlefield weapon pictures"),
+            layout: &self.picture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&material_view),
+                },
+            ],
+        });
+        WeaponMeshGpu {
+            base_colour_factor: mesh.base_colour_factor,
+            vertices,
+            indices,
+            index_count: mesh.indices.len() as u32,
+            pictures,
+        }
+    }
+
+    /// Updates a combatant's active weapon stance and aim target when a feed cue arrives.
+    pub fn note_cue(&mut self, actor_id: &str, cue: &CueView, target_id: Option<&str>) {
+        let entry = self
+            .loadout_states
+            .entry(actor_id.to_owned())
+            .or_insert(LoadoutState {
+                stance: LoadoutStance::Melee,
+                active_attack_id: None,
+                aim_target_id: None,
+            });
+        entry.stance = LoadoutStance::from_cue(cue, entry.stance);
+        if let Some(attack) = &cue.attack {
+            entry.active_attack_id = Some(attack.clone());
+        }
+        if let Some(target) = target_id {
+            entry.aim_target_id = Some(target.to_owned());
+        }
+    }
+
+    /// The live world-space VFX anchors (grip, blade base, tip) of `id`'s primary active weapon.
+    pub fn weapon_anchors(&self, id: &str) -> Option<WeaponAnchors> {
+        self.weapon_anchors.get(id).copied()
+    }
+
+    /// Live blade swing histories for all swinging armed combatants.
+    pub fn weapon_trails(&self) -> &BTreeMap<String, WeaponTrail> {
+        &self.weapon_trails
+    }
+
+    /// Live bowstring world-space endpoints for all archers holding a bow.
+    pub fn bowstrings(&self) -> &BTreeMap<String, BowstringDraw> {
+        &self.bowstrings
+    }
+
+    /// The combatant id `actor_id` last aimed a cue at, when known.
+    pub fn aim_target_id(&self, actor_id: &str) -> Option<&str> {
+        self.loadout_states
+            .get(actor_id)
+            .and_then(|state| state.aim_target_id.as_deref())
     }
 
     /// Resolves the character slot key for a built-in `art` or custom `model_url`.
@@ -916,6 +1205,9 @@ impl ModelStage {
             self.log.push(mode.log_entry(now_ms));
         }
         let mut old_drawn = std::mem::take(&mut self.drawn);
+        self.weapon_anchors.clear();
+        self.bowstrings.clear();
+        let mut new_weapon_requests: Vec<String> = Vec::new();
         for figure in figures {
             let Some(name) = self.character_key(figure.art, figure.model_url) else {
                 continue;
@@ -928,12 +1220,14 @@ impl ModelStage {
                 continue;
             };
             let animator = if let Some(animator) = self.animators.get_mut(figure.id) {
-                animator.set_profile(&shared.manifest, effective, now_ms);
+                animator.set_profile(&shared.manifest, effective.clone(), now_ms);
                 animator
             } else {
                 self.animators
                     .entry(figure.id.to_owned())
-                    .or_insert_with(|| Animator::with_profile(&shared.manifest, effective, now_ms))
+                    .or_insert_with(|| {
+                        Animator::with_profile(&shared.manifest, effective.clone(), now_ms)
+                    })
             };
             let input = FigureInput {
                 pose: figure.pose,
@@ -944,6 +1238,10 @@ impl ModelStage {
             for change in animator.update(&shared.manifest, &shared.clips, &input, now_ms) {
                 self.log.push(change_entry(figure.id, &change));
             }
+            let anim_state = animator.state();
+            let is_acting = animator.is_acting(now_ms);
+            let clip_time_s = animator.action_clip_time_s(now_ms);
+            let playing_clip = animator.playing_clip().cloned();
             let pose = animator.pose_breathing(
                 &shared.clips,
                 character.profile.bind_pose(),
@@ -953,10 +1251,6 @@ impl ModelStage {
             let rig = &character.model.rig;
             character.profile.pose_locals(rig, &pose, &mut self.locals);
             rig.world_matrices(&self.locals, &mut self.worlds);
-            character
-                .model
-                .skin
-                .joint_matrices(&self.worlds, &mut self.joints);
             // A figure keeps its feet, or once fallen by a clip its back, on its base whatever
             // its clip's rig was; the procedural lying places itself.
             let mut base = figure.base;
@@ -966,13 +1260,85 @@ impl ModelStage {
                     ground_lift(&character.profile, &self.worlds, &character.footing, fallen);
                 base[1] += lift * character.scale;
             }
+            let heading = animator.heading().unwrap_or(figure.heading);
             let placed = figure_matrix(
                 base,
-                animator.heading().unwrap_or(figure.heading),
+                heading,
                 character.scale,
                 &character.footing,
                 animator.lie_share(),
             );
+            let figure_rot = placed.rotation_quat();
+            let height_m = character.footing.height * character.scale;
+            let wielder_scale = wielder_weapon_scale(height_m);
+
+            let placements = figure.loadout.map(|loadout| {
+                let state = self
+                    .loadout_states
+                    .entry(figure.id.to_owned())
+                    .or_insert_with(|| LoadoutState {
+                        stance: LoadoutStance::initial_for(&effective, loadout),
+                        active_attack_id: None,
+                        aim_target_id: None,
+                    });
+                let release_s = playing_clip.as_ref().and_then(|clip| clip.release_s);
+                let thrown_released = anim_state == AnimState::Thrown
+                    && release_s.is_some_and(|release| clip_time_s.is_some_and(|t| t >= release));
+                resolve_loadout_placements(
+                    loadout,
+                    &LoadoutContext {
+                        stance: state.stance,
+                        anim_state,
+                        active_attack_id: state.active_attack_id.as_deref(),
+                        thrown_released,
+                        profile: &effective,
+                    },
+                )
+            });
+
+            // Optional zero-iteration analytic 2-bone left-arm IK for short-hilted two-handed
+            // weapons (`TwoHandedBlade`, 2H `Crossbow`), run BEFORE `skin.joint_matrices`.
+            if let (Some(placements), Some(manifest)) = (&placements, &self.weapon_manifest)
+                && let Some(primary) = placements
+                    .iter()
+                    .find(|p| p.is_primary_active && p.mode == WeaponUseMode::TwoHanded)
+                && let Some(resolved) = manifest.resolve(&primary.weapon_id)
+                && resolved.meta.clamp_offhand_ik
+                && let Some(secondary_grip_m) = resolved.meta.secondary_grip_m
+            {
+                let right = character.profile.socket_frame(
+                    WeaponSocket::RightHand,
+                    &self.worlds,
+                    &placed,
+                    figure_rot,
+                );
+                let left = character.profile.socket_frame(
+                    WeaponSocket::LeftHand,
+                    &self.worlds,
+                    &placed,
+                    figure_rot,
+                );
+                if let (Some(right), Some(left)) = (right, left) {
+                    let chord = solve_two_hand_chord(right, left, secondary_grip_m);
+                    let total_scale = wielder_scale * resolved.length_scale;
+                    let target_palm = chord.origin
+                        + chord.rotation.rotate(Vec3::UP) * (secondary_grip_m * total_scale);
+                    let _ = solve_two_bone_arm_ik(
+                        rig,
+                        &character.profile,
+                        &mut self.locals,
+                        &mut self.worlds,
+                        &placed,
+                        target_palm,
+                        TwoBoneIkConfig::default(),
+                    );
+                }
+            }
+
+            character
+                .model
+                .skin
+                .joint_matrices(&self.worlds, &mut self.joints);
             if let Some(anchors) = body_anchors(&character.profile, &self.worlds, &placed) {
                 let crown = character.footing.crown * character.scale;
                 let plate = label_over_head(anchors.head, crown);
@@ -1004,41 +1370,20 @@ impl ModelStage {
             let tint: [f32; 3] =
                 std::array::from_fn(|channel| look.tint[channel] * factor[channel]);
             let footing = &character.footing;
-            let mut uniform_bytes = [0_u8; FIGURE_BYTES as usize];
-            let mut offset = 0;
-            let mut push = |values: &[f32]| {
-                for value in values {
-                    uniform_bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-                    offset += 4;
-                }
-            };
-            push(&placed.0);
-            push(&before.0);
-            push(&[
-                tint[0],
-                tint[1],
-                tint[2],
-                look.flash,
-                look.flash_colour[0],
-                look.flash_colour[1],
-                look.flash_colour[2],
-                look.grey,
-                look.fade,
+            let uniform_bytes = pack_figure_uniform(
+                &placed,
+                &before,
+                tint,
+                look,
                 self.joints.len() as f32,
-                look.shimmer,
-                0.0,
-                footing.feet[0],
-                footing.feet[1],
-                footing.feet[2],
-                1.0 / footing.height.max(1e-3),
-                look.rim[0],
-                look.rim[1],
-                look.rim[2],
-                1.0,
-            ]);
-            for slot in &look.body {
-                push(slot);
-            }
+                [
+                    footing.feet[0],
+                    footing.feet[1],
+                    footing.feet[2],
+                    1.0 / footing.height.max(1e-3),
+                ],
+                &look.body,
+            );
             queue.write_buffer(&state.uniform, 0, &uniform_bytes);
             self.joint_bytes.clear();
             self.joint_bytes.extend(
@@ -1056,15 +1401,197 @@ impl ModelStage {
                 }
                 None => state.previous = Some((placed, self.joints.clone())),
             }
-            let height_m = footing.height * character.scale;
-            state.reach = (
-                [base[0], base[1] + height_m * 0.5, base[2]],
-                height_m * REACH_HEIGHTS,
-            );
+            let reach_centre = [base[0], base[1] + height_m * 0.5, base[2]];
+            let mut reach_radius = height_m * REACH_HEIGHTS;
+
+            for instance in &mut state.weapons {
+                instance.active_this_frame = false;
+            }
+            if let (Some(placements), Some(manifest)) = (placements, &self.weapon_manifest) {
+                let sockets = character
+                    .profile
+                    .socket_frames(&self.worlds, &placed, figure_rot);
+                let aim_dir = Vec3::new(figure.heading.sin(), 0.0, figure.heading.cos());
+                let bow_blend_and_draw =
+                    bow_timing(anim_state, is_acting, clip_time_s, &playing_clip);
+                for placement in placements {
+                    let Some(resolved) = manifest.resolve(&placement.weapon_id) else {
+                        continue;
+                    };
+                    let mesh_id = resolved.mesh_id.to_owned();
+                    if !self.wanted_weapons.contains(&mesh_id) {
+                        new_weapon_requests.push(mesh_id.clone());
+                    }
+                    let Some(base_frame) = sockets[placement.socket.index()] else {
+                        continue;
+                    };
+                    let total_scale = wielder_scale * resolved.length_scale;
+                    let frame = match placement.mode {
+                        WeaponUseMode::TwoHanded => {
+                            let right =
+                                sockets[WeaponSocket::RightHand.index()].unwrap_or(base_frame);
+                            let left = sockets[WeaponSocket::LeftHand.index()];
+                            match (left, resolved.meta.secondary_grip_m) {
+                                (Some(left), Some(sec)) => solve_two_hand_chord(right, left, sec),
+                                _ => right.with_grip_cant(resolved.meta.grip_cant_deg),
+                            }
+                        }
+                        WeaponUseMode::Bow => {
+                            let left =
+                                sockets[WeaponSocket::LeftHand.index()].unwrap_or(base_frame);
+                            let right = sockets[WeaponSocket::RightHand.index()].unwrap_or(left);
+                            let (aim_blend, is_drawing) = bow_blend_and_draw;
+                            let top = Vec3::from_array(resolved.meta.bowstring_top_m.unwrap_or([
+                                0.0,
+                                resolved.meta.length_m * 0.48,
+                                -0.15,
+                            ]));
+                            let bot =
+                                Vec3::from_array(resolved.meta.bowstring_bottom_m.unwrap_or([
+                                    0.0,
+                                    -resolved.meta.length_m * 0.48,
+                                    -0.15,
+                                ]));
+                            let rest = Vec3::from_array(resolved.meta.tip_offset_m);
+                            let solved = solve_bow_aim(&BowAimInput {
+                                left_hand: left,
+                                right_hand: right,
+                                aim_target_world: figure.aim_target.map(Vec3::from_array),
+                                fallback_aim_direction: aim_dir,
+                                aim_blend,
+                                is_drawing,
+                                bowstring_top_local: top,
+                                bowstring_bottom_local: bot,
+                                arrow_rest_local: rest,
+                                weapon_scale: total_scale,
+                            });
+                            self.bowstrings.insert(
+                                figure.id.to_owned(),
+                                BowstringDraw {
+                                    top: solved.string_top_world.to_array(),
+                                    nock: solved.string_nock_world.to_array(),
+                                    bottom: solved.string_bottom_world.to_array(),
+                                    is_drawing,
+                                },
+                            );
+                            solved.bow_frame
+                        }
+                        WeaponUseMode::StowedCrossedBack => {
+                            let mirror = Quat::from_axis_angle(
+                                Vec3::new(0.0, 0.0, 1.0),
+                                -64.0_f32.to_radians(),
+                            );
+                            let back_out = base_frame.rotation.rotate(Vec3::new(0.0, 0.0, 1.0));
+                            SocketFrame {
+                                origin: base_frame.origin + back_out * 0.05,
+                                rotation: (base_frame.rotation * mirror).normalized(),
+                            }
+                        }
+                        WeaponUseMode::OneHanded => {
+                            base_frame.with_grip_cant(resolved.meta.grip_cant_deg)
+                        }
+                        WeaponUseMode::Shield | WeaponUseMode::Stowed => base_frame,
+                    };
+                    let m_now = frame.matrix(total_scale);
+                    let tip_world =
+                        m_now.transform_point(Vec3::from_array(resolved.meta.tip_offset_m));
+                    let tip_dist = (tip_world - Vec3::from_array(reach_centre)).length();
+                    reach_radius = reach_radius.max(tip_dist + 0.15);
+
+                    if placement.is_primary_active {
+                        let blade_base_local =
+                            resolved.meta.blade_base_m.unwrap_or([0.0, 0.12, 0.0]);
+                        let blade_base_world =
+                            m_now.transform_point(Vec3::from_array(blade_base_local));
+                        self.weapon_anchors.insert(
+                            figure.id.to_owned(),
+                            WeaponAnchors {
+                                grip_world_pos: frame.origin.to_array(),
+                                blade_base_world_pos: blade_base_world.to_array(),
+                                tip_world_pos: tip_world.to_array(),
+                            },
+                        );
+                        if is_acting
+                            && matches!(
+                                anim_state,
+                                AnimState::Melee | AnimState::MeleeHeavy | AnimState::Critical
+                            )
+                        {
+                            let trail = self.weapon_trails.entry(figure.id.to_owned()).or_default();
+                            trail.push(blade_base_world.to_array(), tip_world.to_array(), now_ms);
+                        }
+                    }
+
+                    let Some(WeaponSlot::Ready(weapon_gpu)) = self.weapons.get(&mesh_id) else {
+                        continue;
+                    };
+                    let existing_idx = state
+                        .weapons
+                        .iter()
+                        .position(|instance| instance.slot == placement.slot);
+                    let idx = match existing_idx {
+                        Some(idx) => {
+                            if let Some(inst) = state.weapons.get_mut(idx)
+                                && inst.mesh_id != mesh_id
+                            {
+                                inst.mesh_id = mesh_id;
+                                inst.previous = None;
+                            }
+                            idx
+                        }
+                        None => {
+                            let idx = state.weapons.len();
+                            state.weapons.push(self.new_weapon_instance(
+                                device,
+                                placement.slot,
+                                mesh_id,
+                            ));
+                            idx
+                        }
+                    };
+                    let Some(instance) = state.weapons.get_mut(idx) else {
+                        continue;
+                    };
+                    let m_prev = instance.previous.unwrap_or(m_now);
+                    let w_factor = weapon_gpu.base_colour_factor;
+                    let w_tint: [f32; 3] =
+                        std::array::from_fn(|channel| look.tint[channel] * w_factor[channel]);
+                    let blade_span = resolved.meta.length_m.max(0.1);
+                    let weapon_uniform = pack_figure_uniform(
+                        &m_now,
+                        &m_prev,
+                        w_tint,
+                        look,
+                        1.0,
+                        [0.0, 0.0, 0.0, 1.0 / blade_span],
+                        &[[0.0; 4]; 5],
+                    );
+                    queue.write_buffer(&instance.uniform, 0, &weapon_uniform);
+                    instance.previous = Some(m_now);
+                    instance.active_this_frame = true;
+                }
+            }
+            if let Some(trail) = self.weapon_trails.get_mut(figure.id) {
+                trail.prune(now_ms, 170.0);
+            }
+            state.reach = (reach_centre, reach_radius);
             self.drawn.insert(key, state);
         }
+        if !new_weapon_requests.is_empty() {
+            for mesh_id in new_weapon_requests {
+                self.wanted_weapons.insert(mesh_id);
+            }
+            self.request_weapons();
+        }
         self.animators.retain(|id, _| self.drawn.contains_key(id));
+        self.loadout_states
+            .retain(|id, _| self.drawn.contains_key(id));
         self.anchors.retain(|id, _| self.drawn.contains_key(id));
+        self.weapon_anchors
+            .retain(|id, _| self.drawn.contains_key(id));
+        self.weapon_trails
+            .retain(|id, trail| self.drawn.contains_key(id) && !trail.samples().is_empty());
+        self.bowstrings.retain(|id, _| self.drawn.contains_key(id));
         self.plates.retain(|id, _| self.drawn.contains_key(id));
     }
 
@@ -1103,6 +1630,43 @@ impl ModelStage {
             group,
             previous: None,
             reach: ([0.0; 3], 0.0),
+            weapons: Vec::new(),
+        }
+    }
+
+    fn new_weapon_instance(
+        &self,
+        device: &wgpu::Device,
+        slot: WeaponSlotKind,
+        mesh_id: String,
+    ) -> WeaponInstanceGpu {
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("battlefield weapon uniform"),
+            size: FIGURE_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("battlefield weapon figure"),
+            layout: &self.figure_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.weapon_joints.as_entire_binding(),
+                },
+            ],
+        });
+        WeaponInstanceGpu {
+            slot,
+            mesh_id,
+            uniform,
+            group,
+            previous: None,
+            active_this_frame: false,
         }
     }
 
@@ -1238,7 +1802,7 @@ impl ModelStage {
         pass.draw(0..3, 0..1);
     }
 
-    /// Draws every modelled figure with the pass's pipeline.
+    /// Draws every modelled figure and its attached rigid weapons with the pass's active pipeline.
     fn draw_figures(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_bind_group(0, &self.camera_group, &[]);
         for state in self.drawn.values() {
@@ -1252,6 +1816,22 @@ impl ModelStage {
             }
             pass.set_index_buffer(character.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..character.index_count, 0, 0..1);
+
+            for weapon in &state.weapons {
+                if !weapon.active_this_frame {
+                    continue;
+                }
+                let Some(WeaponSlot::Ready(mesh)) = self.weapons.get(&weapon.mesh_id) else {
+                    continue;
+                };
+                pass.set_bind_group(1, &mesh.pictures, &[]);
+                pass.set_bind_group(2, &weapon.group, &[]);
+                for (slot, buffer) in mesh.vertices.iter().enumerate() {
+                    pass.set_vertex_buffer(slot as u32, buffer.slice(..));
+                }
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+            }
         }
     }
 
@@ -1642,6 +2222,114 @@ async fn load_glb(address: &str, convention: &df_rig::Convention) -> Result<Deco
         picture,
         material,
         footing,
+    })
+}
+
+/// Packs one 288-byte `Figure` uniform shared by skinned characters and rigid weapons.
+fn pack_figure_uniform(
+    placed: &Mat4,
+    before: &Mat4,
+    tint: [f32; 3],
+    look: &ModelLook,
+    joint_count: f32,
+    frame: [f32; 4],
+    body: &[[f32; 4]; 5],
+) -> [u8; FIGURE_BYTES as usize] {
+    let mut uniform_bytes = [0_u8; FIGURE_BYTES as usize];
+    let mut offset = 0;
+    let mut push = |values: &[f32]| {
+        for value in values {
+            uniform_bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            offset += 4;
+        }
+    };
+    push(&placed.0);
+    push(&before.0);
+    push(&[
+        tint[0],
+        tint[1],
+        tint[2],
+        look.flash,
+        look.flash_colour[0],
+        look.flash_colour[1],
+        look.flash_colour[2],
+        look.grey,
+        look.fade,
+        joint_count,
+        look.shimmer,
+        0.0,
+        frame[0],
+        frame[1],
+        frame[2],
+        frame[3],
+        look.rim[0],
+        look.rim[1],
+        look.rim[2],
+        1.0,
+    ]);
+    for slot in body {
+        push(slot);
+    }
+    uniform_bytes
+}
+
+/// Computes `(aim_blend, is_drawing)` for an active bow during `AnimState::Ranged`.
+fn bow_timing(
+    anim_state: AnimState,
+    is_acting: bool,
+    clip_time_s: Option<f32>,
+    playing_clip: &Option<crate::models::ClipEntry>,
+) -> (f32, bool) {
+    if anim_state != AnimState::Ranged || !is_acting {
+        return (0.0, false);
+    }
+    let (Some(t), Some(clip)) = (clip_time_s, playing_clip.as_ref()) else {
+        return (0.5, false);
+    };
+    let from_s = clip.from_s.unwrap_or(0.0);
+    let release = clip.release_s.unwrap_or(from_s + 0.8);
+    let draw_start = from_s + 0.15;
+    let is_drawing = t >= draw_start && t < release;
+    let blend = if t < release {
+        ((t - from_s) / (release - from_s).max(0.05)).clamp(0.0, 1.0)
+    } else {
+        let end = clip.to_s.unwrap_or(release + 0.6);
+        (1.0 - (t - release) / (end - release).max(0.05)).clamp(0.0, 1.0)
+    };
+    (blend, is_drawing)
+}
+
+/// Reads and validates the starter weapon library manifest (`assets/battle/weapons/manifest.json`).
+async fn load_weapon_manifest() -> Result<WeaponManifest, String> {
+    let manifest: WeaponManifest = fetch::json(&weapon_file_address(WEAPON_MANIFEST_FILE))
+        .await
+        .map_err(|error| error.to_string())?;
+    manifest.validate().map_err(|error| error.to_string())?;
+    Ok(manifest)
+}
+
+/// Fetches and decodes one normalized rigid weapon `.glb` via `df_rig::RigidMesh::from_glb`.
+async fn load_weapon_glb(address: &str) -> Result<DecodedWeapon, String> {
+    let glb = fetch::bytes(address)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mesh = RigidMesh::from_glb(&glb).map_err(|error| error.to_string())?;
+    let picture = match &mesh.base_colour {
+        Some(picture) => Some(decode(picture, None).await?),
+        None => None,
+    };
+    let material = match (&mesh.normal_map, &mesh.metallic_roughness) {
+        (Some(normal), Some(roughness)) => {
+            let (normal, size) = decode(normal, None).await?;
+            let (roughness, _) = decode(roughness, Some(size)).await?;
+            Some((normal, roughness, size))
+        }
+        _ => None,
+    };
+    Ok(DecodedWeapon {
+        mesh,
+        picture,
+        material,
     })
 }
 

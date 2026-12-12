@@ -12,14 +12,49 @@
 //! contain it and report failure instead.
 
 use std::ffi::c_void;
+use std::io::Cursor;
 use std::os::raw::c_int;
 use std::panic::AssertUnwindSafe;
 
-use image::{RgbImage, RgbaImage};
+use image::{ImageDecoder, ImageFormat, ImageReader, RgbImage, RgbaImage};
 
 use super::RasterError;
 use super::bounds::LiveBudget;
-use crate::output::LossyQuality;
+use crate::config::TransformLimits;
+use crate::output::{LossyQuality, check_pixel_bound};
+
+/// Maximum memory the image decoder may allocate when transcoding media to WebP.
+const MAX_TRANSCODE_DECODE_BYTES: u64 = 128 * 1024 * 1024;
+/// Maximum working heap budget reserved for a single synchronous media WebP encode.
+const MAX_TRANSCODE_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum encoded WebP output size in bytes for a transcoded media asset.
+const MAX_TRANSCODE_OUTPUT_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Why a media image could not be transcoded to lossy WebP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebpTranscodeError {
+    UnsupportedFormat,
+    InvalidQuality,
+    InvalidDimensions,
+    DecodeFailed,
+    EncodeFailed,
+}
+
+impl std::fmt::Display for WebpTranscodeError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedFormat => {
+                formatter.write_str("the image format is not supported for webp transcoding")
+            }
+            Self::InvalidQuality => formatter.write_str("webp quality must be within 1..=100"),
+            Self::InvalidDimensions => formatter.write_str("the image dimensions are invalid"),
+            Self::DecodeFailed => formatter.write_str("the source image could not be decoded"),
+            Self::EncodeFailed => formatter.write_str("the webp rendition could not be encoded"),
+        }
+    }
+}
+
+impl std::error::Error for WebpTranscodeError {}
 
 /// Revision of the lossy WebP encoder settings below. A change that can
 /// alter output bytes (library, preset, fields, import path) takes a new
@@ -392,6 +427,141 @@ fn report_progress_inner(picture: *const libwebp_sys::WebPPicture) -> c_int {
         return 0;
     }
     1
+}
+
+fn parse_quality(quality: f32) -> Result<LossyQuality, WebpTranscodeError> {
+    if !quality.is_finite() || !(1.0..=100.0).contains(&quality) {
+        return Err(WebpTranscodeError::InvalidQuality);
+    }
+    let rounded = quality.round() as u8;
+    LossyQuality::new(rounded).map_err(|_| WebpTranscodeError::InvalidQuality)
+}
+
+fn transcode_budget() -> Result<LiveBudget, WebpTranscodeError> {
+    LiveBudget::new(&TransformLimits {
+        enabled: true,
+        max_concurrency: 1,
+        max_decoded_bytes: MAX_TRANSCODE_BUDGET_BYTES,
+        max_output_bytes: MAX_TRANSCODE_OUTPUT_BYTES,
+        queue_capacity: 1,
+        deadline_secs: 30,
+    })
+    .map_err(|_| WebpTranscodeError::EncodeFailed)
+}
+
+/// Encodes an RGBA8 buffer to lossy WebP via the pinned static `libwebp` encoder.
+/// Fully opaque inputs are encoded without an alpha plane to minimize wire size.
+pub fn encode_rgba_webp_lossy(
+    rgba: &[u8],
+    width_px: u32,
+    height_px: u32,
+    quality: f32,
+) -> Result<Vec<u8>, WebpTranscodeError> {
+    let quality = parse_quality(quality)?;
+    check_pixel_bound(width_px, height_px).map_err(|_| WebpTranscodeError::InvalidDimensions)?;
+    check_native_dimensions(width_px, height_px)
+        .map_err(|_| WebpTranscodeError::InvalidDimensions)?;
+    let expected_len = usize::try_from(width_px)
+        .ok()
+        .and_then(|width| width.checked_mul(usize::try_from(height_px).ok()?))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or(WebpTranscodeError::InvalidDimensions)?;
+    if rgba.len() != expected_len {
+        return Err(WebpTranscodeError::InvalidDimensions);
+    }
+    let budget = transcode_budget()?;
+    let check_cancel = || Ok(());
+    let (pixels, _) = rgba.as_chunks::<4>();
+    let has_alpha = pixels.iter().any(|pixel| pixel[3] < 255);
+    if has_alpha {
+        let image = RgbaImage::from_raw(width_px, height_px, rgba.to_vec())
+            .ok_or(WebpTranscodeError::InvalidDimensions)?;
+        encode_lossy_rgba(&image, quality, &budget, &check_cancel, 0)
+            .map_err(|_| WebpTranscodeError::EncodeFailed)
+    } else {
+        let mut rgb_raw = Vec::with_capacity(pixels.len() * 3);
+        for pixel in pixels {
+            rgb_raw.extend_from_slice(&pixel[..3]);
+        }
+        let image = RgbImage::from_raw(width_px, height_px, rgb_raw)
+            .ok_or(WebpTranscodeError::InvalidDimensions)?;
+        encode_lossy_rgb(&image, quality, &budget, &check_cancel, 0)
+            .map_err(|_| WebpTranscodeError::EncodeFailed)
+    }
+}
+
+/// Decodes a PNG, JPEG, or WebP image, optionally Lanczos3-downscales it to `max_width_px`
+/// while preserving aspect ratio (never upscaling), and encodes it to lossy WebP (`1..=100`).
+pub fn transcode_image_to_webp(
+    source_bytes: &[u8],
+    max_width_px: Option<u32>,
+    quality: f32,
+) -> Result<Vec<u8>, WebpTranscodeError> {
+    let quality = parse_quality(quality)?;
+    let format =
+        image::guess_format(source_bytes).map_err(|_| WebpTranscodeError::UnsupportedFormat)?;
+    if !matches!(
+        format,
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP
+    ) {
+        return Err(WebpTranscodeError::UnsupportedFormat);
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_NATIVE_DIMENSION_PX);
+    limits.max_image_height = Some(MAX_NATIVE_DIMENSION_PX);
+    limits.max_alloc = Some(MAX_TRANSCODE_DECODE_BYTES);
+
+    let mut probe_reader = ImageReader::with_format(Cursor::new(source_bytes), format);
+    probe_reader.limits(limits.clone());
+    let decoder = probe_reader
+        .into_decoder()
+        .map_err(|_| WebpTranscodeError::DecodeFailed)?;
+    let (width_px, height_px) = decoder.dimensions();
+    check_pixel_bound(width_px, height_px).map_err(|_| WebpTranscodeError::InvalidDimensions)?;
+
+    let mut reader = ImageReader::with_format(Cursor::new(source_bytes), format);
+    reader.limits(limits);
+    let mut decoded = reader
+        .decode()
+        .map_err(|_| WebpTranscodeError::DecodeFailed)?;
+
+    if let Some(target_width_px) = max_width_px
+        && target_width_px > 0
+        && decoded.width() > target_width_px
+    {
+        let src_width = u64::from(decoded.width());
+        let src_height = u64::from(decoded.height());
+        let dst_width = u64::from(target_width_px);
+        let dst_height = ((src_height * dst_width) + (src_width / 2))
+            .checked_div(src_width)
+            .unwrap_or(1)
+            .max(1);
+        let target_height_px =
+            u32::try_from(dst_height).map_err(|_| WebpTranscodeError::InvalidDimensions)?;
+        decoded = decoded.resize_exact(
+            target_width_px,
+            target_height_px,
+            image::imageops::FilterType::Lanczos3,
+        );
+    }
+
+    let budget = transcode_budget()?;
+    let check_cancel = || Ok(());
+    if !decoded.color().has_alpha() {
+        let rgb = decoded.to_rgb8();
+        return encode_lossy_rgb(&rgb, quality, &budget, &check_cancel, 0)
+            .map_err(|_| WebpTranscodeError::EncodeFailed);
+    }
+    let rgba = decoded.to_rgba8();
+    let has_translucent = rgba.pixels().any(|pixel| pixel[3] < 255);
+    if has_translucent {
+        encode_lossy_rgba(&rgba, quality, &budget, &check_cancel, 0)
+            .map_err(|_| WebpTranscodeError::EncodeFailed)
+    } else {
+        let rgb = decoded.to_rgb8();
+        encode_lossy_rgb(&rgb, quality, &budget, &check_cancel, 0)
+            .map_err(|_| WebpTranscodeError::EncodeFailed)
+    }
 }
 
 #[cfg(test)]

@@ -11,6 +11,7 @@ use crate::clues::ClueNote;
 use crate::dev_reply::{ErrorTag, HostReply};
 use crate::fixture::{RollMode, RollOutcome, RollTarget};
 use crate::look::wire::HeroPack;
+use crate::scene::VisualDisplayMode;
 
 /// How many hexadecimal digits a seat key has: 256 random bits (REF-046).
 pub const SEAT_KEY_DIGITS: usize = 64;
@@ -539,6 +540,9 @@ pub struct SeatView {
     /// Audience-safe public hero profiles for seated heroes while waiting in the lobby.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub party_profiles: Vec<SeatHeroProfile>,
+    /// Active TV visual display mode (default `full_frame`; host-toggleable to collage modes).
+    #[serde(default)]
+    pub visual_mode: VisualDisplayMode,
 }
 
 impl SeatView {
@@ -1813,4 +1817,75 @@ pub struct ClueIllustrateReply {
     pub clue_id: String,
     pub media: String,
     pub status: String,
+}
+
+/// Authenticated host route toggling the TV visual display mode (`full_frame`, `collage_pip`, or
+/// `collage_strip`).
+pub const PLAY_SEAT_VISUAL_MODE: &str = "/play/seat/visual-mode";
+
+/// Request body for `POST PLAY_SEAT_VISUAL_MODE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisualModeRequest {
+    pub mode: VisualDisplayMode,
+}
+
+/// Reply for `POST PLAY_SEAT_VISUAL_MODE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisualModeReply {
+    pub mode: VisualDisplayMode,
+}
+
+/// Whether the phone's background seat poll loop should issue a REST poll on this iteration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeatPollDecision {
+    /// Suppress background REST polling (gRPC `WatchSeat` is live and healthy, or no poll needed).
+    Skip,
+    /// Issue a REST poll now (fallback when gRPC is down, pre-seat lobby polling, or visibility
+    /// wake resync).
+    Poll,
+}
+
+/// Decides whether the phone's background seat loop should issue a REST poll.
+///
+/// - Suppresses redundant 2s `/play/seat/view` & `/play/seat/pages` polling whenever
+///   `watch_seat_grpc()` is live and healthy (`polling_seat_view && grpc_healthy`), except for an
+///   immediate resync when the tab wakes back to visible (`woken && !document_hidden`).
+/// - Automatically re-enables REST polling whenever `grpc_healthy == false`.
+#[must_use]
+pub const fn seat_background_poll_decision(
+    has_poll: bool,
+    polling_seat_view: bool,
+    grpc_healthy: bool,
+    document_hidden: bool,
+    woken: bool,
+) -> SeatPollDecision {
+    if !has_poll {
+        return SeatPollDecision::Skip;
+    }
+    if woken && !document_hidden {
+        return SeatPollDecision::Poll;
+    }
+    if polling_seat_view && grpc_healthy {
+        return SeatPollDecision::Skip;
+    }
+    SeatPollDecision::Poll
+}
+
+/// Computes the next wait duration (in milliseconds) for the phone's background seat poll loop:
+/// - `HIDDEN_SEAT_POLL_MS` when `document_hidden` is true or when `watch_seat_grpc()` is healthy
+///   (woken immediately on `visibilitychange` -> visible or gRPC stream disconnect).
+/// - `SEAT_POLL_MS.max(retry_delay_ms)` during active foreground REST polling / fallback.
+#[must_use]
+pub fn seat_poll_wait_ms(
+    polling_seat_view: bool,
+    grpc_healthy: bool,
+    document_hidden: bool,
+    retry_delay_ms: u64,
+) -> u64 {
+    if document_hidden || (polling_seat_view && grpc_healthy) {
+        crate::limits::HIDDEN_SEAT_POLL_MS.max(retry_delay_ms)
+    } else {
+        crate::limits::SEAT_POLL_MS.max(retry_delay_ms)
+    }
 }

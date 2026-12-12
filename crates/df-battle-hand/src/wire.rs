@@ -41,6 +41,22 @@ pub fn view_address(level: &str, hero: Option<&str>) -> String {
     }
 }
 
+/// Closed per-combatant weapon, shield, and focus loadout mirrored from `df-battlefield`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeaponLoadout {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_hand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_hand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranged: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+    #[serde(default)]
+    pub versatile_two_handed: bool,
+}
+
 /// Optional per-combatant presentation override supplied on launch (`ALPHA-153`, `ALPHA-154`).
 /// Never influences Lua rules; drives Phone Hand portraits, visual condition hints, and animation
 /// profile metadata.
@@ -68,6 +84,9 @@ pub struct CombatantVisual {
     /// Closed animation style key (`"heavy_knight"`, `"berserker"`, ..., `"bard_flair"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anim_style: Option<String>,
+    /// Closed SRD 5.2.1 weapon, shield, and focus loadout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loadout: Option<WeaponLoadout>,
 }
 
 /// A battle as one phone sees it.
@@ -436,6 +455,9 @@ impl<'de> Deserialize<'de> for OptionId {
 #[serde(deny_unknown_fields)]
 pub struct HeroRequest {
     pub hero: String,
+    /// Optional idempotency key so transient mobile retries return the cached reply once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
 }
 
 /// The option a hero plays.
@@ -444,6 +466,9 @@ pub struct HeroRequest {
 pub struct ActRequest {
     pub hero: String,
     pub option: OptionId,
+    /// Optional idempotency key so transient mobile retries never double-fire a turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
 }
 
 /// The dice a hero rolls: the ask's stamp ([`RollAsk::stamp`]).
@@ -452,6 +477,9 @@ pub struct ActRequest {
 pub struct RollRequest {
     pub hero: String,
     pub stamp: u64,
+    /// Optional idempotency key so transient mobile retries never double-roll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
 }
 
 /// The answer to a claim, a release, a choice or a roll.

@@ -9,10 +9,14 @@ use crate::checks;
 use crate::clues::{ClueBoard, ClueNote};
 use crate::fixture::{Camera, RollView, UnavailableChoice};
 use crate::fixture::{Caption, Choice, ChoiceGroup, Fixture, ImageRef, PartyMember};
-use crate::limits::{MAXIMUM_CAPTION_CHARACTERS, MAXIMUM_CUES_KEPT, MAXIMUM_PARTY_MEMBERS};
+use crate::limits::{
+    MAXIMUM_CAPTION_CHARACTERS, MAXIMUM_CUES_KEPT, MAXIMUM_PARTY_MEMBERS, MAXIMUM_STORYBOARD_INSETS,
+};
 use crate::overlay::{ActiveBattle, Edit};
 use crate::roll::ShownRoll;
-use crate::scene::{Cue, ImageSlot, SceneChange, SceneError, SceneOverlay, Target, Track};
+use crate::scene::{
+    Cue, ImageSlot, SceneChange, SceneError, SceneOverlay, StoryboardBoard, Target, Track,
+};
 
 mod ui;
 
@@ -188,6 +192,15 @@ impl SceneOverlay {
             }
             SceneChange::ClearActiveBattle {} => {
                 self.active_battle = Edit::Clear;
+                Ok(())
+            }
+            SceneChange::Storyboard { board } => {
+                validate_storyboard(&board)?;
+                self.storyboard = Edit::Set(board);
+                Ok(())
+            }
+            SceneChange::ClearStoryboard {} => {
+                self.storyboard = Edit::Clear;
                 Ok(())
             }
             SceneChange::Sound {
@@ -567,6 +580,29 @@ pub(crate) fn safe_battle_phone_iframe_src(battle: &ActiveBattle) -> Option<Stri
     } else {
         Some(format!("{base}{path}"))
     }
+}
+
+/// Validates a [`StoryboardBoard`] payload before storing it in [`SceneOverlay`].
+fn validate_storyboard(board: &StoryboardBoard) -> Result<(), SceneError> {
+    if board.insets.len() > MAXIMUM_STORYBOARD_INSETS {
+        return Err(SceneError::TooMany {
+            what: "storyboard insets",
+            limit: MAXIMUM_STORYBOARD_INSETS,
+        });
+    }
+    for inset in &board.insets {
+        checks::labelled("a storyboard inset media name", &inset.media)?;
+        if let Some(caption) = &inset.caption {
+            checks::text("a storyboard caption", caption, MAXIMUM_CAPTION_CHARACTERS)?;
+        }
+        if let Some(speaker) = &inset.speaker {
+            checks::labelled("a storyboard speaker", speaker)?;
+        }
+        if let Some(shot) = &inset.shot {
+            checks::labelled("a storyboard shot", shot)?;
+        }
+    }
+    Ok(())
 }
 
 /// Validates a phone scene backdrop file name before storing it in `data-scene` or formatting a

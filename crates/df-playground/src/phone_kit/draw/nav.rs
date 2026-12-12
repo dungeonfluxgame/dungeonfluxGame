@@ -15,7 +15,7 @@ use crate::dom::{append, clear, element, js_message, set_action, text_element};
 use crate::phone_kit::draw::ensure_style;
 use crate::phone_kit::draw::{body, screen, shell};
 use crate::phone_kit::nav::{CLOSE_MORE_ACTION, NavAction, PhoneNav, page_action};
-use crate::phone_kit::shell::{EmptyState, MoreLink, TabBar, TabKey};
+use crate::phone_kit::shell::{EmptyState, MoreControlGroup, MoreLink, TabBar, TabKey};
 use crate::phone_kit::{AutoNext, PhonePanels, PhoneScreen};
 use crate::timeline::ErrorSource;
 
@@ -94,6 +94,16 @@ fn tab_of(page: &str) -> Option<TabKey> {
         .or_else(|| sample_screen(page).and_then(|sample| sample.tab))
 }
 
+fn more_groups(bar: Bar) -> Vec<MoreControlGroup> {
+    match bar {
+        Bar::Live => crate::pages::screens::live_more_host_controls(
+            crate::app::seat::is_host(),
+            crate::app::seat::visual_mode(),
+        ),
+        Bar::Demo => Vec::new(),
+    }
+}
+
 fn tabs_for(nav: &PhoneNav, bar: Bar) -> TabBar {
     TabBar {
         active: tab_of(&nav.page),
@@ -106,6 +116,7 @@ fn tabs_for(nav: &PhoneNav, bar: Bar) -> TabBar {
         more_open: nav.more_open,
         working: Vec::new(),
         links: more_links(bar),
+        more_groups: more_groups(bar),
     }
 }
 

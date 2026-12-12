@@ -46,6 +46,7 @@ pub mod standee;
 pub mod tempo;
 pub mod vfx;
 pub mod view;
+pub mod weapons;
 
 #[cfg(test)]
 mod audio_tests;

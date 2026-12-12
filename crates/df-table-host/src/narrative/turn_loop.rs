@@ -32,15 +32,16 @@ use df_rules::roll::{Ability, DiceExpression, Skill};
 use df_scene_layout::{CharacterCue, CueKind};
 
 use super::scene_plate::{
-    CameraShot, ContinuityMode, PlateRenderSpec, PlateSlot, RoomPlatePromptInput, ScenePlatePolicy,
-    TurnPlatePromptInput, UPDATING_SCENE_TITLE, attach_hero_visual_conditions,
-    build_room_plate_prompt_with_context, build_turn_plate_prompt_with_context,
-    cached_plate_covers_npcs, choose_continuity_base, clock_refresh_continuity_mode,
-    collect_seated_hero_visuals, moving_to_scene_title, next_clock_camera_shot,
+    BeatInsetPromptInput, BeatInsetRenderSpec, CameraShot, ContinuityMode, PlateRenderSpec,
+    PlateSlot, RoomPlatePromptInput, ScenePlatePolicy, TurnPlatePromptInput, UPDATING_SCENE_TITLE,
+    attach_hero_visual_conditions, build_beat_inset_prompt, build_room_plate_prompt_with_context,
+    build_turn_plate_prompt_with_context, cached_plate_covers_npcs, choose_continuity_base,
+    clock_refresh_continuity_mode, collect_seated_hero_visuals, concise_inset_caption,
+    is_beat_inset_shot, moving_to_scene_title, next_clock_camera_shot,
     quiet_anchored_bubbles_changes, resolve_cast_sheet_tags, restore_cached_plate,
-    should_break_continuity_for_action, should_render_clock_plate,
-    should_render_turn_plate_for_slot, spawn_missing_npc_portraits, spawn_scene_plate_render,
-    spawn_scene_plate_render_with_title,
+    select_beat_inset_refs, should_break_continuity_for_action, should_render_beat_inset,
+    should_render_clock_plate_for_mode, should_render_turn_plate_for_slot, spawn_beat_inset_render,
+    spawn_missing_npc_portraits, spawn_scene_plate_render, spawn_scene_plate_render_with_title,
 };
 use super::story_spine::{
     CampaignSpineDelta, MAXIMUM_NPC_MEMORY_ACTIONS, MAXIMUM_PROMPT_HERO_DEEDS,
@@ -1826,7 +1827,8 @@ async fn run_dm_loop(
                 (Some(plate_elapsed), None) => Some(plate_elapsed),
                 (None, _) => None,
             };
-            if should_render_clock_plate(
+            if should_render_clock_plate_for_mode(
+                app.narrative().visual_mode(),
                 policy,
                 effective_elapsed,
                 state.last_activity_at.elapsed(),
@@ -1931,6 +1933,11 @@ pub(super) async fn trigger_clock_plate_refresh(
     state: &mut DmLoopState,
     plate_slot: &Arc<PlateSlot>,
 ) {
+    if app.narrative().visual_mode().is_collage() {
+        state.last_clock_refresh_at = Some(Instant::now());
+        app.record_line("NARRATIVE plate_skipped reason=collage_mode".to_owned());
+        return;
+    }
     if app.battle_session().status().active {
         state.last_clock_refresh_at = Some(Instant::now());
         app.record_line_and_echo("NARRATIVE plate_skipped reason=battle_active".to_owned());
@@ -4157,6 +4164,86 @@ async fn trigger_turn_plate_render(
     state.last_camera_shot = Some(turn.camera_shot);
 }
 
+struct BeatInsetContext<'a> {
+    active_place_id: &'a str,
+    turn: &'a StorytellerTurn,
+    actor_seat: u64,
+    speaker_name: Option<&'a str>,
+    room_blueprint: Option<&'a RoomBlueprint>,
+}
+
+async fn trigger_beat_inset_render(
+    app: &Arc<AppState>,
+    state: &mut DmLoopState,
+    plate_slot: &Arc<PlateSlot>,
+    ctx: BeatInsetContext<'_>,
+) {
+    let BeatInsetContext {
+        active_place_id,
+        turn,
+        actor_seat,
+        speaker_name,
+        room_blueprint,
+    } = ctx;
+    let visual_detail = if turn.scene_visual_prompt.trim().is_empty() {
+        turn.narration.as_str()
+    } else {
+        turn.scene_visual_prompt.as_str()
+    };
+    let mut heroes = collect_seated_hero_visuals(app).await;
+    attach_hero_visual_conditions(&mut heroes, &state.hero_visual_conditions);
+    let media_dir = crate::media_library::media_directory(app.playground().files());
+    let atlas = app.narrative().atlas_snapshot();
+    let attached_refs = select_beat_inset_refs(
+        &media_dir,
+        atlas.as_ref(),
+        turn.camera_shot,
+        &heroes,
+        &state.scene_npcs,
+        Some(actor_seat),
+        speaker_name,
+    );
+    let focal_npc = speaker_name.and_then(|speaker| {
+        state
+            .scene_npcs
+            .iter()
+            .find(|npc| npc.name.eq_ignore_ascii_case(speaker.trim()))
+    });
+    let focal_hero = if turn.camera_shot == CameraShot::DetailInsert && speaker_name.is_none() {
+        None
+    } else {
+        heroes
+            .iter()
+            .find(|hero| hero.seat == Some(actor_seat))
+            .or_else(|| heroes.first())
+    };
+    let world_clock = app.narrative().spine_snapshot().world_clock;
+    let prompt = build_beat_inset_prompt(BeatInsetPromptInput {
+        location: &state.current_location,
+        visual_beat: visual_detail,
+        camera_shot: turn.camera_shot,
+        blueprint: room_blueprint,
+        world_clock: Some(&world_clock),
+        focal_hero,
+        focal_npc,
+    });
+    let caption = concise_inset_caption(&turn.scene_visual_prompt, &turn.narration);
+    spawn_beat_inset_render(
+        Arc::clone(app),
+        Arc::clone(plate_slot),
+        BeatInsetRenderSpec {
+            place_id: active_place_id.to_owned(),
+            location: state.current_location.clone(),
+            camera_shot: turn.camera_shot,
+            prompt,
+            caption,
+            speaker: speaker_name.map(str::to_owned),
+            attached_refs,
+        },
+    );
+    state.last_camera_shot = Some(turn.camera_shot);
+}
+
 pub(super) async fn apply_storyteller_turn(
     app: &Arc<AppState>,
     state: &mut DmLoopState,
@@ -4637,6 +4724,16 @@ pub(super) async fn apply_storyteller_turn(
         false
     };
 
+    let visual_mode = app.narrative().visual_mode();
+    if location_changed {
+        plate_slot.stop_beat_tasks();
+        let had_insets = !app.narrative().storyboard_insets_snapshot().is_empty();
+        app.narrative().clear_storyboard_insets();
+        if visual_mode.is_collage() || had_insets {
+            let _ = crate::narrative::sync_storyboard_to_tv(app).await;
+        }
+    }
+
     // Decide plate refresh early so arrival enforcement knows whether a new plate is rendering.
     // Hard invariant check (`ALPHA-107`): whenever the party moved to a new location OR the
     // currently displayed TV plate belongs to a different location than `state.current_location`
@@ -4649,6 +4746,17 @@ pub(super) async fn apply_storyteller_turn(
         !clean_phrase(shown).eq_ignore_ascii_case(&clean_phrase(&state.current_location))
     });
     let must_update_location_plate = location_changed || plate_location_mismatch;
+    let has_room_anchor = restored_backtrack
+        || (!plate_location_mismatch
+            && (plate_slot.active_media().is_some()
+                || plate_slot.is_rendering_location(&state.current_location)));
+    let render_beat_inset = should_render_beat_inset(
+        visual_mode,
+        location_changed,
+        has_room_anchor,
+        turn.camera_shot,
+        turn.render_scene_plate,
+    );
     let render_plate = if restored_backtrack {
         state.turns_since_last_plate = 0;
         false
@@ -4661,7 +4769,7 @@ pub(super) async fn apply_storyteller_turn(
             state.current_location
         ));
         false
-    } else if must_update_location_plate {
+    } else if must_update_location_plate || (visual_mode.is_collage() && !has_room_anchor) {
         let policy_would_render = should_render_turn_plate_for_slot(
             plate_slot,
             location_changed,
@@ -4676,6 +4784,8 @@ pub(super) async fn apply_storyteller_turn(
             ));
         }
         true
+    } else if visual_mode.is_collage() {
+        !render_beat_inset && room_plate_dirty && !is_beat_inset_shot(turn.camera_shot)
     } else {
         should_render_turn_plate_for_slot(
             plate_slot,
@@ -5081,6 +5191,26 @@ pub(super) async fn apply_storyteller_turn(
             )
             .await;
             plate_rendered = true;
+        }
+    } else if render_beat_inset {
+        if battle_launched || app.battle_session().status().active {
+            app.record_line_and_echo("NARRATIVE plate_skipped reason=battle_active".to_owned());
+        } else {
+            trigger_beat_inset_render(
+                app,
+                state,
+                plate_slot,
+                BeatInsetContext {
+                    active_place_id: &active_place_id,
+                    turn: &turn,
+                    actor_seat: action_seat,
+                    speaker_name: effective_npc_speech
+                        .as_ref()
+                        .map(|npc| npc.speaker.as_str()),
+                    room_blueprint: room_blueprint.as_ref(),
+                },
+            )
+            .await;
         }
     }
 

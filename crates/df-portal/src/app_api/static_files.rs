@@ -6,6 +6,7 @@
 
 use std::{
     ffi::OsString,
+    fmt::Write as _,
     io::Read,
     path::{Component, Path, PathBuf},
     sync::Arc,
@@ -18,6 +19,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use sha2::{Digest, Sha256};
 
 use df_account_app::wire::ErrorCode;
 
@@ -32,6 +34,8 @@ const CONTENT_SECURITY_POLICY: &str = concat!(
 const INDEX_FILE: &str = "index.html";
 const ASSETS_PREFIX: &str = "assets/";
 const API_PREFIX: &str = "api";
+const SHELL_CACHE_CONTROL: &str = "no-cache";
+const ASSET_CACHE_CONTROL: &str = "public, max-age=3600";
 /// A bundle file larger than this is not served; the wasm module is far below it.
 pub(crate) const MAXIMUM_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -228,16 +232,56 @@ fn sibling_path(path: &Path, encoding: ContentEncoding) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn file_response(
-    status: StatusCode,
-    content_type: &'static str,
-    bytes: Vec<u8>,
+fn cache_control_for(path: &str) -> &'static str {
+    if path.ends_with(".html") {
+        SHELL_CACHE_CONTROL
+    } else {
+        ASSET_CACHE_CONTROL
+    }
+}
+
+fn content_etag(bytes: &[u8], encoding: Option<ContentEncoding>) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(16);
+    for byte in &digest[..8] {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    match encoding {
+        Some(ContentEncoding::Brotli) => format!("\"{hex}-br\""),
+        Some(ContentEncoding::Gzip) => format!("\"{hex}-gz\""),
+        None => format!("\"{hex}\""),
+    }
+}
+
+fn if_none_match_hits(headers: &HeaderMap, current_tag: &str) -> bool {
+    let current_bare = current_tag.strip_prefix("W/").unwrap_or(current_tag);
+    for raw in headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        let trimmed = raw.trim();
+        if trimmed == "*" {
+            return true;
+        }
+        if trimmed.split(',').any(|candidate| {
+            let candidate = candidate.trim();
+            let candidate_bare = candidate.strip_prefix("W/").unwrap_or(candidate);
+            candidate == current_tag || candidate_bare == current_bare
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+fn apply_common_headers(
+    headers: &mut HeaderMap,
+    cache_control: &'static str,
     encoding: Option<ContentEncoding>,
     compressible: bool,
-) -> Response {
-    let mut response = (status, bytes).into_response();
-    let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    etag: Option<&str>,
+) {
     if let Some(encoding) = encoding {
         headers.insert(
             header::CONTENT_ENCODING,
@@ -247,7 +291,15 @@ fn file_response(
     if compressible {
         headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     }
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    if let Some(tag) = etag
+        && let Ok(value) = HeaderValue::from_str(tag)
+    {
+        headers.insert(header::ETAG, value);
+    }
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(CONTENT_SECURITY_POLICY),
@@ -261,17 +313,56 @@ fn file_response(
         HeaderValue::from_static("nosniff"),
     );
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+}
+
+fn cached_file_response(
+    request_headers: &HeaderMap,
+    content_type: &'static str,
+    cache_control: &'static str,
+    bytes: Vec<u8>,
+    encoding: Option<ContentEncoding>,
+    compressible: bool,
+) -> Response {
+    let etag = content_etag(&bytes, encoding);
+    if if_none_match_hits(request_headers, &etag) {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        apply_common_headers(
+            response.headers_mut(),
+            cache_control,
+            encoding,
+            compressible,
+            Some(&etag),
+        );
+        return response;
+    }
+    let mut response = (StatusCode::OK, bytes).into_response();
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    apply_common_headers(
+        response.headers_mut(),
+        cache_control,
+        encoding,
+        compressible,
+        Some(&etag),
+    );
     response
 }
 
 fn plain(status: StatusCode, text: &'static str) -> Response {
-    file_response(
-        status,
-        "text/plain; charset=utf-8",
-        text.as_bytes().to_vec(),
+    let mut response = (status, text.as_bytes().to_vec()).into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    apply_common_headers(
+        response.headers_mut(),
+        SHELL_CACHE_CONTROL,
         None,
         false,
-    )
+        None,
+    );
+    response
 }
 
 /// Validates that `path` is a non-symlink regular file canonically contained in `canonical_root`
@@ -351,9 +442,10 @@ async fn read_file(
 async fn shell(State(root): State<Arc<PathBuf>>, headers: HeaderMap) -> Response {
     let preferred = preferred_encodings_from_headers(&headers);
     match read_file(root, INDEX_FILE.to_owned(), preferred, true).await {
-        Some((bytes, encoding)) => file_response(
-            StatusCode::OK,
+        Some((bytes, encoding)) => cached_file_response(
+            &headers,
             "text/html; charset=utf-8",
+            SHELL_CACHE_CONTROL,
             bytes,
             encoding,
             true,
@@ -388,7 +480,14 @@ async fn file_or_shell(
         if let Some((bytes, encoding)) =
             read_file(root.clone(), path.clone(), preferred, compressible).await
         {
-            return file_response(StatusCode::OK, kind, bytes, encoding, compressible);
+            return cached_file_response(
+                &headers,
+                kind,
+                cache_control_for(&path),
+                bytes,
+                encoding,
+                compressible,
+            );
         }
     }
     if is_asset || content_type(&path).is_some() {

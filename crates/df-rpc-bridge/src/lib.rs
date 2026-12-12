@@ -15,7 +15,7 @@ mod browser;
 ))]
 pub use browser::observe_callback_overflow_fixture;
 #[cfg(target_arch = "wasm32")]
-pub use browser::{BrowserChannel, BrowserConnection};
+pub use browser::{BrowserChannel, BrowserConnection, BrowserProbe};
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]

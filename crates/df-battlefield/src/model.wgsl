@@ -269,9 +269,17 @@ fn hidden(alpha: f32, position: vec4f) -> bool {
 }
 
 // The lit, dressed figure at this fragment, from its `texel`, normal map direction `mapped`,
-// `roughness` and its normals' squared `change` across a pixel; discards a hidden fragment.
-fn shade(input: Out, front: bool, texel: vec4f, mapped: vec3f, roughness: f32, change: f32)
-    -> vec4f {
+// `roughness`, `metallic` and its normals' squared `change` across a pixel; discards a hidden
+// fragment.
+fn shade(
+    input: Out,
+    front: bool,
+    texel: vec4f,
+    mapped: vec3f,
+    roughness: f32,
+    metallic: f32,
+    change: f32,
+) -> vec4f {
     if (hidden(texel.a, input.position)) {
         discard;
     }
@@ -291,10 +299,12 @@ fn shade(input: Out, front: bool, texel: vec4f, mapped: vec3f, roughness: f32, c
     let power = 2.0 / alpha2 + 2.0;
     let peak = (power + 2.0) / (2.0 / rough4 + 4.0);
     let shine = pow(max(dot(normal, normalize(toward + view)), 0.0), power) * peak;
-    let highlight = KEY * shine * (1.0 - roughness) * 0.5;
+    let spec_tint = mix(KEY, dressed.colour * KEY, metallic);
+    let highlight = spec_tint * shine * (1.0 - roughness) * mix(0.5, 0.95, metallic);
     let rim = figure.rim.rgb * figure.rim.a * RIM
         * pow(1.0 - max(dot(outline, view), 0.0), RIM_TIGHTNESS);
-    var base = dressed.colour * (ambient + diffuse) + highlight + rim + dressed.glow;
+    let diffuse_scale = 1.0 - metallic * 0.65;
+    var base = dressed.colour * diffuse_scale * (ambient + diffuse) + highlight + rim + dressed.glow;
     let grey = dot(base, vec3f(0.2126, 0.7152, 0.0722));
     base = mix(base, vec3f(grey), clamp(figure.flash.w, 0.0, 1.0));
     // A hit flashes the figure in its blow's colour, toward white at its height, as a sprite.
@@ -311,11 +321,13 @@ fn shade(input: Out, front: bool, texel: vec4f, mapped: vec3f, roughness: f32, c
     // otherwise.
     let texel = textureSample(colour_map, colour_sampler, input.uv, 0);
     let mapped = textureSample(material_map, colour_sampler, input.uv, 0).xyz * 2.0 - 1.0;
-    let roughness = clamp(textureSample(material_map, colour_sampler, input.uv, 1).g, 0.25, 1.0);
+    let material_mr = textureSample(material_map, colour_sampler, input.uv, 1);
+    let roughness = clamp(material_mr.g, 0.25, 1.0);
+    let metallic = clamp(material_mr.b, 0.0, 1.0);
     let outline = normalize(input.normal);
     let change = spread(dpdx(outline), dpdy(outline)) + spread(dpdx(mapped), dpdy(mapped));
     var out: Drawn;
-    out.colour = shade(input, front, texel, mapped, roughness, change);
+    out.colour = shade(input, front, texel, mapped, roughness, metallic, change);
     out.velocity = velocity(input.now, input.before);
     return out;
 }
@@ -325,14 +337,16 @@ fn shade(input: Out, front: bool, texel: vec4f, mapped: vec3f, roughness: f32, c
 @fragment fn fs_model_layer(input: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     let texel = textureSample(colour_map, colour_sampler, input.uv, 0);
     let mapped = textureSample(material_map, colour_sampler, input.uv, 0).xyz * 2.0 - 1.0;
-    let roughness = clamp(textureSample(material_map, colour_sampler, input.uv, 1).g, 0.25, 1.0);
+    let material_mr = textureSample(material_map, colour_sampler, input.uv, 1);
+    let roughness = clamp(material_mr.g, 0.25, 1.0);
+    let metallic = clamp(material_mr.b, 0.0, 1.0);
     let outline = normalize(input.normal);
     let change = spread(dpdx(outline), dpdy(outline)) + spread(dpdx(mapped), dpdy(mapped));
     let scene = textureLoad(scene_depth, vec2<i32>(input.position.xy), 0);
     if (input.position.z > scene) {
         discard;
     }
-    return shade(input, front, texel, mapped, roughness, change);
+    return shade(input, front, texel, mapped, roughness, metallic, change);
 }
 
 // After the layer, one sample a pixel: only the figure's depth, for the effects drawn after it,

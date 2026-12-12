@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use df_battlefield::finisher::{FinisherList, FinisherLogReport};
 
-use crate::routes::{BattleHost, send_file_within};
+use crate::routes::{BattleHost, CachePolicy, send_file_cached};
 use crate::spend::BattlePoolBudget;
 use crate::view::{combatant_view, number_shared_names};
 
@@ -52,14 +52,18 @@ pub async fn list(
 }
 
 /// GET `finisher::path::CLIP`: a cached clip.
-pub async fn clip(State(host): State<Arc<BattleHost>>, Path(clip): Path<String>) -> Response {
+pub async fn clip(
+    State(host): State<Arc<BattleHost>>,
+    Path(clip): Path<String>,
+    headers: HeaderMap,
+) -> Response {
     let Some((root, path)) = host.finisher().and_then(|finisher| {
         let path = finisher.clip_path(&clip)?;
         Some((finisher.clips_directory().to_path_buf(), path))
     }) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    send_file_within(root, path, "clip.mp4", false).await
+    send_file_cached(root, path, "clip.mp4", CachePolicy::StaticAsset, &headers).await
 }
 
 /// POST `finisher::path::LOG`: records what the page did with `level`'s clips.

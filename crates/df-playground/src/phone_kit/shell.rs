@@ -177,6 +177,9 @@ pub struct TabBar {
     /// Pages the "more" sheet lists after the panels that do not fit.
     #[serde(default)]
     pub links: Vec<MoreLink>,
+    /// Segmented control groups rendered inside the "more" sheet (such as Host controls).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_groups: Vec<MoreControlGroup>,
 }
 
 /// A page the "more" sheet reaches that is not one of the bar's panels.
@@ -185,6 +188,25 @@ pub struct MoreLink {
     pub label: String,
     /// What a tap asks for (`nav::page_action`).
     pub action: String,
+}
+
+/// One pill inside a segmented control in the "more" sheet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MorePillOption {
+    pub label: String,
+    pub action: String,
+    pub active: bool,
+}
+
+/// A labelled segmented-pill control group inside the "more" sheet (e.g., Host controls -> TV
+/// display mode).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoreControlGroup {
+    pub heading: String,
+    pub label: String,
+    pub options: Vec<MorePillOption>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -44,7 +44,7 @@ const LOWER_THIRD: &str = ".tv-caption, .kit-caption";
 /// strip, the markers and the clue board.
 const KEEP_OUT: &str = ".kit-brand, .tv-place, .rp-title-wrap, .tb-pills, .tv-status, \
                        .tv-caption, .kit-caption, .tv-party, .rp-marker, .tv-clues .kit-clues, \
-                       .tv-story .kit-chip, .tv-story .kit-progress";
+                       .tv-story .kit-chip, .tv-story .kit-progress, .tv-inset-card";
 
 /// The room a bubble narrower than its frame keeps beyond its words, in layout pixels.
 const BUBBLE_ROOM_PX: i32 = 2;

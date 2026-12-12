@@ -18,7 +18,7 @@ use df_playground::home::change::HomeEdit;
 use df_playground::limits::MAXIMUM_CLUE_NOTES;
 use df_playground::lobby::change::ScreenEdit;
 use df_playground::overlay::{Progress, StoryMark};
-use df_playground::scene::{ImageSlot, SceneChange};
+use df_playground::scene::{ImageSlot, SceneChange, StoryboardInset, VisualDisplayMode};
 use df_playground::seat::wire::{AskKind, SuggestedLine};
 use df_scene_layout::SceneLayout;
 use df_table::lobby::LobbyAction;
@@ -376,8 +376,9 @@ pub(crate) struct LiveSessionCheckpoint {
 
 /// Wire envelope serialized to `<players_dir>/live-state.json`, combining the canonical
 /// [`LiveSessionCheckpoint`] fields with optional per-seat active `Act` asks (`ALPHA-111`)
-/// while remaining 100% backward-compatible with legacy `live-state.json` files and existing
-/// `LiveSessionCheckpoint` struct initializers.
+/// and optional living storyboard visual mode + room beat insets while remaining 100%
+/// backward-compatible with legacy `live-state.json` files and existing `LiveSessionCheckpoint`
+/// struct initializers.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct LiveSessionCheckpointWire {
@@ -385,6 +386,10 @@ struct LiveSessionCheckpointWire {
     checkpoint: LiveSessionCheckpoint,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     active_seat_asks: BTreeMap<u64, PersistedSeatAsk>,
+    #[serde(default)]
+    visual_mode: VisualDisplayMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    storyboard_insets: Vec<StoryboardInset>,
 }
 
 /// Captures per-seat active `Act` prompts and cards currently open in `state.seats().talk()`.
@@ -524,23 +529,38 @@ pub(crate) fn clear_clues_state(state: &AppState) {
 }
 
 /// Atomically saves `checkpoint` (together with any per-seat active `Act` asks currently open on
-/// `state.seats().talk()`) to `<players_dir>/live-state.json` (best-effort; never panics),
-/// pruning any `story_leads` that match dismissed or absorbed clues in `clues-state.json`.
+/// `state.seats().talk()` and the active storyboard visual mode + room insets) to
+/// `<players_dir>/live-state.json` (best-effort; never panics), pruning any `story_leads` that
+/// match dismissed or absorbed clues in `clues-state.json`.
 pub(crate) fn save_checkpoint(state: &AppState, checkpoint: &LiveSessionCheckpoint) {
     let dir = state.seats().directory();
     let clues = load_clues_state_from_dir(dir);
     let active_seat_asks = capture_seat_asks(state);
+    let visual_mode = state.narrative().visual_mode();
+    let storyboard_insets = state.narrative().storyboard_insets_snapshot();
     if !clues.dismissed_clues.is_empty() || !clues.absorbed_ids.is_empty() {
         let mut pruned = checkpoint.clone();
         pruned
             .story_leads
             .retain(|lead| !clues.is_lead_dismissed(lead));
-        if let Err(reason) = save_checkpoint_wire_to_dir(dir, &pruned, active_seat_asks) {
+        if let Err(reason) = save_checkpoint_wire_to_dir(
+            dir,
+            &pruned,
+            active_seat_asks,
+            visual_mode,
+            storyboard_insets,
+        ) {
             state.record_line(format!("SEAT live_state_save_failed reason={reason}"));
         }
         return;
     }
-    if let Err(reason) = save_checkpoint_wire_to_dir(dir, checkpoint, active_seat_asks) {
+    if let Err(reason) = save_checkpoint_wire_to_dir(
+        dir,
+        checkpoint,
+        active_seat_asks,
+        visual_mode,
+        storyboard_insets,
+    ) {
         state.record_line(format!("SEAT live_state_save_failed reason={reason}"));
     }
 }
@@ -549,13 +569,24 @@ fn save_checkpoint_wire_to_dir(
     directory: &Path,
     checkpoint: &LiveSessionCheckpoint,
     active_seat_asks: BTreeMap<u64, PersistedSeatAsk>,
+    visual_mode: VisualDisplayMode,
+    storyboard_insets: Vec<StoryboardInset>,
 ) -> Result<(), &'static str> {
     let wire = LiveSessionCheckpointWire {
         checkpoint: checkpoint.clone(),
         active_seat_asks,
+        visual_mode,
+        storyboard_insets,
     };
     let bytes = serde_json::to_vec_pretty(&wire).map_err(|_| "serialize")?;
     crate::atomic_file::write_atomically(directory, LIVE_STATE_FILE, &bytes).map_err(|_| "io")
+}
+
+/// Loads persisted `(visual_mode, storyboard_insets)` from `<players_dir>/live-state.json`.
+fn load_storyboard_from_dir(directory: &Path) -> (VisualDisplayMode, Vec<StoryboardInset>) {
+    load_checkpoint_wire_from_dir(directory)
+        .map(|wire| (wire.visual_mode, wire.storyboard_insets))
+        .unwrap_or_default()
 }
 
 /// Loads `<players_dir>/live-state.json` when present and valid; returns `None` if absent or
@@ -800,7 +831,18 @@ pub(crate) async fn restore_live_session(
     let files = state.playground().files();
     let media_dir = media_directory(files);
     let clues_media_dir = media_dir.clone();
+    let inset_media_dir = media_dir.clone();
     let clues_dir = state.seats().directory().to_path_buf();
+    let (saved_visual_mode, saved_insets) = load_storyboard_from_dir(state.seats().directory());
+    let surviving_insets: Vec<StoryboardInset> = saved_insets
+        .into_iter()
+        .filter(|inset| {
+            check_picture_name(&inset.media).is_ok() && inset_media_dir.join(&inset.media).is_file()
+        })
+        .collect();
+    let restored_board = state
+        .narrative()
+        .restore_storyboard(saved_visual_mode, surviving_insets);
     let layouts_dir = files.assets().join(LAYOUT_DIRECTORY);
     let plate_candidate = checkpoint
         .active_plate_media
@@ -911,6 +953,15 @@ pub(crate) async fn restore_live_session(
         });
     }
     let _ = crate::playground::apply_scene_changes(state, changes).await;
+    if restored_board.mode.is_collage() {
+        let _ = crate::playground::apply_scene_changes(
+            state,
+            vec![SceneChange::Storyboard {
+                board: restored_board,
+            }],
+        )
+        .await;
+    }
     if !restored_clues.is_empty() {
         let _ = crate::playground::apply_scene_changes(
             state,
@@ -1368,5 +1419,86 @@ mod tests {
         assert_eq!(ask2.prompt, "Lyra senses arcane static behind the ledger.");
         assert_eq!(ask2.cards[0].label, "Detect Magic");
         assert_eq!(ask2.note.as_deref(), Some("Arcane resonance"));
+    }
+
+    #[tokio::test]
+    async fn live_state_persists_and_restores_visual_mode_and_surviving_storyboard_insets() {
+        let (dir, state) = test_state();
+        let media_dir = dir.path().join("assets").join("media");
+        std::fs::write(media_dir.join("room-anchor.png"), b"\x89PNG\r\n\x1a\nroom").unwrap();
+        std::fs::write(media_dir.join("inset-keep.png"), b"\x89PNG\r\n\x1a\nkeep").unwrap();
+
+        // Legacy live-state.json without visual_mode defaults cleanly to FullFrame.
+        let legacy: LiveSessionCheckpointWire = serde_json::from_str(
+            r#"{"in_play":true,"adventure_title":"Old","adventure_mode":"free_roam"}"#,
+        )
+        .expect("legacy live-state.json deserializes");
+        assert_eq!(legacy.visual_mode, VisualDisplayMode::FullFrame);
+        assert!(legacy.storyboard_insets.is_empty());
+
+        let key_hash = KeyHash::of(&hex_digits(&[0x55; 32]));
+        {
+            let mut open = state.seats().open().await.unwrap();
+            open.books().seat(&key_hash, 1, Holder::Guest, "Host", 10);
+            let hero = open.books().add_hero(1, "Lyra", "Elf", "Wizard").unwrap();
+            open.books().choose_hero(&key_hash, hero.id).unwrap();
+            open.books().set_host_seat(Some(1));
+            open.save(Book::Seats).await.unwrap();
+            open.save(Book::Heroes).await.unwrap();
+        }
+
+        state
+            .narrative()
+            .set_visual_mode(VisualDisplayMode::CollagePip);
+        state.narrative().push_storyboard_inset(StoryboardInset {
+            id: 1,
+            media: "inset-keep.png".to_owned(),
+            caption: Some("A glint on the latch".to_owned()),
+            speaker: Some("Bram".to_owned()),
+            shot: Some("detail_insert".to_owned()),
+        });
+        state.narrative().push_storyboard_inset(StoryboardInset {
+            id: 2,
+            media: "inset-missing.png".to_owned(),
+            caption: Some("Gone on disk".to_owned()),
+            speaker: None,
+            shot: Some("tight_dramatic".to_owned()),
+        });
+
+        let checkpoint = LiveSessionCheckpoint {
+            in_play: true,
+            adventure_title: "Lantern Crossroads".to_owned(),
+            adventure_mode: "free_roam".to_owned(),
+            current_location: "Wayfarer's Rest".to_owned(),
+            turn_number: 4,
+            active_plate_media: Some("room-anchor.png".to_owned()),
+            ..LiveSessionCheckpoint::default()
+        };
+        save_checkpoint(&state, &checkpoint);
+
+        // Fresh AppState over same directory restores visual_mode and prunes missing inset files.
+        let files = PlaygroundFiles::new(dir.path().join("assets"), dir.path().join("pkg"));
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let restarted = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            HostEventSink::new(log, Arc::new(WallClock)),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        crate::engine::routes::start_standalone_engine(&restarted).unwrap();
+
+        let loaded = load_checkpoint(&restarted).expect("loads checkpoint");
+        assert!(restore_live_session(&restarted, &loaded).await);
+        assert_eq!(
+            restarted.narrative().visual_mode(),
+            VisualDisplayMode::CollagePip
+        );
+        let Edit::Set(board) = restarted.playground().snapshot().scene.storyboard else {
+            panic!("restored TV scene must carry storyboard board in collage mode");
+        };
+        assert_eq!(board.mode, VisualDisplayMode::CollagePip);
+        assert_eq!(board.insets.len(), 1);
+        assert_eq!(board.insets[0].media, "inset-keep.png");
     }
 }

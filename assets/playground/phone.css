@@ -1486,3 +1486,49 @@
   border-radius: 8px;
   border: 2px solid #f1d9a066;
 }
+
+/* Host controls segmented 3-pill selector inside Phone More sheet. */
+.ph-more-group {
+  margin-top: 6px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid color-mix(in srgb, var(--ui-brass) 28%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ph-more-group-title {
+  color: var(--ui-brass-hi);
+  font: 600 12px/1.2 var(--ui-font);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.ph-more-group-label {
+  color: var(--ui-muted-warm);
+  font: 500 13px/1.25 var(--ui-font);
+}
+.ph-segmented {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(5, 7, 15, 0.72);
+  border: 1px solid color-mix(in srgb, var(--ui-brass) 35%, transparent);
+}
+.ph-seg-pill {
+  min-height: 40px;
+  padding: 6px 6px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ui-muted-warm);
+  font: 600 12.5px/1.2 var(--ui-font);
+  cursor: pointer;
+  text-align: center;
+  transition: background-color 180ms ease, color 180ms ease, box-shadow 180ms ease;
+}
+.ph-seg-pill-active {
+  background: color-mix(in srgb, var(--ui-brass) 28%, rgba(24, 20, 14, 0.92));
+  color: var(--ui-text-strong);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-brass-hi) 68%, transparent);
+}

@@ -218,6 +218,11 @@ pub const COMPOSER_NOTE_MS: u64 = 7_000;
 /// approval, the seat's lobby view), in milliseconds. A poll, like the frame's, until the seat
 /// view has a long poll of its own.
 pub const SEAT_POLL_MS: u64 = 2_000;
+/// How often a hidden browser tab runs fallback seat polling when no gRPC stream is active, in
+/// milliseconds.
+pub const HIDDEN_SEAT_POLL_MS: u64 = 30_000;
+/// Most recent beat inset panels retained in a room's living storyboard strip.
+pub const MAXIMUM_STORYBOARD_INSETS: usize = 3;
 
 // Layout tuning of the overlay components. They are how the screen is composed, not caps.
 

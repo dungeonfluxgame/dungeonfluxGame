@@ -16,7 +16,7 @@ use df_battlefield::intro::INTRO_RECIPE;
 use df_battlefield::vfx::VfxManifest;
 use df_battlefield::wire::{VFX_MANIFEST_FILE, VfxLogEntry, VfxLogReport};
 
-use crate::routes::{BattleHost, sanitize_log_token, send_file_within};
+use crate::routes::{BattleHost, CachePolicy, sanitize_log_token, send_file_cached};
 
 /// The effect library's folder in the battle assets folder.
 pub const VFX_DIRECTORY: &str = "vfx";
@@ -142,7 +142,11 @@ fn record(line: String) {
 }
 
 /// GET `wire::path::VFX_FILE`: a file of the library, when its manifest lists it.
-pub async fn file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>) -> Response {
+pub async fn file(
+    State(host): State<Arc<BattleHost>>,
+    Path(file): Path<String>,
+    headers: HeaderMap,
+) -> Response {
     let assets = host.assets_directory().to_owned();
     let listed = tokio::task::spawn_blocking(move || {
         read_manifest(&assets).map(|manifest| {
@@ -188,9 +192,14 @@ pub async fn file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>)
             missing_label,
         ));
     }
+    let policy = if file == VFX_MANIFEST_FILE {
+        CachePolicy::Revalidate
+    } else {
+        CachePolicy::StaticAsset
+    };
     let root = host.assets_directory().join(VFX_DIRECTORY);
     let path: PathBuf = root.join(&file);
-    send_file_within(root, path, &file, true).await
+    send_file_cached(root, path, &file, policy, &headers).await
 }
 
 /// POST `wire::path::VFX_LOG`: records the page's played effects on `level`.

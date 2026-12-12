@@ -7096,3 +7096,253 @@ fn alpha_158_turn_schema_has_magic_action_and_facts_surface_hero_magic() {
         json!("cure-wounds")
     );
 }
+
+#[test]
+fn collage_mode_routes_same_room_intimate_beats_to_insets_and_skips_clock_refreshes() {
+    use df_playground::scene::VisualDisplayMode;
+
+    let policy = scene_plate::ScenePlatePolicy::default();
+    let elapsed = Some(Duration::from_secs(90));
+    let active_idle = Duration::from_secs(10);
+
+    // FullFrame default preserves 60s clock refreshes and never routes to beat insets.
+    assert!(scene_plate::should_render_clock_plate_for_mode(
+        VisualDisplayMode::FullFrame,
+        policy,
+        elapsed,
+        active_idle,
+        false,
+        true,
+    ));
+    assert!(!scene_plate::should_render_beat_inset(
+        VisualDisplayMode::FullFrame,
+        false,
+        true,
+        CameraShot::TightDramatic,
+        true,
+    ));
+
+    // CollagePip & CollageStrip skip 60s clock room re-renders.
+    for mode in [
+        VisualDisplayMode::CollagePip,
+        VisualDisplayMode::CollageStrip,
+    ] {
+        assert!(!scene_plate::should_render_clock_plate_for_mode(
+            mode,
+            policy,
+            elapsed,
+            active_idle,
+            false,
+            true,
+        ));
+        // New room or missing room anchor must render a full 3:2 room anchor, not an inset.
+        assert!(!scene_plate::should_render_beat_inset(
+            mode,
+            true,
+            true,
+            CameraShot::TightDramatic,
+            true,
+        ));
+        assert!(!scene_plate::should_render_beat_inset(
+            mode,
+            false,
+            false,
+            CameraShot::DetailInsert,
+            true,
+        ));
+        // Same-room intimate / detail / two-shot / heroic beats route to fast 1:1 beat insets.
+        for shot in [
+            CameraShot::TightDramatic,
+            CameraShot::DetailInsert,
+            CameraShot::TwoShot,
+            CameraShot::LowAngleHeroic,
+        ] {
+            assert!(scene_plate::should_render_beat_inset(
+                mode, false, true, shot, false,
+            ));
+        }
+        // Same-room explicit render_scene_plate also routes to beat inset once room is anchored.
+        assert!(scene_plate::should_render_beat_inset(
+            mode,
+            false,
+            true,
+            CameraShot::MediumEnsemble,
+            true,
+        ));
+        assert!(!scene_plate::should_render_beat_inset(
+            mode,
+            false,
+            true,
+            CameraShot::EstablishingWide,
+            false,
+        ));
+    }
+}
+
+#[test]
+fn beat_inset_refs_stay_bounded_to_two_focal_subjects_and_zero_for_prop_inserts() {
+    let dir = tempfile::tempdir().unwrap();
+    let media_dir = dir.path();
+    for name in ["ref-1.png", "ref-2.png", "ref-3.png", "npc-bram.png"] {
+        std::fs::write(media_dir.join(name), b"\x89PNG\r\n\x1a\nref").unwrap();
+    }
+    let mut atlas = crate::world::atlas::WorldAtlas::seed_free_roam();
+    atlas.set_npc_portrait("Bram", "npc-bram.png".to_owned());
+
+    let heroes = vec![
+        scene_plate::SeatedHeroVisual {
+            seat: Some(1),
+            persona_id: "hero-1".to_owned(),
+            display_name: "Lyra".to_owned(),
+            species: "Elf".to_owned(),
+            class: "Wizard".to_owned(),
+            description: "silver-haired elf".to_owned(),
+            reference_picture: Some("ref-1.png".to_owned()),
+            visual_condition: None,
+        },
+        scene_plate::SeatedHeroVisual {
+            seat: Some(2),
+            persona_id: "hero-2".to_owned(),
+            display_name: "Kaelen".to_owned(),
+            species: "Human".to_owned(),
+            class: "Fighter".to_owned(),
+            description: "scarred knight".to_owned(),
+            reference_picture: Some("ref-2.png".to_owned()),
+            visual_condition: None,
+        },
+        scene_plate::SeatedHeroVisual {
+            seat: Some(3),
+            persona_id: "hero-3".to_owned(),
+            display_name: "Vex".to_owned(),
+            species: "Tiefling".to_owned(),
+            class: "Rogue".to_owned(),
+            description: "cloaked scout".to_owned(),
+            reference_picture: Some("ref-3.png".to_owned()),
+            visual_condition: None,
+        },
+    ];
+    let npcs = vec![SceneNpc {
+        name: "Bram".to_owned(),
+        look: "weathered innkeeper".to_owned(),
+        voice_gender: crate::speech::VoiceGender::Male,
+        voice_age: crate::speech::VoiceAge::Adult,
+    }];
+
+    // Speaker-less DetailInsert prop close-up attaches 0 character refs.
+    let prop_refs = scene_plate::select_beat_inset_refs(
+        media_dir,
+        Some(&atlas),
+        CameraShot::DetailInsert,
+        &heroes,
+        &npcs,
+        Some(1),
+        None,
+    );
+    assert!(prop_refs.is_empty());
+
+    // TwoShot with speaker + acting hero attaches strictly 2 focal refs (NPC + acting hero).
+    let two_shot_refs = scene_plate::select_beat_inset_refs(
+        media_dir,
+        Some(&atlas),
+        CameraShot::TwoShot,
+        &heroes,
+        &npcs,
+        Some(2),
+        Some("Bram"),
+    );
+    assert_eq!(two_shot_refs, vec!["npc-bram.png", "ref-2.png"]);
+}
+
+#[tokio::test]
+async fn beat_inset_render_keeps_room_anchor_fifo_caps_at_three_and_auto_signs_media_field() {
+    use df_playground::overlay::Edit;
+    use df_playground::scene::{StoryboardInset, VisualDisplayMode};
+
+    let (_dir, app) = build_test_app();
+    let backend = RecordingImageBackend::new();
+    app.set_image_generator(Arc::new(ImageGenerator::new(
+        Arc::clone(&backend) as Arc<dyn ImageBackend>
+    )));
+
+    app.narrative()
+        .set_visual_mode(VisualDisplayMode::CollagePip);
+    let slot = scene_plate::PlateSlot::new();
+    slot.seed_restored(
+        "Wayfarer's Rest".to_owned(),
+        "plate-anchor-wayfarers.png".to_owned(),
+        None,
+    );
+
+    // Pre-seed 3 insets to verify FIFO cap at 3 when the 4th finishes.
+    for idx in 1..=3 {
+        app.narrative().push_storyboard_inset(StoryboardInset {
+            id: app.narrative().next_storyboard_inset_id(),
+            media: format!("inset-seed-{idx}.png"),
+            caption: Some(format!("Earlier beat {idx}")),
+            speaker: None,
+            shot: Some("detail_insert".to_owned()),
+        });
+    }
+
+    scene_plate::spawn_beat_inset_render(
+        Arc::clone(&app),
+        Arc::clone(&slot),
+        scene_plate::BeatInsetRenderSpec {
+            place_id: "wayfarers_rest".to_owned(),
+            location: "Wayfarer's Rest".to_owned(),
+            camera_shot: CameraShot::TightDramatic,
+            prompt: "Close-up of the innkeeper sliding a bronze key across oak.".to_owned(),
+            caption: Some("A bronze key slides across the bar".to_owned()),
+            speaker: Some("Bram".to_owned()),
+            attached_refs: Vec::new(),
+        },
+    );
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let board = loop {
+        if let Edit::Set(board) = app.playground().snapshot().scene.storyboard
+            && board
+                .insets
+                .iter()
+                .any(|inset| inset.media.starts_with("inset-") && inset.media != "inset-seed-3.png")
+        {
+            break board;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for SceneChange::Storyboard beat inset"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    assert_eq!(board.mode, VisualDisplayMode::CollagePip);
+    assert_eq!(
+        board.insets.len(),
+        df_playground::limits::MAXIMUM_STORYBOARD_INSETS,
+        "FIFO strip must retain at most 3 beat insets"
+    );
+    assert_eq!(board.insets[0].media, "inset-seed-2.png");
+    assert_eq!(board.insets[1].media, "inset-seed-3.png");
+    assert!(
+        board.insets[2].media.starts_with("inset-"),
+        "new beat inset filename must start with inset-: {}",
+        board.insets[2].media
+    );
+    assert_eq!(board.insets[2].speaker.as_deref(), Some("Bram"));
+    assert_eq!(board.insets[2].shot.as_deref(), Some("tight_dramatic"));
+
+    // Room anchor was untouched by the beat inset render.
+    assert_eq!(
+        slot.active_media().as_deref(),
+        Some("plate-anchor-wayfarers.png")
+    );
+
+    // Verify `media_links::extract_media_names` automatically discovers `inset.media` for `?ml=`
+    // signing with zero edits to `media_links.rs`.
+    let serialized = serde_json::to_vec(&board).expect("serializes StoryboardBoard");
+    let signed_names = crate::media_links::extract_media_names(&serialized);
+    assert!(
+        signed_names.contains(&board.insets[2].media),
+        "media_links.rs must automatically extract StoryboardInset.media: {signed_names:?}"
+    );
+}

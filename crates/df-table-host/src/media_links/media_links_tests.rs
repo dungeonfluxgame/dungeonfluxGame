@@ -198,7 +198,7 @@ async fn newly_written_ref_sheet_is_signed_immediately_and_unsigned_refusal_logs
     let response = super::signed_media_file(
         State(std::sync::Arc::clone(state)),
         UrlPath("ref-2.png".to_owned()),
-        Query(super::LinkQuery { link: None }),
+        Query(super::LinkQuery::default()),
         Method::GET,
         HeaderMap::new(),
     )
@@ -215,4 +215,78 @@ async fn newly_written_ref_sheet_is_signed_immediately_and_unsigned_refusal_logs
             .any(|line| line == "HOST media_refused reason=unsigned file=ref-2.png"),
         "expected file=ref-2.png in HOST media_refused log: {log:?}"
     );
+}
+
+#[tokio::test]
+async fn signed_media_link_permits_closed_width_and_webp_negotiation() {
+    use axum::extract::{Path as UrlPath, Query, State};
+    use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+
+    use crate::media_library::media_directory;
+    use crate::test_support::{STARTER_FILES, start};
+
+    let running = start(&STARTER_FILES).await;
+    let state = &running.state;
+    let media_dir = media_directory(state.playground().files());
+    std::fs::create_dir_all(&media_dir).expect("creates media dir");
+
+    let mut png_bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png_bytes, 512, 512);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("png header");
+    let pixels: Vec<u8> = (0..(512 * 512 * 3))
+        .map(|index| ((index * 19) & 0xff) as u8)
+        .collect();
+    writer.write_image_data(&pixels).expect("png pixels");
+    drop(writer);
+    std::fs::write(media_dir.join("head-7.png"), &png_bytes).expect("writes head-7.png");
+
+    let now = super::now_seconds();
+    let link = state
+        .media_links()
+        .link("head-7.png", now)
+        .expect("signs link");
+
+    let mut headers = HeaderMap::new();
+    headers.insert(header::ACCEPT, HeaderValue::from_static("image/webp"));
+    let response = super::signed_media_file(
+        State(std::sync::Arc::clone(state)),
+        UrlPath("head-7.png".to_owned()),
+        Query(super::LinkQuery {
+            link: Some(link),
+            w: Some("256".to_owned()),
+            fmt: None,
+        }),
+        Method::GET,
+        headers.clone(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/webp");
+    assert_eq!(
+        response.headers()[header::CACHE_CONTROL],
+        "private, max-age=3600, immutable"
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("reads body");
+    let decoded = df_imagery::source_header(&bytes).expect("webp header");
+    assert_eq!(decoded.dimensions.width_px(), 256);
+    assert_eq!(decoded.dimensions.height_px(), 256);
+
+    // Unsigned request with ?w=256 is still rejected with 404.
+    let unsigned = super::signed_media_file(
+        State(std::sync::Arc::clone(state)),
+        UrlPath("head-7.png".to_owned()),
+        Query(super::LinkQuery {
+            link: None,
+            w: Some("256".to_owned()),
+            fmt: None,
+        }),
+        Method::GET,
+        headers,
+    )
+    .await;
+    assert_eq!(unsigned.status(), StatusCode::NOT_FOUND);
 }

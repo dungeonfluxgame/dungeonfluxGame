@@ -131,6 +131,7 @@ fn seated_view(ready: bool) -> SeatView {
         pending_chronicle: None,
         session_pool: None,
         party_profiles: Vec::new(),
+        visual_mode: Default::default(),
     }
 }
 

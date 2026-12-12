@@ -17,7 +17,7 @@ use serde_json::Value;
 use df_battlefield::audio::{AudioManifest, Bus, split_file};
 use df_battlefield::wire::{AUDIO_MANIFEST_FILE, AudioLogEntry, AudioLogReport, AudioMix};
 
-use crate::routes::{BattleHost, sanitize_log_token, send_file_within};
+use crate::routes::{BattleHost, CachePolicy, sanitize_log_token, send_file_cached};
 use crate::scene::scene_file_for;
 use crate::vfx::MOST_LOG_ENTRIES;
 
@@ -117,7 +117,11 @@ fn record(line: String) {
 }
 
 /// GET `wire::path::AUDIO_FILE`: a file of the library, when its manifest lists it.
-pub async fn file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>) -> Response {
+pub async fn file(
+    State(host): State<Arc<BattleHost>>,
+    Path(file): Path<String>,
+    headers: HeaderMap,
+) -> Response {
     let assets = host.assets_directory().to_owned();
     let wanted = file.clone();
     let found = tokio::task::spawn_blocking(move || {
@@ -149,7 +153,12 @@ pub async fn file(State(host): State<Arc<BattleHost>>, Path(file): Path<String>)
             manifest.ambience.len(),
         ));
     }
-    send_file_within(root, path, &file, file == AUDIO_MANIFEST_FILE).await
+    let policy = if file == AUDIO_MANIFEST_FILE {
+        CachePolicy::Revalidate
+    } else {
+        CachePolicy::StaticAsset
+    };
+    send_file_cached(root, path, &file, policy, &headers).await
 }
 
 /// POST `wire::path::AUDIO_LOG`: records the page's sounds on `level`.

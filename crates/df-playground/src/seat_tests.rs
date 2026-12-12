@@ -399,6 +399,7 @@ mod screens {
             pending_chronicle: None,
             session_pool: None,
             party_profiles: Vec::new(),
+            visual_mode: Default::default(),
         }
     }
 
@@ -1277,6 +1278,7 @@ mod play {
             pending_chronicle: None,
             session_pool: None,
             party_profiles: Vec::new(),
+            visual_mode: Default::default(),
         }
     }
 
@@ -1599,6 +1601,7 @@ mod hero_header {
             pending_chronicle: None,
             session_pool: None,
             party_profiles: Vec::new(),
+            visual_mode: Default::default(),
         }
     }
 
@@ -1854,6 +1857,7 @@ mod mobile_journal_and_navigation {
             pending_chronicle: None,
             session_pool: None,
             party_profiles: Vec::new(),
+            visual_mode: Default::default(),
         }
     }
 
@@ -2153,5 +2157,78 @@ mod mobile_journal_and_navigation {
         assert!(lobby.apply(SeatEvent::Back));
         assert_eq!(lobby.inspecting_hero(), None);
         assert!(!lobby.can_go_back());
+    }
+
+    #[test]
+    fn visual_display_mode_round_trips_and_defaults_to_full_frame() {
+        use crate::scene::{StoryboardBoard, StoryboardInset, VisualDisplayMode};
+        use crate::seat::screen::SeatTap;
+
+        assert_eq!(VisualDisplayMode::default(), VisualDisplayMode::FullFrame);
+        assert!(!VisualDisplayMode::FullFrame.is_collage());
+        assert!(VisualDisplayMode::CollagePip.is_collage());
+        assert!(VisualDisplayMode::CollageStrip.is_collage());
+
+        for mode in VisualDisplayMode::ALL {
+            let encoded = serde_json::to_string(&mode).unwrap();
+            assert_eq!(encoded, format!("\"{}\"", mode.key()));
+            assert_eq!(VisualDisplayMode::from_key(mode.key()), Some(mode));
+            let tap = SeatTap::VisualMode(mode);
+            assert_eq!(SeatTap::from_action(&tap.action()), Some(tap));
+        }
+
+        let board = StoryboardBoard {
+            mode: VisualDisplayMode::CollageStrip,
+            insets: vec![StoryboardInset {
+                id: 7,
+                media: "inset-1.png".to_owned(),
+                caption: Some("Bronze key glints".to_owned()),
+                speaker: Some("Lyra".to_owned()),
+                shot: Some("detail_insert".to_owned()),
+            }],
+        };
+        let raw = serde_json::to_string(&board).unwrap();
+        let parsed: StoryboardBoard = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed, board);
+    }
+
+    #[test]
+    fn seat_background_poll_suppresses_rest_while_grpc_healthy_and_falls_back_on_disconnect() {
+        use crate::limits::{HIDDEN_SEAT_POLL_MS, SEAT_POLL_MS};
+        use crate::seat::wire::{
+            SeatPollDecision, seat_background_poll_decision, seat_poll_wait_ms,
+        };
+
+        // Live healthy gRPC stream suppresses redundant 2s background REST polls.
+        assert_eq!(
+            seat_background_poll_decision(true, true, true, false, false),
+            SeatPollDecision::Skip
+        );
+        assert_eq!(seat_poll_wait_ms(true, true, false, 0), HIDDEN_SEAT_POLL_MS);
+
+        // Stream disconnect automatically re-enables 2s foreground REST fallback polling.
+        assert_eq!(
+            seat_background_poll_decision(true, true, false, false, false),
+            SeatPollDecision::Poll
+        );
+        assert_eq!(seat_poll_wait_ms(true, false, false, 0), SEAT_POLL_MS);
+
+        // Hidden tab slows fallback polling to 30s; visibility wake triggers immediate resync.
+        assert_eq!(seat_poll_wait_ms(true, false, true, 0), HIDDEN_SEAT_POLL_MS);
+        assert_eq!(
+            seat_background_poll_decision(true, true, true, false, true),
+            SeatPollDecision::Poll
+        );
+        assert_eq!(
+            seat_background_poll_decision(true, true, true, true, true),
+            SeatPollDecision::Skip
+        );
+
+        // Pre-seat lobby polling (Room/JoinStatus/Heroes) always polls when visible.
+        assert_eq!(
+            seat_background_poll_decision(true, false, true, false, false),
+            SeatPollDecision::Poll
+        );
+        assert_eq!(seat_poll_wait_ms(false, true, false, 0), SEAT_POLL_MS);
     }
 }

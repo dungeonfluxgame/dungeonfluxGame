@@ -61,6 +61,7 @@ pub mod vfx;
 pub mod vfx_play;
 pub mod vfx_shapes;
 pub mod view_cut;
+pub mod weapons;
 pub mod wire;
 
 #[cfg(test)]
@@ -135,6 +136,8 @@ mod turn_order_tests;
 mod vfx_play_tests;
 #[cfg(test)]
 mod view_cut_tests;
+#[cfg(test)]
+mod weapons_tests;
 
 #[cfg(target_arch = "wasm32")]
 mod app;

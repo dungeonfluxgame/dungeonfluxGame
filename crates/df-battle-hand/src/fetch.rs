@@ -59,6 +59,15 @@ pub(crate) fn scoped(address: &str) -> String {
     scope_with_pathname(&session_prefix(), address)
 }
 
+/// Retry schedule for idempotent combat turn submissions on transient mobile dropouts, in ms.
+pub(crate) const RETRY_DELAYS_MS: [u32; 5] = [300, 700, 1500, 3000, 5000];
+
+/// Whether an HTTP status represents a transient dropout or rolling deploy worth retrying with
+/// the same `client_request_id`.
+pub(crate) fn is_retryable_status(status: u16) -> bool {
+    matches!(status, 408 | 429 | 502 | 503 | 504)
+}
+
 /// Why an address could not be read.
 #[cfg(target_arch = "wasm32")]
 #[derive(Debug)]
@@ -69,6 +78,18 @@ pub enum FetchError {
     Status(u16),
     /// The answer is not the expected JSON.
     InvalidJson,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl FetchError {
+    /// Whether retrying with the same idempotency key may succeed after a transient network blip.
+    pub(crate) fn is_transient(&self) -> bool {
+        match self {
+            Self::Unreachable => true,
+            Self::Status(code) => is_retryable_status(*code),
+            Self::InvalidJson => false,
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -149,7 +170,18 @@ async fn send(
 
 #[cfg(test)]
 mod tests {
-    use super::scope_with_pathname;
+    use super::{RETRY_DELAYS_MS, is_retryable_status, scope_with_pathname};
+
+    #[test]
+    fn retryable_status_codes_cover_mobile_dropouts_and_rolling_deploys_only() {
+        for code in [408, 429, 502, 503, 504] {
+            assert!(is_retryable_status(code), "status {code} should retry");
+        }
+        for code in [200, 400, 401, 403, 404, 409, 422, 500] {
+            assert!(!is_retryable_status(code), "status {code} must not retry");
+        }
+        assert_eq!(RETRY_DELAYS_MS, [300, 700, 1500, 3000, 5000]);
+    }
 
     #[test]
     fn scope_with_pathname_prefixes_hand_and_battle_routes_for_valid_session() {

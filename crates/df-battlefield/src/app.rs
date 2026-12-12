@@ -16,7 +16,7 @@
 //! host's tick pace; each combatant is a stand-in figure (`figures`) that walks its move square
 //! by square and lunges at the target of its attacks (`motion`). It never decides anything about
 //! the fight.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::{Rc, Weak};
 
@@ -145,8 +145,13 @@ const NARRATION_AFTER_DICE_MS: f64 = 400.0;
 const GRPC_PATH: &str = "/battle/grpc";
 /// Maximum gRPC message size for `BattleView` JSON snapshots (4 MiB).
 const BATTLE_RPC_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
-/// Delay before reconnecting the gRPC stream after a drop, in milliseconds.
-const RECONNECT_BACKOFF_MS: u32 = 1500;
+/// Base delay before reconnecting the gRPC stream after a drop, in milliseconds.
+const RECONNECT_BASE_MS: u32 = 500;
+/// Maximum delay for full-jitter exponential reconnect backoff, in milliseconds.
+const RECONNECT_MAX_MS: u32 = 15_000;
+/// Polling granularity while waiting on reconnect backoff so `online`/`visibilitychange` wakes
+/// cancel the sleep promptly, in milliseconds.
+const RECONNECT_WAKE_POLL_MS: u32 = 250;
 /// The page address's frame-rate lock parameter.
 const LOCK_PARAMETER: &str = "fps";
 /// The page address's opening parameter: `0` turns the battle's opening off.
@@ -304,6 +309,8 @@ struct App {
     intro: IntroPlayer,
     intro_toggle: Option<Toggle>,
     ladder: TurnOrderPanel,
+    /// Shared flag waking `finisher_play`'s poller when a lethal hit or battle end arrives.
+    finisher_wake: Rc<Cell<bool>>,
 }
 
 async fn run(document: &Document) -> Result<(), String> {
@@ -470,6 +477,7 @@ async fn run(document: &Document) -> Result<(), String> {
         }
         Err(error) => hud.set_problem(&format!("No effects or figure art: {error}")),
     }
+    let finisher_wake = Rc::new(Cell::new(false));
     let app = Rc::new(RefCell::new(App {
         window: window.clone(),
         canvas: canvas.clone(),
@@ -546,6 +554,7 @@ async fn run(document: &Document) -> Result<(), String> {
         intro,
         intro_toggle,
         ladder,
+        finisher_wake: Rc::clone(&finisher_wake),
     }));
     {
         let mut state = app.borrow_mut();
@@ -562,14 +571,21 @@ async fn run(document: &Document) -> Result<(), String> {
     }
     listen(&app, &canvas, &window)?;
     let level_id = app.borrow().level.id.clone();
-    let (moved_app, moved_window) = (Rc::downgrade(&app), window.clone());
-    let refresh: Rc<dyn Fn()> = Rc::new(move || {
-        let (app, window) = (moved_app.clone(), moved_window.clone());
-        spawn_local(async move { refresh_battle(&app, &window).await });
-    });
-    crate::timeline::start_bar(document, &window, &level_id, refresh)?;
-    crate::finisher_play::start(document, &window, &level_id)?;
-    spawn_local(watch_battle(Rc::downgrade(&app), window.clone()));
+    if dev_panels {
+        let (moved_app, moved_window) = (Rc::downgrade(&app), window.clone());
+        let refresh: Rc<dyn Fn()> = Rc::new(move || {
+            let (app, window) = (moved_app.clone(), moved_window.clone());
+            spawn_local(async move { refresh_battle(&app, &window).await });
+        });
+        crate::timeline::start_bar(document, &window, &level_id, refresh)?;
+    }
+    crate::finisher_play::start(document, &window, &level_id, finisher_wake)?;
+    let reconnect_wake = install_reconnect_listeners(&app, &window, document);
+    spawn_local(watch_battle(
+        Rc::downgrade(&app),
+        window.clone(),
+        reconnect_wake,
+    ));
     start_frames(app, &window)
 }
 
@@ -1180,10 +1196,71 @@ fn grpc_url(window: &Window) -> Option<String> {
     Some(format!("{scheme}://{host}{path}"))
 }
 
+/// Full-jitter exponential backoff in `[0, min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2^attempt)]`.
+fn jittered_backoff_ms(attempt: u32) -> u32 {
+    let shift = attempt.min(6);
+    let ceiling = RECONNECT_BASE_MS
+        .saturating_mul(1_u32 << shift)
+        .min(RECONNECT_MAX_MS);
+    let sample = (js_sys::Math::random() * f64::from(ceiling)).round() as u32;
+    sample.clamp(RECONNECT_WAKE_POLL_MS, RECONNECT_MAX_MS)
+}
+
+/// Sleeps up to `duration_ms`, waking early if `wake` is signalled by `online` or
+/// `visibilitychange`.
+async fn sleep_until_woken(window: &Window, duration_ms: u32, wake: &Rc<Cell<bool>>) {
+    let mut remaining = duration_ms;
+    while remaining > 0 {
+        if wake.replace(false) {
+            return;
+        }
+        let step = remaining.min(RECONNECT_WAKE_POLL_MS);
+        sleep_ms(window, step).await;
+        remaining = remaining.saturating_sub(step);
+    }
+}
+
+/// Attaches browser `online` and `visibilitychange` listeners (owned on `App::listeners`) so
+/// transient network drops or screen wakes reconnect the battle stream immediately.
+fn install_reconnect_listeners(
+    app: &Rc<RefCell<App>>,
+    window: &Window,
+    document: &Document,
+) -> Rc<Cell<bool>> {
+    let wake = Rc::new(Cell::new(false));
+    let mut state = app.borrow_mut();
+
+    let wake_online = Rc::clone(&wake);
+    let on_online = Closure::<dyn FnMut(web_sys::Event)>::new(move |_event: web_sys::Event| {
+        wake_online.set(true);
+    });
+    // Event listener registration on a live window/document only fails on torn-down pages.
+    let _ = window.add_event_listener_with_callback("online", on_online.as_ref().unchecked_ref());
+    state.listeners.push(on_online);
+
+    let wake_vis = Rc::clone(&wake);
+    let doc_vis = document.clone();
+    let on_visibility = Closure::<dyn FnMut(web_sys::Event)>::new(move |_event: web_sys::Event| {
+        if !doc_vis.hidden() {
+            wake_vis.set(true);
+        }
+    });
+    let _ = document.add_event_listener_with_callback(
+        "visibilitychange",
+        on_visibility.as_ref().unchecked_ref(),
+    );
+    state.listeners.push(on_visibility);
+
+    wake
+}
+
 /// Streams `BattleView` snapshots from `BattleService.WatchBattle` over WebSocket for as long as
-/// the page lives, falling back to a one-shot HTTP refresh and reconnecting with backoff on drop.
-async fn watch_battle(app: Weak<RefCell<App>>, window: Window) {
+/// the page lives, falling back to a one-shot HTTP refresh and reconnecting with full-jitter
+/// exponential backoff (`500ms -> 15s`) plus immediate `online`/`visibilitychange` wake.
+async fn watch_battle(app: Weak<RefCell<App>>, window: Window, wake: Rc<Cell<bool>>) {
+    let mut attempt: u32 = 0;
     loop {
+        wake.set(false);
         let Some(level) = app.upgrade().map(|app| app.borrow().level.id.clone()) else {
             return;
         };
@@ -1196,6 +1273,7 @@ async fn watch_battle(app: Weak<RefCell<App>>, window: Window) {
             if let Ok(response) = client.watch_battle(WatchBattleRequest { level }).await {
                 let mut stream = response.into_inner();
                 while let Ok(Some(event)) = stream.message().await {
+                    attempt = 0;
                     let Some(strong) = app.upgrade() else {
                         return;
                     };
@@ -1213,7 +1291,9 @@ async fn watch_battle(app: Weak<RefCell<App>>, window: Window) {
         }
         // Graceful HTTP fallback when the WebSocket stream is unavailable or drops.
         refresh_battle(&app, &window).await;
-        sleep_ms(&window, RECONNECT_BACKOFF_MS).await;
+        let delay_ms = jittered_backoff_ms(attempt);
+        attempt = attempt.saturating_add(1);
+        sleep_until_woken(&window, delay_ms, &wake).await;
     }
 }
 
@@ -1494,6 +1574,14 @@ impl App {
                 points.iter().map(|point| point[axis]).sum::<f32>() / count
             })
         };
+        let battle_ended = battle.phase == "ended" || battle.winner.is_some();
+        let any_down = battle
+            .combatants
+            .iter()
+            .any(|combatant| combatant.hit_points <= 0);
+        if battle_ended || any_down {
+            self.finisher_wake.set(true);
+        }
         let mut movers = BTreeMap::new();
         // Each new walk's path, to light its squares on the grid as it starts.
         let mut paths: Vec<(Vec<[f32; 2]>, f64)> = Vec::new();
@@ -1784,6 +1872,9 @@ impl App {
                 .target
                 .as_deref()
                 .or_else(|| line.shots.first().map(|shot| shot.target.as_str()));
+            if let (Some(actor_id), Some(cue)) = (line.actor.as_deref(), line.cue.as_ref()) {
+                self.models.note_cue(actor_id, cue, aim);
+            }
             // A spell's attack leaves the caster's hands, which cast it in its own line.
             let by_spell = line.kind == ATTACK_EVENT
                 && line.cue.as_ref().is_some_and(|cue| cue.spell.is_some());
@@ -1794,19 +1885,23 @@ impl App {
                     .map(|id| (id, AnimState::Cast))
             });
             let hand = match (gesture, actor, aim.and_then(stood)) {
-                (Some((id, state)), Some((from, size, _)), Some((to, _, _))) => {
-                    let base = [from[0], from[1] - height_m(size) * EYE_SHARE, from[2]];
-                    let heading = heading_between(from, to).unwrap_or(0.0);
-                    target_of(id).and_then(|(target, profile)| {
-                        self.models.release_point_for(
-                            target,
-                            profile,
-                            (state, line.seq),
-                            base,
-                            heading,
-                        )
-                    })
-                }
+                (Some((id, state)), Some((from, size, _)), Some((to, _, _))) => self
+                    .models
+                    .weapon_anchors(id)
+                    .map(|anchors| anchors.tip_world_pos)
+                    .or_else(|| {
+                        let base = [from[0], from[1] - height_m(size) * EYE_SHARE, from[2]];
+                        let heading = heading_between(from, to).unwrap_or(0.0);
+                        target_of(id).and_then(|(target, profile)| {
+                            self.models.release_point_for(
+                                target,
+                                profile,
+                                (state, line.seq),
+                                base,
+                                heading,
+                            )
+                        })
+                    }),
                 _ => None,
             };
             let models = &self.models;
@@ -2225,6 +2320,11 @@ impl App {
                 continue;
             };
             look.fade *= self.in_the_way.get(&combatant.id).copied().unwrap_or(1.0);
+            let aim_target = self
+                .models
+                .aim_target_id(&combatant.id)
+                .and_then(|target_id| self.models.anchors(target_id))
+                .map(|target_anchors| target_anchors.chest);
             modelled.push(ModelInput {
                 id: &combatant.id,
                 art: model_art,
@@ -2235,10 +2335,17 @@ impl App {
                 pose: pose_shown(&self.held_poses, combatant, now_ms),
                 moving: mover.pace.filter(|_| mover.walk.moving(now_ms)),
                 look,
+                loadout: combatant
+                    .visual
+                    .as_ref()
+                    .and_then(|visual| visual.loadout.as_ref()),
+                aim_target,
             });
         }
         self.models
             .update(&self.gpu.device, &self.gpu.queue, &modelled, now_ms);
+        self.stage
+            .set_weapon_vfx(self.models.weapon_trails(), self.models.bowstrings());
         let log = self.models.take_log();
         if !log.is_empty() {
             self.stage.record(log, LogClock::Stage);

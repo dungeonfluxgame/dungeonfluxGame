@@ -33,7 +33,7 @@ use df_tempo::presentation::TempoPhase;
 use df_tempo::run::TempoRun;
 use df_types::RevisionLabel;
 
-use crate::routes::{BattleHost, send_file_within};
+use crate::routes::{BattleHost, CachePolicy, send_file_cached};
 use crate::view::combatant_view;
 
 pub mod compose;
@@ -768,6 +768,7 @@ fn track_path(assets_directory: &std::path::Path, track: &str) -> Option<(PathBu
 pub(crate) async fn music_file(
     State(host): State<Arc<BattleHost>>,
     Path(track): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     if !plain_name(&track) {
         record(format!(
@@ -784,7 +785,7 @@ pub(crate) async fn music_file(
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            send_file_within(root, path, &file, false).await
+            send_file_cached(root, path, &file, CachePolicy::StaticAsset, &headers).await
         }
         Ok(None) => {
             record(format!(

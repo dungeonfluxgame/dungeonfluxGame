@@ -93,6 +93,7 @@ mod backends;
 #[cfg(not(target_arch = "wasm32"))]
 mod raster;
 pub use raster::decode::{SourceHeader, SourceHeaderError, source_header};
+pub use raster::webp_lossy::{WebpTranscodeError, encode_rgba_webp_lossy, transcode_image_to_webp};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod raster_tests;

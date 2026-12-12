@@ -1,10 +1,10 @@
 //! The page: it finds its battle (`?level=<id>`, else the first level, as the battlefield page
 //! does) and its hero (`?hero=<id>`, else it lists them), polls the host's [`HandView`], draws it,
 //! and sends the player's taps back. Every choice it sends is an option id the host offered.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -28,8 +28,12 @@ use crate::wire::{
 const GRPC_PATH: &str = "/battle/grpc";
 /// Maximum gRPC message size for `HandView` JSON snapshots (4 MiB).
 const BATTLE_RPC_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
-/// Delay before reconnecting the gRPC stream after a drop, in milliseconds.
-const RECONNECT_BACKOFF_MS: i32 = 1500;
+/// Base delay before reconnecting the gRPC stream after a drop, in milliseconds.
+const RECONNECT_BASE_MS: u32 = 500;
+/// Maximum delay for full-jitter exponential reconnect backoff, in milliseconds.
+const RECONNECT_MAX_MS: u32 = 15_000;
+/// Wake check step during reconnect sleep so `online` / `visibilitychange` reconnect promptly.
+const RECONNECT_WAKE_POLL_MS: u32 = 250;
 /// How long a refusal or a lost link stays up, in milliseconds.
 const NOTE_MS: i32 = 5000;
 /// How long a new roll's result waits on the phone, in milliseconds: the table's dice moment
@@ -71,8 +75,13 @@ struct App {
     drew_roll: bool,
     /// Whether a view has come yet.
     viewed: bool,
-    /// The page's one click listener, kept for the page's life.
-    _click: Option<Closure<dyn FnMut(Event)>>,
+    /// Per-tab monotonic idempotency counter combined with `tab_boot_ms`.
+    tab_boot_ms: u64,
+    request_seq: u64,
+    /// Shared flag waking reconnect / retry backoff loops on `online` or `visibilitychange`.
+    reconnect_wake: Rc<Cell<bool>>,
+    /// Event listeners kept for the page's life (click, online, visibilitychange).
+    _listeners: Vec<Closure<dyn FnMut(Event)>>,
 }
 
 #[wasm_bindgen(start)]
@@ -96,8 +105,10 @@ pub fn start() -> Result<(), JsValue> {
     draw::add(&root, &head)?;
     draw::add(&root, &note)?;
     draw::add(&root, &main)?;
+    let reconnect_wake = Rc::new(Cell::new(false));
+    let tab_boot_ms = js_sys::Date::now().max(0.0) as u64;
     let app = Rc::new(RefCell::new(App {
-        document,
+        document: document.clone(),
         head,
         main,
         note,
@@ -111,12 +122,33 @@ pub fn start() -> Result<(), JsValue> {
         roll_seen: None,
         drew_roll: true,
         viewed: false,
-        _click: None,
+        tab_boot_ms,
+        request_seq: 0,
+        reconnect_wake: Rc::clone(&reconnect_wake),
+        _listeners: Vec::new(),
     }));
     let listener = Rc::clone(&app);
     let click = Closure::<dyn FnMut(Event)>::new(move |event: Event| on_click(&listener, &event));
     root.add_event_listener_with_callback("click", click.as_ref().unchecked_ref())?;
-    app.borrow_mut()._click = Some(click);
+    let wake_online = Rc::clone(&reconnect_wake);
+    let on_online = Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
+        wake_online.set(true);
+    });
+    let _ = window.add_event_listener_with_callback("online", on_online.as_ref().unchecked_ref());
+    let wake_vis = Rc::clone(&reconnect_wake);
+    let doc_vis = document.clone();
+    let on_visibility = Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
+        if !doc_vis.hidden() {
+            wake_vis.set(true);
+        }
+    });
+    let _ = document.add_event_listener_with_callback(
+        "visibilitychange",
+        on_visibility.as_ref().unchecked_ref(),
+    );
+    app.borrow_mut()
+        ._listeners
+        .extend([click, on_online, on_visibility]);
     spawn_local(watch_hand(app));
     Ok(())
 }
@@ -155,12 +187,42 @@ fn schedule_roll_reveal(app: &Rc<RefCell<App>>) {
     });
 }
 
+/// Full-jitter exponential backoff in `[RECONNECT_WAKE_POLL_MS, min(15s, 500ms * 2^attempt)]`.
+fn jittered_backoff_ms(attempt: u32) -> u32 {
+    let shift = attempt.min(6);
+    let ceiling = RECONNECT_BASE_MS
+        .saturating_mul(1_u32 << shift)
+        .min(RECONNECT_MAX_MS);
+    let sample = (js_sys::Math::random() * f64::from(ceiling)).round() as u32;
+    sample.clamp(RECONNECT_WAKE_POLL_MS, RECONNECT_MAX_MS)
+}
+
+/// Sleeps up to `duration_ms`, returning early when `wake` is signalled by `online` or
+/// `visibilitychange`.
+async fn sleep_until_woken(duration_ms: u32, wake: &Rc<Cell<bool>>) {
+    let mut remaining = duration_ms;
+    while remaining > 0 {
+        if wake.replace(false) {
+            return;
+        }
+        let step = remaining.min(RECONNECT_WAKE_POLL_MS);
+        sleep(step as i32).await;
+        remaining = remaining.saturating_sub(step);
+    }
+}
+
 /// Streams `HandView` snapshots from `BattleService.WatchHand` over WebSocket, falling back to a
-/// one-shot HTTP refresh and reconnecting with backoff if the stream drops.
+/// one-shot HTTP refresh and reconnecting with full-jitter exponential backoff (`500ms -> 15s`)
+/// plus immediate `online` / `visibilitychange` wake.
 async fn watch_hand(app: Rc<RefCell<App>>) {
+    let wake = Rc::clone(&app.borrow().reconnect_wake);
+    let mut attempt: u32 = 0;
     loop {
+        wake.set(false);
         let Some(level_id) = level(&app).await else {
-            sleep(RECONNECT_BACKOFF_MS).await;
+            let delay = jittered_backoff_ms(attempt);
+            attempt = attempt.saturating_add(1);
+            sleep_until_woken(delay, &wake).await;
             continue;
         };
         let hero = app.borrow().hero.clone().unwrap_or_default();
@@ -179,6 +241,7 @@ async fn watch_hand(app: Rc<RefCell<App>>) {
             {
                 let mut stream = response.into_inner();
                 while let Ok(Some(event)) = stream.message().await {
+                    attempt = 0;
                     {
                         let state = app.borrow();
                         if state.busy {
@@ -211,7 +274,9 @@ async fn watch_hand(app: Rc<RefCell<App>>) {
         }
         // Graceful HTTP fallback when the WebSocket stream is unavailable or drops.
         refresh(&app).await;
-        sleep(RECONNECT_BACKOFF_MS).await;
+        let delay = jittered_backoff_ms(attempt);
+        attempt = attempt.saturating_add(1);
+        sleep_until_woken(delay, &wake).await;
     }
 }
 
@@ -428,37 +493,92 @@ fn navigate(hero: Option<&str>) {
     let _ = window.location().set_search(&search.join("&"));
 }
 
-/// The address and hero of a request, while the page has both; marks the page busy.
-fn begin_request(app: &Rc<RefCell<App>>, route: &str) -> Option<(String, String)> {
+/// The address, hero, and unique monotonic `client_request_id` of a request; marks the page busy.
+fn begin_request(app: &Rc<RefCell<App>>, route: &str) -> Option<(String, String, String)> {
     let mut state = app.borrow_mut();
     let address = level_address(route, state.level.as_deref()?);
     let hero = state.hero.clone()?;
+    state.request_seq = state.request_seq.wrapping_add(1);
+    let request_id = format!("bh-{}-{}", state.tab_boot_ms, state.request_seq);
     state.busy = true;
     state.draw();
-    Some((address, hero))
+    Some((address, hero, request_id))
+}
+
+/// Submits an idempotent request carrying `client_request_id`, retrying transient mobile blips
+/// (`Unreachable`, `408`/`429`/`502`/`503`/`504`) up to 5 times with jittered backoff so a
+/// 2-second dropout or rolling deploy never drops or double-fires a combat turn.
+async fn post_idempotent<B: Serialize>(
+    app: &Rc<RefCell<App>>,
+    address: &str,
+    body: &B,
+) -> Result<HandReply, FetchError> {
+    let wake = Rc::clone(&app.borrow().reconnect_wake);
+    let mut last_error = match fetch::post::<B, HandReply>(address, body).await {
+        Ok(reply) => return Ok(reply),
+        Err(error) if error.is_transient() => error,
+        Err(error) => return Err(error),
+    };
+    show_note(app, "Reconnecting — holding your move...");
+    for base_ms in fetch::RETRY_DELAYS_MS {
+        let jitter = (js_sys::Math::random() * f64::from(base_ms) * 0.4).round() as u32;
+        sleep_until_woken(base_ms.saturating_add(jitter), &wake).await;
+        match fetch::post::<B, HandReply>(address, body).await {
+            Ok(reply) => return Ok(reply),
+            Err(error) if error.is_transient() => last_error = error,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last_error)
 }
 
 async fn send_hero(app: Rc<RefCell<App>>, route: &'static str) {
-    let Some((address, hero)) = begin_request(&app, route) else {
+    let Some((address, hero, request_id)) = begin_request(&app, route) else {
         return;
     };
-    let reply = fetch::post::<_, HandReply>(&address, &HeroRequest { hero }).await;
+    let reply = post_idempotent(
+        &app,
+        &address,
+        &HeroRequest {
+            hero,
+            client_request_id: Some(request_id),
+        },
+    )
+    .await;
     finish(&app, reply);
 }
 
 async fn act(app: Rc<RefCell<App>>, option: OptionId) {
-    let Some((address, hero)) = begin_request(&app, path::ACT) else {
+    let Some((address, hero, request_id)) = begin_request(&app, path::ACT) else {
         return;
     };
-    let reply = fetch::post::<_, HandReply>(&address, &ActRequest { hero, option }).await;
+    let reply = post_idempotent(
+        &app,
+        &address,
+        &ActRequest {
+            hero,
+            option,
+            client_request_id: Some(request_id),
+        },
+    )
+    .await;
     finish(&app, reply);
 }
 
 async fn roll(app: Rc<RefCell<App>>, stamp: u64) {
-    let Some((address, hero)) = begin_request(&app, path::ROLL) else {
+    let Some((address, hero, request_id)) = begin_request(&app, path::ROLL) else {
         return;
     };
-    let reply = fetch::post::<_, HandReply>(&address, &RollRequest { hero, stamp }).await;
+    let reply = post_idempotent(
+        &app,
+        &address,
+        &RollRequest {
+            hero,
+            stamp,
+            client_request_id: Some(request_id),
+        },
+    )
+    .await;
     finish(&app, reply);
 }
 

@@ -26,7 +26,8 @@ use crate::sprites::{Facing, Sprite, SpriteVertex, add_sprite, picture_tint, sid
 use crate::status::{Bearer, BodyLook, PictureLook, Status, add_shadow, add_status, body_slots};
 use crate::vfx::{MAX_FAMILIES, Shader, VfxManifest};
 use crate::vfx_play::{Aim, Landing, Place, Staged, StagedArea, VfxPlay};
-use crate::vfx_shapes::{Mask, Paint, VfxVertex, billboard};
+use crate::vfx_shapes::{Mask, Paint, VfxVertex, beam, billboard, ribbon};
+use crate::weapons::{BowstringDraw, WeaponTrail};
 use crate::wire::{
     CombatantView, CreatureSize, CueKind, FeedLine, GridView, Side, VFX_MANIFEST_FILE, VfxLogEntry,
     VfxLogReport, VfxPhase, vfx_file_address, vfx_log_address,
@@ -55,6 +56,8 @@ const DUST_HEIGHT_M: f32 = 3.0;
 const DUST_SIZE_M: f32 = 0.035;
 /// How the dust drifts, in metres a second.
 const DUST_DRIFT_MPS: f32 = 0.12;
+/// The family id used for mundane steel weapon swing trails and bowstrings.
+const WEAPON_TRAIL_FAMILY: &str = "steel";
 
 /// The effect library as loaded: the manifest and each sprite's decoded picture.
 pub struct Library {
@@ -209,6 +212,9 @@ pub struct VfxStage {
     missile_buf: DynamicVertexBuffer,
     missile_before_buf: DynamicVertexBuffer,
     piece_buf: DynamicVertexBuffer,
+    /// Live weapon-swing trails and drawn bowstrings exported each frame by `ModelStage`.
+    weapon_trails: Vec<Vec<[f32; 3]>>,
+    bowstrings: Vec<BowstringDraw>,
 }
 
 /// A grow-only vertex buffer reused across frames via `queue.write_buffer`.
@@ -390,6 +396,8 @@ impl VfxStage {
             missile_buf: DynamicVertexBuffer::new("battlefield missiles"),
             missile_before_buf: DynamicVertexBuffer::new("battlefield missiles before"),
             piece_buf: DynamicVertexBuffer::new("battlefield effects"),
+            weapon_trails: Vec::new(),
+            bowstrings: Vec::new(),
         }
     }
 
@@ -876,6 +884,67 @@ impl VfxStage {
         })
     }
 
+    /// Copies this frame's live weapon swing trails and bowstrings from
+    /// [`crate::model_stage::ModelStage`].
+    pub fn set_weapon_vfx(
+        &mut self,
+        trails: &BTreeMap<String, WeaponTrail>,
+        bowstrings: &BTreeMap<String, BowstringDraw>,
+    ) {
+        self.weapon_trails.clear();
+        for trail in trails.values() {
+            let samples = trail.samples();
+            if samples.len() >= 2 {
+                // Sweep along the outer blade midpoint-to-tip ribbon.
+                let points: Vec<[f32; 3]> = samples
+                    .iter()
+                    .map(|sample| {
+                        [
+                            sample.blade_base[0] * 0.25 + sample.tip[0] * 0.75,
+                            sample.blade_base[1] * 0.25 + sample.tip[1] * 0.75,
+                            sample.blade_base[2] * 0.25 + sample.tip[2] * 0.75,
+                        ]
+                    })
+                    .collect();
+                self.weapon_trails.push(points);
+            }
+        }
+        self.bowstrings.clear();
+        self.bowstrings.extend(bowstrings.values().copied());
+    }
+
+    fn draw_weapon_vfx(&self, quads: &mut Vec<VfxVertex>) {
+        if self.weapon_trails.is_empty() && self.bowstrings.is_empty() {
+            return;
+        }
+        let family = self
+            .families
+            .get(WEAPON_TRAIL_FAMILY)
+            .copied()
+            .unwrap_or_else(|| self.family(DUST_FAMILY));
+        for (index, points) in self.weapon_trails.iter().enumerate() {
+            let paint = Paint {
+                family,
+                mask: Mask::Swing,
+                life: 0.45,
+                seed: index as f32 * 0.37,
+                strength: 0.78,
+            };
+            ribbon(quads, points, 0.14, &paint);
+        }
+        for (index, bow) in self.bowstrings.iter().enumerate() {
+            let paint = Paint {
+                family,
+                mask: Mask::Beam,
+                life: 0.5,
+                seed: index as f32 * 0.29,
+                strength: if bow.is_drawing { 0.85 } else { 0.45 },
+            };
+            beam(quads, bow.top, bow.nock, 0.008, &paint);
+            beam(quads, bow.nock, bow.bottom, 0.008, &paint);
+        }
+    }
+
     /// Draws the sprites, missiles and effects at `now_ms`, seen through the camera `set_camera`
     /// gave this frame, into `targets`.
     pub fn draw(
@@ -897,6 +966,7 @@ impl VfxStage {
         self.fill_sprite_vertices(self.eye);
         let mut quads = frame.quads;
         self.dress_figures(&mut quads);
+        self.draw_weapon_vfx(&mut quads);
         self.dust(&mut quads, now_ms);
         self.footsteps
             .draw(&mut quads, self.family(FOOTSTEP_FAMILY), now_ms);

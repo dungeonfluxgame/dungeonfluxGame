@@ -8,9 +8,10 @@ use serde_json::Value;
 
 use df_battle_script::{BattleGrid, BattleSnapshot, CombatantSnapshot, Cover, FeedEvent};
 use df_battlefield::figures::height_m;
+use df_battlefield::weapons::build_loadout_from_ids;
 use df_battlefield::wire::{
-    BattleView, CombatantView, CoverView, CreatureSize, DataFailureView, FeedLine, GridView,
-    InspectView, ReloadView, SceneView, ShotView, Side,
+    BattleView, CombatantView, CombatantVisual, CoverView, CreatureSize, DataFailureView, FeedLine,
+    GridView, InspectView, ReloadView, SceneView, ShotView, Side, WeaponLoadout,
 };
 
 use crate::feed::{
@@ -324,6 +325,10 @@ pub(crate) fn combatant_view(combatant: &CombatantSnapshot) -> Result<CombatantV
             };
             (count("successes"), count("failures"))
         });
+    let visual = loadout_from_stats(combatant).map(|loadout| CombatantVisual {
+        loadout: Some(loadout),
+        ..CombatantVisual::default()
+    });
     Ok(CombatantView {
         id: text(info, "id")?,
         name: text(info, "name")?,
@@ -337,8 +342,45 @@ pub(crate) fn combatant_view(combatant: &CombatantSnapshot) -> Result<CombatantV
         temporary: number(health, "temp").unwrap_or(0),
         conditions,
         death_saves,
-        visual: None,
+        visual,
     })
+}
+
+/// Extracts a closed SRD 5.2.1 [`WeaponLoadout`] from a combatant's Lua `Stats` component
+/// (`attacks[*].weapon`, `shield`, `focus`), returning `None` for unarmed/natural-weapon creatures.
+fn loadout_from_stats(combatant: &CombatantSnapshot) -> Option<WeaponLoadout> {
+    let stats = combatant.components.get("Stats")?;
+    let attack_ids: Vec<&str> = stats
+        .get("attacks")
+        .and_then(Value::as_array)
+        .map(|attacks| {
+            attacks
+                .iter()
+                .filter_map(|attack| {
+                    attack.get("weapon").and_then(Value::as_str).or_else(|| {
+                        if attack.get("natural").and_then(Value::as_bool) == Some(true) {
+                            None
+                        } else {
+                            attack.get("id").and_then(Value::as_str)
+                        }
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let has_shield = stats.get("shield").and_then(Value::as_bool) == Some(true);
+    let has_focus = stats.get("focus").and_then(Value::as_bool) == Some(true);
+    let focus_id = has_focus.then(|| {
+        if matches!(
+            stats.get("class").and_then(Value::as_str),
+            Some("cleric" | "paladin")
+        ) {
+            "holy_symbol_amulet"
+        } else {
+            "arcane_focus_wand"
+        }
+    });
+    build_loadout_from_ids(&attack_ids, has_shield, focus_id)
 }
 
 /// Field `key` of what the rules publish of `combatant` (its `Derived` component: `ac`,

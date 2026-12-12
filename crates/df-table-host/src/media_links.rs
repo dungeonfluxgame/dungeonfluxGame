@@ -603,11 +603,16 @@ pub(crate) async fn sign_answers(
     Response::from_parts(parts, Body::from(bytes))
 }
 
-/// The signed link of a media request (`path::MEDIA_LINK_PARAM`).
-#[derive(Deserialize)]
+/// The signed link and optional delivery rendition parameters of a media request
+/// (`path::MEDIA_LINK_PARAM`, plus closed `?w=` and `?fmt=raw`).
+#[derive(Debug, Default, Deserialize)]
 pub(crate) struct LinkQuery {
     #[serde(rename = "ml")]
-    link: Option<String>,
+    pub(crate) link: Option<String>,
+    #[serde(default)]
+    pub(crate) w: Option<String>,
+    #[serde(default)]
+    pub(crate) fmt: Option<String>,
 }
 
 /// `GET path::MEDIA_FILE` on the player listener: the file, only with a link signed for it.
@@ -631,7 +636,17 @@ pub(crate) async fn signed_media_file(
         state.record_line(format!("HOST media_refused reason={reason} file={file}"));
         return StatusCode::NOT_FOUND.into_response();
     }
-    crate::media_library::media_file(State(state), UrlPath(name), method, headers).await
+    crate::media_library::media_file(
+        State(state),
+        UrlPath(name),
+        Query(crate::media_library::MediaQuery {
+            w: query.w,
+            fmt: query.fmt,
+        }),
+        method,
+        headers,
+    )
+    .await
 }
 
 #[cfg(test)]

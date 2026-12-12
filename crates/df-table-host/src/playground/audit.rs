@@ -375,6 +375,14 @@ fn scene_fields(
             ],
         ),
         SceneChange::ClearActiveBattle {} => ("active_battle_clear", Vec::new()),
+        SceneChange::Storyboard { board } => (
+            "storyboard",
+            vec![
+                ("mode", board.mode.key().to_owned()),
+                ("insets", board.insets.len().to_string()),
+            ],
+        ),
+        SceneChange::ClearStoryboard {} => ("storyboard_clear", Vec::new()),
         SceneChange::Sound {
             media,
             target,

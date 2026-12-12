@@ -265,16 +265,16 @@ fn tab_button(
     Ok(button)
 }
 
-/// Whether the "more" slot leads anywhere: a panel that works or a link.
+/// Whether the "more" slot leads anywhere: a panel that works, a link, or a control group.
 fn has_more_that_works(bar: &TabBar, more: &[TabKey]) -> bool {
-    !bar.links.is_empty() || more.iter().any(|tab| bar.works(*tab))
+    !bar.links.is_empty() || !bar.more_groups.is_empty() || more.iter().any(|tab| bar.works(*tab))
 }
 
 /// The bottom bar, with the "more" slot and its sheet when the panels do not all fit.
 pub fn tab_bar(document: &Document, bar: &TabBar) -> Result<Element, JsValue> {
     let wrap = element(document, "div", "ph-tabs-wrap")?;
     let layout = bar.layout();
-    let has_more = !layout.more.is_empty() || !bar.links.is_empty();
+    let has_more = !layout.more.is_empty() || !bar.links.is_empty() || !bar.more_groups.is_empty();
     if bar.more_open && has_more {
         let sheet = element(document, "div", "ph-more-sheet")?;
         for tab in &layout.more {
@@ -285,6 +285,34 @@ pub fn tab_bar(document: &Document, bar: &TabBar) -> Result<Element, JsValue> {
             item.set_attribute("type", "button")?;
             set_action(&item, &link.action)?;
             append(&sheet, &item)?;
+        }
+        for group in &bar.more_groups {
+            let box_el = element(document, "div", "ph-more-group")?;
+            append(
+                &box_el,
+                &text_element(document, "div", "ph-more-group-title", &group.heading)?,
+            )?;
+            append(
+                &box_el,
+                &text_element(document, "div", "ph-more-group-label", &group.label)?,
+            )?;
+            let segmented = element(document, "div", "ph-segmented")?;
+            segmented.set_attribute("role", "group")?;
+            segmented.set_attribute("aria-label", &group.label)?;
+            for option in &group.options {
+                let class = if option.active {
+                    "ph-seg-pill ph-seg-pill-active"
+                } else {
+                    "ph-seg-pill"
+                };
+                let pill = text_element(document, "button", class, &option.label)?;
+                pill.set_attribute("type", "button")?;
+                pill.set_attribute("aria-pressed", if option.active { "true" } else { "false" })?;
+                set_action(&pill, &option.action)?;
+                append(&segmented, &pill)?;
+            }
+            append(&box_el, &segmented)?;
+            append(&sheet, &box_el)?;
         }
         append(&wrap, &sheet)?;
     }

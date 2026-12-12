@@ -183,6 +183,7 @@ pub(crate) async fn view(address: std::net::SocketAddr) -> HandView {
 pub(crate) async fn claim(address: std::net::SocketAddr) -> HandView {
     let body = serde_json::to_string(&HeroRequest {
         hero: "hero".to_owned(),
+        client_request_id: None,
     })
     .expect("json");
     let (status, reply) = post_json(address, "/battle/hand/aaaaaaaa/claim", &body).await;
@@ -197,6 +198,7 @@ pub(crate) async fn act(address: std::net::SocketAddr, option: OptionId) -> (u16
     let body = serde_json::to_string(&ActRequest {
         hero: "hero".to_owned(),
         option,
+        client_request_id: None,
     })
     .expect("json");
     let (status, reply) = post_json(address, "/battle/hand/aaaaaaaa/act", &body).await;
@@ -354,6 +356,7 @@ async fn a_phone_whose_seat_does_not_play_the_hero_is_refused_before_the_battle(
     let (address, _folders) = serve_seated(STILL, Arc::new(NoSeats)).await;
     let body = serde_json::to_string(&HeroRequest {
         hero: "hero".to_owned(),
+        client_request_id: None,
     })
     .expect("json");
     let (status, reply) = post_json(address, "/battle/hand/aaaaaaaa/claim", &body).await;
@@ -439,6 +442,7 @@ async fn after_the_battle_ends_choices_are_refused_and_the_hero_can_be_released(
     );
     let body = serde_json::to_string(&HeroRequest {
         hero: "hero".to_owned(),
+        client_request_id: None,
     })
     .expect("json");
     let (status, reply) = post_json(address, "/battle/hand/aaaaaaaa/release", &body).await;
@@ -489,6 +493,7 @@ async fn while_the_opening_plays_a_phone_sees_the_turn_order_and_waits() {
 
     let body = serde_json::to_string(&HeroRequest {
         hero: "hero".to_owned(),
+        client_request_id: None,
     })
     .expect("json");
     let (status, reply) = post_json(address, "/battle/hand/aaaaaaaa/claim", &body).await;
@@ -570,4 +575,28 @@ async fn a_move_that_climbs_or_ends_in_a_fall_says_so_in_the_servers_words() {
             (1, 0, 5, None, "Move here (10 ft, climb +5)"),
         ]
     );
+}
+
+#[tokio::test]
+async fn replaying_an_act_with_the_same_client_request_id_returns_cached_reply() {
+    let (address, _folders) = serve(STILL).await;
+    let first = claim(address).await;
+    let move_opt = step_east(&first);
+    let body = serde_json::to_string(&ActRequest {
+        hero: "hero".to_owned(),
+        option: move_opt,
+        client_request_id: Some("req-mobile-blip-42".to_owned()),
+    })
+    .expect("json");
+    let (status_1, reply_1_bytes) = post_json(address, "/battle/hand/aaaaaaaa/act", &body).await;
+    assert_eq!(status_1, 200);
+    let reply_1: HandReply = serde_json::from_slice(&reply_1_bytes).expect("first reply");
+    assert!(matches!(reply_1, HandReply::Done { .. }));
+
+    // Replaying the exact same client_request_id returns the exact cached Done reply instead of
+    // rejecting with Stale or double-stepping.
+    let (status_2, reply_2_bytes) = post_json(address, "/battle/hand/aaaaaaaa/act", &body).await;
+    assert_eq!(status_2, 200);
+    let reply_2: HandReply = serde_json::from_slice(&reply_2_bytes).expect("replayed reply");
+    assert_eq!(reply_1, reply_2);
 }

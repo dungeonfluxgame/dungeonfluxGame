@@ -36,8 +36,8 @@ pub(crate) struct KeepAlive {
 pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(crate) const KEEP_ALIVE: KeepAlive = KeepAlive {
-    interval: Duration::from_secs(15),
-    idle_limit: Duration::from_secs(45),
+    interval: Duration::from_secs(20),
+    idle_limit: Duration::from_secs(35),
     write_timeout: WRITE_TIMEOUT,
 };
 
@@ -391,6 +391,10 @@ where
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // The first tick completes at once; pings start one interval after the upgrade.
         ticker.tick().await;
+        let idle_deadline = tokio::time::sleep_until(
+            tokio::time::Instant::from_std(opened) + keep_alive.idle_limit,
+        );
+        tokio::pin!(idle_deadline);
         loop {
             if buffer.capacity() < FRAME_BYTES {
                 buffer.reserve(FRAME_BYTES);
@@ -467,11 +471,26 @@ where
                         return Ok(());
                     }
                 }
+                () = &mut idle_deadline => {
+                    let silent = opened.elapsed().saturating_sub(Duration::from_millis(
+                        last_heard.load(Ordering::Relaxed),
+                    ));
+                    if silent >= keep_alive.idle_limit {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "websocket tunnel idle: no frame or pong heard",
+                        ));
+                    }
+                    let remaining = keep_alive.idle_limit.saturating_sub(silent);
+                    idle_deadline
+                        .as_mut()
+                        .reset(tokio::time::Instant::now() + remaining);
+                }
                 _ = ticker.tick() => {
                     let silent = opened.elapsed().saturating_sub(Duration::from_millis(
                         last_heard.load(Ordering::Relaxed),
                     ));
-                    if silent > keep_alive.idle_limit {
+                    if silent >= keep_alive.idle_limit {
                         return Err(io::Error::new(
                             io::ErrorKind::TimedOut,
                             "websocket tunnel idle: no frame or pong heard",
@@ -1329,5 +1348,50 @@ mod tests {
             .unwrap_err();
         assert_eq!(ping_err.kind(), io::ErrorKind::TimedOut);
         assert!(ping_metrics.snapshot().unwrap().rejected);
+    }
+
+    #[test]
+    fn default_keep_alive_pings_below_carrier_nat_and_drops_at_35s() {
+        assert!(
+            KEEP_ALIVE.interval >= Duration::from_secs(20)
+                && KEEP_ALIVE.interval <= Duration::from_secs(25),
+            "ping interval must stay in 20..=25s to clear 30s mobile carrier NAT idle drops"
+        );
+        assert_eq!(KEEP_ALIVE.idle_limit, Duration::from_secs(35));
+    }
+
+    #[tokio::test]
+    async fn silent_peer_is_torn_down_at_idle_limit_before_next_ping_interval() {
+        let keep_alive = KeepAlive {
+            interval: Duration::from_millis(200),
+            idle_limit: Duration::from_millis(260),
+            write_timeout: WRITE_TIMEOUT,
+        };
+        let (incoming_tx, mut incoming_rx) = mpsc::channel(1);
+        let metrics = Arc::new(ConnectionMetrics::new(false));
+        let (sink_tx, _sink_rx) = futures::channel::mpsc::unbounded::<Message>();
+        let started = Instant::now();
+        let pump = tokio::spawn(async move {
+            pump_tunnel(
+                sink_tx,
+                futures::stream::pending::<Result<Message, futures::channel::mpsc::SendError>>(),
+                metrics,
+                keep_alive,
+                |conn| {
+                    incoming_tx
+                        .try_send(conn)
+                        .map_err(|_| io::Error::other("admit failed"))
+                },
+            )
+            .await
+        });
+        let _tunnel = incoming_rx.recv().await.unwrap();
+        let err = tokio::time::timeout(Duration::from_millis(360), pump)
+            .await
+            .expect("silent tunnel should drop at idle_limit without waiting for the 400ms ping")
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() >= Duration::from_millis(240));
     }
 }
