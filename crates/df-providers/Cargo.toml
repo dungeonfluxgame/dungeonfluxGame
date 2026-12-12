@@ -9,6 +9,7 @@ df-provider-api = { path = "../df-provider-api" }
 df-types = { path = "../df-types" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+df-knowledge = { path = "../df-knowledge" }
 df-model = { path = "../df-model" }
 df-observe = { path = "../df-observe" }
 base64 = "=0.22.1"

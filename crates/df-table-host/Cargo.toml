@@ -39,6 +39,7 @@ df-battle-dice = { path = "../df-battle-dice" }
 df-battle-script = { path = "../df-battle-script" }
 df-rig = { path = "../df-rig" }
 df-narrative = { path = "../df-narrative" }
+df-knowledge = { path = "../df-knowledge" }
 df-world = { path = "../df-world" }
 df-experience = { path = "../df-experience" }
 df-tempo = { path = "../df-tempo" }

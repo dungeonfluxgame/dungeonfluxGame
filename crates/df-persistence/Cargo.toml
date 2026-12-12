@@ -13,6 +13,7 @@ df-imagery = { path = "../df-imagery" }
 df-finance = { path = "../df-finance" }
 df-commerce = { path = "../df-commerce" }
 df-model = { path = "../df-model" }
+df-knowledge = { path = "../df-knowledge" }
 df-session = { path = "../df-session" }
 df-auth = { path = "../df-auth" }
 df-observe = { path = "../df-observe" }

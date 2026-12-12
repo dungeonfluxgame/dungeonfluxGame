@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use df_playground::seat::wire::SavedAdventureSummary;
 use df_table::ports::Clock;
 
+use super::live_state::{CLUES_STATE_FILE, LIVE_STATE_FILE, PersistedCluesState};
 use super::request::SeatError;
 use super::talk::SavedLine;
 use crate::atomic_file::write_atomically;
@@ -47,6 +48,12 @@ pub(crate) const MAXIMUM_REWIND_STEPS: usize = 25;
 
 /// Subdirectory beside `players/` where saved adventures live.
 const SAVES_DIRECTORY: &str = "saves";
+/// Sidecar filename for the narrative story spine persisted beside `live-state.json`.
+const STORY_SPINE_FILE: &str = "story-spine.json";
+/// Sidecar filename for local JSON story-memory facts persisted beside `live-state.json`.
+const STORY_MEMORY_FILE: &str = "story-memory.json";
+/// Sidecar filename for Narrative Engine v2 runtime state persisted beside `live-state.json`.
+const STORY_RUNTIME_V2_FILE: &str = "story-runtime-v2.json";
 
 /// Summary of one historical turn snapshot available for dev rewind.
 #[cfg_attr(
@@ -191,7 +198,37 @@ pub(crate) struct RunnerResumeState {
     pub(crate) stage_look: Option<String>,
 }
 
-/// Complete, self-contained snapshot of a story adventure in progress.
+fn empty_story() -> Story {
+    Story {
+        genre: Default::default(),
+        title: String::new(),
+        hook: String::new(),
+        truth: String::new(),
+        culprit: String::new(),
+        motive: String::new(),
+        closing_questions: Vec::new(),
+        scenes: Vec::new(),
+        characters: Vec::new(),
+        bonds: Vec::new(),
+        evidence: Vec::new(),
+        beats: Vec::new(),
+        encounters: Vec::new(),
+        surprises: Vec::new(),
+        ways: Vec::new(),
+        items: Vec::new(),
+        narration: Vec::new(),
+        struck: Vec::new(),
+        served: Vec::new(),
+        revealable: None,
+        findings: Default::default(),
+        phase: None,
+        company: Default::default(),
+        steering: Default::default(),
+        world_experience: Default::default(),
+    }
+}
+
+/// Complete, self-contained snapshot of a story or Free Roam adventure in progress.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SavedAdventure {
@@ -209,6 +246,7 @@ pub(crate) struct SavedAdventure {
     pub(crate) clues_found: usize,
     #[serde(default)]
     pub(crate) party: Vec<SavedHero>,
+    #[serde(default = "empty_story")]
     pub(crate) story: Story,
     #[serde(default)]
     pub(crate) transcript: Vec<SavedLine>,
@@ -220,6 +258,18 @@ pub(crate) struct SavedAdventure {
     pub(crate) artifacts: SavedArtifacts,
     #[serde(default)]
     pub(crate) stats: SessionStats,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) story_spine: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) live_checkpoint: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) clues_state: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) story_memory: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) story_runtime_v2: Option<serde_json::Value>,
+    #[serde(default)]
+    pub(crate) free_roam: bool,
 }
 
 impl SavedAdventure {
@@ -737,9 +787,162 @@ fn current_place_info(story: &Story) -> (usize, usize, String, String) {
     (index + 1, scene_count, place_id, place_label)
 }
 
-/// Captures the live story, transcript, runner state, party (with live vitals, backstory
-/// enhancements and media artifacts), world snapshot, historical artifacts and session statistics
-/// into `saves/<id>.json`.
+fn read_optional_json_sidecar(
+    directory: &Path,
+    file_name: &str,
+) -> Result<Option<serde_json::Value>, SeatError> {
+    let path = directory.join(file_name);
+    let bytes = match read_bounded_regular_bytes(&path, MAX_SAVE_FILE_BYTES) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(SeatError::Storage {
+                cause: IoCause::from_kind(error.kind()),
+            });
+        }
+    };
+    let value: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| SeatError::Storage {
+            cause: IoCause::InvalidData,
+        })?;
+    Ok(Some(value))
+}
+
+fn write_optional_json_sidecar(
+    directory: &Path,
+    file_name: &str,
+    value: Option<&serde_json::Value>,
+) -> Result<(), SeatError> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let bytes = serde_json::to_vec_pretty(value).map_err(|_| SeatError::Storage {
+        cause: IoCause::InvalidData,
+    })?;
+    write_atomically(directory, file_name, &bytes).map_err(|error| SeatError::Storage {
+        cause: IoCause::from_kind(error.kind()),
+    })
+}
+
+fn non_empty_str_field<'a>(value: Option<&'a serde_json::Value>, key: &str) -> Option<&'a str> {
+    value?
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
+struct FreeRoamMetadata {
+    title: String,
+    hook: String,
+    scene_index: usize,
+    scene_count: usize,
+    place_id: String,
+    place_label: String,
+    clues_found: usize,
+    turns_played: u64,
+    places_visited: usize,
+    active_plate: Option<String>,
+}
+
+fn free_roam_metadata(
+    live_checkpoint: Option<&serde_json::Value>,
+    story_spine: Option<&serde_json::Value>,
+    clues_state: Option<&serde_json::Value>,
+    runner_step: u64,
+) -> FreeRoamMetadata {
+    let title = non_empty_str_field(live_checkpoint, "adventure_title")
+        .or_else(|| non_empty_str_field(story_spine, "arc_title"))
+        .unwrap_or("Free Roam Adventure")
+        .to_owned();
+    let hook = non_empty_str_field(story_spine, "active_goal")
+        .or_else(|| non_empty_str_field(story_spine, "arc_premise"))
+        .unwrap_or_default()
+        .to_owned();
+
+    let atlas = live_checkpoint.and_then(|cp| cp.get("world_atlas"));
+    let party_location = atlas
+        .and_then(|a| a.get("party_location"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let active_region = atlas.and_then(|a| {
+        let region_id = a.get("active_region_id")?.as_str()?;
+        a.get("regions")?.get(region_id)
+    });
+    let place_id = party_location
+        .or_else(|| non_empty_str_field(live_checkpoint, "current_location"))
+        .unwrap_or("free_roam")
+        .to_owned();
+    let atlas_place_name = active_region
+        .and_then(|region| region.get("nodes"))
+        .and_then(|nodes| nodes.get(&place_id))
+        .and_then(|node| node.get("name"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let place_label = non_empty_str_field(live_checkpoint, "current_location")
+        .or(atlas_place_name)
+        .unwrap_or(place_id.as_str())
+        .to_owned();
+
+    let (visited_places, total_places) = active_region
+        .and_then(|region| region.get("nodes"))
+        .and_then(serde_json::Value::as_object)
+        .map(|nodes| {
+            let visited = nodes
+                .values()
+                .filter(|node| {
+                    matches!(
+                        node.get("visibility").and_then(serde_json::Value::as_str),
+                        Some("visited" | "cleared")
+                    )
+                })
+                .count();
+            (visited.max(1), nodes.len().max(1))
+        })
+        .unwrap_or((1, 1));
+
+    let turn_number = live_checkpoint
+        .and_then(|cp| cp.get("turn_number"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let turns_played = turn_number.max(runner_step);
+
+    let clues_found = clues_state
+        .and_then(|clues| clues.get("notes"))
+        .and_then(serde_json::Value::as_array)
+        .map(Vec::len)
+        .filter(|count| *count > 0)
+        .or_else(|| {
+            live_checkpoint
+                .and_then(|cp| cp.get("story_leads"))
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len)
+        })
+        .unwrap_or(0);
+
+    let active_plate =
+        non_empty_str_field(live_checkpoint, "active_plate_media").map(str::to_owned);
+
+    FreeRoamMetadata {
+        title,
+        hook,
+        scene_index: visited_places,
+        scene_count: total_places.max(visited_places),
+        place_id,
+        place_label,
+        clues_found,
+        turns_played,
+        places_visited: visited_places,
+        active_plate,
+    }
+}
+
+/// Captures the live story or Free Roam session sidecars (`story-spine.json`, `live-state.json`,
+/// `clues-state.json`, `story-memory.json`), transcript, runner state, party (with live vitals,
+/// backstory enhancements and media artifacts), world snapshot, historical artifacts and session
+/// statistics into `saves/<id>.json`.
 pub(crate) async fn capture_live(
     app: &Arc<AppState>,
     id: String,
@@ -748,6 +951,7 @@ pub(crate) async fn capture_live(
     is_pause: bool,
 ) -> Result<SavedAdventure, SeatError> {
     let story_file = story_path(app);
+    let players_dir = app.seats().directory().to_path_buf();
     let saves_dir = saves_directory(app);
     let transcript = app.seats().talk().snapshot_heard();
     let world = app.world_book().snapshot().to_saved();
@@ -775,39 +979,28 @@ pub(crate) async fn capture_live(
 
     let save = run_blocking(
         move || {
-            let story = read_story(&story_file).map_err(|_| SeatError::NothingToContinue)?;
-            let previous = read_save(&saves_dir, &id).ok();
-            let (scene_index, scene_count, place_id, place_label) = current_place_info(&story);
-            let clues_found = story.findings.seen.len();
+            let story_spine = read_optional_json_sidecar(&players_dir, STORY_SPINE_FILE)?;
+            let live_checkpoint = read_optional_json_sidecar(&players_dir, LIVE_STATE_FILE)?;
+            let clues_state = read_optional_json_sidecar(&players_dir, CLUES_STATE_FILE)?;
+            let story_memory = read_optional_json_sidecar(&players_dir, STORY_MEMORY_FILE)?;
+            let story_runtime_v2 = read_optional_json_sidecar(&players_dir, STORY_RUNTIME_V2_FILE)?;
+            let maybe_story = read_story(&story_file).ok();
 
-            let story_heroes: Vec<super::story_scenario::StoryHero> = party
-                .iter()
-                .map(|hero| super::story_scenario::StoryHero {
-                    persona: hero.persona.clone(),
-                    name: hero.name.clone(),
-                    look_key: hero.look_key.clone(),
-                })
-                .collect();
-            let plates_prefix = super::story_scenario::plates_key(&story, &story_heroes);
-            let mut scene_plates: Vec<String> = story
-                .scenes
-                .iter()
-                .map(|scene| format!("{plates_prefix}-{}.png", scene.id))
-                .collect();
-            for way in &story.ways {
-                scene_plates.push(format!("{plates_prefix}-{}-way.png", way.from));
+            let has_sidecar = story_spine.is_some()
+                || live_checkpoint.is_some()
+                || clues_state.is_some()
+                || story_memory.is_some()
+                || story_runtime_v2.is_some();
+            if maybe_story.is_none() && !has_sidecar {
+                return Err(SeatError::NothingToContinue);
             }
-            let item_closeups: Vec<SavedArtifactRef> = story
-                .items
-                .iter()
-                .map(|item| SavedArtifactRef {
-                    id: item.id.clone(),
-                    name: item.name.clone(),
-                    place: item.place.clone(),
-                    picture: item.picture.clone(),
-                    evidence: item.evidence.clone(),
-                })
-                .collect();
+
+            let checkpoint_is_free_roam =
+                non_empty_str_field(live_checkpoint.as_ref(), "adventure_mode")
+                    == Some("free_roam");
+            let free_roam = maybe_story.is_none() || checkpoint_is_free_roam;
+
+            let previous = read_save(&saves_dir, &id).ok();
             let gallery_sheets: Vec<String> = world
                 .galleries
                 .values()
@@ -819,12 +1012,6 @@ pub(crate) async fn capture_live(
                     hero_sheets.insert(hero.persona.clone(), sheet.clone());
                 }
             }
-            let artifacts = SavedArtifacts {
-                scene_plates,
-                item_closeups,
-                gallery_sheets,
-                hero_sheets,
-            };
 
             let prev_stats = previous.as_ref().map(|prev| &prev.stats);
             let started_at_ms = prev_stats
@@ -839,43 +1026,141 @@ pub(crate) async fn capture_live(
             let pause_count = prev_stats
                 .map_or(0, |stats| stats.pause_count)
                 .saturating_add(u32::from(is_pause));
-            let places_visited = story.served.len().max(scene_index);
-            let stats = SessionStats {
-                started_at_ms,
-                elapsed_ms,
-                pause_count,
-                turns_played: runner.step,
-                lines_heard: transcript.len(),
-                clues_seen: story.findings.seen.len(),
-                clues_worked_out: story.findings.worked_out.len(),
-                places_visited,
-                dangers_faced: story.struck.len(),
-                items_examined: story
+
+            let save = if free_roam {
+                let meta = free_roam_metadata(
+                    live_checkpoint.as_ref(),
+                    story_spine.as_ref(),
+                    clues_state.as_ref(),
+                    runner.step,
+                );
+                let scene_plates = meta.active_plate.into_iter().collect();
+                let artifacts = SavedArtifacts {
+                    scene_plates,
+                    item_closeups: Vec::new(),
+                    gallery_sheets,
+                    hero_sheets,
+                };
+                let stats = SessionStats {
+                    started_at_ms,
+                    elapsed_ms,
+                    pause_count,
+                    turns_played: meta.turns_played,
+                    lines_heard: transcript.len(),
+                    clues_seen: meta.clues_found,
+                    clues_worked_out: 0,
+                    places_visited: meta.places_visited,
+                    dangers_faced: 0,
+                    items_examined: 0,
+                    companions_gained: 0,
+                };
+                SavedAdventure {
+                    schema: SAVED_ADVENTURE_SCHEMA,
+                    id,
+                    saved_at_ms,
+                    title: meta.title,
+                    hook: meta.hook,
+                    scene_index: meta.scene_index,
+                    scene_count: meta.scene_count,
+                    place_id: meta.place_id,
+                    place_label: meta.place_label,
+                    clues_found: meta.clues_found,
+                    party,
+                    story: empty_story(),
+                    transcript,
+                    runner,
+                    world,
+                    artifacts,
+                    stats,
+                    story_spine,
+                    live_checkpoint,
+                    clues_state,
+                    story_memory,
+                    story_runtime_v2,
+                    free_roam: true,
+                }
+            } else {
+                let story = maybe_story.ok_or(SeatError::NothingToContinue)?;
+                let (scene_index, scene_count, place_id, place_label) = current_place_info(&story);
+                let clues_found = story.findings.seen.len();
+
+                let story_heroes: Vec<super::story_scenario::StoryHero> = party
+                    .iter()
+                    .map(|hero| super::story_scenario::StoryHero {
+                        persona: hero.persona.clone(),
+                        name: hero.name.clone(),
+                        look_key: hero.look_key.clone(),
+                    })
+                    .collect();
+                let plates_prefix = super::story_scenario::plates_key(&story, &story_heroes);
+                let mut scene_plates: Vec<String> = story
+                    .scenes
+                    .iter()
+                    .map(|scene| format!("{plates_prefix}-{}.png", scene.id))
+                    .collect();
+                for way in &story.ways {
+                    scene_plates.push(format!("{plates_prefix}-{}-way.png", way.from));
+                }
+                let item_closeups: Vec<SavedArtifactRef> = story
                     .items
                     .iter()
-                    .filter(|item| item.picture.is_some())
-                    .count(),
-                companions_gained: story.company.companions.len(),
-            };
-
-            let save = SavedAdventure {
-                schema: SAVED_ADVENTURE_SCHEMA,
-                id,
-                saved_at_ms,
-                title: story.title.clone(),
-                hook: story.hook.clone(),
-                scene_index,
-                scene_count,
-                place_id,
-                place_label,
-                clues_found,
-                party,
-                story,
-                transcript,
-                runner,
-                world,
-                artifacts,
-                stats,
+                    .map(|item| SavedArtifactRef {
+                        id: item.id.clone(),
+                        name: item.name.clone(),
+                        place: item.place.clone(),
+                        picture: item.picture.clone(),
+                        evidence: item.evidence.clone(),
+                    })
+                    .collect();
+                let artifacts = SavedArtifacts {
+                    scene_plates,
+                    item_closeups,
+                    gallery_sheets,
+                    hero_sheets,
+                };
+                let places_visited = story.served.len().max(scene_index);
+                let stats = SessionStats {
+                    started_at_ms,
+                    elapsed_ms,
+                    pause_count,
+                    turns_played: runner.step,
+                    lines_heard: transcript.len(),
+                    clues_seen: story.findings.seen.len(),
+                    clues_worked_out: story.findings.worked_out.len(),
+                    places_visited,
+                    dangers_faced: story.struck.len(),
+                    items_examined: story
+                        .items
+                        .iter()
+                        .filter(|item| item.picture.is_some())
+                        .count(),
+                    companions_gained: story.company.companions.len(),
+                };
+                SavedAdventure {
+                    schema: SAVED_ADVENTURE_SCHEMA,
+                    id,
+                    saved_at_ms,
+                    title: story.title.clone(),
+                    hook: story.hook.clone(),
+                    scene_index,
+                    scene_count,
+                    place_id,
+                    place_label,
+                    clues_found,
+                    party,
+                    story,
+                    transcript,
+                    runner,
+                    world,
+                    artifacts,
+                    stats,
+                    story_spine,
+                    live_checkpoint,
+                    clues_state,
+                    story_memory,
+                    story_runtime_v2,
+                    free_roam: false,
+                }
             };
             write_save(&saves_dir, &save)?;
             Ok(save)
@@ -902,20 +1187,41 @@ pub(crate) async fn capture_live(
     Ok(save)
 }
 
-/// Restores `save` into `story.json`, the campaign's `WorldBook`, hero vitals, hero backstory
-/// enhancements, `SeatTalk::heard` for `seats`, and the TV's clues tray.
+/// Restores `save` into `story.json` (for Story Mode) and any captured live sidecars
+/// (`story-spine.json`, `live-state.json`, `clues-state.json`, `story-memory.json`), the
+/// campaign's `WorldBook`, hero vitals, hero backstory enhancements, `SeatTalk::heard` for
+/// `seats`, and the TV's clues tray.
 pub(crate) async fn restore_live(
     app: &Arc<AppState>,
     save: &SavedAdventure,
     seats: &[u64],
 ) -> Result<(), SeatError> {
     let story_file = story_path(app);
+    let players_dir = app.seats().directory().to_path_buf();
     let story = save.story.clone();
+    let free_roam = save.free_roam;
+    let story_spine = save.story_spine.clone();
+    let live_checkpoint = save.live_checkpoint.clone();
+    let clues_state = save.clues_state.clone();
+    let story_memory = save.story_memory.clone();
+    let story_runtime_v2 = save.story_runtime_v2.clone();
     run_blocking(
         move || {
-            write_story(&story_file, &story).map_err(|_| SeatError::Storage {
-                cause: IoCause::Other,
-            })
+            if !free_roam {
+                write_story(&story_file, &story).map_err(|_| SeatError::Storage {
+                    cause: IoCause::Other,
+                })?;
+            }
+            write_optional_json_sidecar(&players_dir, STORY_SPINE_FILE, story_spine.as_ref())?;
+            write_optional_json_sidecar(&players_dir, LIVE_STATE_FILE, live_checkpoint.as_ref())?;
+            write_optional_json_sidecar(&players_dir, CLUES_STATE_FILE, clues_state.as_ref())?;
+            write_optional_json_sidecar(&players_dir, STORY_MEMORY_FILE, story_memory.as_ref())?;
+            write_optional_json_sidecar(
+                &players_dir,
+                STORY_RUNTIME_V2_FILE,
+                story_runtime_v2.as_ref(),
+            )?;
+            Ok(())
         },
         SeatError::Storage {
             cause: IoCause::Other,
@@ -959,21 +1265,34 @@ pub(crate) async fn restore_live(
         }
     }
     let lines = app.seats().talk().restore_heard(seats, &save.transcript);
-    let empty_found = crate::persona::story_clues::CluesFound {
-        seen: Vec::new(),
-        worked_out: Vec::new(),
-        workable: Vec::new(),
-        stalled: false,
-    };
-    let notes = crate::persona::story_clues::board(&save.story, &empty_found);
-    if !notes.is_empty() {
+    if !save.free_roam {
+        let empty_found = crate::persona::story_clues::CluesFound {
+            seen: Vec::new(),
+            worked_out: Vec::new(),
+            workable: Vec::new(),
+            stalled: false,
+        };
+        let notes = crate::persona::story_clues::board(&save.story, &empty_found);
+        if !notes.is_empty() {
+            let _ = crate::playground::apply_scene_changes(
+                app,
+                vec![df_playground::scene::SceneChange::Clues { notes }],
+            )
+            .await;
+        }
+        crate::persona::story_mark::show_story_mark(app, &save.story).await;
+    } else if let Some(raw_clues) = save.clues_state.as_ref()
+        && let Ok(parsed) = serde_json::from_value::<PersistedCluesState>(raw_clues.clone())
+        && !parsed.notes.is_empty()
+    {
         let _ = crate::playground::apply_scene_changes(
             app,
-            vec![df_playground::scene::SceneChange::Clues { notes }],
+            vec![df_playground::scene::SceneChange::Clues {
+                notes: parsed.notes,
+            }],
         )
         .await;
     }
-    crate::persona::story_mark::show_story_mark(app, &save.story).await;
     app.record_line(format!(
         "SEAT adventure_resumed id={} scene={}/{} place={} clues={}/{} lines={} history={} \
          items={} pauses={}",
@@ -1112,6 +1431,12 @@ mod tests {
                 items_examined: 1,
                 companions_gained: 1,
             },
+            story_spine: None,
+            live_checkpoint: None,
+            clues_state: None,
+            story_memory: None,
+            story_runtime_v2: None,
+            free_roam: false,
         };
 
         write_save(dir.path(), &save).expect("write");
@@ -1187,6 +1512,12 @@ mod tests {
                 world: SavedWorld::default(),
                 artifacts: SavedArtifacts::default(),
                 stats: SessionStats::default(),
+                story_spine: None,
+                live_checkpoint: None,
+                clues_state: None,
+                story_memory: None,
+                story_runtime_v2: None,
+                free_roam: false,
             };
             write_save(dir.path(), &save).expect("write step");
         }
@@ -1250,5 +1581,215 @@ mod tests {
                 })
             ));
         }
+    }
+
+    fn test_app_state(dir: &Path) -> Arc<AppState> {
+        let assets = dir.join("assets");
+        let pkg = dir.join("pkg");
+        std::fs::create_dir_all(&assets).expect("assets dir");
+        std::fs::create_dir_all(&pkg).expect("pkg dir");
+        let log = Arc::new(crate::event_log::EventLog::default());
+        Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.to_path_buf(),
+            crate::playground::PlaygroundFiles::new(assets, pkg),
+        ))
+    }
+
+    #[tokio::test]
+    async fn free_roam_capture_clear_and_restore_roundtrips_sidecars_without_data_loss() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = test_app_state(dir.path());
+        let players_dir = app.seats().directory().to_path_buf();
+        std::fs::create_dir_all(&players_dir).expect("players dir");
+
+        let spine_json = serde_json::json!({
+            "schema": 1,
+            "arc_title": "The Salt Lantern Pier",
+            "arc_premise": "Fishermen vanish when the tide bells ring.",
+            "active_goal": "Inspect the harbor watchhouse ledger.",
+            "npc_canon": [{ "name": "Orrin Pike", "role": "Harbor watchman" }]
+        });
+        let checkpoint_json = serde_json::json!({
+            "in_play": true,
+            "adventure_title": "The Salt Lantern Pier",
+            "adventure_mode": "free_roam",
+            "current_location": "Salt Lantern Pier",
+            "turn_number": 7,
+            "turns_since_last_plate": 1,
+            "active_plate_media": "plate-pier-01.png",
+            "scene_npcs": [],
+            "recent_rolls": [],
+            "heard": [{ "speaker": null, "text": "The harbor bell tolls twice." }],
+            "story_leads": ["Tide ledger: missing entries after midnight"],
+            "world_atlas": {
+                "active_region_id": "salt_coast",
+                "party_location": "salt_lantern_pier",
+                "regions": {
+                    "salt_coast": {
+                        "id": "salt_coast",
+                        "title": "Salt Coast",
+                        "look": "Fog-draped granite quays.",
+                        "nodes": {
+                            "salt_lantern_pier": {
+                                "id": "salt_lantern_pier",
+                                "name": "Salt Lantern Pier",
+                                "scale": "site",
+                                "kind": "landmark",
+                                "visibility": "visited",
+                                "pos": [50, 56]
+                            }
+                        },
+                        "edges": []
+                    }
+                }
+            }
+        });
+        let clues_json = serde_json::json!({
+            "notes": [{
+                "id": "lead-tide-ledger",
+                "name": "Tide Ledger",
+                "detail": "Missing entries after midnight.",
+                "worked_out": false
+            }],
+            "dismissed_clues": [],
+            "absorbed_ids": [],
+            "images_generated": 0
+        });
+        let memory_json = serde_json::json!({
+            "schema": 1,
+            "facts": [{ "id": "fact_1", "text": "Ferryman charges 3 silver." }]
+        });
+
+        write_atomically(
+            &players_dir,
+            STORY_SPINE_FILE,
+            &serde_json::to_vec_pretty(&spine_json).unwrap(),
+        )
+        .expect("write spine");
+        write_atomically(
+            &players_dir,
+            LIVE_STATE_FILE,
+            &serde_json::to_vec_pretty(&checkpoint_json).unwrap(),
+        )
+        .expect("write live-state");
+        write_atomically(
+            &players_dir,
+            CLUES_STATE_FILE,
+            &serde_json::to_vec_pretty(&clues_json).unwrap(),
+        )
+        .expect("write clues-state");
+        write_atomically(
+            &players_dir,
+            STORY_MEMORY_FILE,
+            &serde_json::to_vec_pretty(&memory_json).unwrap(),
+        )
+        .expect("write story-memory");
+        assert!(
+            !story_path(&app).exists(),
+            "Free Roam session must have no story.json"
+        );
+
+        let saved = capture_live(
+            &app,
+            "save-freeroam-1".to_owned(),
+            Vec::new(),
+            RunnerResumeState::default(),
+            true,
+        )
+        .await
+        .expect("Free Roam capture_live succeeds without story.json");
+        assert!(saved.free_roam);
+        assert_eq!(saved.title, "The Salt Lantern Pier");
+        assert_eq!(saved.place_id, "salt_lantern_pier");
+        assert_eq!(saved.place_label, "Salt Lantern Pier");
+        assert_eq!(saved.clues_found, 1);
+        assert_eq!(saved.story_spine, Some(spine_json.clone()));
+        assert_eq!(saved.live_checkpoint, Some(checkpoint_json.clone()));
+        assert_eq!(saved.clues_state, Some(clues_json.clone()));
+        assert_eq!(saved.story_memory, Some(memory_json.clone()));
+
+        super::super::live_state::clear_checkpoint(&app);
+        let _ = std::fs::remove_file(players_dir.join(STORY_MEMORY_FILE));
+        assert!(!players_dir.join(STORY_SPINE_FILE).exists());
+        assert!(!players_dir.join(LIVE_STATE_FILE).exists());
+        assert!(!players_dir.join(CLUES_STATE_FILE).exists());
+        assert!(!players_dir.join(STORY_MEMORY_FILE).exists());
+
+        let reloaded = read_save(&saves_directory(&app), "save-freeroam-1").expect("read save");
+        restore_live(&app, &reloaded, &[1])
+            .await
+            .expect("Free Roam restore_live succeeds");
+
+        assert!(
+            !story_path(&app).exists(),
+            "Free Roam restore_live must not create a bogus story.json"
+        );
+        let restored_spine: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(players_dir.join(STORY_SPINE_FILE)).unwrap())
+                .unwrap();
+        let restored_checkpoint: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(players_dir.join(LIVE_STATE_FILE)).unwrap())
+                .unwrap();
+        let restored_clues: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(players_dir.join(CLUES_STATE_FILE)).unwrap())
+                .unwrap();
+        let restored_memory: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(players_dir.join(STORY_MEMORY_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(restored_spine, spine_json);
+        assert_eq!(restored_checkpoint, checkpoint_json);
+        assert_eq!(restored_clues, clues_json);
+        assert_eq!(restored_memory, memory_json);
+    }
+
+    #[test]
+    fn v1_saved_adventure_json_deserializes_with_backward_compatible_defaults() {
+        let v1_json = r#"{
+            "schema": 1,
+            "id": "save-legacy-v1",
+            "saved_at_ms": 1700000000000,
+            "title": "The Bell Before Dusk",
+            "hook": "The moon-bell is gone from its tower.",
+            "scene_index": 1,
+            "scene_count": 1,
+            "place_id": "opening",
+            "place_label": "Market Square",
+            "clues_found": 0,
+            "party": [],
+            "story": {
+                "title": "The Bell Before Dusk",
+                "hook": "The moon-bell is gone from its tower.",
+                "truth": "The reeve took it.",
+                "culprit": "reeve1",
+                "motive": "Debt",
+                "scenes": [{
+                    "id": "opening",
+                    "place": "Market Square",
+                    "dressing": [],
+                    "danger": "Watch",
+                    "music": "Calm"
+                }],
+                "characters": [],
+                "evidence": [],
+                "beats": []
+            },
+            "transcript": [],
+            "runner": {},
+            "world": {},
+            "artifacts": {},
+            "stats": {}
+        }"#;
+        let loaded: SavedAdventure =
+            serde_json::from_str(v1_json).expect("v1 SavedAdventure JSON must deserialize cleanly");
+        assert_eq!(loaded.id, "save-legacy-v1");
+        assert_eq!(loaded.story.title, "The Bell Before Dusk");
+        assert!(!loaded.free_roam);
+        assert!(loaded.story_spine.is_none());
+        assert!(loaded.live_checkpoint.is_none());
+        assert!(loaded.clues_state.is_none());
+        assert!(loaded.story_memory.is_none());
     }
 }

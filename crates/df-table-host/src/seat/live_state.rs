@@ -330,6 +330,8 @@ pub(crate) struct WitnessedBeat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) speaker: Option<String>,
     pub(crate) text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) present_npcs: Vec<String>,
 }
 
 /// Per-seat active `Act` prompt and suggested action cards persisted across restarts (`ALPHA-111`).
@@ -341,6 +343,19 @@ pub(crate) struct PersistedSeatAsk {
     pub(crate) note: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) cards: Vec<SuggestedLine>,
+}
+
+fn deserialize_u64_string_map<'de, D>(deserializer: D) -> Result<BTreeMap<u64, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = BTreeMap::<String, String>::deserialize(deserializer)?;
+    let mut out = BTreeMap::new();
+    for (key, value) in raw {
+        let parsed = key.parse::<u64>().map_err(serde::de::Error::custom)?;
+        out.insert(parsed, value);
+    }
+    Ok(out)
 }
 
 /// Atomic JSON checkpoint of a live standalone play session (`<players_dir>/live-state.json`).
@@ -372,6 +387,14 @@ pub(crate) struct LiveSessionCheckpoint {
     pub(crate) story_leads: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_camera_shot: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_u64_string_map"
+    )]
+    pub(crate) hero_visual_conditions: BTreeMap<u64, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) npc_voice_aliases: BTreeMap<String, String>,
 }
 
 /// Wire envelope serialized to `<players_dir>/live-state.json`, combining the canonical
@@ -477,6 +500,8 @@ pub(crate) fn snapshot_from_state(state: &AppState, adventure_mode: &str) -> Liv
         witnessed_beats: Vec::new(),
         story_leads: Vec::new(),
         last_camera_shot: None,
+        hero_visual_conditions: BTreeMap::new(),
+        npc_voice_aliases: BTreeMap::new(),
     }
 }
 
@@ -1094,11 +1119,17 @@ mod tests {
                 turn: 4,
                 speaker: Some("hero-1".to_owned()),
                 text: "I ask Bram about the missing bell.".to_owned(),
+                present_npcs: vec!["Bram".to_owned()],
             }],
             story_leads: vec![
                 "12 gp Carters' Guild bounty to trace the mud-crusted wagon".to_owned(),
             ],
             last_camera_shot: Some("two_shot".to_owned()),
+            hero_visual_conditions: BTreeMap::from([(1, "rain-soaked cloak".to_owned())]),
+            npc_voice_aliases: BTreeMap::from([(
+                "nell_bracken".to_owned(),
+                "woman_beneath_the_stall".to_owned(),
+            )]),
         };
 
         save_checkpoint(&state, &checkpoint);
@@ -1208,6 +1239,8 @@ mod tests {
             witnessed_beats: Vec::new(),
             story_leads: Vec::new(),
             last_camera_shot: None,
+            hero_visual_conditions: BTreeMap::new(),
+            npc_voice_aliases: BTreeMap::new(),
         };
 
         assert!(restore_live_session(&restarted, &checkpoint).await);
@@ -1295,6 +1328,8 @@ mod tests {
                 "Fresh Lead: Muddy boots behind the mill.".to_owned(),
             ],
             last_camera_shot: None,
+            hero_visual_conditions: BTreeMap::new(),
+            npc_voice_aliases: BTreeMap::new(),
         };
         save_checkpoint(&state, &checkpoint);
         let saved_cp = load_checkpoint(&state).expect("checkpoint loads");

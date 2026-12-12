@@ -114,7 +114,7 @@ pub(crate) mod hero_look;
     allow(dead_code, unused_imports, reason = "dev-only")
 )]
 pub mod intent;
-mod judge_route;
+pub(crate) mod judge_route;
 #[cfg_attr(
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")

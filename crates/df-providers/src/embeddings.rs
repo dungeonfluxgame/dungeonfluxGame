@@ -8,6 +8,8 @@ use std::{fmt, net::SocketAddr, time::Duration};
 
 use serde_json::{Value, json};
 
+use df_knowledge::memory::{EmbeddingPort, MemoryError, MemoryFuture, StorageCause};
+
 use crate::native_http::{NativeHttp, is_loopback_socket, is_valid_credential};
 use crate::{HttpRequest, NativeHttpCause, ProviderLimits, refusal_may_be_billed};
 
@@ -120,6 +122,7 @@ pub struct NativeEmbeddingProvider {
     endpoint: String,
     credential: String,
     model: String,
+    default_deadline: Duration,
     http: NativeHttp,
 }
 
@@ -154,6 +157,7 @@ impl NativeEmbeddingProvider {
             ),
             credential: credential.to_owned(),
             model: model.to_owned(),
+            default_deadline: total_timeout,
             http,
         })
     }
@@ -188,6 +192,126 @@ impl NativeEmbeddingProvider {
             status => return Err(EmbeddingError::Provider(status)),
         }
         parse_response(&response.body, inputs.len())
+    }
+
+    /// Embeds a batch of texts through the [`EmbeddingPort`] error contract, preserving `None`
+    /// slots for blank entries and splitting large inputs into bounded provider batches.
+    pub async fn embed_texts(&self, texts: &[&str]) -> Result<Vec<Option<Vec<f32>>>, MemoryError> {
+        let mut results: Vec<Option<Vec<f32>>> = vec![None; texts.len()];
+        let non_empty: Vec<(usize, String)> = texts
+            .iter()
+            .enumerate()
+            .filter(|(_, text)| !text.trim().is_empty())
+            .map(|(index, text)| (index, (*text).to_owned()))
+            .collect();
+        for chunk in non_empty.chunks(EMBEDDING_MAXIMUM_INPUTS) {
+            let inputs: Vec<String> = chunk.iter().map(|(_, text)| text.clone()).collect();
+            let batch = self
+                .embed(&inputs, self.default_deadline)
+                .await
+                .map_err(map_embedding_error)?;
+            for ((index, _), vector) in chunk.iter().zip(batch.vectors) {
+                if vector.len() != EMBEDDING_DIMENSIONS {
+                    return Err(MemoryError::InvalidEmbeddingDimensions {
+                        expected: EMBEDDING_DIMENSIONS,
+                        actual: vector.len(),
+                    });
+                }
+                if let Some(slot) = results.get_mut(*index) {
+                    *slot = Some(vector);
+                }
+            }
+        }
+        Ok(results)
+    }
+
+    fn run_blocking<T, F>(&self, future: F) -> Result<T, MemoryError>
+    where
+        T: Send,
+        F: std::future::Future<Output = Result<T, MemoryError>> + Send,
+    {
+        let execute = move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| MemoryError::Storage {
+                    cause: StorageCause::BackendUnavailable,
+                    detail: format!("embedding runtime init failed: {error}"),
+                })?;
+            runtime.block_on(future)
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(execute)
+                    .join()
+                    .map_err(|_| MemoryError::Storage {
+                        cause: StorageCause::BackendUnavailable,
+                        detail: "embedding worker thread panicked".to_owned(),
+                    })?
+            })
+        } else {
+            execute()
+        }
+    }
+}
+
+impl EmbeddingPort for NativeEmbeddingProvider {
+    fn dimensions(&self) -> usize {
+        EMBEDDING_DIMENSIONS
+    }
+
+    fn embed(&self, text: &str) -> Result<Option<Vec<f32>>, MemoryError> {
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        let mut batch = self.run_blocking(self.embed_texts(&[text]))?;
+        Ok(batch.pop().flatten())
+    }
+
+    fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Option<Vec<f32>>>, MemoryError> {
+        if texts.iter().all(|text| text.trim().is_empty()) {
+            return Ok(vec![None; texts.len()]);
+        }
+        self.run_blocking(self.embed_texts(texts))
+    }
+
+    fn embed_async<'a>(&'a self, text: &'a str) -> MemoryFuture<'a, Option<Vec<f32>>> {
+        if text.trim().is_empty() {
+            return Box::pin(async { Ok(None) });
+        }
+        let input = text.to_owned();
+        Box::pin(async move {
+            let batch = self
+                .embed(&[input], self.default_deadline)
+                .await
+                .map_err(map_embedding_error)?;
+            let Some(vector) = batch.vectors.into_iter().next() else {
+                return Ok(None);
+            };
+            if vector.len() != EMBEDDING_DIMENSIONS {
+                return Err(MemoryError::InvalidEmbeddingDimensions {
+                    expected: EMBEDDING_DIMENSIONS,
+                    actual: vector.len(),
+                });
+            }
+            Ok(Some(vector))
+        })
+    }
+}
+
+fn map_embedding_error(error: EmbeddingError) -> MemoryError {
+    let cause = match error {
+        EmbeddingError::InvalidRequest => StorageCause::Serialization,
+        EmbeddingError::Unauthorized => StorageCause::PermissionDenied,
+        EmbeddingError::RateLimited
+        | EmbeddingError::Provider(_)
+        | EmbeddingError::Transport(_) => StorageCause::BackendUnavailable,
+        EmbeddingError::Output => StorageCause::Deserialization,
+    };
+    MemoryError::Storage {
+        cause,
+        detail: error.key().to_owned(),
     }
 }
 
@@ -396,6 +520,170 @@ mod tests {
         assert!(NativeEmbeddingProvider::new(config(), "", EMBEDDING_MODEL_SMALL, second).is_err());
         assert!(
             NativeEmbeddingProvider::new(config(), "key", EMBEDDING_MODEL_SMALL, second).is_ok()
+        );
+    }
+
+    fn spawn_loopback_fixture(
+        status: u16,
+        body: Vec<u8>,
+    ) -> (SocketAddr, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let address = listener.local_addr().expect("local addr");
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept loopback client");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("read timeout");
+            let mut buffer = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            let mut content_length: Option<usize> = None;
+            let mut header_end: Option<usize> = None;
+            loop {
+                let count = stream.read(&mut chunk).expect("read request");
+                if count == 0 {
+                    break;
+                }
+                buffer.extend_from_slice(&chunk[..count]);
+                if header_end.is_none()
+                    && let Some(pos) = buffer.windows(4).position(|window| window == b"\r\n\r\n")
+                {
+                    header_end = Some(pos + 4);
+                    let headers = String::from_utf8_lossy(&buffer[..pos]);
+                    for line in headers.lines() {
+                        if let Some((name, value)) = line.split_once(':')
+                            && name.trim().eq_ignore_ascii_case("content-length")
+                        {
+                            content_length = value.trim().parse::<usize>().ok();
+                        }
+                    }
+                }
+                if let Some(end) = header_end {
+                    let expected = content_length.unwrap_or(0);
+                    if buffer.len() >= end + expected {
+                        break;
+                    }
+                }
+            }
+            write!(
+                stream,
+                "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .expect("write response headers");
+            stream.write_all(&body).expect("write response body");
+        });
+        (address, handle)
+    }
+
+    #[tokio::test]
+    async fn embedding_port_embed_texts_and_async_via_loopback_fixture() {
+        let payload = answer(&[1, 0], EMBEDDING_DIMENSIONS);
+        let (address, server) = spawn_loopback_fixture(200, payload);
+        let config = EmbeddingConfig::loopback_fixture(address).expect("loopback config");
+        let provider = NativeEmbeddingProvider::new(
+            config,
+            "test-token",
+            EMBEDDING_MODEL_SMALL,
+            Duration::from_secs(5),
+        )
+        .expect("provider");
+
+        let port: &dyn EmbeddingPort = &provider;
+        assert_eq!(port.dimensions(), EMBEDDING_DIMENSIONS);
+
+        let batch = provider
+            .embed_texts(&["Marek guards the pier.", "   ", "Lanterns burn blue."])
+            .await
+            .expect("embed_texts");
+        server.join().expect("server thread");
+
+        assert_eq!(batch.len(), 3);
+        assert_eq!(batch[0].as_ref().map(Vec::len), Some(EMBEDDING_DIMENSIONS));
+        assert!(batch[1].is_none(), "blank texts map cleanly to None");
+        assert_eq!(batch[2].as_ref().map(Vec::len), Some(EMBEDDING_DIMENSIONS));
+    }
+
+    #[tokio::test]
+    async fn embedding_port_embed_async_and_sync_batch_work_with_loopback_fixture() {
+        let (address_async, server_async) =
+            spawn_loopback_fixture(200, answer(&[0], EMBEDDING_DIMENSIONS));
+        let provider_async = NativeEmbeddingProvider::new(
+            EmbeddingConfig::loopback_fixture(address_async).expect("loopback config"),
+            "test-token",
+            EMBEDDING_MODEL_SMALL,
+            Duration::from_secs(5),
+        )
+        .expect("provider");
+        let port_async: &dyn EmbeddingPort = &provider_async;
+        let single = port_async
+            .embed_async("Salt lantern harbor")
+            .await
+            .expect("embed_async");
+        server_async.join().expect("async server");
+        assert_eq!(single.as_ref().map(Vec::len), Some(EMBEDDING_DIMENSIONS));
+        assert_eq!(port_async.embed_async("   ").await.expect("blank"), None);
+
+        let (address_sync, server_sync) =
+            spawn_loopback_fixture(200, answer(&[0, 1], EMBEDDING_DIMENSIONS));
+        let provider_sync = NativeEmbeddingProvider::new(
+            EmbeddingConfig::loopback_fixture(address_sync).expect("loopback config"),
+            "test-token",
+            EMBEDDING_MODEL_SMALL,
+            Duration::from_secs(5),
+        )
+        .expect("provider");
+        let port_sync: &dyn EmbeddingPort = &provider_sync;
+        let synced = port_sync
+            .embed_batch(&["first fact", "", "second fact"])
+            .expect("embed_batch");
+        server_sync.join().expect("sync server");
+        assert_eq!(synced.len(), 3);
+        assert_eq!(synced[0].as_ref().map(Vec::len), Some(EMBEDDING_DIMENSIONS));
+        assert!(synced[1].is_none());
+        assert_eq!(synced[2].as_ref().map(Vec::len), Some(EMBEDDING_DIMENSIONS));
+    }
+
+    #[tokio::test]
+    async fn embedding_port_maps_provider_errors_into_memory_error() {
+        let (address, server) = spawn_loopback_fixture(401, b"{}".to_vec());
+        let provider = NativeEmbeddingProvider::new(
+            EmbeddingConfig::loopback_fixture(address).expect("loopback config"),
+            "test-token",
+            EMBEDDING_MODEL_SMALL,
+            Duration::from_secs(5),
+        )
+        .expect("provider");
+        let port: &dyn EmbeddingPort = &provider;
+        let error = port
+            .embed_async("secret harbor")
+            .await
+            .expect_err("unauthorized maps to MemoryError");
+        server.join().expect("server");
+        assert_eq!(
+            error,
+            MemoryError::Storage {
+                cause: StorageCause::PermissionDenied,
+                detail: "unauthorized".to_owned(),
+            }
+        );
+
+        assert_eq!(
+            map_embedding_error(EmbeddingError::Output),
+            MemoryError::Storage {
+                cause: StorageCause::Deserialization,
+                detail: "bad_output".to_owned(),
+            }
+        );
+        assert_eq!(
+            map_embedding_error(EmbeddingError::RateLimited),
+            MemoryError::Storage {
+                cause: StorageCause::BackendUnavailable,
+                detail: "rate_limited".to_owned(),
+            }
         );
     }
 }

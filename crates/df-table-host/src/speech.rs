@@ -78,7 +78,7 @@ pub use self::service::{
     Speech, TtsSpeaker, TtsUtterance, VoiceAge, VoiceGender, VoiceProfile,
     voice_gender_from_presentation,
 };
-pub use df_providers::VoiceDelivery;
+pub use df_providers::{VoiceDelivery, VoiceExpression};
 
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod cast_tests;

@@ -32,6 +32,8 @@ pub const MAXIMUM_NPCS_PER_PLACE: usize = 16;
 pub const MAXIMUM_HOOKS_PER_PLACE: usize = 16;
 /// Maximum fixed spatial zones recorded inside one room blueprint (`ALPHA-063`).
 pub const MAXIMUM_ZONES_PER_ROOM: usize = 8;
+/// Maximum additive discovered architectural features retained on one [`RoomBlueprint`].
+pub const MAXIMUM_BLUEPRINT_FEATURES: usize = 16;
 /// Maximum tracked occupants inside one room's persistent state (`ALPHA-063`).
 pub const MAXIMUM_OCCUPANTS_PER_ROOM: usize = 12;
 /// Maximum persistent visual state changes retained inside one room (`ALPHA-063`).
@@ -49,6 +51,10 @@ const MINIMUM_NODE_SEPARATION_SQ: i32 = 144;
 const MAXIMUM_CONTEXT_EXITS: usize = 12;
 /// Maximum known places included in one Storyteller atlas context summary.
 const MAXIMUM_CONTEXT_PLACES: usize = 16;
+/// Maximum characters of a known place's summary included in Storyteller atlas context.
+const MAXIMUM_CONTEXT_PLACE_SUMMARY_CHARS: usize = 120;
+/// Maximum open hooks per known nearby place included in Storyteller atlas context.
+const MAXIMUM_CONTEXT_PLACE_HOOKS: usize = 2;
 /// Grid stride for the deterministic fallback scan when local compass rings are saturated.
 const FALLBACK_GRID_STEP: u8 = 4;
 /// Default canvas center used when seeding a new region's starting location.
@@ -415,6 +421,59 @@ pub struct RoomBlueprint {
     pub entry_threshold: String,
     #[serde(default)]
     pub zones: Vec<RoomZone>,
+    /// Additive architectural features revealed after initial blueprint lock (e.g. a hidden
+    /// trapdoor behind the hearth) so they persist visually without altering core room geometry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discovered_features: Vec<String>,
+}
+
+impl RoomBlueprint {
+    /// Appends a newly revealed architectural feature to `discovered_features` without mutating
+    /// the locked base architecture, lighting, or palette. Deduplicates case-insensitively and
+    /// enforces [`MAXIMUM_BLUEPRINT_FEATURES`]. Returns `true` when newly recorded.
+    pub fn append_feature(&mut self, feature: String) -> bool {
+        let trimmed = feature.trim();
+        if trimmed.is_empty()
+            || self.discovered_features.len() >= MAXIMUM_BLUEPRINT_FEATURES
+            || self
+                .discovered_features
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+        {
+            return false;
+        }
+        self.discovered_features.push(trimmed.to_owned());
+        true
+    }
+
+    /// Appends a newly discovered spatial [`RoomZone`] to `zones`, enforcing
+    /// [`MAXIMUM_ZONES_PER_ROOM`], valid canonical `zone.id`, non-empty `zone.name`, and id/name
+    /// deduplication. Returns `true` when newly recorded.
+    pub fn append_zone(&mut self, zone: RoomZone) -> bool {
+        if self.zones.len() >= MAXIMUM_ZONES_PER_ROOM {
+            return false;
+        }
+        let id = zone.id.trim().to_owned();
+        let name = zone.name.trim().to_owned();
+        let description = zone.description.trim().to_owned();
+        if !is_valid_atlas_id(&id) || name.is_empty() {
+            return false;
+        }
+        if self
+            .zones
+            .iter()
+            .any(|existing| existing.id == id || existing.name.eq_ignore_ascii_case(&name))
+        {
+            return false;
+        }
+        self.zones.push(RoomZone {
+            id,
+            name,
+            screen_position: zone.screen_position,
+            description,
+        });
+        true
+    }
 }
 
 /// Anchored NPC currently occupying a zone inside a room (`ALPHA-063`).
@@ -1072,6 +1131,7 @@ impl WorldAtlas {
                         .to_owned(),
                 },
             ],
+            discovered_features: Vec::new(),
         });
         start.room_state = Some(RoomState {
             party_staging: PartyStaging::Threshold { entrance },
@@ -1740,6 +1800,25 @@ impl WorldAtlas {
         Ok(true)
     }
 
+    /// Appends a newly revealed architectural feature to `place_id`'s locked [`RoomBlueprint`]
+    /// without altering its base architecture, lighting, or palette, and marks any cached plate
+    /// dirty so the next render includes it visually. Returns `true` when newly recorded.
+    pub fn append_room_feature(&mut self, place_id: &str, feature: String) -> bool {
+        let Some(node) = self.node_mut(place_id) else {
+            return false;
+        };
+        let Some(blueprint) = node.room_blueprint.as_mut() else {
+            return false;
+        };
+        if !blueprint.append_feature(feature) {
+            return false;
+        }
+        if let Some(plate) = node.cached_plate.as_mut() {
+            plate.dirty = true;
+        }
+        true
+    }
+
     /// Atomically applies a [`RoomStateDelta`] to `place_id`, validating `zone_id` references
     /// against any installed [`RoomBlueprint`], mirroring updated occupants into `node.npcs`, and
     /// marking `cached_plate.dirty = true` when `delta.plate_dirty` or non-empty
@@ -1986,8 +2065,9 @@ impl WorldAtlas {
         })
     }
 
-    /// Renders a compact, bounded factual summary of the party's current place, visible exits, and
-    /// known visited/seen/rumored places for Storyteller turn-fact injection.
+    /// Renders a compact, bounded factual summary of the region look, party's current place,
+    /// visible exits (with travel time), and known visited/seen/rumored places (with concise
+    /// summaries and open hooks) for Storyteller turn-fact injection.
     #[must_use]
     pub fn render_storyteller_context(&self) -> String {
         let Some(region) = self.active_region() else {
@@ -1995,6 +2075,10 @@ impl WorldAtlas {
         };
         let mut out = String::new();
         let _ = writeln!(out, "Region: {} ({})", region.title, region.id);
+        let region_look = region.look.trim();
+        if !region_look.is_empty() {
+            let _ = writeln!(out, "Region look: {region_look}");
+        }
 
         if let Some(current) = region.nodes.get(&self.party_location) {
             let _ = writeln!(
@@ -2137,12 +2221,29 @@ fn sanitize_room_blueprint(blueprint: RoomBlueprint) -> Result<RoomBlueprint, At
         return Err(AtlasError::EmptyRoomBlueprint);
     }
 
+    let mut discovered_features = Vec::new();
+    for feature in blueprint.discovered_features {
+        if discovered_features.len() >= MAXIMUM_BLUEPRINT_FEATURES {
+            break;
+        }
+        let trimmed = feature.trim();
+        if trimmed.is_empty()
+            || discovered_features
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
+        {
+            continue;
+        }
+        discovered_features.push(trimmed.to_owned());
+    }
+
     Ok(RoomBlueprint {
         architecture,
         lighting,
         palette,
         entry_threshold,
         zones,
+        discovered_features,
     })
 }
 
@@ -2496,14 +2597,20 @@ fn append_visible_exits(out: &mut String, region: &RegionAtlas, party_location: 
     out.push_str("Visible exits:\n");
     for (edge, target) in exits {
         let compass = edge.compass.map_or("none", CompassDir::key);
+        let travel_minutes = if edge.travel_minutes == 0 {
+            edge.kind.default_travel_minutes()
+        } else {
+            edge.travel_minutes
+        };
         let _ = write!(
             out,
-            "- {} (id={}, via={}, kind={}, dir={}, state={}",
+            "- {} (id={}, via={}, kind={}, dir={}, travel={}m, state={}",
             target.name,
             target.id,
             edge.id,
             edge.kind.key(),
             compass,
+            travel_minutes,
             edge.state.key()
         );
         if let Some(reason) = &edge.lock_reason {
@@ -2511,6 +2618,22 @@ fn append_visible_exits(out: &mut String, region: &RegionAtlas, party_location: 
         }
         let _ = writeln!(out, "): {}", edge.label);
     }
+}
+
+fn truncate_context_text(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_owned();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let mut clipped: String = trimmed.chars().take(keep).collect();
+    if let Some(last_space) = clipped.rfind(' ')
+        && last_space > keep / 2
+    {
+        clipped.truncate(last_space);
+    }
+    clipped.push_str("...");
+    clipped
 }
 
 fn append_known_places(out: &mut String, region: &RegionAtlas, party_location: &str) {
@@ -2540,10 +2663,29 @@ fn append_known_places(out: &mut String, region: &RegionAtlas, party_location: &
             place.id,
             place.visibility.key()
         );
-        if place.visibility == DiscoveryState::Rumored
-            && let Some(rumor) = &place.rumor_note
-        {
-            let _ = write!(out, ": {rumor}");
+        if place.visibility == DiscoveryState::Rumored {
+            if let Some(rumor) = &place.rumor_note {
+                let _ = write!(
+                    out,
+                    ": {}",
+                    truncate_context_text(rumor, MAXIMUM_CONTEXT_PLACE_SUMMARY_CHARS)
+                );
+            }
+        } else if !place.summary.trim().is_empty() {
+            let _ = write!(
+                out,
+                ": {}",
+                truncate_context_text(&place.summary, MAXIMUM_CONTEXT_PLACE_SUMMARY_CHARS)
+            );
+        }
+        if !place.open_hooks.is_empty() {
+            let hooks: Vec<String> = place
+                .open_hooks
+                .iter()
+                .take(MAXIMUM_CONTEXT_PLACE_HOOKS)
+                .map(|hook| truncate_context_text(hook, 80))
+                .collect();
+            let _ = write!(out, " [hooks: {}]", hooks.join("; "));
         }
         out.push('\n');
     }
@@ -4076,6 +4218,7 @@ mod tests {
                     description: "Crackling stone fireplace flanked by wooden benches.".to_owned(),
                 },
             ],
+            discovered_features: Vec::new(),
         }
     }
 
@@ -4145,6 +4288,7 @@ mod tests {
                 screen_position: ScreenPosition::Center,
                 description: "A golden throne.".to_owned(),
             }],
+            discovered_features: Vec::new(),
         };
         let second = atlas
             .install_room_blueprint(
@@ -4466,5 +4610,164 @@ mod tests {
         // Clearing condition removes it cleanly.
         assert!(atlas.set_npc_visual_condition("Nell Bracken", None));
         assert_eq!(atlas.npc_visual_condition("Nell Bracken"), None);
+    }
+
+    #[test]
+    fn room_blueprint_append_feature_and_append_zone_enforce_dedup_and_caps() {
+        let mut blueprint = sample_tavern_blueprint();
+        let locked_arch = blueprint.architecture.clone();
+        let locked_lighting = blueprint.lighting.clone();
+        let locked_palette = blueprint.palette.clone();
+
+        assert!(blueprint.append_feature("  Secret brass trapdoor behind the hearth  ".to_owned()));
+        assert!(!blueprint.append_feature("secret brass trapdoor behind the hearth".to_owned()));
+        assert!(!blueprint.append_feature("   ".to_owned()));
+        assert_eq!(
+            blueprint.discovered_features,
+            vec!["Secret brass trapdoor behind the hearth".to_owned()]
+        );
+
+        for i in 1..MAXIMUM_BLUEPRINT_FEATURES {
+            assert!(blueprint.append_feature(format!("Carved rune niche {i}")));
+        }
+        assert_eq!(
+            blueprint.discovered_features.len(),
+            MAXIMUM_BLUEPRINT_FEATURES
+        );
+        assert!(
+            !blueprint.append_feature("Overflow feature past cap".to_owned()),
+            "append_feature must enforce MAXIMUM_BLUEPRINT_FEATURES"
+        );
+
+        // Locked base architecture, lighting, and palette stay immutable.
+        assert_eq!(blueprint.architecture, locked_arch);
+        assert_eq!(blueprint.lighting, locked_lighting);
+        assert_eq!(blueprint.palette, locked_palette);
+
+        // append_zone validates id/name, deduplicates by id and case-insensitive name, and caps.
+        assert!(blueprint.append_zone(RoomZone {
+            id: "cellar_hatch".to_owned(),
+            name: "Cellar Hatch".to_owned(),
+            screen_position: ScreenPosition::Background,
+            description: "Iron-ringed trapdoor set flush in the flagstones.".to_owned(),
+        }));
+        assert!(!blueprint.append_zone(RoomZone {
+            id: "cellar_hatch".to_owned(),
+            name: "Duplicate Id".to_owned(),
+            screen_position: ScreenPosition::Left,
+            description: "Rejected.".to_owned(),
+        }));
+        assert!(!blueprint.append_zone(RoomZone {
+            id: "cellar_hatch_two".to_owned(),
+            name: "cellar hatch".to_owned(),
+            screen_position: ScreenPosition::Left,
+            description: "Rejected case-insensitive name duplicate.".to_owned(),
+        }));
+        assert!(!blueprint.append_zone(RoomZone {
+            id: "Invalid Zone!".to_owned(),
+            name: "Bad Id".to_owned(),
+            screen_position: ScreenPosition::Left,
+            description: "Rejected invalid atlas id.".to_owned(),
+        }));
+        for idx in blueprint.zones.len()..MAXIMUM_ZONES_PER_ROOM {
+            assert!(blueprint.append_zone(RoomZone {
+                id: format!("zone_extra_{idx}"),
+                name: format!("Extra Zone {idx}"),
+                screen_position: ScreenPosition::Midground,
+                description: "Extra zone.".to_owned(),
+            }));
+        }
+        assert_eq!(blueprint.zones.len(), MAXIMUM_ZONES_PER_ROOM);
+        assert!(!blueprint.append_zone(RoomZone {
+            id: "zone_overflow".to_owned(),
+            name: "Overflow Zone".to_owned(),
+            screen_position: ScreenPosition::Foreground,
+            description: "Rejected over cap.".to_owned(),
+        }));
+
+        // WorldAtlas::append_room_feature persists feature and dirties cached plate.
+        let mut atlas = WorldAtlas::seed_free_roam();
+        atlas
+            .record_plate(FREE_ROAM_START_ID, "plate-crossroads-01.png", false, 1)
+            .unwrap();
+        assert!(
+            !atlas
+                .current_node()
+                .unwrap()
+                .cached_plate
+                .as_ref()
+                .unwrap()
+                .dirty
+        );
+        assert!(atlas.append_room_feature(
+            FREE_ROAM_START_ID,
+            "Cracked sewer grate beneath the central lantern post".to_owned()
+        ));
+        assert!(!atlas.append_room_feature(
+            FREE_ROAM_START_ID,
+            "CRACKED SEWER GRATE BENEATH THE CENTRAL LANTERN POST".to_owned()
+        ));
+        assert!(!atlas.append_room_feature("unknown_place", "Feature".to_owned()));
+        let current = atlas.current_node().unwrap();
+        assert_eq!(
+            current.room_blueprint.as_ref().unwrap().discovered_features,
+            vec!["Cracked sewer grate beneath the central lantern post".to_owned()]
+        );
+        assert!(current.cached_plate.as_ref().unwrap().dirty);
+    }
+
+    #[test]
+    fn render_storyteller_context_includes_region_look_travel_minutes_and_nearby_details() {
+        let mut atlas = WorldAtlas::seed_free_roam();
+        atlas.active_region_mut().unwrap().look =
+            "Misty river-valley trading crossroads beneath slate roofs.".to_owned();
+        atlas
+            .apply_spatial_update(
+                SpatialUpdate::Stay,
+                &[],
+                &[
+                    PlaceMutation {
+                        place_id: "wayfarers_rest".to_owned(),
+                        add_hook: Some("Ask the innkeeper about the missing courier".to_owned()),
+                        ..Default::default()
+                    },
+                    PlaceMutation {
+                        place_id: "wayfarers_rest".to_owned(),
+                        add_hook: Some("Inspect the scorched cellar stairs".to_owned()),
+                        ..Default::default()
+                    },
+                    PlaceMutation {
+                        place_id: "wayfarers_rest".to_owned(),
+                        add_hook: Some("Third hook bounded out for token efficiency".to_owned()),
+                        ..Default::default()
+                    },
+                ],
+            )
+            .unwrap();
+
+        let context = atlas.render_storyteller_context();
+        assert!(
+            context.contains(
+                "Region look: Misty river-valley trading crossroads beneath slate roofs."
+            ),
+            "expected region look in context:\n{context}"
+        );
+        assert!(
+            context.contains("travel=1m") || context.contains("travel=2m"),
+            "expected exit travel_minutes in context:\n{context}"
+        );
+        assert!(
+            context.contains("A warm timber-and-stone tavern with glowing leaded windows"),
+            "expected nearby place summary in context:\n{context}"
+        );
+        assert!(
+            context.contains("Ask the innkeeper about the missing courier")
+                && context.contains("Inspect the scorched cellar stairs"),
+            "expected nearby open hooks in context:\n{context}"
+        );
+        assert!(
+            !context.contains("Third hook bounded out for token efficiency"),
+            "nearby open hooks must remain bounded for token cost:\n{context}"
+        );
     }
 }

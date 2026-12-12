@@ -10,11 +10,25 @@
 //!
 //! The schema is `df_story` (migrations 0003 and 0004). 0003 is core and always applies; 0004
 //! needs the pgvector extension and its failure only disables the semantic half.
+use std::collections::HashSet;
 use std::fmt::{self, Write as _};
+use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::{sync::Mutex, task::JoinHandle, time::timeout};
+use sha2::{Digest, Sha256};
+use tokio::{
+    sync::{Mutex, RwLock},
+    task::JoinHandle,
+    time::timeout,
+};
 use tokio_postgres::{Client, Config, NoTls, Row, types::ToSql};
+
+use df_knowledge::memory::{
+    AsyncStoryMemoryStore, CanonicalFact, ContextPack, EntityCard, EntityDossier, EntityId,
+    FactDelta, FactId, FactKind, FactStatus, FactVisibility, InMemoryFactGraph, MemoryAudience,
+    MemoryEngineConfig, MemoryError, MemoryFuture, NewFact, RetrievalQuery, StorageCause,
+    compute_fact_digest, normalize_entity_id, retrieve_context,
+};
 
 /// The width of every stored embedding (OpenAI `text-embedding-3-small`).
 pub const EMBEDDING_DIMENSIONS: usize = 1536;
@@ -28,7 +42,14 @@ pub const MAXIMUM_ENTITIES_PER_KIND: usize = 16;
 const OPERATION_DEADLINE: Duration = Duration::from_secs(8);
 const CONNECT_DEADLINE: Duration = Duration::from_secs(5);
 const CORE_MIGRATION: &str = include_str!("../migrations/0003_story_memory.sql");
+const BITEMPORAL_MIGRATION: &str = include_str!("../migrations/0096_story_memory_bitemporal.sql");
 const VECTOR_MIGRATION: &str = include_str!("../migrations/0004_story_memory_vector.sql");
+const DEFAULT_EMBEDDING_MODEL: &str = "text-embedding-3-small";
+const FACT_SOURCE: &str = "canonical_fact";
+const PRIVATE_TO_DM_ONLY: &str = "__dm_only__";
+const PRIVATE_TO_WITNESSED: &str = "__witnessed__";
+const PRIVATE_TO_MULTI: &str = "__private__";
+const MAXIMUM_WITNESS_ENTITY_IDS: usize = 64;
 /// Placeholder text of an erased event: its words are gone, its place in the record is not.
 pub const ERASED_TEXT: &str = "[erased]";
 
@@ -446,8 +467,8 @@ pub enum VectorState {
     Unavailable(String),
 }
 
-/// Applies migrations 0003 and 0004 (idempotent, serialised by an advisory lock). 0003 failing
-/// is an error; 0004 failing is reported as [`VectorState::Unavailable`].
+/// Applies migrations 0003, 0084 (bi-temporal), and 0004 (idempotent, serialised by an advisory
+/// lock). 0003 or 0084 failing is an error; 0004 failing is reported as [`VectorState::Unavailable`].
 pub async fn ensure_story_memory(client: &mut Client) -> Result<VectorState, StoryMemoryError> {
     {
         let transaction = client.transaction().await.map_err(database)?;
@@ -457,6 +478,10 @@ pub async fn ensure_story_memory(client: &mut Client) -> Result<VectorState, Sto
             .map_err(database)?;
         transaction
             .batch_execute(CORE_MIGRATION)
+            .await
+            .map_err(database)?;
+        transaction
+            .batch_execute(BITEMPORAL_MIGRATION)
             .await
             .map_err(database)?;
         transaction.commit().await.map_err(database)?;
@@ -672,6 +697,20 @@ impl StoryMemoryDb {
             vector,
             vector_reason,
         })
+    }
+
+    /// Re-applies the idempotent core (`0003`), bi-temporal (`0084`), and optional pgvector
+    /// (`0004`) story-memory migrations on the current connection.
+    pub async fn migrate(&self) -> Result<VectorState, StoryMemoryError> {
+        self.bounded(async {
+            let mut slot = self.lock().await?;
+            let client = slot
+                .client
+                .as_mut()
+                .ok_or(StoryMemoryError::Invalid("no client"))?;
+            ensure_story_memory(client).await
+        })
+        .await
     }
 
     async fn open(config: &Config) -> Result<Slot, StoryMemoryError> {
@@ -1665,6 +1704,1269 @@ fn scored(rows: &[Row]) -> Result<Vec<Scored>, StoryMemoryError> {
         .collect()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BitemporalRowMeta {
+    source_seq: Option<i64>,
+    witness_entity_ids: Vec<String>,
+    valid_from_world_min: i64,
+    valid_until_world_min: Option<i64>,
+    salience: i16,
+    fact_kind: Option<String>,
+    reveal_conditions: Option<String>,
+    superseded_by_key: Option<String>,
+}
+
+fn fact_kind_to_event_kind(kind: FactKind) -> EventKind {
+    match kind {
+        FactKind::Event => EventKind::Narration,
+        FactKind::History | FactKind::Lore | FactKind::Secret => EventKind::CanonFact,
+        FactKind::Relationship => EventKind::GrievanceAttitude,
+        FactKind::Promise | FactKind::Lead => EventKind::PromiseThread,
+        FactKind::RoomFeature => EventKind::SceneChange,
+        FactKind::TradeOrPrice => EventKind::Transaction,
+        FactKind::Condition | FactKind::Ruling => EventKind::ActionRuling,
+    }
+}
+
+fn event_kind_to_fact_kind(fact_kind: Option<&str>, kind: EventKind) -> FactKind {
+    if let Some(parsed) = fact_kind.and_then(FactKind::from_key) {
+        return parsed;
+    }
+    match kind {
+        EventKind::HeroSpeech
+        | EventKind::NpcSpeech
+        | EventKind::Narration
+        | EventKind::CombatOutcome => FactKind::Event,
+        EventKind::ActionRuling | EventKind::CheckRoll => FactKind::Ruling,
+        EventKind::SceneChange => FactKind::RoomFeature,
+        EventKind::CanonFact => FactKind::Lore,
+        EventKind::GrievanceAttitude => FactKind::Relationship,
+        EventKind::PromiseThread => FactKind::Promise,
+        EventKind::Transaction => FactKind::TradeOrPrice,
+    }
+}
+
+fn clean_witness_ids(ids: &[EntityId]) -> Vec<String> {
+    let mut out = Vec::with_capacity(ids.len().min(MAXIMUM_WITNESS_ENTITY_IDS));
+    for id in ids {
+        if out.len() >= MAXIMUM_WITNESS_ENTITY_IDS {
+            break;
+        }
+        let normalized: String = normalize_entity_id(id).chars().take(128).collect();
+        if !normalized.is_empty() && !out.contains(&normalized) {
+            out.push(normalized);
+        }
+    }
+    out
+}
+
+fn fact_visibility_to_columns(
+    visibility: &FactVisibility,
+    witness_ids: &[EntityId],
+) -> (Visibility, Option<String>, Vec<String>) {
+    match visibility {
+        FactVisibility::Public => (Visibility::Public, None, clean_witness_ids(witness_ids)),
+        FactVisibility::Party => (Visibility::Party, None, clean_witness_ids(witness_ids)),
+        FactVisibility::WitnessedOnly => (
+            Visibility::Private,
+            Some(PRIVATE_TO_WITNESSED.to_owned()),
+            clean_witness_ids(witness_ids),
+        ),
+        FactVisibility::PrivateTo(recipients) => {
+            let cleaned = clean_witness_ids(recipients);
+            let private_to = if cleaned.len() == 1 {
+                cleaned[0].clone()
+            } else {
+                PRIVATE_TO_MULTI.to_owned()
+            };
+            (Visibility::Private, Some(private_to), cleaned)
+        }
+        FactVisibility::DmOnly => (
+            Visibility::Private,
+            Some(PRIVATE_TO_DM_ONLY.to_owned()),
+            Vec::new(),
+        ),
+    }
+}
+
+fn columns_to_fact_visibility(
+    visibility: Visibility,
+    private_to: Option<&str>,
+    witness_entity_ids: &[String],
+) -> FactVisibility {
+    match visibility {
+        Visibility::Public => FactVisibility::Public,
+        Visibility::Party => FactVisibility::Party,
+        Visibility::Private => match private_to {
+            Some(PRIVATE_TO_DM_ONLY) | None => FactVisibility::DmOnly,
+            Some(PRIVATE_TO_WITNESSED) => FactVisibility::WitnessedOnly,
+            Some(PRIVATE_TO_MULTI) => FactVisibility::PrivateTo(witness_entity_ids.to_vec()),
+            Some(recipient) => {
+                let mut recipients = witness_entity_ids.to_vec();
+                let normalized = normalize_entity_id(recipient);
+                if !normalized.is_empty() && !recipients.contains(&normalized) {
+                    recipients.insert(0, normalized);
+                }
+                FactVisibility::PrivateTo(recipients)
+            }
+        },
+    }
+}
+
+fn push_entity_by_prefix(entities: &mut Entities, raw_id: &str) {
+    let trimmed = raw_id.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let lowered = trimmed.to_lowercase();
+    if lowered.starts_with("hero:") {
+        entities.hero.push(lowered);
+    } else if lowered.starts_with("place:") {
+        entities.place.push(lowered);
+    } else if lowered.starts_with("item:") {
+        entities.item.push(lowered);
+    } else {
+        entities.npc.push(lowered);
+    }
+}
+
+fn entities_from_fact(fact: &CanonicalFact) -> Entities {
+    let mut entities = Entities::default();
+    push_entity_by_prefix(&mut entities, &fact.subject_id);
+    for related in &fact.related_ids {
+        push_entity_by_prefix(&mut entities, related);
+    }
+    if let Some(place_id) = &fact.place_id {
+        let normalized = normalize_entity_id(place_id);
+        if !normalized.is_empty() {
+            entities.place.push(normalized);
+        }
+    }
+    entities.normalised()
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    text.trim().chars().take(max_chars).collect()
+}
+
+fn canonical_fact_to_new_event(run_id: &str, fact: &CanonicalFact) -> NewEvent {
+    let (visibility, private_to, _) =
+        fact_visibility_to_columns(&fact.visibility, &fact.witness_ids);
+    NewEvent {
+        run_id: run_id.to_owned(),
+        natural_key: truncate_chars(&fact.id, 256),
+        source: FACT_SOURCE.to_owned(),
+        source_epoch: None,
+        source_seq: i64::try_from(fact.source_turn_seq).ok(),
+        game_revision: Some(i64::from(fact.created_turn)),
+        kind: fact_kind_to_event_kind(fact.kind),
+        visibility,
+        private_to,
+        text: truncate_chars(&fact.text, MAXIMUM_BODY_CHARACTERS),
+        scene: fact
+            .place_id
+            .as_deref()
+            .map(|place| truncate_chars(&normalize_entity_id(place), 128))
+            .filter(|place| !place.is_empty()),
+        entities: entities_from_fact(fact),
+        rebuildable: false,
+        supersedes: None,
+    }
+}
+
+fn stored_event_to_canonical_fact(event: &StoredEvent, meta: &BitemporalRowMeta) -> CanonicalFact {
+    let kind = event_kind_to_fact_kind(meta.fact_kind.as_deref(), event.kind);
+    let status = match (event.status, event.retired_reason.as_deref()) {
+        (Status::Active, _) => FactStatus::Active,
+        (Status::Superseded, Some("resolved")) => FactStatus::Resolved,
+        (Status::Superseded, _) => FactStatus::Superseded,
+    };
+    let all_entities: Vec<String> = event
+        .entities
+        .all()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let place_id = event
+        .scene
+        .clone()
+        .or_else(|| event.entities.place.first().cloned());
+    let subject_id = all_entities
+        .first()
+        .cloned()
+        .or_else(|| place_id.clone())
+        .unwrap_or_else(|| "world".to_owned());
+    let related_ids: Vec<String> = all_entities
+        .into_iter()
+        .skip(1)
+        .filter(|entity| {
+            entity != &subject_id && place_id.as_deref().is_none_or(|place| entity != place)
+        })
+        .collect();
+    let visibility = columns_to_fact_visibility(
+        event.visibility,
+        event.private_to.as_deref(),
+        &meta.witness_entity_ids,
+    );
+    let body_digest = compute_fact_digest(kind, &subject_id, &event.text, place_id.as_deref());
+    CanonicalFact {
+        id: event.natural_key.clone(),
+        kind,
+        status,
+        text: event.text.clone(),
+        subject_id,
+        related_ids,
+        place_id,
+        witness_ids: meta.witness_entity_ids.clone(),
+        visibility,
+        salience: u8::try_from(meta.salience).unwrap_or(3).clamp(1, 5),
+        valid_from_world_min: u64::try_from(meta.valid_from_world_min).unwrap_or(0),
+        valid_until_world_min: meta
+            .valid_until_world_min
+            .and_then(|value| u64::try_from(value).ok()),
+        created_turn: event
+            .game_revision
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or(0),
+        superseded_by: meta
+            .superseded_by_key
+            .clone()
+            .or_else(|| event.superseded_by.map(|id| id.to_string())),
+        source_turn_seq: meta
+            .source_seq
+            .and_then(|value| u64::try_from(value).ok())
+            .unwrap_or(0),
+        reveal_conditions: meta.reveal_conditions.clone(),
+        body_digest,
+        embedding: None,
+    }
+}
+
+fn sha256_hex_64(input: &str) -> String {
+    let digest = Sha256::digest(input.as_bytes());
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn dossier_to_row(dossier: &EntityDossier) -> Option<DossierRow> {
+    if !matches!(dossier.audience_tier.as_str(), "public" | "party") {
+        return None;
+    }
+    let entity_id = truncate_chars(&normalize_entity_id(&dossier.entity_id), 128);
+    let summary = truncate_chars(&dossier.summary, 4000);
+    if entity_id.is_empty() || summary.is_empty() {
+        return None;
+    }
+    let event_set_hash = if dossier.event_set_hash.chars().count() == 64 {
+        dossier.event_set_hash.clone()
+    } else {
+        sha256_hex_64(&dossier.event_set_hash)
+    };
+    Some(DossierRow {
+        entity_id,
+        audience: dossier.audience_tier.clone(),
+        event_set_hash,
+        covered_ids: Vec::new(),
+        summary,
+        writer: "narrative_v2".to_owned(),
+    })
+}
+
+fn row_to_dossier(row: DossierRow) -> EntityDossier {
+    EntityDossier {
+        entity_id: row.entity_id,
+        audience_tier: row.audience,
+        event_set_hash: row.event_set_hash,
+        covered_fact_count: u32::try_from(row.covered_ids.len()).unwrap_or(u32::MAX),
+        summary: row.summary,
+        updated_turn: 0,
+    }
+}
+
+/// Builds the SQL audience-isolation predicate applied strictly before vector/FTS ranking.
+fn memory_audience_sql_clause(audience: &MemoryAudience, params: &mut Params) -> String {
+    match audience {
+        MemoryAudience::Dm => "TRUE".to_owned(),
+        MemoryAudience::Public => "m.visibility = 'public'".to_owned(),
+        MemoryAudience::Party => "m.visibility IN ('public', 'party')".to_owned(),
+        MemoryAudience::Member(member_id) => {
+            let member = params.add(normalize_entity_id(member_id));
+            format!(
+                "(m.visibility IN ('public', 'party') \
+                 OR (m.visibility = 'private' \
+                     AND m.private_to IS DISTINCT FROM '{PRIVATE_TO_DM_ONLY}' \
+                     AND ({member}::text = ANY(m.witness_entity_ids) \
+                          OR (m.private_to NOT IN ('{PRIVATE_TO_WITNESSED}', '{PRIVATE_TO_MULTI}') \
+                              AND m.private_to = {member}::text))))"
+            )
+        }
+        MemoryAudience::Npc(npc_id) => {
+            let npc = params.add(normalize_entity_id(npc_id));
+            format!(
+                "(m.visibility = 'public' \
+                 OR (m.visibility = 'private' \
+                     AND m.private_to IS DISTINCT FROM '{PRIVATE_TO_DM_ONLY}' \
+                     AND ({npc}::text = ANY(m.witness_entity_ids) \
+                          OR (m.private_to NOT IN ('{PRIVATE_TO_WITNESSED}', '{PRIVATE_TO_MULTI}') \
+                              AND m.private_to = {npc}::text))))"
+            )
+        }
+    }
+}
+
+/// Combines run isolation, strict audience pre-filtering, and bi-temporal validity bounds.
+fn bitemporal_scope_clause(
+    run_id: &str,
+    audience: &MemoryAudience,
+    world_min: Option<u64>,
+    params: &mut Params,
+) -> String {
+    let run_param = params.add(run_id.to_owned());
+    let audience_clause = memory_audience_sql_clause(audience, params);
+    let temporal_clause = match world_min {
+        Some(minute) => {
+            let minute_i64 = i64::try_from(minute).unwrap_or(i64::MAX);
+            let wm = params.add(minute_i64);
+            format!(
+                "m.retired_reason IS DISTINCT FROM 'rewound' \
+                 AND m.valid_from_world_min <= {wm}::bigint \
+                 AND (m.valid_until_world_min IS NULL OR m.valid_until_world_min > {wm}::bigint)"
+            )
+        }
+        None => "m.status = 'active' AND m.valid_until_world_min IS NULL".to_owned(),
+    };
+    format!("m.run_id = {run_param} AND {audience_clause} AND {temporal_clause}")
+}
+
+fn bitemporal_event_columns(vector: bool) -> &'static str {
+    if vector {
+        "m.event_id, m.run_id, m.natural_key, m.source, m.game_revision, \
+         (extract(epoch FROM m.created_at) * 1000)::bigint AS created_ms, m.kind, m.visibility, \
+         m.private_to, m.body, m.scene, m.npc_ids, m.hero_ids, m.place_ids, m.item_ids, \
+         m.rebuildable, m.status, m.supersedes_id, m.superseded_by, m.retired_reason, \
+         m.embedding_model, (m.embedding IS NOT NULL) AS embedded, \
+         m.source_seq, m.witness_entity_ids, m.valid_from_world_min, m.valid_until_world_min, \
+         m.salience, m.fact_kind, m.reveal_conditions, \
+         (SELECT s.natural_key FROM df_story.story_memory s WHERE s.event_id = m.superseded_by) \
+         AS superseded_by_key"
+    } else {
+        "m.event_id, m.run_id, m.natural_key, m.source, m.game_revision, \
+         (extract(epoch FROM m.created_at) * 1000)::bigint AS created_ms, m.kind, m.visibility, \
+         m.private_to, m.body, m.scene, m.npc_ids, m.hero_ids, m.place_ids, m.item_ids, \
+         m.rebuildable, m.status, m.supersedes_id, m.superseded_by, m.retired_reason, \
+         NULL::text AS embedding_model, false AS embedded, \
+         m.source_seq, m.witness_entity_ids, m.valid_from_world_min, m.valid_until_world_min, \
+         m.salience, m.fact_kind, m.reveal_conditions, \
+         (SELECT s.natural_key FROM df_story.story_memory s WHERE s.event_id = m.superseded_by) \
+         AS superseded_by_key"
+    }
+}
+
+fn bitemporal_fact_from_row(row: &Row) -> Result<CanonicalFact, StoryMemoryError> {
+    let invalid = |_| StoryMemoryError::Invalid("stored bitemporal fact shape");
+    let event = event_from_row(row)?;
+    let meta = BitemporalRowMeta {
+        source_seq: row.try_get("source_seq").map_err(invalid)?,
+        witness_entity_ids: row.try_get("witness_entity_ids").map_err(invalid)?,
+        valid_from_world_min: row.try_get("valid_from_world_min").map_err(invalid)?,
+        valid_until_world_min: row.try_get("valid_until_world_min").map_err(invalid)?,
+        salience: row.try_get("salience").map_err(invalid)?,
+        fact_kind: row.try_get("fact_kind").map_err(invalid)?,
+        reveal_conditions: row.try_get("reveal_conditions").map_err(invalid)?,
+        superseded_by_key: row.try_get("superseded_by_key").map_err(invalid)?,
+    };
+    Ok(stored_event_to_canonical_fact(&event, &meta))
+}
+
+fn bitemporal_fts_sql(
+    run_id: &str,
+    audience: &MemoryAudience,
+    world_min: Option<u64>,
+    query_words: String,
+    limit: usize,
+    vector: bool,
+    params: &mut Params,
+) -> String {
+    let scope = bitemporal_scope_clause(run_id, audience, world_min, params);
+    let words = params.add(query_words);
+    format!(
+        "SELECT {} FROM df_story.story_memory m, \
+         (SELECT websearch_to_tsquery('english', {words}::text) AS query) q \
+         WHERE {scope} AND m.body_tsv @@ q.query \
+         ORDER BY ts_rank_cd(m.body_tsv, q.query) DESC, m.salience DESC, m.event_id DESC \
+         LIMIT {}",
+        bitemporal_event_columns(vector),
+        limit_of(limit),
+    )
+}
+
+fn bitemporal_vector_sql(
+    run_id: &str,
+    audience: &MemoryAudience,
+    world_min: Option<u64>,
+    model: &str,
+    literal: String,
+    limit: usize,
+    params: &mut Params,
+) -> String {
+    let scope = bitemporal_scope_clause(run_id, audience, world_min, params);
+    let vec_param = params.add(literal);
+    let model_param = params.add(model.to_owned());
+    format!(
+        "SELECT {} FROM (\
+            SELECT m.event_id, (1 - (m.embedding <=> {vec_param}::text::vector))::float8 AS score \
+            FROM df_story.story_memory m \
+            WHERE {scope} AND m.embedding IS NOT NULL AND m.embedding_model = {model_param}::text \
+            ORDER BY m.embedding <=> {vec_param}::text::vector LIMIT {}\
+         ) nearest \
+         JOIN df_story.story_memory m ON m.event_id = nearest.event_id \
+         ORDER BY nearest.score DESC, m.event_id DESC",
+        bitemporal_event_columns(true),
+        limit_of(limit),
+    )
+}
+
+fn map_story_memory_error(error: StoryMemoryError) -> MemoryError {
+    let cause = match &error {
+        StoryMemoryError::Connect(_) | StoryMemoryError::Timeout => {
+            StorageCause::BackendUnavailable
+        }
+        StoryMemoryError::Invalid(_) => StorageCause::Serialization,
+        StoryMemoryError::Database(_) => StorageCause::WriteFailed,
+    };
+    MemoryError::Storage {
+        cause,
+        detail: error.to_string(),
+    }
+}
+
+impl StoryMemoryDb {
+    async fn insert_bitemporal_fact(
+        &self,
+        run_id: &str,
+        fact: &CanonicalFact,
+        embedding_model: &str,
+    ) -> Result<Inserted, StoryMemoryError> {
+        let new_event = canonical_fact_to_new_event(run_id, fact);
+        let (_, _, witness_entity_ids) =
+            fact_visibility_to_columns(&fact.visibility, &fact.witness_ids);
+        let is_private = new_event.visibility == Visibility::Private;
+        if new_event.text.trim().is_empty()
+            || new_event.run_id.is_empty()
+            || new_event.natural_key.is_empty()
+            || is_private != new_event.private_to.is_some()
+        {
+            return Err(StoryMemoryError::Invalid("bitemporal fact fields"));
+        }
+        let valid_from = i64::try_from(fact.valid_from_world_min).unwrap_or(i64::MAX);
+        let valid_until = fact
+            .valid_until_world_min
+            .map(|value| i64::try_from(value).unwrap_or(i64::MAX));
+        let salience = i16::from(fact.salience.clamp(1, 5));
+        let fact_kind = fact.kind.key();
+        let embedding_literal = if self.vector {
+            match fact.embedding.as_deref() {
+                Some(vec) if vec.len() == EMBEDDING_DIMENSIONS => Some(vector_literal(vec)?),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        self.bounded(async {
+            let mut slot = self.lock().await?;
+            let client = slot
+                .client
+                .as_mut()
+                .ok_or(StoryMemoryError::Invalid("no client"))?;
+            let transaction = client.transaction().await.map_err(database)?;
+            let entities = normalised_entities(&new_event.entities);
+            let row = transaction
+                .query_opt(
+                    "INSERT INTO df_story.story_memory \
+                     (run_id, natural_key, source, source_epoch, source_seq, game_revision, kind, \
+                      visibility, private_to, body, body_digest, scene, npc_ids, hero_ids, \
+                      place_ids, item_ids, rebuildable, supersedes_id, \
+                      witness_entity_ids, valid_from_world_min, valid_until_world_min, salience, \
+                      fact_kind, reveal_conditions) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, \
+                             sha256(convert_to($10, 'UTF8')), $11, $12, $13, $14, $15, $16, $17, \
+                             $18, $19, $20, $21, $22, $23) \
+                     ON CONFLICT (run_id, natural_key) DO NOTHING RETURNING event_id",
+                    &[
+                        &new_event.run_id,
+                        &new_event.natural_key,
+                        &new_event.source,
+                        &new_event.source_epoch,
+                        &new_event.source_seq,
+                        &new_event.game_revision,
+                        &new_event.kind.label(),
+                        &new_event.visibility.label(),
+                        &new_event.private_to,
+                        &new_event.text,
+                        &new_event.scene,
+                        &entities.npc,
+                        &entities.hero,
+                        &entities.place,
+                        &entities.item,
+                        &new_event.rebuildable,
+                        &new_event.supersedes,
+                        &witness_entity_ids,
+                        &valid_from,
+                        &valid_until,
+                        &salience,
+                        &fact_kind,
+                        &fact.reveal_conditions,
+                    ],
+                )
+                .await
+                .map_err(database)?;
+
+            let inserted = match row {
+                Some(row) => Inserted {
+                    event_id: row.try_get(0).map_err(database)?,
+                    created: true,
+                },
+                None => {
+                    let existing = transaction
+                        .query_one(
+                            "SELECT event_id FROM df_story.story_memory \
+                             WHERE run_id = $1 AND natural_key = $2",
+                            &[&new_event.run_id, &new_event.natural_key],
+                        )
+                        .await
+                        .map_err(database)?;
+                    Inserted {
+                        event_id: existing.try_get(0).map_err(database)?,
+                        created: false,
+                    }
+                }
+            };
+
+            if let Some(literal) = &embedding_literal {
+                transaction
+                    .execute(
+                        "UPDATE df_story.story_memory SET embedding = $3::text::vector, \
+                         embedding_model = $4, embedded_at = clock_timestamp() \
+                         WHERE run_id = $1 AND event_id = $2 \
+                         AND retired_reason IS DISTINCT FROM 'erased'",
+                        &[&run_id, &inserted.event_id, literal, &embedding_model],
+                    )
+                    .await
+                    .map_err(database)?;
+            }
+
+            transaction.commit().await.map_err(database)?;
+            Ok(inserted)
+        })
+        .await
+    }
+
+    async fn supersede_bitemporal_fact(
+        &self,
+        run_id: &str,
+        old_fact_id: &str,
+        new_fact: &CanonicalFact,
+        world_min: u64,
+        embedding_model: &str,
+    ) -> Result<Inserted, StoryMemoryError> {
+        let inserted = self
+            .insert_bitemporal_fact(run_id, new_fact, embedding_model)
+            .await?;
+        let until_i64 = i64::try_from(world_min).unwrap_or(i64::MAX);
+        self.bounded(async {
+            let mut slot = self.lock().await?;
+            let client = slot
+                .client
+                .as_mut()
+                .ok_or(StoryMemoryError::Invalid("no client"))?;
+            let transaction = client.transaction().await.map_err(database)?;
+            let old_row = transaction
+                .query_opt(
+                    "SELECT event_id FROM df_story.story_memory \
+                     WHERE run_id = $1 AND natural_key = $2",
+                    &[&run_id, &old_fact_id],
+                )
+                .await
+                .map_err(database)?;
+            if let Some(row) = old_row {
+                let old_id: i64 = row.try_get(0).map_err(database)?;
+                if old_id != inserted.event_id {
+                    transaction
+                        .execute(
+                            "UPDATE df_story.story_memory \
+                             SET status = 'superseded', superseded_by = $3, \
+                                 valid_until_world_min = $4 \
+                             WHERE run_id = $1 AND event_id = $2 AND status = 'active'",
+                            &[&run_id, &old_id, &inserted.event_id, &until_i64],
+                        )
+                        .await
+                        .map_err(database)?;
+                    transaction
+                        .execute(
+                            "UPDATE df_story.story_memory SET supersedes_id = $2 \
+                             WHERE run_id = $1 AND event_id = $3 AND supersedes_id IS NULL",
+                            &[&run_id, &old_id, &inserted.event_id],
+                        )
+                        .await
+                        .map_err(database)?;
+                }
+            }
+            transaction.commit().await.map_err(database)?;
+            Ok(inserted)
+        })
+        .await
+    }
+
+    async fn resolve_bitemporal_fact(
+        &self,
+        run_id: &str,
+        fact_id: &str,
+        world_min: u64,
+    ) -> Result<bool, StoryMemoryError> {
+        let until_i64 = i64::try_from(world_min).unwrap_or(i64::MAX);
+        self.bounded(async {
+            let slot = self.lock().await?;
+            let client = slot
+                .client
+                .as_ref()
+                .ok_or(StoryMemoryError::Invalid("no client"))?;
+            let updated = client
+                .execute(
+                    "UPDATE df_story.story_memory \
+                     SET status = 'superseded', retired_reason = 'resolved', \
+                         valid_until_world_min = $3 \
+                     WHERE run_id = $1 AND natural_key = $2 AND status = 'active'",
+                    &[&run_id, &fact_id, &until_i64],
+                )
+                .await
+                .map_err(database)?;
+            Ok(updated == 1)
+        })
+        .await
+    }
+
+    async fn reveal_bitemporal_secret(
+        &self,
+        run_id: &str,
+        old_fact_id: &str,
+        updated_fact: &CanonicalFact,
+        turn: u32,
+        embedding_model: &str,
+    ) -> Result<(), StoryMemoryError> {
+        let mut revealed = updated_fact.clone();
+        revealed.id = format!("{old_fact_id}::revealed::{turn}");
+        let _ = self
+            .supersede_bitemporal_fact(
+                run_id,
+                old_fact_id,
+                &revealed,
+                updated_fact.valid_from_world_min,
+                embedding_model,
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn rewind_facts_to_turn_seq(
+        &self,
+        run_id: &str,
+        max_seq: u64,
+    ) -> Result<u64, StoryMemoryError> {
+        let seq_i64 = i64::try_from(max_seq).unwrap_or(i64::MAX);
+        self.bounded(async {
+            let slot = self.lock().await?;
+            let client = slot
+                .client
+                .as_ref()
+                .ok_or(StoryMemoryError::Invalid("no client"))?;
+            client
+                .execute(
+                    "UPDATE df_story.story_memory \
+                     SET status = 'superseded', retired_reason = 'rewound' \
+                     WHERE run_id = $1 AND source = $2 AND source_seq > $3 \
+                       AND status = 'active'",
+                    &[&run_id, &FACT_SOURCE, &seq_i64],
+                )
+                .await
+                .map_err(database)
+        })
+        .await
+    }
+
+    async fn query_active_facts_at(
+        &self,
+        run_id: &str,
+        audience: &MemoryAudience,
+        world_min: u64,
+    ) -> Result<Vec<CanonicalFact>, StoryMemoryError> {
+        self.bounded(async {
+            let slot = self.lock().await?;
+            let client = slot
+                .client
+                .as_ref()
+                .ok_or(StoryMemoryError::Invalid("no client"))?;
+            let mut params = Params::default();
+            let scope = bitemporal_scope_clause(run_id, audience, Some(world_min), &mut params);
+            let sql = format!(
+                "SELECT {} FROM df_story.story_memory m WHERE {scope} \
+                 ORDER BY m.valid_from_world_min ASC, m.event_id ASC",
+                bitemporal_event_columns(self.vector),
+            );
+            let rows = client.query(&sql, &params.refs()).await.map_err(database)?;
+            rows.iter().map(bitemporal_fact_from_row).collect()
+        })
+        .await
+    }
+
+    async fn search_bitemporal_facts(
+        &self,
+        run_id: &str,
+        query: &RetrievalQuery,
+        embedding_model: &str,
+        limit: usize,
+    ) -> Result<Vec<CanonicalFact>, StoryMemoryError> {
+        let words = or_query(&query.query_text);
+        let query_vector = if self.vector {
+            match query.query_embedding.as_deref() {
+                Some(vec) if vec.len() == EMBEDDING_DIMENSIONS => Some(vector_literal(vec)?),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        self.bounded(async {
+            let mut slot = self.lock().await?;
+            let client = slot
+                .client
+                .as_mut()
+                .ok_or(StoryMemoryError::Invalid("no client"))?;
+            let mut seen = HashSet::new();
+            let mut collected = Vec::new();
+
+            if let Some(literal) = query_vector {
+                let transaction = client.transaction().await.map_err(database)?;
+                transaction
+                    .batch_execute("SET LOCAL hnsw.ef_search = 100")
+                    .await
+                    .map_err(database)?;
+                let iterative = async {
+                    transaction.batch_execute("SAVEPOINT iterative").await?;
+                    if transaction
+                        .batch_execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
+                        .await
+                        .is_err()
+                    {
+                        transaction
+                            .batch_execute("ROLLBACK TO SAVEPOINT iterative")
+                            .await?;
+                    }
+                    Ok::<(), tokio_postgres::Error>(())
+                }
+                .await;
+                iterative.map_err(database)?;
+
+                let mut params = Params::default();
+                let sql = bitemporal_vector_sql(
+                    run_id,
+                    &query.audience,
+                    query.current_world_min,
+                    embedding_model,
+                    literal,
+                    limit,
+                    &mut params,
+                );
+                let rows = transaction
+                    .query(&sql, &params.refs())
+                    .await
+                    .map_err(database)?;
+                transaction.commit().await.map_err(database)?;
+                for row in &rows {
+                    let fact = bitemporal_fact_from_row(row)?;
+                    if seen.insert(fact.id.clone()) {
+                        collected.push(fact);
+                    }
+                }
+            }
+
+            if !words.is_empty() {
+                let mut params = Params::default();
+                let sql = bitemporal_fts_sql(
+                    run_id,
+                    &query.audience,
+                    query.current_world_min,
+                    words,
+                    limit,
+                    self.vector,
+                    &mut params,
+                );
+                let rows = client.query(&sql, &params.refs()).await.map_err(database)?;
+                for row in &rows {
+                    let fact = bitemporal_fact_from_row(row)?;
+                    if seen.insert(fact.id.clone()) {
+                        collected.push(fact);
+                    }
+                }
+            }
+
+            let mut anchor_params = Params::default();
+            let scope = bitemporal_scope_clause(
+                run_id,
+                &query.audience,
+                query.current_world_min,
+                &mut anchor_params,
+            );
+            let anchor_sql = format!(
+                "SELECT {} FROM df_story.story_memory m WHERE {scope} \
+                 ORDER BY m.salience DESC, m.valid_from_world_min DESC, m.event_id DESC \
+                 LIMIT {}",
+                bitemporal_event_columns(self.vector),
+                limit_of(limit),
+            );
+            let rows = client
+                .query(&anchor_sql, &anchor_params.refs())
+                .await
+                .map_err(database)?;
+            for row in &rows {
+                let fact = bitemporal_fact_from_row(row)?;
+                if seen.insert(fact.id.clone()) {
+                    collected.push(fact);
+                }
+            }
+
+            Ok(collected)
+        })
+        .await
+    }
+}
+
+/// Swappable PostgreSQL adapter implementing [`AsyncStoryMemoryStore`] over `df_story`.
+///
+/// Wraps an [`Arc<StoryMemoryDb>`] scoped to a single `run_id` and enforces audience and witness
+/// pre-filtering in SQL before any pgvector or full-text ranking runs.
+pub struct PostgresStoryMemoryAdapter {
+    db: Arc<StoryMemoryDb>,
+    run_id: String,
+    embedding_model: String,
+    graph: RwLock<InMemoryFactGraph>,
+}
+
+impl fmt::Debug for PostgresStoryMemoryAdapter {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PostgresStoryMemoryAdapter")
+            .field("run_id", &self.run_id)
+            .field("embedding_model", &self.embedding_model)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PostgresStoryMemoryAdapter {
+    /// Creates an adapter bound to `run_id` using the default embedding model.
+    #[must_use]
+    pub fn new(db: Arc<StoryMemoryDb>, run_id: impl Into<String>) -> Self {
+        Self::with_embedding_model(db, run_id, DEFAULT_EMBEDDING_MODEL)
+    }
+
+    /// Creates an adapter bound to `run_id` with an explicit embedding model identifier.
+    #[must_use]
+    pub fn with_embedding_model(
+        db: Arc<StoryMemoryDb>,
+        run_id: impl Into<String>,
+        embedding_model: impl Into<String>,
+    ) -> Self {
+        Self {
+            db,
+            run_id: run_id.into(),
+            embedding_model: embedding_model.into(),
+            graph: RwLock::new(InMemoryFactGraph::new()),
+        }
+    }
+
+    #[must_use]
+    pub fn db(&self) -> &Arc<StoryMemoryDb> {
+        &self.db
+    }
+
+    #[must_use]
+    pub fn run_id(&self) -> &str {
+        &self.run_id
+    }
+
+    #[must_use]
+    pub fn embedding_model(&self) -> &str {
+        &self.embedding_model
+    }
+
+    async fn apply_one_delta(&self, delta: FactDelta) -> Result<Option<FactId>, MemoryError> {
+        enum PersistOp {
+            None,
+            Insert(Box<CanonicalFact>),
+            Supersede {
+                old_id: FactId,
+                new_fact: Box<CanonicalFact>,
+                world_min: u64,
+            },
+            Resolve {
+                fact_id: FactId,
+                world_min: u64,
+                note: Option<Box<CanonicalFact>>,
+            },
+            Reveal {
+                fact_id: FactId,
+                updated: Box<CanonicalFact>,
+                turn: u32,
+            },
+        }
+
+        let (created_id, persist_op) = {
+            let mut graph = self.graph.write().await;
+            match delta {
+                FactDelta::AssertFact(new_fact) => {
+                    let id = graph.apply_delta(FactDelta::AssertFact(new_fact))?;
+                    let op = id
+                        .as_deref()
+                        .and_then(|fact_id| graph.fact(fact_id).cloned())
+                        .map_or(PersistOp::None, |fact| PersistOp::Insert(Box::new(fact)));
+                    (id, op)
+                }
+                FactDelta::SupersedeFact {
+                    old_fact_id,
+                    new_fact,
+                    world_min,
+                } => {
+                    let id = graph.apply_delta(FactDelta::SupersedeFact {
+                        old_fact_id: old_fact_id.clone(),
+                        new_fact,
+                        world_min,
+                    })?;
+                    let op = id
+                        .as_deref()
+                        .and_then(|fact_id| graph.fact(fact_id).cloned())
+                        .map_or(PersistOp::None, |fact| PersistOp::Supersede {
+                            old_id: old_fact_id,
+                            new_fact: Box::new(fact),
+                            world_min,
+                        });
+                    (id, op)
+                }
+                FactDelta::ResolveFact {
+                    fact_id,
+                    world_min,
+                    resolution_note,
+                } => {
+                    let note_id = graph.apply_delta(FactDelta::ResolveFact {
+                        fact_id: fact_id.clone(),
+                        world_min,
+                        resolution_note,
+                    })?;
+                    let note = note_id
+                        .as_deref()
+                        .and_then(|id| graph.fact(id).cloned())
+                        .map(Box::new);
+                    (
+                        note_id,
+                        PersistOp::Resolve {
+                            fact_id,
+                            world_min,
+                            note,
+                        },
+                    )
+                }
+                FactDelta::SetEntityStatus {
+                    entity_id,
+                    status,
+                    reason,
+                    turn,
+                    world_min,
+                } => {
+                    let id = graph.apply_delta(FactDelta::SetEntityStatus {
+                        entity_id,
+                        status,
+                        reason,
+                        turn,
+                        world_min,
+                    })?;
+                    let op = id
+                        .as_deref()
+                        .and_then(|fact_id| graph.fact(fact_id).cloned())
+                        .map_or(PersistOp::None, |fact| PersistOp::Insert(Box::new(fact)));
+                    (id, op)
+                }
+                FactDelta::RevealSecret {
+                    fact_id,
+                    to_entity_ids,
+                    turn,
+                } => {
+                    let id = graph.apply_delta(FactDelta::RevealSecret {
+                        fact_id: fact_id.clone(),
+                        to_entity_ids,
+                        turn,
+                    })?;
+                    let op = graph
+                        .fact(&fact_id)
+                        .cloned()
+                        .map_or(PersistOp::None, |updated| PersistOp::Reveal {
+                            fact_id,
+                            updated: Box::new(updated),
+                            turn,
+                        });
+                    (id, op)
+                }
+                other => {
+                    let id = graph.apply_delta(other)?;
+                    (id, PersistOp::None)
+                }
+            }
+        };
+
+        match persist_op {
+            PersistOp::None => {}
+            PersistOp::Insert(fact) => {
+                self.db
+                    .insert_bitemporal_fact(&self.run_id, &fact, &self.embedding_model)
+                    .await
+                    .map_err(map_story_memory_error)?;
+            }
+            PersistOp::Supersede {
+                old_id,
+                new_fact,
+                world_min,
+            } => {
+                self.db
+                    .supersede_bitemporal_fact(
+                        &self.run_id,
+                        &old_id,
+                        &new_fact,
+                        world_min,
+                        &self.embedding_model,
+                    )
+                    .await
+                    .map_err(map_story_memory_error)?;
+            }
+            PersistOp::Resolve {
+                fact_id,
+                world_min,
+                note,
+            } => {
+                self.db
+                    .resolve_bitemporal_fact(&self.run_id, &fact_id, world_min)
+                    .await
+                    .map_err(map_story_memory_error)?;
+                if let Some(note_fact) = note {
+                    self.db
+                        .insert_bitemporal_fact(&self.run_id, &note_fact, &self.embedding_model)
+                        .await
+                        .map_err(map_story_memory_error)?;
+                }
+            }
+            PersistOp::Reveal {
+                fact_id,
+                updated,
+                turn,
+            } => {
+                self.db
+                    .reveal_bitemporal_secret(
+                        &self.run_id,
+                        &fact_id,
+                        &updated,
+                        turn,
+                        &self.embedding_model,
+                    )
+                    .await
+                    .map_err(map_story_memory_error)?;
+            }
+        }
+
+        Ok(created_id)
+    }
+
+    async fn hydrate_dossiers_into(
+        &self,
+        graph: &mut InMemoryFactGraph,
+        query: &RetrievalQuery,
+    ) -> Result<(), MemoryError> {
+        let tiers: &[&str] = match query.audience {
+            MemoryAudience::Dm | MemoryAudience::Party | MemoryAudience::Member(_) => {
+                &["party", "public"]
+            }
+            MemoryAudience::Public | MemoryAudience::Npc(_) => &["public"],
+        };
+        let mut entity_ids: Vec<String> = query
+            .present_entity_ids
+            .iter()
+            .chain(&query.focus_entity_ids)
+            .map(|id| normalize_entity_id(id))
+            .filter(|id| !id.is_empty())
+            .collect();
+        entity_ids.sort();
+        entity_ids.dedup();
+        for entity_id in entity_ids {
+            for tier in tiers {
+                if graph.dossier(&entity_id, tier).is_some() {
+                    continue;
+                }
+                if let Some(row) = self
+                    .db
+                    .dossier(&self.run_id, &entity_id, tier)
+                    .await
+                    .map_err(map_story_memory_error)?
+                {
+                    graph.upsert_dossier(row_to_dossier(row));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl AsyncStoryMemoryStore for PostgresStoryMemoryAdapter {
+    fn apply_delta_async(&self, delta: FactDelta) -> MemoryFuture<'_, Option<FactId>> {
+        Box::pin(async move { self.apply_one_delta(delta).await })
+    }
+
+    fn apply_deltas_async(&self, deltas: Vec<FactDelta>) -> MemoryFuture<'_, Vec<FactId>> {
+        Box::pin(async move {
+            let mut created = Vec::new();
+            for delta in deltas {
+                if let Some(fact_id) = self.apply_one_delta(delta).await? {
+                    created.push(fact_id);
+                }
+            }
+            Ok(created)
+        })
+    }
+
+    fn retrieve_context_async<'a>(
+        &'a self,
+        query: &'a RetrievalQuery,
+        config: &'a MemoryEngineConfig,
+    ) -> MemoryFuture<'a, ContextPack> {
+        Box::pin(async move {
+            let cfg = config.clone().sanitized();
+            let pg_limit = cfg.max_prompt_facts.clamp(1, MAXIMUM_QUERY_EVENTS);
+            let pg_facts = self
+                .db
+                .search_bitemporal_facts(&self.run_id, query, &self.embedding_model, pg_limit)
+                .await
+                .map_err(map_story_memory_error)?;
+
+            let mut working_graph = self.graph.read().await.clone();
+            for fact in pg_facts {
+                if working_graph.fact(&fact.id).is_some() {
+                    continue;
+                }
+                // Best-effort hydration of remote rows; invalid or duplicate rows stay skipped.
+                let _ = working_graph.assert_fact(NewFact {
+                    id: Some(fact.id),
+                    kind: fact.kind,
+                    text: fact.text,
+                    subject_id: fact.subject_id,
+                    related_ids: fact.related_ids,
+                    place_id: fact.place_id,
+                    witness_ids: fact.witness_ids,
+                    visibility: fact.visibility,
+                    salience: fact.salience,
+                    valid_from_world_min: fact.valid_from_world_min,
+                    created_turn: fact.created_turn,
+                    source_turn_seq: fact.source_turn_seq,
+                    reveal_conditions: fact.reveal_conditions,
+                    embedding: fact.embedding,
+                });
+            }
+            self.hydrate_dossiers_into(&mut working_graph, query)
+                .await?;
+            Ok(retrieve_context(&working_graph, query, &cfg))
+        })
+    }
+
+    fn active_facts_at_async(&self, world_min: u64) -> MemoryFuture<'_, Vec<CanonicalFact>> {
+        Box::pin(async move {
+            self.db
+                .query_active_facts_at(&self.run_id, &MemoryAudience::Dm, world_min)
+                .await
+                .map_err(map_story_memory_error)
+        })
+    }
+
+    fn entity_async<'a>(&'a self, id: &'a str) -> MemoryFuture<'a, Option<EntityCard>> {
+        Box::pin(async move {
+            let graph = self.graph.read().await;
+            Ok(graph.entity(id).cloned())
+        })
+    }
+
+    fn resolve_entity_id_async<'a>(
+        &'a self,
+        name_or_id: &'a str,
+    ) -> MemoryFuture<'a, Option<EntityId>> {
+        Box::pin(async move {
+            let graph = self.graph.read().await;
+            Ok(graph.resolve_entity_id(name_or_id).map(str::to_owned))
+        })
+    }
+
+    fn entities_needing_dossier_async(&self, threshold: u32) -> MemoryFuture<'_, Vec<EntityId>> {
+        Box::pin(async move {
+            let graph = self.graph.read().await;
+            Ok(graph.entities_needing_dossier(threshold))
+        })
+    }
+
+    fn upsert_dossier_async(&self, dossier: EntityDossier) -> MemoryFuture<'_, ()> {
+        Box::pin(async move {
+            if let Some(row) = dossier_to_row(&dossier) {
+                self.db
+                    .put_dossier(&self.run_id, &row)
+                    .await
+                    .map_err(map_story_memory_error)?;
+            }
+            let mut graph = self.graph.write().await;
+            graph.upsert_dossier(dossier);
+            Ok(())
+        })
+    }
+
+    fn rewind_to_turn_seq_async(&self, max_seq: u64) -> MemoryFuture<'_, ()> {
+        Box::pin(async move {
+            self.db
+                .rewind_facts_to_turn_seq(&self.run_id, max_seq)
+                .await
+                .map_err(map_story_memory_error)?;
+            let mut graph = self.graph.write().await;
+            graph.rewind_to_turn_seq(max_seq);
+            Ok(())
+        })
+    }
+
+    fn snapshot_json_async(&self) -> MemoryFuture<'_, String> {
+        Box::pin(async move {
+            let graph = self.graph.read().await;
+            graph.snapshot_json()
+        })
+    }
+
+    fn restore_snapshot_json_async<'a>(&'a self, json: &'a str) -> MemoryFuture<'a, ()> {
+        Box::pin(async move {
+            let restored = InMemoryFactGraph::from_snapshot_json(json)?;
+            let facts: Vec<CanonicalFact> = restored.facts().cloned().collect();
+            for fact in &facts {
+                self.db
+                    .insert_bitemporal_fact(&self.run_id, fact, &self.embedding_model)
+                    .await
+                    .map_err(map_story_memory_error)?;
+            }
+            let mut graph = self.graph.write().await;
+            *graph = restored;
+            Ok(())
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1714,5 +3016,290 @@ mod tests {
         assert!(vector_literal(&vector).unwrap().starts_with("[0.5,0.5"));
         vector[3] = f32::NAN;
         assert!(vector_literal(&vector).is_err());
+    }
+
+    #[test]
+    fn bitemporal_migration_sql_is_included_and_idempotent() {
+        for required in [
+            "ALTER TABLE df_story.story_memory",
+            "ADD COLUMN IF NOT EXISTS witness_entity_ids TEXT[] NOT NULL DEFAULT '{}'",
+            "ADD COLUMN IF NOT EXISTS valid_from_world_min BIGINT NOT NULL DEFAULT 0",
+            "ADD COLUMN IF NOT EXISTS valid_until_world_min BIGINT",
+            "ADD COLUMN IF NOT EXISTS salience SMALLINT NOT NULL DEFAULT 3",
+            "CHECK (salience BETWEEN 1 AND 5)",
+            "ADD COLUMN IF NOT EXISTS fact_kind TEXT",
+            "ADD COLUMN IF NOT EXISTS reveal_conditions TEXT",
+            "CREATE INDEX IF NOT EXISTS story_memory_witness_idx",
+            "USING gin (witness_entity_ids)",
+            "CREATE INDEX IF NOT EXISTS story_memory_active_world_idx",
+            "(run_id, valid_from_world_min DESC)",
+            "WHERE status = 'active' AND valid_until_world_min IS NULL",
+        ] {
+            assert!(
+                BITEMPORAL_MIGRATION.contains(required),
+                "missing expected SQL fragment: {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn canonical_fact_roundtrips_through_new_event_and_stored_event() {
+        for kind in FactKind::ALL {
+            let fact = CanonicalFact {
+                id: format!("fact:{}", kind.key()),
+                kind,
+                status: FactStatus::Active,
+                text: format!("Canonical {} truth at Salt Pier.", kind.key()),
+                subject_id: "npc:orrin_pike".to_owned(),
+                related_ids: vec!["hero:brynn".to_owned(), "item:brass_key".to_owned()],
+                place_id: Some("place:salt_pier".to_owned()),
+                witness_ids: vec!["npc:orrin_pike".to_owned(), "hero:brynn".to_owned()],
+                visibility: FactVisibility::WitnessedOnly,
+                salience: 4,
+                valid_from_world_min: 120,
+                valid_until_world_min: None,
+                created_turn: 7,
+                superseded_by: None,
+                source_turn_seq: 19,
+                reveal_conditions: (kind == FactKind::Secret)
+                    .then(|| "Inspect the harbor ledger".to_owned()),
+                body_digest: compute_fact_digest(
+                    kind,
+                    "npc:orrin_pike",
+                    &format!("Canonical {} truth at Salt Pier.", kind.key()),
+                    Some("place:salt_pier"),
+                ),
+                embedding: None,
+            };
+
+            let new_event = canonical_fact_to_new_event("run-1", &fact);
+            assert_eq!(new_event.visibility, Visibility::Private);
+            assert_eq!(new_event.private_to.as_deref(), Some(PRIVATE_TO_WITNESSED));
+            assert_eq!(new_event.scene.as_deref(), Some("place:salt_pier"));
+            assert_eq!(new_event.source_seq, Some(19));
+            assert_eq!(new_event.game_revision, Some(7));
+
+            let (_, _, witness_entity_ids) =
+                fact_visibility_to_columns(&fact.visibility, &fact.witness_ids);
+            let stored = StoredEvent {
+                event_id: 42,
+                run_id: new_event.run_id.clone(),
+                natural_key: new_event.natural_key.clone(),
+                source: new_event.source.clone(),
+                game_revision: new_event.game_revision,
+                created_ms: 1_000,
+                kind: new_event.kind,
+                visibility: new_event.visibility,
+                private_to: new_event.private_to.clone(),
+                text: new_event.text.clone(),
+                scene: new_event.scene.clone(),
+                entities: new_event.entities.clone(),
+                rebuildable: new_event.rebuildable,
+                status: Status::Active,
+                supersedes_id: None,
+                superseded_by: None,
+                retired_reason: None,
+                embedding_model: None,
+                embedded: false,
+            };
+            let meta = BitemporalRowMeta {
+                source_seq: new_event.source_seq,
+                witness_entity_ids,
+                valid_from_world_min: 120,
+                valid_until_world_min: None,
+                salience: 4,
+                fact_kind: Some(kind.key().to_owned()),
+                reveal_conditions: fact.reveal_conditions.clone(),
+                superseded_by_key: None,
+            };
+
+            let restored = stored_event_to_canonical_fact(&stored, &meta);
+            assert_eq!(restored.id, fact.id);
+            assert_eq!(restored.kind, fact.kind);
+            assert_eq!(restored.status, FactStatus::Active);
+            assert_eq!(restored.subject_id, "npc:orrin_pike");
+            assert_eq!(restored.place_id.as_deref(), Some("place:salt_pier"));
+            assert_eq!(restored.visibility, FactVisibility::WitnessedOnly);
+            assert_eq!(restored.witness_ids, fact.witness_ids);
+            assert_eq!(restored.salience, 4);
+            assert_eq!(restored.valid_from_world_min, 120);
+            assert_eq!(restored.created_turn, 7);
+            assert_eq!(restored.source_turn_seq, 19);
+            assert_eq!(restored.reveal_conditions, fact.reveal_conditions);
+        }
+    }
+
+    #[test]
+    fn visibility_column_mapping_preserves_dm_only_isolation_and_0003_constraints() {
+        let cases = [
+            (
+                FactVisibility::Public,
+                vec!["npc:mira".to_owned()],
+                Visibility::Public,
+                None,
+                vec!["npc:mira".to_owned()],
+            ),
+            (
+                FactVisibility::Party,
+                vec!["hero:brynn".to_owned()],
+                Visibility::Party,
+                None,
+                vec!["hero:brynn".to_owned()],
+            ),
+            (
+                FactVisibility::WitnessedOnly,
+                vec![" NPC:Mira ".to_owned(), "npc:mira".to_owned()],
+                Visibility::Private,
+                Some(PRIVATE_TO_WITNESSED.to_owned()),
+                vec!["npc:mira".to_owned()],
+            ),
+            (
+                FactVisibility::PrivateTo(vec!["Hero:Brynn".to_owned()]),
+                vec![],
+                Visibility::Private,
+                Some("hero:brynn".to_owned()),
+                vec!["hero:brynn".to_owned()],
+            ),
+            (
+                FactVisibility::PrivateTo(vec!["hero:brynn".to_owned(), "npc:orrin".to_owned()]),
+                vec![],
+                Visibility::Private,
+                Some(PRIVATE_TO_MULTI.to_owned()),
+                vec!["hero:brynn".to_owned(), "npc:orrin".to_owned()],
+            ),
+            (
+                FactVisibility::DmOnly,
+                vec!["npc:mira".to_owned()],
+                Visibility::Private,
+                Some(PRIVATE_TO_DM_ONLY.to_owned()),
+                Vec::new(),
+            ),
+        ];
+
+        for (input_vis, witnesses, exp_vis, exp_private_to, exp_witnesses) in cases {
+            let (vis, private_to, stored_witnesses) =
+                fact_visibility_to_columns(&input_vis, &witnesses);
+            assert_eq!(vis, exp_vis);
+            assert_eq!(private_to, exp_private_to);
+            assert_eq!(stored_witnesses, exp_witnesses);
+            // Matches 0003_story_memory.sql CHECK ((visibility = 'private') = (private_to IS NOT NULL)).
+            assert_eq!(vis == Visibility::Private, private_to.is_some());
+
+            let roundtrip =
+                columns_to_fact_visibility(vis, private_to.as_deref(), &stored_witnesses);
+            let expected_roundtrip = match input_vis {
+                FactVisibility::PrivateTo(list) => {
+                    FactVisibility::PrivateTo(clean_witness_ids(&list))
+                }
+                other => other,
+            };
+            assert_eq!(roundtrip, expected_roundtrip);
+        }
+    }
+
+    #[test]
+    fn sql_audience_and_npc_witness_clauses_enforce_pre_ranking_non_leak() {
+        let mut dm_params = Params::default();
+        assert_eq!(
+            memory_audience_sql_clause(&MemoryAudience::Dm, &mut dm_params),
+            "TRUE"
+        );
+
+        let mut pub_params = Params::default();
+        let pub_clause = memory_audience_sql_clause(&MemoryAudience::Public, &mut pub_params);
+        assert_eq!(pub_clause, "m.visibility = 'public'");
+
+        let mut party_params = Params::default();
+        let party_clause = memory_audience_sql_clause(&MemoryAudience::Party, &mut party_params);
+        assert_eq!(party_clause, "m.visibility IN ('public', 'party')");
+
+        let mut npc_params = Params::default();
+        let npc_clause = memory_audience_sql_clause(
+            &MemoryAudience::Npc("NPC:Orrin_Pike".to_owned()),
+            &mut npc_params,
+        );
+        assert!(npc_clause.contains("m.visibility = 'public'"));
+        assert!(npc_clause.contains("$1::text = ANY(m.witness_entity_ids)"));
+        assert!(npc_clause.contains("m.private_to IS DISTINCT FROM '__dm_only__'"));
+        assert!(
+            !npc_clause.contains("'party'"),
+            "NPC SQL filter must never admit party-only facts"
+        );
+        assert_eq!(npc_params.values.len(), 1);
+
+        let mut fts_params = Params::default();
+        let fts_sql = bitemporal_fts_sql(
+            "run-9",
+            &MemoryAudience::Npc("npc:orrin".to_owned()),
+            None,
+            "harbor or toll".to_owned(),
+            16,
+            false,
+            &mut fts_params,
+        );
+        let where_pos = fts_sql.find("WHERE ").expect("WHERE clause");
+        let witness_pos = fts_sql
+            .find("ANY(m.witness_entity_ids)")
+            .expect("witness pre-filter");
+        let rank_pos = fts_sql
+            .find("ORDER BY ts_rank_cd")
+            .expect("FTS ranking clause");
+        assert!(where_pos < witness_pos && witness_pos < rank_pos);
+
+        let mut vec_params = Params::default();
+        let vec_sql = bitemporal_vector_sql(
+            "run-9",
+            &MemoryAudience::Npc("npc:orrin".to_owned()),
+            Some(240),
+            DEFAULT_EMBEDDING_MODEL,
+            "[0.1]".to_owned(),
+            16,
+            &mut vec_params,
+        );
+        let inner_where = vec_sql.find("WHERE ").expect("inner WHERE");
+        let inner_witness = vec_sql
+            .find("ANY(m.witness_entity_ids)")
+            .expect("inner witness pre-filter");
+        let inner_world_bound = vec_sql
+            .find("m.valid_from_world_min <=")
+            .expect("bitemporal time-travel filter");
+        let inner_order = vec_sql
+            .find("ORDER BY m.embedding <=>")
+            .expect("pgvector nearest-neighbor sort");
+        assert!(inner_where < inner_witness);
+        assert!(inner_witness < inner_world_bound);
+        assert!(inner_world_bound < inner_order);
+    }
+
+    #[test]
+    fn dossier_mapping_and_async_store_trait_bound_hold() {
+        fn assert_async_store<T: AsyncStoryMemoryStore>() {}
+        assert_async_store::<PostgresStoryMemoryAdapter>();
+
+        let public_dossier = EntityDossier {
+            entity_id: " NPC:Orrin ".to_owned(),
+            audience_tier: "public".to_owned(),
+            event_set_hash: "short-hash".to_owned(),
+            covered_fact_count: 3,
+            summary: "Harbor master of Salt Pier.".to_owned(),
+            updated_turn: 4,
+        };
+        let row = dossier_to_row(&public_dossier).expect("public dossier maps to row");
+        assert_eq!(row.entity_id, "npc:orrin");
+        assert_eq!(row.audience, "public");
+        assert_eq!(row.event_set_hash.len(), 64);
+        assert_eq!(row.summary, "Harbor master of Salt Pier.");
+        let restored = row_to_dossier(row);
+        assert_eq!(restored.entity_id, "npc:orrin");
+        assert_eq!(restored.audience_tier, "public");
+
+        let dm_dossier = EntityDossier {
+            audience_tier: "dm".to_owned(),
+            ..public_dossier
+        };
+        assert!(
+            dossier_to_row(&dm_dossier).is_none(),
+            "dm-only dossiers stay out of 0003 public/party entity_dossiers table"
+        );
     }
 }

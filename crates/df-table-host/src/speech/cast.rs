@@ -16,7 +16,7 @@ use df_providers::SupplierVoice;
 
 use super::request::{CastAnswerCause, VoiceCastError};
 use crate::persona::generate::text_request;
-use crate::persona::story::{JudgeRouteError, ask_request};
+use crate::persona::judge_route::{JudgeRouteError, ask_request};
 use crate::state::AppState;
 use crate::text::TextRoute;
 

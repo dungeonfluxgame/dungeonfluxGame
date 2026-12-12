@@ -1584,6 +1584,8 @@ async fn anchored_npc_speech_uses_sam3_bubble_and_clears_narration_box() {
         voice_gender: VoiceGender::Female,
         voice_age: VoiceAge::Adult,
         delivery: VoiceDelivery::Neutral,
+        spoken_performance: None,
+        emotion_shift: None,
         npc_knows: Vec::new(),
         addressed_npc: None,
     };
@@ -1629,6 +1631,8 @@ fn arrival_beat_instructions_and_unrequested_arrival_npc_deferral() {
         voice_gender: VoiceGender::Female,
         voice_age: VoiceAge::Adult,
         delivery: VoiceDelivery::Neutral,
+        spoken_performance: None,
+        emotion_shift: None,
         npc_knows: Vec::new(),
         addressed_npc: None,
     };
@@ -1875,6 +1879,7 @@ fn build_room_plate_prompt_is_deterministic_and_preserves_house_closing() {
             screen_position: ScreenPosition::Right,
             description: "Long polished bar stocked with casks and pewter mugs.".to_owned(),
         }],
+        discovered_features: Vec::new(),
     };
     let state = RoomState {
         party_staging: PartyStaging::Threshold {
@@ -2264,6 +2269,7 @@ fn npc_epistemic_facts_strictly_exclude_other_places_and_private_hero_details() 
             screen_position: ScreenPosition::Right,
             description: "Long counter lined with pewter mugs and casks.".to_owned(),
         }],
+        discovered_features: Vec::new(),
     };
     let room_state = RoomState {
         party_staging: PartyStaging::Threshold {
@@ -2294,6 +2300,7 @@ fn npc_epistemic_facts_strictly_exclude_other_places_and_private_hero_details() 
         presentation: Some("man".to_owned()),
         pronouns: "he/him".to_owned(),
         magic: None,
+        ..PartyHeroSnapshot::default()
     }];
     let mut witnessed_beats = vec![
         WitnessedBeat {
@@ -2302,12 +2309,14 @@ fn npc_epistemic_facts_strictly_exclude_other_places_and_private_hero_details() 
             speaker: Some("Kaelen".to_owned()),
             text: "I pull the black-wax notice off the charter board and slip it into my pocket."
                 .to_owned(),
+            present_npcs: Vec::new(),
         },
         WitnessedBeat {
             place_id: "lantern_crossroads".to_owned(),
             turn: 1,
             speaker: None,
             text: "Kaelen tucks the black-wax notice out of sight beneath his cloak.".to_owned(),
+            present_npcs: Vec::new(),
         },
     ];
     // Add 10 beats inside wayfarers_rest to verify both inclusion and 8-beat cap.
@@ -2317,6 +2326,7 @@ fn npc_epistemic_facts_strictly_exclude_other_places_and_private_hero_details() 
             turn,
             speaker: Some("Kaelen".to_owned()),
             text: format!("Tavern beat {turn} at the hearth."),
+            present_npcs: Vec::new(),
         });
     }
     let npc = NpcSpeech {
@@ -2325,6 +2335,8 @@ fn npc_epistemic_facts_strictly_exclude_other_places_and_private_hero_details() 
         voice_gender: VoiceGender::Female,
         voice_age: VoiceAge::Adult,
         delivery: VoiceDelivery::Neutral,
+        spoken_performance: None,
+        emotion_shift: None,
         npc_knows: Vec::new(),
         addressed_npc: None,
     };
@@ -2509,6 +2521,7 @@ fn room_plate_prompt_enforces_photorealism_and_preserves_heroes_on_verbose_bluep
         entry_threshold: "Heavy plank double doorway opening off the misty cobbled crossroads."
             .to_owned(),
         zones,
+        discovered_features: Vec::new(),
     };
     let room_state = RoomState {
         party_staging: PartyStaging::InZone {
@@ -2883,6 +2896,7 @@ fn camera_shot_schema_clock_rotation_and_focal_length_injection() {
         palette: "Dark oak.".to_owned(),
         entry_threshold: "Front door.".to_owned(),
         zones: Vec::new(),
+        discovered_features: Vec::new(),
     };
     let room_state = RoomState {
         party_staging: PartyStaging::Threshold {
@@ -3028,6 +3042,7 @@ fn room_plate_and_sam_candidates_enforce_npc_gender_presentation_matching_voice_
             screen_position: ScreenPosition::Right,
             description: "Long oak bar.".to_owned(),
         }],
+        discovered_features: Vec::new(),
     };
     let room_state = RoomState {
         party_staging: PartyStaging::Threshold {
@@ -3471,6 +3486,7 @@ fn build_room_plate_prompt_leads_with_current_action_and_combat_breaks_static_ba
             screen_position: ScreenPosition::Left,
             description: "Crackling fireplace with iron kettle.".to_owned(),
         }],
+        discovered_features: Vec::new(),
     };
     let room_state = RoomState {
         party_staging: PartyStaging::Threshold {
@@ -3709,6 +3725,7 @@ fn npc_epistemic_facts_include_legitimate_knowledge_and_leads_while_blocking_sec
             screen_position: ScreenPosition::Center,
             description: "Stacked shipping manifests and wax stamps.".to_owned(),
         }],
+        discovered_features: Vec::new(),
     };
     let room_state = RoomState {
         party_staging: PartyStaging::InZone {
@@ -3739,12 +3756,14 @@ fn npc_epistemic_facts_include_legitimate_knowledge_and_leads_while_blocking_sec
         presentation: Some("woman".to_owned()),
         pronouns: "she/her".to_owned(),
         magic: None,
+        ..PartyHeroSnapshot::default()
     }];
     let witnessed_beats = vec![WitnessedBeat {
         place_id: "lantern_crossroads".to_owned(),
         turn: 1,
         speaker: Some("Rihanna".to_owned()),
         text: "I pocket a black-wax secret letter behind the tavern barrel.".to_owned(),
+        present_npcs: Vec::new(),
     }];
     let npc = NpcSpeech {
         speaker: "Merren Flint".to_owned(),
@@ -3752,6 +3771,8 @@ fn npc_epistemic_facts_include_legitimate_knowledge_and_leads_while_blocking_sec
         voice_gender: VoiceGender::Male,
         voice_age: VoiceAge::Adult,
         delivery: VoiceDelivery::Neutral,
+        spoken_performance: None,
+        emotion_shift: None,
         npc_knows: vec![
             "Merren Flint is the Carters' Guild Clerk who authored the bounty notice.".to_owned(),
             "Notice text handed to Merren: 12 gp reward to trace the mud-crusted wagon in Market \
@@ -3951,6 +3972,7 @@ fn npc_dialogue_schema_and_exchange_target_validation_for_alpha_114() {
         presentation: Some("woman".to_owned()),
         pronouns: "she/her".to_owned(),
         magic: None,
+        ..PartyHeroSnapshot::default()
     }];
     let corin_speech = NpcSpeech {
         speaker: "Corin".to_owned(),
@@ -3958,6 +3980,8 @@ fn npc_dialogue_schema_and_exchange_target_validation_for_alpha_114() {
         voice_gender: VoiceGender::Male,
         voice_age: VoiceAge::Adult,
         delivery: VoiceDelivery::Neutral,
+        spoken_performance: None,
+        emotion_shift: None,
         npc_knows: Vec::new(),
         addressed_npc: Some("Darren".to_owned()),
     };
@@ -4507,6 +4531,7 @@ fn scene_plate_prompts_and_storyteller_instruction_enforce_gaze_and_focal_point_
                 description: "Wide stone fireplace with iron kettle.".to_owned(),
             },
         ],
+        discovered_features: Vec::new(),
     };
 
     let state_threshold_with_occupant = RoomState {
@@ -4645,6 +4670,7 @@ fn scene_plate_prompts_and_storyteller_instruction_enforce_gaze_and_focal_point_
         palette: "Charcoal flagstone, smoked oak beams, tarnished brass fittings. ".repeat(15),
         entry_threshold: "Tall arched timber double doors bound in iron straps. ".repeat(10),
         zones: verbose_zones,
+        discovered_features: Vec::new(),
     };
     let verbose_prompt = scene_plate::build_room_plate_prompt(
         "The Grand Exchange Hall",
@@ -4733,6 +4759,7 @@ fn room_plate_preserves_staging_and_occupants_with_verbose_blueprint_and_heroes_
         entry_threshold: "Open wooden doorway beneath a blue lintel, facing the bread counter. "
             .repeat(10),
         zones: verbose_zones,
+        discovered_features: Vec::new(),
     };
     let room_state = RoomState {
         party_staging: PartyStaging::Threshold {
@@ -5040,6 +5067,8 @@ async fn alpha_127_plate_swap_and_speaker_switch_clear_orphaned_hero3_bubble() {
         voice_gender: VoiceGender::Female,
         voice_age: VoiceAge::Adult,
         delivery: VoiceDelivery::Neutral,
+        spoken_performance: None,
+        emotion_shift: None,
         npc_knows: Vec::new(),
         addressed_npc: None,
     };
@@ -5305,6 +5334,8 @@ async fn alpha_133_female_hero_emits_she_her_in_turn_and_npc_epistemic_facts() {
         voice_gender: VoiceGender::Male,
         voice_age: VoiceAge::Adult,
         delivery: VoiceDelivery::Neutral,
+        spoken_performance: None,
+        emotion_shift: None,
         npc_knows: Vec::new(),
         addressed_npc: None,
     };
@@ -5525,6 +5556,8 @@ async fn alpha_124_voice_age_child_parses_and_routes_to_speak_as_with_profile() 
             witnessed_beats: Vec::new(),
             story_leads: Vec::new(),
             last_camera_shot: None,
+            hero_visual_conditions: std::collections::BTreeMap::new(),
+            npc_voice_aliases: std::collections::BTreeMap::new(),
         },
     );
 
@@ -5870,6 +5903,8 @@ async fn alpha_137_same_room_turn_keeps_in_flight_render_while_room_change_super
             witnessed_beats: Vec::new(),
             story_leads: Vec::new(),
             last_camera_shot: None,
+            hero_visual_conditions: std::collections::BTreeMap::new(),
+            npc_voice_aliases: std::collections::BTreeMap::new(),
         },
     );
     let slot = handle.plate_slot();
@@ -6139,6 +6174,7 @@ async fn alpha_144_and_145_npc_rename_reconciles_state_atlas_voice_alias_and_sam
                     screen_position: ScreenPosition::Left,
                     description: "Canvas stall over a sewer grate.".to_owned(),
                 }],
+                discovered_features: Vec::new(),
             },
             RoomState {
                 party_staging: PartyStaging::Threshold {
@@ -6313,6 +6349,7 @@ fn alpha_141_persistent_visual_conditions_update_clear_and_inject_into_plate_pro
         presentation: Some("woman".to_owned()),
         pronouns: "she/her".to_owned(),
         magic: None,
+        ..PartyHeroSnapshot::default()
     }];
     let mut state = DmLoopState {
         adventure_title: "Free Roam".to_owned(),
@@ -6379,6 +6416,7 @@ fn alpha_141_persistent_visual_conditions_update_clear_and_inject_into_plate_pro
             screen_position: ScreenPosition::Center,
             description: "Heavy iron grate beside the blue stall.".to_owned(),
         }],
+        discovered_features: Vec::new(),
     };
     let room_state = RoomState {
         party_staging: PartyStaging::InZone {
@@ -6764,6 +6802,7 @@ async fn alpha_163_active_battle_suppresses_turn_and_clock_scene_plate_renders()
         presentation: Some("woman".to_owned()),
         pronouns: "she/her".to_owned(),
         magic: None,
+        ..PartyHeroSnapshot::default()
     }];
 
     turn_loop::apply_storyteller_turn(
@@ -6853,6 +6892,8 @@ async fn alpha_166_plate_swap_preserves_active_speaking_npc_and_clears_stale() {
         voice_gender: VoiceGender::Female,
         voice_age: VoiceAge::Adult,
         delivery: VoiceDelivery::Hushed,
+        spoken_performance: None,
+        emotion_shift: None,
         npc_knows: Vec::new(),
         addressed_npc: None,
     };
@@ -7040,6 +7081,7 @@ fn alpha_158_turn_schema_has_magic_action_and_facts_surface_hero_magic() {
         presentation: Some("woman".to_owned()),
         pronouns: "she/her".to_owned(),
         magic: Some(magic),
+        ..PartyHeroSnapshot::default()
     }];
     let state = DmLoopState {
         adventure_title: "Lantern Crossroads".to_owned(),
@@ -7344,5 +7386,367 @@ async fn beat_inset_render_keeps_room_anchor_fifo_caps_at_three_and_auto_signs_m
     assert!(
         signed_names.contains(&board.insets[2].media),
         "media_links.rs must automatically extract StoryboardInset.media: {signed_names:?}"
+    );
+}
+
+#[test]
+fn emotion_shift_and_expressive_schema_roundtrip_and_strip_display_tags() {
+    let turn_schema = storyteller_turn_schema();
+    let turn_required = turn_schema["required"]
+        .as_array()
+        .expect("turn required array");
+    assert!(turn_required.iter().any(|f| f == "narration_delivery"));
+    assert!(turn_required.iter().any(|f| f == "narration_performance"));
+
+    let npc_obj = &turn_schema["properties"]["npc_speech"]["anyOf"][1];
+    let npc_required = npc_obj["required"].as_array().expect("npc required");
+    assert!(npc_required.iter().any(|f| f == "spoken_performance"));
+    assert!(npc_required.iter().any(|f| f == "emotion_shift"));
+
+    let dialogue_schema = npc_dialogue_schema();
+    let dialogue_required = dialogue_schema["required"]
+        .as_array()
+        .expect("dialogue required");
+    assert!(dialogue_required.iter().any(|f| f == "spoken_performance"));
+    assert!(dialogue_required.iter().any(|f| f == "emotion_shift"));
+
+    let parsed_reply = parse_npc_dialogue_reply(&json!({
+        "line": "[sighs heavily] You shouldn't have mentioned the Third Bell.",
+        "delivery": "solemn",
+        "spoken_performance": null,
+        "emotion_shift": {
+            "primary_emotion": "grieving",
+            "intensity": 78,
+            "underlying_feeling": "old survivor's guilt",
+            "triggered_by": "hero asked about the Toll Mutiny",
+            "rapport_delta": -5,
+            "hero_feeling": "wary of prying questions"
+        },
+        "addressed_npc": null
+    }))
+    .expect("parse reply with emotion_shift and stray tag");
+    assert_eq!(
+        parsed_reply.line, "You shouldn't have mentioned the Third Bell.",
+        "display line must strip stray inline v3 tags"
+    );
+    assert_eq!(
+        parsed_reply.spoken_performance.as_deref(),
+        Some("[sighs heavily] You shouldn't have mentioned the Third Bell."),
+        "stray inline v3 tag preserved in spoken_performance when omitted"
+    );
+    let shift = parsed_reply.emotion_shift.expect("emotion_shift parsed");
+    assert_eq!(shift.primary_emotion, "grieving");
+    assert_eq!(shift.intensity, 78);
+    assert_eq!(shift.rapport_delta, -5);
+
+    let raw_turn = json!({
+        "narration": "[lowers voice] Lanterns sway over the cold stone pier.",
+        "narration_delivery": "hushed",
+        "narration_performance": null,
+        "speaker": "Storyteller",
+        "speaker_kind": "storyteller",
+        "npc_speech": null,
+        "scene_npcs": [],
+        "location": "Salt-Rib Pier",
+        "prompt_for_party": "What do you do next?",
+        "suggested_actions": [],
+        "story_lead_update": null,
+        "music_mood": "mystery",
+        "camera_shot": "establishing_wide",
+        "render_scene_plate": false,
+        "scene_visual_prompt": "",
+        "roll_request": null,
+        "combat_trigger": null,
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+    let parsed_turn = parse_turn_response(&raw_turn, &[1]).expect("parse turn");
+    assert_eq!(
+        parsed_turn.narration,
+        "Lanterns sway over the cold stone pier."
+    );
+    assert_eq!(parsed_turn.narration_delivery, Some(VoiceDelivery::Hushed));
+    assert_eq!(
+        parsed_turn.narration_performance.as_deref(),
+        Some("[lowers voice] Lanterns sway over the cold stone pier.")
+    );
+}
+
+#[tokio::test]
+async fn env_var_max_exchange_beats_above_three_and_stall_turns_world_move_on_zero_minute_turns() {
+    // 1. Verify DF_NARRATIVE_MAX_EXCHANGE_BEATS=5 allows 5 NPC-to-NPC replies (exceeding legacy
+    //    cap 3) while MAXIMUM_NPC_EXCHANGE_BEATS remains 3.
+    assert_eq!(MAXIMUM_NPC_EXCHANGE_BEATS, 3);
+    let (_dir, app) = build_test_app();
+    seat_test_hero(&app, 1, "Aria").await;
+
+    let mut cfg = df_narrative::engine::NarrativeEngineConfig::default().sanitized();
+    cfg.max_exchange_beats = 5;
+    cfg.stall_turns_world_move = 2;
+
+    let port = CountingTtsPort::new(b"ID3-fake-mp3-audio-payload".to_vec());
+    let speech = Speech::new(Arc::clone(&app), Arc::clone(&port) as Arc<dyn SpeechPort>);
+    app.playground()
+        .change_all(vec![ControlsChange::Tts(true)], &[], 0, |_| {})
+        .expect("enable tts");
+    app.set_speech(speech);
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let script = Arc::new(ScriptedBackend::new(
+        vec![
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "narration": "",
+                "speaker": "Corin",
+                "speaker_kind": "npc",
+                "npc_speech": {
+                    "speaker": "Corin",
+                    "line": "Draft.",
+                    "voice_gender": "male",
+                    "npc_knows": [],
+                    "addressed_npc": "Darren"
+                },
+                "scene_npcs": [
+                    { "name": "Corin", "look": "lantern-maker", "voice_gender": "male" },
+                    { "name": "Darren", "look": "cooper", "voice_gender": "male" }
+                ],
+                "location": "Salt-Rib Pier",
+                "prompt_for_party": "What do you do?",
+                "suggested_actions": [],
+                "story_lead_update": null,
+                "music_mood": "calm",
+                "camera_shot": "two_shot",
+                "render_scene_plate": false,
+                "scene_visual_prompt": "",
+                "roll_request": null,
+                "combat_trigger": null,
+                "spatial_update": { "action": "stay" },
+                "discoveries": [],
+                "place_mutations": [],
+                "arrival_mode": "none",
+                "room_blueprint": null,
+                "room_state_delta": null
+            }))),
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "line": "Beat zero, Darren?",
+                "addressed_npc": "Darren"
+            }))),
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "line": "Beat one, Corin.",
+                "addressed_npc": "Corin"
+            }))),
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "line": "Beat two, Darren.",
+                "addressed_npc": "Darren"
+            }))),
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "line": "Beat three, Corin.",
+                "addressed_npc": "Corin"
+            }))),
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "line": "Beat four, Darren.",
+                "addressed_npc": "Darren"
+            }))),
+            TextReceipt::from(TextOutcome::Answered(json!({
+                "line": "Beat five, Corin.",
+                "addressed_npc": "Corin"
+            }))),
+        ],
+        Arc::clone(&calls),
+    ));
+    app.set_text(Arc::new(TextRuntime::new(
+        BackendChoice::Scripted(script, None),
+        Arc::new(|_| {}),
+    )));
+
+    app.narrative()
+        .open_opening_scene(&app, AdventureMode::FreeRoam)
+        .await;
+    app.narrative().with_v2_mut(&app, |v2| {
+        v2.config = cfg.clone();
+    });
+
+    let ask_1 = app.seats().talk().ask_of(1).expect("opening ask").id;
+    app.seats()
+        .say(
+            1,
+            Line {
+                text: "Corin, talk it out with Darren.".to_owned(),
+                to: Some("Corin".to_owned()),
+                kind: SayKind::Answer,
+                thing: None,
+                ask: Some(ask_1),
+            },
+        )
+        .expect("say");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let logs = loop {
+        let entries: Vec<String> = app
+            .log()
+            .after_sequence(0, usize::MAX)
+            .into_iter()
+            .map(|entry| entry.text)
+            .collect();
+        if entries
+            .iter()
+            .any(|l| l.contains("npc_exchange_beat beat=5"))
+        {
+            break entries;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for 5th NPC exchange beat; calls={} logs={entries:?}",
+            calls.load(Ordering::SeqCst)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(
+        logs.iter().any(|l| l.contains("npc_exchange_beat beat=5")),
+        "expected 5th NPC exchange beat when max_exchange_beats=5: {logs:?}"
+    );
+
+    // 2. Verify DF_NARRATIVE_STALL_TURNS_WORLD_MOVE=2 fires a Front portent on zero-minute turns.
+    let forged = super::engine_v2::deterministic_grounded_wonder_world(None, &[], &cfg, None);
+    let mut forged_graph = df_knowledge::memory::InMemoryFactGraph::new();
+    let forged_runtime = df_narrative::engine::StoryRuntimeState::from_forged_world(
+        forged.blueprint,
+        forged.opening_place_id.clone(),
+        &mut forged_graph,
+        0,
+    );
+    app.narrative().with_v2_mut(&app, |v2| {
+        v2.config = cfg.clone();
+        v2.replace_state(forged_runtime, forged_graph)
+            .expect("seed forged v2 state");
+    });
+
+    let mut stall_state = DmLoopState {
+        adventure_title: "Marrowharbor".to_owned(),
+        adventure_mode: AdventureMode::FreeRoam,
+        current_location: "Salt-Rib Pier".to_owned(),
+        total_scenes: 1,
+        scene_index: 1,
+        turn_number: 1,
+        turns_since_last_plate: 0,
+        recent_rolls: Vec::new(),
+        scene_npcs: Vec::new(),
+        witnessed_beats: Vec::new(),
+        story_leads: Vec::new(),
+        last_camera_shot: None,
+        last_npc_speaker: None,
+        last_activity_at: std::time::Instant::now(),
+        last_clock_refresh_at: None,
+        active_tv_speech_until: None,
+        hero_visual_conditions: BTreeMap::new(),
+        npc_visual_conditions: BTreeMap::new(),
+        npc_voice_aliases: BTreeMap::new(),
+    };
+    let zero_min_turn = parse_turn_response(
+        &json!({
+            "narration": "Mist drifts over the pier pilings.",
+            "speaker": "Storyteller",
+            "speaker_kind": "storyteller",
+            "npc_speech": null,
+            "scene_npcs": [],
+            "location": "Salt-Rib Pier",
+            "prompt_for_party": "What do you do?",
+            "suggested_actions": [],
+            "story_lead_update": null,
+            "music_mood": "calm",
+            "camera_shot": "establishing_wide",
+            "render_scene_plate": false,
+            "scene_visual_prompt": "",
+            "roll_request": null,
+            "combat_trigger": null,
+            "spatial_update": { "action": "stay" },
+            "discoveries": [],
+            "place_mutations": [],
+            "arrival_mode": "none",
+            "room_blueprint": null,
+            "room_state_delta": null
+        }),
+        &[1],
+    )
+    .expect("turn");
+    let party = vec![PartyHeroSnapshot {
+        seat: 1,
+        name: "Aria".to_owned(),
+        species: "Elf".to_owned(),
+        class: "Ranger".to_owned(),
+        level: 1,
+        presentation: Some("woman".to_owned()),
+        pronouns: "she/her".to_owned(),
+        ..PartyHeroSnapshot::default()
+    }];
+    let initial_place = app
+        .narrative()
+        .with_v2_ref(&app, |v2| v2.runtime.current_place_id.clone());
+    let initial_fired: usize = app.narrative().with_v2_ref(&app, |v2| {
+        v2.runtime
+            .fronts
+            .iter()
+            .flat_map(|f| f.portents.iter())
+            .filter(|p| p.fired)
+            .count()
+    });
+    app.narrative().with_v2_mut(&app, |v2| {
+        v2.runtime.turns_since_progress = 0;
+    });
+
+    stall_state.turn_number = 10;
+    turn_loop::commit_v2_turn_effects(
+        &app,
+        &stall_state,
+        &zero_min_turn,
+        &party,
+        &initial_place,
+        0,
+        None,
+        &[],
+        false,
+    );
+    let after_one_fired: usize = app.narrative().with_v2_ref(&app, |v2| {
+        v2.runtime
+            .fronts
+            .iter()
+            .flat_map(|f| f.portents.iter())
+            .filter(|p| p.fired)
+            .count()
+    });
+    assert_eq!(after_one_fired, initial_fired);
+
+    stall_state.turn_number = 11;
+    turn_loop::commit_v2_turn_effects(
+        &app,
+        &stall_state,
+        &zero_min_turn,
+        &party,
+        &initial_place,
+        0,
+        None,
+        &[],
+        false,
+    );
+    let (after_two_fired, reset_stall) = app.narrative().with_v2_ref(&app, |v2| {
+        let fired = v2
+            .runtime
+            .fronts
+            .iter()
+            .flat_map(|f| f.portents.iter())
+            .filter(|p| p.fired)
+            .count();
+        (fired, v2.runtime.turns_since_progress)
+    });
+    assert!(
+        after_two_fired > initial_fired,
+        "stall_turns_world_move=2 must fire an off-screen Front portent on zero-minute turns"
+    );
+    assert_eq!(
+        reset_stall, 0,
+        "turns_since_progress must reset to 0 after firing the stalled world move"
     );
 }

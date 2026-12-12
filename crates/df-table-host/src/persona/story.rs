@@ -201,8 +201,6 @@ macro_rules! content_safety_rule {
         )
     };
 }
-pub(crate) use content_safety_rule;
-
 /// Shared SRD 5.2.1 / zero-WotC-PI / zero-NSFW directive embedded in all storyteller prompts.
 pub(crate) const CONTENT_SAFETY_DIRECTIVE: &str = content_safety_rule!();
 const _: () = assert!(!CONTENT_SAFETY_DIRECTIVE.is_empty());
@@ -1898,9 +1896,136 @@ async fn plot(routes: &StoryRoutes, request: &StoryRequest) -> Result<Story, Sto
     Ok(story)
 }
 
+/// Validates a Pass-1 (`story_spine`) answer before Pass 2 runs: non-empty `hook`/`truth`/`motive`,
+/// valid character ids/parts/seated constraints, `secrets` (`plain_id`, non-empty `text` and
+/// `reveal_conditions`, every `known_by` in Pass-1 `characters`), valid `culprit`, and coherent
+/// `bonds`.
+fn check_spine_answer(
+    answer: &Value,
+    cast: &[String],
+    taken: &[String],
+    seated: bool,
+) -> Result<Value, StoryError> {
+    let _ = text_of(answer, "hook")?;
+    let _ = text_of(answer, "truth")?;
+    let _ = text_of(answer, "motive")?;
+
+    let mut character_ids: Vec<String> = Vec::new();
+    let mut character_secrets: Vec<(String, Vec<PersonaSecret>)> = Vec::new();
+    for listed in list_of(answer, "characters")? {
+        let id = text_of(listed, "id")?;
+        if !plain_id(&id) || character_ids.contains(&id) {
+            return Err(malformed(format!(
+                "character id '{id}' is not a new plain id"
+            )));
+        }
+        let new = flag_of(listed, "new")?;
+        if new && id.split('_').any(|word| HIDDEN_PARTS.contains(&word)) {
+            return Err(malformed(format!(
+                "'{id}' names a part its character hides; an id is shown to whoever learns them"
+            )));
+        }
+        if new == (cast.contains(&id) || taken.contains(&id)) {
+            return Err(malformed(format!(
+                "'{id}' is marked new={new} against the cast"
+            )));
+        }
+        let part = text_of(listed, "part")?;
+        if !PARTS.contains(&part.as_str()) {
+            return Err(malformed(format!("'{part}' is not a part")));
+        }
+        if seated && part == super::story_next::PLAYER {
+            return Err(malformed(format!(
+                "'{id}' is written in the player part at a seated table"
+            )));
+        }
+        let secrets = listed
+            .get("secrets")
+            .and_then(Value::as_array)
+            .ok_or_else(|| malformed("a character's 'secrets' is not a list"))?
+            .iter()
+            .map(|secret| {
+                PersonaSecret::deserialize(secret)
+                    .map_err(|error| malformed(format!("a secret of '{id}': {error}")))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for secret in &secrets {
+            if !plain_id(&secret.id) {
+                return Err(malformed(format!(
+                    "secret id '{}' is not a plain id",
+                    secret.id
+                )));
+            }
+            if secret.text.trim().is_empty() {
+                return Err(malformed(format!(
+                    "secret '{}' of '{id}' has empty text",
+                    secret.id
+                )));
+            }
+            if secret.reveal_conditions.is_empty()
+                || secret
+                    .reveal_conditions
+                    .iter()
+                    .any(|condition| condition.trim().is_empty())
+            {
+                return Err(malformed(format!(
+                    "secret '{}' of '{id}' must include non-empty reveal_conditions",
+                    secret.id
+                )));
+            }
+        }
+        character_secrets.push((id.clone(), secrets));
+        character_ids.push(id);
+    }
+    let culprit = text_of(answer, "culprit")?;
+    if !character_ids.contains(&culprit) {
+        return Err(malformed(format!("culprit '{culprit}' is no character")));
+    }
+    for (holder, secrets) in &character_secrets {
+        for secret in secrets {
+            if let Some(stranger) = secret
+                .known_by
+                .iter()
+                .find(|known_id| !character_ids.contains(known_id))
+            {
+                return Err(malformed(format!(
+                    "secret '{}' of '{holder}' is known_by '{stranger}', not in Pass-1 characters",
+                    secret.id
+                )));
+            }
+        }
+    }
+    let bonds = match answer.get("bonds") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(value) => Vec::<CharacterBond>::deserialize(value)
+            .map_err(|error| malformed(format!("'bonds': {error}")))?,
+    };
+    let char_refs: Vec<&str> = character_ids.iter().map(String::as_str).collect();
+    let view = StoryBlueprintView {
+        character_ids: &char_refs,
+        scene_ids: &[],
+        way_stage_ids: &[],
+        evidence: &[],
+        bonds: &bonds,
+        encounters: &[],
+        surprises: &[],
+    };
+    if let Err(issues) = validate_story_coherence(&view) {
+        let summary = issues
+            .into_iter()
+            .map(|issue| issue.to_string())
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(malformed(format!(
+            "spine coherence check failed: {summary}"
+        )));
+    }
+    Ok(answer.clone())
+}
+
 /// Runs the two-pass coherent plot pipeline:
 /// 1. Pass 1 (`story_spine`): generates genre, spine, cast with backstories, and cast bonds,
-///    validating cast ids, seated constraints, and bond coherence.
+///    validating cast ids, seated constraints, secrets, and bond coherence.
 /// 2. Pass 2 (`story_weave`): feeds the validated Pass 1 spine into scene, evidence, beat, way,
 ///    encounter, and foreshadowed-surprise generation, then validates full story coherence.
 async fn plot_two_pass(
@@ -1917,66 +2042,7 @@ async fn plot_two_pass(
         schema: spine_schema(request.seated),
     };
     let check_spine = |answer: &Value| -> Result<Value, StoryError> {
-        let mut character_ids: Vec<String> = Vec::new();
-        for listed in list_of(answer, "characters")? {
-            let id = text_of(listed, "id")?;
-            if !plain_id(&id) || character_ids.contains(&id) {
-                return Err(malformed(format!(
-                    "character id '{id}' is not a new plain id"
-                )));
-            }
-            let new = flag_of(listed, "new")?;
-            if new && id.split('_').any(|word| HIDDEN_PARTS.contains(&word)) {
-                return Err(malformed(format!(
-                    "'{id}' names a part its character hides; an id is shown to whoever learns them"
-                )));
-            }
-            if new == (request.cast.contains(&id) || taken.contains(&id)) {
-                return Err(malformed(format!(
-                    "'{id}' is marked new={new} against the cast"
-                )));
-            }
-            let part = text_of(listed, "part")?;
-            if !PARTS.contains(&part.as_str()) {
-                return Err(malformed(format!("'{part}' is not a part")));
-            }
-            if request.seated && part == super::story_next::PLAYER {
-                return Err(malformed(format!(
-                    "'{id}' is written in the player part at a seated table"
-                )));
-            }
-            character_ids.push(id);
-        }
-        let culprit = text_of(answer, "culprit")?;
-        if !character_ids.contains(&culprit) {
-            return Err(malformed(format!("culprit '{culprit}' is no character")));
-        }
-        let bonds = match answer.get("bonds") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(value) => Vec::<CharacterBond>::deserialize(value)
-                .map_err(|error| malformed(format!("'bonds': {error}")))?,
-        };
-        let char_refs: Vec<&str> = character_ids.iter().map(String::as_str).collect();
-        let view = StoryBlueprintView {
-            character_ids: &char_refs,
-            scene_ids: &[],
-            way_stage_ids: &[],
-            evidence: &[],
-            bonds: &bonds,
-            encounters: &[],
-            surprises: &[],
-        };
-        if let Err(issues) = validate_story_coherence(&view) {
-            let summary = issues
-                .into_iter()
-                .map(|issue| issue.to_string())
-                .collect::<Vec<_>>()
-                .join("; ");
-            return Err(malformed(format!(
-                "spine coherence check failed: {summary}"
-            )));
-        }
-        Ok(answer.clone())
+        check_spine_answer(answer, &request.cast, taken, request.seated)
     };
     let mut spine_refusals: Vec<String> = Vec::new();
     let spine = loop {
@@ -3361,5 +3427,100 @@ mod session_isolation_tests {
         super::write_story_file(&path_a, "{}").expect("writes session A story");
         assert!(path_a.exists());
         assert!(!path_b.exists());
+    }
+}
+
+#[cfg(test)]
+mod check_spine_tests {
+    use serde_json::{Value, json};
+
+    use super::check_spine_answer;
+
+    fn valid_spine() -> Value {
+        json!({
+            "genre": "mystery",
+            "title": "The Stolen Seal",
+            "hook": "The town seal vanished from the harbour counting house.",
+            "truth": "The harbour merchant hid the seal inside the watchman's satchel.",
+            "culprit": "harbour_merchant",
+            "motive": "The watchman spotted him bribing the river gate.",
+            "closing_questions": ["Who took the town seal?"],
+            "characters": [
+                {
+                    "id": "watchman",
+                    "name": "Kael",
+                    "new": false,
+                    "part": "accused",
+                    "role": "A river-gate watchman.",
+                    "secrets": []
+                },
+                {
+                    "id": "harbour_merchant",
+                    "name": "Oswin Tarr",
+                    "new": true,
+                    "part": "framer",
+                    "role": "A merchant with unpaid guild debts.",
+                    "secrets": [{
+                        "id": "planted_seal",
+                        "text": "He slipped the town seal into the watchman's satchel.",
+                        "sensitivity": "critical",
+                        "reveal_conditions": ["confronted with the gate ledger"],
+                        "known_by": ["harbour_merchant"]
+                    }]
+                }
+            ],
+            "bonds": [{
+                "from": "harbour_merchant",
+                "to": "watchman",
+                "kind": "rival",
+                "history": "Argued over harbour tolls last winter.",
+                "public": true
+            }]
+        })
+    }
+
+    #[test]
+    fn check_spine_accepts_valid_pass_one_spine() {
+        let cast = vec!["watchman".to_owned()];
+        let spine = valid_spine();
+        assert!(check_spine_answer(&spine, &cast, &[], false).is_ok());
+    }
+
+    #[test]
+    fn check_spine_rejects_invalid_secret_id_and_unknown_known_by() {
+        let cast = vec!["watchman".to_owned()];
+
+        let mut bad_secret_id = valid_spine();
+        bad_secret_id["characters"][1]["secrets"][0]["id"] = json!("Bad Secret!");
+        let err = check_spine_answer(&bad_secret_id, &cast, &[], false)
+            .expect_err("non-plain secret.id must fail Pass 1");
+        assert!(err.to_string().contains("not a plain id"), "got: {err}");
+
+        let mut unknown_knower = valid_spine();
+        unknown_knower["characters"][1]["secrets"][0]["known_by"] = json!(["ghost_witness"]);
+        let err = check_spine_answer(&unknown_knower, &cast, &[], false)
+            .expect_err("unknown known_by id must fail Pass 1");
+        assert!(err.to_string().contains("ghost_witness"), "got: {err}");
+
+        let mut empty_reveal = valid_spine();
+        empty_reveal["characters"][1]["secrets"][0]["reveal_conditions"] = json!([]);
+        let err = check_spine_answer(&empty_reveal, &cast, &[], false)
+            .expect_err("empty reveal_conditions must fail Pass 1");
+        assert!(err.to_string().contains("reveal_conditions"), "got: {err}");
+    }
+
+    #[test]
+    fn check_spine_rejects_empty_hook_truth_or_motive() {
+        let cast = vec!["watchman".to_owned()];
+        for field in ["hook", "truth", "motive"] {
+            let mut broken = valid_spine();
+            broken[field] = json!("   ");
+            let err = check_spine_answer(&broken, &cast, &[], false)
+                .expect_err("blank spine field must fail Pass 1");
+            assert!(
+                err.to_string().contains(field),
+                "expected error mentioning {field}, got: {err}"
+            );
+        }
     }
 }

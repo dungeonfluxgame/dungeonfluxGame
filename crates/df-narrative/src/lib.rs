@@ -3,6 +3,7 @@ mod beat_selection;
 mod bookend;
 mod combat_bridge;
 mod convergence;
+pub mod engine;
 mod story_blueprint;
 mod thread_progress;
 mod threat_relevance;
@@ -44,4 +45,9 @@ pub use beat_selection::{
 
 pub use bookend::{
     BookendEvidenceError, BookendEvidenceLimits, BookendEvidenceRequest, select_bookend_evidence,
+};
+
+pub use engine::{
+    EMOTION_DECAY_TURNS_VARIABLE, EXPRESSIVE_TTS_VARIABLE, MAXIMUM_EMOTION_DECAY_TURNS,
+    MINIMUM_EMOTION_DECAY_TURNS,
 };

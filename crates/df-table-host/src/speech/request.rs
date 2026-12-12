@@ -17,7 +17,7 @@ use super::limits::{MAXIMUM_KEY_TERM_CHARACTERS, MAXIMUM_KEY_TERM_WORDS, MAXIMUM
 use crate::dev_http::{BodyError, DevReply, QueryError, RouteError};
 use crate::io_cause::IoCause;
 use crate::persona::PersonaError;
-use crate::persona::story::JudgeRouteError;
+use crate::persona::judge_route::JudgeRouteError;
 use crate::playground::PlaygroundChangeError;
 
 // The page reads these, so the page owns them and the JSON is one.

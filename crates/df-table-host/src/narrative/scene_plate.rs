@@ -1608,34 +1608,42 @@ pub(super) fn build_turn_plate_prompt_with_context(input: TurnPlatePromptInput<'
     };
 
     let mut cast_parts = Vec::new();
-    let conditioned_npcs: Vec<String> = scene_npcs
+    let mut has_npc_condition = false;
+    let visible_npcs: Vec<String> = scene_npcs
         .iter()
         .filter_map(|npc| {
             let condition = npc_condition_for(&npc.name, npc_conditions);
             let tag = cast_tag_for_npc(&npc.name, cast_sheet_tags);
-            if condition.is_none() && tag.is_none() {
+            let has_look = !npc.look.trim().is_empty();
+            if condition.is_none() && tag.is_none() && !has_look {
                 return None;
             }
-            let look = npc_look_with_profile(
+            let raw_look = npc_look_with_profile(
                 &npc.look,
                 Some(npc.voice_gender.key()),
                 Some(npc.voice_age.key()),
             );
+            let look = truncate_at_word_boundary(&raw_look, MAXIMUM_HERO_INLINE_CHARS);
             let prefix = tag.map_or_else(String::new, |t| format!("{t} "));
             match condition {
-                Some(cond) => Some(format!(
-                    "{prefix}{look} — CURRENT PHYSICAL CONDITION visibly rendered on top of \
-                     their locked reference face and clothing: {cond}"
-                )),
+                Some(cond) => {
+                    has_npc_condition = true;
+                    Some(format!(
+                        "{prefix}{look} — CURRENT PHYSICAL CONDITION visibly rendered on top of \
+                         their locked reference face and clothing: {cond}"
+                    ))
+                }
                 None => Some(format!("{prefix}{look}")),
             }
         })
         .collect();
-    if !conditioned_npcs.is_empty() {
-        cast_parts.push(format!(
-            "Visible NPC physical conditions: {}.",
-            conditioned_npcs.join("; ")
-        ));
+    if !visible_npcs.is_empty() {
+        let heading = if has_npc_condition {
+            "Visible NPCs and physical conditions"
+        } else {
+            "Visible NPCs"
+        };
+        cast_parts.push(format!("{heading}: {}.", visible_npcs.join("; ")));
     }
     let hero_cap = per_character_budget_chars(1_200, 64, heroes.len().clamp(1, 6))
         .clamp(60, MAXIMUM_HERO_INLINE_CHARS);
@@ -2016,6 +2024,21 @@ pub(super) fn build_room_plate_prompt_with_context(
             .collect();
         room_parts.push(format!("Layout zones: {}.", zones.join("; ")));
     }
+    if !blueprint.discovered_features.is_empty() {
+        let features: Vec<&str> = blueprint
+            .discovered_features
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|feature| !feature.is_empty())
+            .collect();
+        if !features.is_empty() {
+            room_parts.push(format!(
+                "Discovered room features: {}.",
+                features.join("; ")
+            ));
+        }
+    }
 
     let state_changes = if room_state.state_changes.is_empty() {
         String::new()
@@ -2318,6 +2341,16 @@ pub(super) fn resolve_cast_sheet_tags(
         .zip(tags)
         .map(|(source, tag)| (source.key, tag))
         .collect()
+}
+
+/// Recovers the [`CameraShot`] encoded into a scene-plate prompt by [`CameraShot::lens_spec`],
+/// falling back to [`CameraShot::MediumEnsemble`] when a caller supplies a custom prompt.
+#[must_use]
+pub(super) fn camera_shot_from_prompt(prompt: &str) -> CameraShot {
+    CameraShot::ALL
+        .into_iter()
+        .find(|shot| prompt.contains(shot.lens_spec()))
+        .unwrap_or(CameraShot::MediumEnsemble)
 }
 
 /// Default [`CastSheetOptions`] matching Look Studio's neutral `#D8D8D8` matte and shot-aware
@@ -2652,7 +2685,8 @@ pub(super) fn spawn_scene_plate_render_with_title(
             if use_cast_sheet {
                 let sheet_dir = media_dir.clone();
                 let sheet_sources = cast_sources.clone();
-                let sheet_options = cast_sheet_options_for_shot(CameraShot::MediumEnsemble);
+                let resolved_shot = camera_shot_from_prompt(&prompt);
+                let sheet_options = cast_sheet_options_for_shot(resolved_shot);
                 let built_sheet = tokio::task::spawn_blocking(move || {
                     ensure_cast_contact_sheet(&sheet_dir, &sheet_sources, sheet_options)
                 })
@@ -3577,6 +3611,19 @@ fn spawn_sam3_background_scan(
     plate_slot.replace_scan_task(handle);
 }
 
+fn is_story_mode_active(app: &AppState) -> bool {
+    if let Some(checkpoint) = crate::seat::live_state::load_checkpoint(app)
+        && !checkpoint.adventure_mode.trim().is_empty()
+    {
+        return checkpoint.adventure_mode.eq_ignore_ascii_case("story");
+    }
+    matches!(
+        crate::seat::adventure::mode(app),
+        crate::seat::adventure::AdventureMode::Story
+            | crate::seat::adventure::AdventureMode::Resume(_)
+    )
+}
+
 pub(super) fn build_identify_candidates(
     app: &AppState,
     heroes: &[SeatedHeroVisual],
@@ -3621,7 +3668,9 @@ pub(super) fn build_identify_candidates(
             portrait,
         });
     }
-    if let Some(story) = app.narrative().load_story(app) {
+    if is_story_mode_active(app)
+        && let Some(story) = app.narrative().load_story(app)
+    {
         for character in story.characters {
             if character.is_player() {
                 continue;
@@ -3743,4 +3792,233 @@ async fn clear_plate_indicator_if_matching(app: &AppState, indicator: &str) {
     };
     // Best-effort banner clear; failure is non-fatal.
     let _ = crate::playground::apply_scene_changes(app, vec![change]).await;
+}
+
+#[cfg(test)]
+mod scene_plate_p0_tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use df_imagery::sheet_view::SheetView;
+
+    use super::{
+        CameraShot, RoomPlatePromptInput, TurnPlatePromptInput, build_identify_candidates,
+        build_room_plate_prompt_with_context, build_turn_plate_prompt_with_context,
+        camera_shot_from_prompt, cast_sheet_options_for_shot,
+    };
+    use crate::narrative::turn_loop::SceneNpc;
+    use crate::persona::story::{Story, story_path, write_story};
+    use crate::seat::live_state::{LiveSessionCheckpoint, save_checkpoint};
+    use crate::speech::{VoiceAge, VoiceGender};
+    use crate::state::AppState;
+    use crate::world::atlas::{PartyStaging, RoomBlueprint, RoomState, RoomZone, ScreenPosition};
+
+    fn test_app_state(dir: &Path) -> Arc<AppState> {
+        let assets = dir.join("assets");
+        let pkg = dir.join("pkg");
+        std::fs::create_dir_all(&assets).expect("assets dir");
+        std::fs::create_dir_all(&pkg).expect("pkg dir");
+        let log = Arc::new(crate::event_log::EventLog::default());
+        Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::kind::KindRegistry::default()),
+            crate::observe::HostEventSink::new(log, Arc::new(crate::observe::WallClock)),
+            None,
+            dir.to_path_buf(),
+            crate::playground::PlaygroundFiles::new(assets, pkg),
+        ))
+    }
+
+    #[test]
+    fn build_identify_candidates_ignores_stale_story_json_in_free_roam_and_reads_it_in_story_mode()
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = test_app_state(dir.path());
+        std::fs::create_dir_all(app.seats().directory()).expect("players dir");
+
+        let stale_story: Story = serde_json::from_str(
+            r#"{
+              "title": "Leftover Story",
+              "hook": "Stale hook",
+              "truth": "Stale truth",
+              "culprit": "stale_merchant",
+              "motive": "Debt",
+              "scenes": [{
+                "id": "opening", "place": "Square", "dressing": [],
+                "danger": "Watch", "music": "Calm"
+              }],
+              "characters": [{
+                "id": "stale_merchant",
+                "name": "Oswin Tarr",
+                "new": true,
+                "part": "framer",
+                "role": "Harbour merchant",
+                "look": "stout merchant in a blue cloak",
+                "guidance": {
+                  "hooks": [], "threads": [], "must_establish": [], "must_avoid": [],
+                  "latitude": "guided"
+                },
+                "secrets": []
+              }],
+              "evidence": [],
+              "beats": []
+            }"#,
+        )
+        .expect("story json");
+        write_story(&story_path(&app), &stale_story).expect("write stale story.json");
+
+        let free_roam_npc = SceneNpc {
+            name: "Mera Flint".to_owned(),
+            look: "broad-shouldered tavern keeper in a wool apron".to_owned(),
+            voice_gender: VoiceGender::Female,
+            voice_age: VoiceAge::Adult,
+        };
+
+        // Free Roam mode must NOT leak `stale_merchant` from leftover `story.json`.
+        let free_roam_cp = LiveSessionCheckpoint {
+            in_play: true,
+            adventure_mode: "free_roam".to_owned(),
+            ..Default::default()
+        };
+        save_checkpoint(&app, &free_roam_cp);
+        let free_roam_candidates = build_identify_candidates(&app, &[], &[free_roam_npc.clone()]);
+        assert!(
+            free_roam_candidates
+                .iter()
+                .any(|c| c.display_name.as_deref() == Some("Mera Flint"))
+        );
+        assert!(
+            !free_roam_candidates
+                .iter()
+                .any(|c| c.name == "stale_merchant"),
+            "Free Roam must not leak stale Story Mode NPCs: {free_roam_candidates:?}"
+        );
+
+        // Story Mode DOES include `story.json` characters as identify candidates.
+        let story_cp = LiveSessionCheckpoint {
+            in_play: true,
+            adventure_mode: "story".to_owned(),
+            ..Default::default()
+        };
+        save_checkpoint(&app, &story_cp);
+        let story_candidates = build_identify_candidates(&app, &[], &[free_roam_npc]);
+        assert!(
+            story_candidates.iter().any(|c| c.name == "stale_merchant"),
+            "Story Mode must still consult story.json: {story_candidates:?}"
+        );
+    }
+
+    #[test]
+    fn camera_shot_from_prompt_matches_every_shot_and_drives_cast_sheet_view() {
+        for shot in CameraShot::ALL {
+            let prompt = build_turn_plate_prompt_with_context(TurnPlatePromptInput {
+                location: "Salt Lantern Pier",
+                visual_prompt: "Lantern light glints on wet planks.",
+                heroes: &[],
+                scene_npcs: &[],
+                npc_conditions: &BTreeMap::new(),
+                editing_base: false,
+                camera_shot: shot,
+                world_clock: None,
+                cast_sheet_tags: None,
+            });
+            let resolved = camera_shot_from_prompt(&prompt);
+            assert_eq!(resolved, shot);
+            let options = cast_sheet_options_for_shot(resolved);
+            let expected_view = match shot {
+                CameraShot::TwoShot | CameraShot::TightDramatic => SheetView::Front,
+                _ => SheetView::ThreeQuarter,
+            };
+            assert_eq!(options.tile_view, expected_view);
+        }
+        assert_eq!(
+            camera_shot_from_prompt("Custom fallback prompt"),
+            CameraShot::MediumEnsemble
+        );
+    }
+
+    #[test]
+    fn build_turn_plate_prompt_includes_present_npc_look_without_portrait_or_condition() {
+        let npcs = vec![
+            SceneNpc {
+                name: "Orrin Pike".to_owned(),
+                look: "wiry harbor watchman in a salt-stained oilskin coat".to_owned(),
+                voice_gender: VoiceGender::Male,
+                voice_age: VoiceAge::Elder,
+            },
+            SceneNpc {
+                name: "Unnamed Shadow".to_owned(),
+                look: "   ".to_owned(),
+                voice_gender: VoiceGender::Neutral,
+                voice_age: VoiceAge::Adult,
+            },
+        ];
+        let prompt = build_turn_plate_prompt_with_context(TurnPlatePromptInput {
+            location: "Harbor Watchhouse",
+            visual_prompt: "The watchman taps a brass ledger with a gloved finger.",
+            heroes: &[],
+            scene_npcs: &npcs,
+            npc_conditions: &BTreeMap::new(),
+            editing_base: false,
+            camera_shot: CameraShot::TwoShot,
+            world_clock: None,
+            cast_sheet_tags: None,
+        });
+        assert!(
+            prompt.contains("elderly man, wiry harbor watchman in a salt-stained oilskin coat"),
+            "unblueprinted room prompt must describe present NPC look: {prompt}"
+        );
+        assert!(
+            !prompt.contains("a figure"),
+            "blank-look NPC with no condition/tag should not add placeholder text: {prompt}"
+        );
+    }
+
+    #[test]
+    fn build_room_plate_prompt_includes_blueprint_discovered_features() {
+        let mut blueprint = RoomBlueprint {
+            architecture: "Timber tavern hall with low oak beams.".to_owned(),
+            lighting: "Amber hearth glow.".to_owned(),
+            palette: "Smoked oak and brass.".to_owned(),
+            entry_threshold: "Heavy plank front door.".to_owned(),
+            zones: vec![RoomZone {
+                id: "stone_hearth".to_owned(),
+                name: "Stone Hearth".to_owned(),
+                screen_position: ScreenPosition::Left,
+                description: "Wide stone fireplace.".to_owned(),
+            }],
+            discovered_features: Vec::new(),
+        };
+        assert!(blueprint.append_feature(
+            "Hidden brass trapdoor cracked open behind the hearth stones".to_owned()
+        ));
+        let room_state = RoomState {
+            party_staging: PartyStaging::Threshold {
+                entrance: "Heavy plank front door.".to_owned(),
+            },
+            occupants: Vec::new(),
+            state_changes: Vec::new(),
+        };
+        let prompt = build_room_plate_prompt_with_context(
+            RoomPlatePromptInput {
+                place_name: "Wayfarer's Rest",
+                blueprint: &blueprint,
+                room_state: &room_state,
+                visual_beat: "The party peers behind the warm hearth.",
+                heroes: &[],
+                npc_conditions: &BTreeMap::new(),
+                editing_base: false,
+                camera_shot: CameraShot::EstablishingWide,
+            },
+            None,
+            None,
+        );
+        assert!(
+            prompt.contains(
+                "Discovered room features: Hidden brass trapdoor cracked open behind the hearth \
+                 stones."
+            ),
+            "room plate prompt must render discovered_features visually: {prompt}"
+        );
+    }
 }

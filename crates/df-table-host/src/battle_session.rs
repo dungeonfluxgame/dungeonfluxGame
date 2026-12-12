@@ -2969,7 +2969,7 @@ pub async fn finish_battle(
     app: &Arc<AppState>,
     summary: Option<BattleSummary>,
 ) -> BattleStatusReply {
-    let active_for_spend = {
+    let (active_for_spend, completed_summary) = {
         let mut guard = app
             .battle_session()
             .inner
@@ -2983,16 +2983,94 @@ pub async fn finish_battle(
                 active.upstream_url,
                 active.battle.level,
                 active.billed_spend_ids,
+                active.seat_actors,
             )
         });
+        let summary_copy = summary.clone();
         if let Some(result) = summary {
             guard.last_result = Some(result);
         }
-        taken
+        (taken, summary_copy)
     };
     let _ =
         crate::playground::apply_scene_changes(app, vec![SceneChange::ClearActiveBattle {}]).await;
-    if let Some((battle_url, level, billed_ids)) = active_for_spend {
+    if let Some(result) = completed_summary {
+        let seat_actors = active_for_spend
+            .as_ref()
+            .map(|(_, _, _, actors)| actors.clone())
+            .unwrap_or_default();
+        let victory = result
+            .winner
+            .as_deref()
+            .map(|w| w.eq_ignore_ascii_case("heroes") || w.eq_ignore_ascii_case("party"))
+            .unwrap_or_else(|| result.outcome.eq_ignore_ascii_case("victory"));
+        let hero_wounds: Vec<crate::narrative::engine_v2::BattleHeroWound> = result
+            .hero_hp
+            .iter()
+            .map(|hp| {
+                let seat = seat_actors
+                    .iter()
+                    .find(|(_, actor)| actor.eq_ignore_ascii_case(&hp.id))
+                    .map_or(0, |(seat, _)| *seat);
+                let condition = if hp.hit_points <= 0 {
+                    Some("unconscious and gravely wounded".to_owned())
+                } else if hp.maximum > 0 && hp.hit_points.saturating_mul(2) <= hp.maximum {
+                    Some("bloodied and bruised from combat".to_owned())
+                } else {
+                    None
+                };
+                crate::narrative::engine_v2::BattleHeroWound {
+                    seat,
+                    hero_id: Some(format!("hero:{seat}")),
+                    hero_name: hp.name.clone(),
+                    condition,
+                    hp_summary: Some(format!("{}/{} HP", hp.hit_points, hp.maximum)),
+                }
+            })
+            .collect();
+        let outcome_summary = format!(
+            "Battle '{}' finished in {} round(s): outcome={} winner={}",
+            result.encounter_id.as_deref().unwrap_or(&result.level),
+            result.rounds,
+            result.outcome,
+            result.winner.as_deref().unwrap_or("none")
+        );
+        let aftermath = crate::narrative::engine_v2::BattleAftermathInput {
+            encounter_id: result
+                .encounter_id
+                .clone()
+                .unwrap_or_else(|| result.level.clone()),
+            place_id: app
+                .narrative()
+                .atlas_snapshot()
+                .map(|atlas| atlas.party_location)
+                .unwrap_or_default(),
+            outcome_summary,
+            victory,
+            npc_fates: Vec::new(),
+            hero_wounds,
+            room_state_changes: Vec::new(),
+            loot_gained: Vec::new(),
+            turn: 0,
+            turn_seq: 0,
+        };
+        match app.narrative().apply_battle_aftermath(app, &aftermath) {
+            Ok(ids) => {
+                app.record_line_and_echo(format!(
+                    "NARRATIVE battle_aftermath_committed encounter={} facts={}",
+                    aftermath.encounter_id,
+                    ids.len()
+                ));
+            }
+            Err(error) => {
+                app.record_line_and_echo(format!(
+                    "NARRATIVE battle_aftermath_failed encounter={} error={error}",
+                    aftermath.encounter_id
+                ));
+            }
+        }
+    }
+    if let Some((battle_url, level, billed_ids, _)) = active_for_spend {
         let (_, pending) = sync_battle_spend_shared(app, &battle_url, &level, &billed_ids).await;
         if pending > 0 {
             spawn_post_battle_spend_drainer(app, battle_url, level, billed_ids);

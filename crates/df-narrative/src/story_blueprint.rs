@@ -394,6 +394,11 @@ impl PlotSteeringState {
             .any(|id| id == encounter_id)
     }
 
+    /// Whether `encounter_id` has been resolved.
+    pub fn is_encounter_resolved(&self, encounter_id: &str) -> bool {
+        self.resolved_encounters.iter().any(|id| id == encounter_id)
+    }
+
     /// Whether `surprise_id` has been foreshadowed.
     pub fn is_surprise_foreshadowed(&self, surprise_id: &str) -> bool {
         self.foreshadowed_surprises
@@ -409,6 +414,11 @@ impl PlotSteeringState {
     /// Raises tension by `delta`, saturating at 100.
     pub fn bump_tension(&mut self, delta: u8) {
         self.tension = self.tension.saturating_add(delta).min(100);
+    }
+
+    /// Decays tension by `delta`, saturating at 0.
+    pub fn decay_tension(&mut self, delta: u8) {
+        self.tension = self.tension.saturating_sub(delta);
     }
 
     /// Clears all play-time steering state.
@@ -533,6 +543,21 @@ pub enum CoherenceIssue {
         evidence_id: String,
         needed_id: String,
     },
+    UnknownFaction {
+        context: String,
+        id: String,
+    },
+    InvalidClockSegments {
+        clock_id: String,
+        segments: u8,
+    },
+    MissingFrontPortents {
+        front_id: String,
+    },
+    ProhibitedIpReference {
+        context: String,
+        term: String,
+    },
 }
 
 impl fmt::Display for CoherenceIssue {
@@ -578,6 +603,27 @@ impl fmt::Display for CoherenceIssue {
                 "evidence '{evidence_id}' requires '{needed_id}', \
                  which only appears in a later scene"
             ),
+            Self::UnknownFaction { context, id } => {
+                write!(f, "{context} names unknown faction '{id}'")
+            }
+            Self::InvalidClockSegments { clock_id, segments } => {
+                write!(
+                    f,
+                    "clock '{clock_id}' has invalid segments {segments}; expected 4, 6, or 8"
+                )
+            }
+            Self::MissingFrontPortents { front_id } => {
+                write!(
+                    f,
+                    "front '{front_id}' must define at least one grim portent"
+                )
+            }
+            Self::ProhibitedIpReference { context, term } => {
+                write!(
+                    f,
+                    "{context} references prohibited non-SRD product identity '{term}'"
+                )
+            }
         }
     }
 }

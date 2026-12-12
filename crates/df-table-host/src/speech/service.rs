@@ -32,7 +32,9 @@ use df_content::persona::{BriefScope, PublicPersona};
 use df_playground::controls::ControlsChange;
 use df_playground::limits::{MAXIMUM_CAPTURE_MS, MAXIMUM_QUESTION_CHARACTERS, MINIMUM_CAPTURE_MS};
 use df_playground::scene::{SceneChange, Target};
-use df_providers::{ELEVEN_V3_TTS_MODEL, SupplierVoice, VoiceDelivery};
+use df_providers::{
+    ELEVEN_V3_TTS_MODEL, SupplierVoice, VoiceDelivery, VoiceExpression, has_v3_audio_tags,
+};
 use df_types::saturating_millis;
 
 use super::cast::{ask_cast, cast_facts};
@@ -54,7 +56,7 @@ use crate::audio_cost::tts_rate_for_model;
 use crate::blocking::run_blocking;
 use crate::command::DEFAULT_VOLUME;
 use crate::persona::generate::load_persona;
-use crate::persona::story::judge_route;
+use crate::persona::judge_route::judge_route;
 use crate::persona::{PersonaError, summaries_of};
 use crate::playground::apply_scene_changes;
 use crate::shown_scene::shown_cast;
@@ -184,6 +186,8 @@ pub struct VoiceProfile {
     pub age: VoiceAge,
     #[serde(default)]
     pub delivery: VoiceDelivery,
+    #[serde(default)]
+    pub intensity: Option<u8>,
 }
 
 impl VoiceProfile {
@@ -194,6 +198,7 @@ impl VoiceProfile {
             gender,
             age,
             delivery: VoiceDelivery::Neutral,
+            intensity: None,
         }
     }
 
@@ -202,6 +207,23 @@ impl VoiceProfile {
     pub const fn with_delivery(mut self, delivery: VoiceDelivery) -> Self {
         self.delivery = delivery;
         self
+    }
+
+    /// Sets an optional emotional intensity (`0..=100`) for `eleven_v3` vocal performance.
+    #[must_use]
+    pub const fn with_intensity(mut self, intensity: u8) -> Self {
+        let clamped = if intensity > 100 { 100 } else { intensity };
+        self.intensity = Some(clamped);
+        self
+    }
+
+    /// Returns the [`VoiceExpression`] carried by this profile.
+    #[must_use]
+    pub const fn expression(self) -> VoiceExpression {
+        VoiceExpression {
+            delivery: self.delivery,
+            intensity: self.intensity,
+        }
     }
 }
 
@@ -830,6 +852,24 @@ impl Speech {
         voice: Option<&str>,
         delivery: VoiceDelivery,
     ) -> Result<Synthesized, SpeechError> {
+        self.synthesize_with_expression(
+            text,
+            character,
+            voice,
+            VoiceExpression::from_delivery(delivery),
+        )
+        .await
+    }
+
+    /// Voices `text` in the voice of `character` (or `voice` when named) with `expression`, keeps
+    /// the clip in the media library and answers its name. It plays nothing.
+    pub(super) async fn synthesize_with_expression(
+        &self,
+        text: &str,
+        character: Option<&str>,
+        voice: Option<&str>,
+        expression: VoiceExpression,
+    ) -> Result<Synthesized, SpeechError> {
         // The one place the voice supplier is called, so the switch is checked here: nothing that
         // costs money is sent while text to speech is off, whoever asks.
         self.require_on(SpeechFeature::Tts)?;
@@ -861,7 +901,7 @@ impl Speech {
             });
         }
         let characters = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
-        let requested_model = self.port.delivery_tts_model(delivery);
+        let requested_model = self.port.expression_tts_model(expression, text);
         let base_tts_rate = self
             .app
             .audio_cost()
@@ -945,12 +985,12 @@ impl Speech {
                     feature: SpeechFeature::Tts,
                 });
             }
-            result = self.port.synthesize_with_delivery(
+            result = self.port.synthesize_with_expression(
                 SynthesisCall {
                     text: text.to_owned(),
                     voice: resolved.id.clone(),
                 },
-                delivery,
+                expression,
             ) => result,
         };
         let synthesis_ms = saturating_millis(started.elapsed());
@@ -985,7 +1025,7 @@ impl Speech {
             }
         };
         let actual_model = delivered.model;
-        let profile = format_voice_profile(&resolved, actual_model, delivery);
+        let profile = format_voice_profile(&resolved, actual_model, expression, text);
         let recorded = reservation.commit_for_model(actual_model);
         let (spend_entry, pool_balance) = pool_reservation.commit(crate::spend::SpendCharge {
             kind: df_commerce::margin::ModelKind::Tts,
@@ -1175,8 +1215,19 @@ impl Speech {
         line: &str,
         delivery: VoiceDelivery,
     ) -> Voiced {
+        self.voice_line_with_expression(character, line, VoiceExpression::from_delivery(delivery))
+            .await
+    }
+
+    /// Voices a line `character` says with an explicit [`VoiceExpression`].
+    pub(crate) async fn voice_line_with_expression(
+        &self,
+        character: &str,
+        line: &str,
+        expression: VoiceExpression,
+    ) -> Voiced {
         match self
-            .synthesize_with_delivery(line, Some(character), None, delivery)
+            .synthesize_with_expression(line, Some(character), None, expression)
             .await
         {
             Ok(made) => Voiced::Played {
@@ -1208,11 +1259,21 @@ impl Speech {
         text: &str,
         delivery: VoiceDelivery,
     ) -> Option<Voiced> {
+        self.narrate_with_expression(text, VoiceExpression::from_delivery(delivery))
+            .await
+    }
+
+    /// Voices a narrator line with an explicit [`VoiceExpression`] when TTS is running.
+    pub async fn narrate_with_expression(
+        &self,
+        text: &str,
+        expression: VoiceExpression,
+    ) -> Option<Voiced> {
         if !self.tts_running() {
             return None;
         }
         Some(
-            self.voice_line_with_delivery("narrator", text, delivery)
+            self.voice_line_with_expression("narrator", text, expression)
                 .await,
         )
     }
@@ -1252,8 +1313,8 @@ impl Speech {
             .await
     }
 
-    /// Voices a character's 1st-person spoken dialogue using `profile` (gender, age, and optional
-    /// expressive [`VoiceDelivery`]). Returns `None` when TTS is stopped.
+    /// Voices a character's 1st-person spoken dialogue using `profile` (gender, age, optional
+    /// expressive [`VoiceDelivery`], and optional intensity). Returns `None` when TTS is stopped.
     pub async fn speak_as(
         &self,
         character_name: &str,
@@ -1263,22 +1324,23 @@ impl Speech {
         if !self.tts_running() {
             return None;
         }
+        let expression = profile.expression();
         let Some(npc_id) = npc_voice_slug(character_name) else {
             return Some(
-                self.voice_line_with_delivery("narrator", text, profile.delivery)
+                self.voice_line_with_expression("narrator", text, expression)
                     .await,
             );
         };
         if npc_id == "narrator" || npc_id == "storyteller" {
             return Some(
-                self.voice_line_with_delivery("narrator", text, profile.delivery)
+                self.voice_line_with_expression("narrator", text, expression)
                     .await,
             );
         }
         self.ensure_npc_voice(&npc_id, profile.gender, profile.age)
             .await;
         Some(
-            self.voice_line_with_delivery(&npc_id, text, profile.delivery)
+            self.voice_line_with_expression(&npc_id, text, expression)
                 .await,
         )
     }
@@ -1571,11 +1633,35 @@ impl Speech {
     }
 }
 
-/// Formats the clip profile key: includes the delivery suffix when expressive `eleven_v3` spoke,
-/// and preserves `<model>/<source>` for `VoiceDelivery::Neutral` and fallback/non-v3 clips.
-fn format_voice_profile(resolved: &ResolvedVoice, model: &str, delivery: VoiceDelivery) -> String {
-    if delivery.is_expressive() && model == ELEVEN_V3_TTS_MODEL {
-        format!("{model}/{}/{}", resolved.source.key(), delivery.as_str())
+/// Intensity threshold at which `eleven_v3` uses Creative stability (`0.0`), matching
+/// `df_providers::VoiceExpression::eleven_v3_stability`.
+const HIGH_INTENSITY_PROFILE_THRESHOLD: u8 = 60;
+
+/// Formats the clip profile key: includes the delivery suffix (and `/high` when high-intensity
+/// Creative stability applies) when expressive `eleven_v3` spoke, and preserves `<model>/<source>`
+/// for `VoiceDelivery::Neutral` untagged and fallback/non-v3 clips.
+fn format_voice_profile(
+    resolved: &ResolvedVoice,
+    model: &str,
+    expression: VoiceExpression,
+    text: &str,
+) -> String {
+    if model == ELEVEN_V3_TTS_MODEL
+        && (expression.delivery.is_expressive() || has_v3_audio_tags(text))
+    {
+        let base = format!(
+            "{model}/{}/{}",
+            resolved.source.key(),
+            expression.delivery.as_str()
+        );
+        if expression
+            .intensity
+            .is_some_and(|level| level >= HIGH_INTENSITY_PROFILE_THRESHOLD)
+        {
+            format!("{base}/high")
+        } else {
+            base
+        }
     } else {
         resolved.profile(model)
     }

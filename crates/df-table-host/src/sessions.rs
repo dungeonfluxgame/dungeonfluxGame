@@ -1165,6 +1165,7 @@ mod tests {
                 witnessed_beats: Vec::new(),
                 story_leads: Vec::new(),
                 last_camera_shot: None,
+                ..LiveSessionCheckpoint::default()
             },
         );
         drop(registry_1);

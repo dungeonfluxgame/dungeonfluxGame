@@ -1,8 +1,12 @@
 //! Borrowed canonical facts filtered by the current observer audience.
+
+use std::collections::{HashMap, HashSet};
+
 use df_model::checkpoint::{
-    AudienceScope, Basis, Checkpoint, CheckpointError, CheckpointPins, GameFact,
+    AttributedClaim, AudienceScope, Basis, Checkpoint, CheckpointError, CheckpointPins, EntityId,
+    FactId, GameFact, GameState, JournalEntry, RecordId, SecretPolicy,
 };
-use df_types::MemberId;
+use df_types::{MemberId, OperationId, SessionRevision};
 
 /// Supplied by the authenticated projection owner, never a client role flag.
 /// A member must still occur in the current checkpoint membership.
@@ -210,61 +214,114 @@ impl ClaimWork {
     }
 }
 
+struct PerceptionIndex<'a> {
+    facts_by_id: HashMap<FactId, &'a GameFact>,
+    secret_policies_by_claim: HashMap<RecordId, Vec<(EntityId, &'a SecretPolicy)>>,
+    accepted_facts: HashSet<(OperationId, SessionRevision, FactId)>,
+    claims_by_id: HashMap<RecordId, &'a AttributedClaim>,
+}
+
+impl<'a> PerceptionIndex<'a> {
+    fn for_claims(state: &'a GameState) -> Result<Self, PerceptionError> {
+        let mut facts_by_id = HashMap::new();
+        facts_by_id
+            .try_reserve(state.facts.len())
+            .map_err(|_| PerceptionError::AllocationCapacity)?;
+        for fact in &state.facts {
+            facts_by_id.entry(fact.id).or_insert(fact);
+        }
+
+        let mut secret_policies_by_claim: HashMap<RecordId, Vec<(EntityId, &'a SecretPolicy)>> =
+            HashMap::new();
+        for npc in &state.continuity.npcs {
+            for secret in &npc.secrets {
+                let mut seen_for_secret = HashSet::new();
+                for claim_id in &secret.claims {
+                    if !seen_for_secret.insert(*claim_id) {
+                        continue;
+                    }
+                    let entry = secret_policies_by_claim.entry(*claim_id).or_default();
+                    entry
+                        .try_reserve(1)
+                        .map_err(|_| PerceptionError::AllocationCapacity)?;
+                    entry.push((npc.entity, secret));
+                }
+            }
+        }
+
+        Ok(Self {
+            facts_by_id,
+            secret_policies_by_claim,
+            accepted_facts: HashSet::new(),
+            claims_by_id: HashMap::new(),
+        })
+    }
+
+    fn for_journal(state: &'a GameState) -> Result<Self, PerceptionError> {
+        let mut index = Self::for_claims(state)?;
+
+        let accepted_count: usize = state.decisions.iter().map(|d| d.facts.len()).sum();
+        index
+            .accepted_facts
+            .try_reserve(accepted_count)
+            .map_err(|_| PerceptionError::AllocationCapacity)?;
+        for decision in &state.decisions {
+            for accepted_id in &decision.facts {
+                index
+                    .accepted_facts
+                    .insert((decision.operation, decision.revision, *accepted_id));
+            }
+        }
+
+        index
+            .claims_by_id
+            .try_reserve(state.beliefs.len())
+            .map_err(|_| PerceptionError::AllocationCapacity)?;
+        for claim in &state.beliefs {
+            index.claims_by_id.entry(claim.id).or_insert(claim);
+        }
+
+        Ok(index)
+    }
+}
+
 // A policy owns its named claim, not each fact cited as evidence. Invalid or
 // competing ownership is suppressed for that claim without disclosing its IDs.
 fn secret_claim_permits(
-    state: &df_model::checkpoint::GameState,
-    claim: &df_model::checkpoint::AttributedClaim,
+    index: &PerceptionIndex<'_>,
+    claim: &AttributedClaim,
     observer: ObserverScope,
     work: &mut ClaimWork,
 ) -> Result<bool, PerceptionError> {
+    let Some(policies) = index.secret_policies_by_claim.get(&claim.id) else {
+        return Ok(true);
+    };
     let mut owner_found = false;
     let mut is_permitted = true;
-    for npc in &state.continuity.npcs {
+    for (npc_entity, secret) in policies {
         work.visit()?;
-        for secret in &npc.secrets {
-            work.visit()?;
-            let mut is_linked = false;
-            for id in &secret.claims {
-                work.visit()?;
-                if *id == claim.id {
-                    is_linked = true;
-                }
-            }
-            if !is_linked {
-                continue;
-            }
-            if owner_found || secret.holder != claim.holder || npc.entity != secret.holder {
-                is_permitted = false;
-            }
-            owner_found = true;
-            is_permitted &= work.audience_permits(&secret.permitted_audience, observer)?;
+        if owner_found || secret.holder != claim.holder || *npc_entity != secret.holder {
+            is_permitted = false;
         }
+        owner_found = true;
+        is_permitted &= work.audience_permits(&secret.permitted_audience, observer)?;
     }
     Ok(is_permitted)
 }
 
 fn claim_evidence_permits(
-    state: &df_model::checkpoint::GameState,
-    claim: &df_model::checkpoint::AttributedClaim,
+    index: &PerceptionIndex<'_>,
+    claim: &AttributedClaim,
     observer: ObserverScope,
     work: &mut ClaimWork,
 ) -> Result<bool, PerceptionError> {
     for id in &claim.evidence {
         work.visit()?;
-        let mut has_evidence_fact = false;
-        for fact in &state.facts {
-            work.visit()?;
-            if fact.id != *id {
-                continue;
-            }
-            has_evidence_fact = true;
-            if !work.audience_permits(&fact.audience, observer)? {
-                return Ok(false);
-            }
-            break;
-        }
-        if !has_evidence_fact {
+        work.visit()?;
+        let Some(fact) = index.facts_by_id.get(id) else {
+            return Ok(false);
+        };
+        if !work.audience_permits(&fact.audience, observer)? {
             return Ok(false);
         }
     }
@@ -317,6 +374,13 @@ pub fn perceive_claims<'a>(
     if state.beliefs.len() > work.scans {
         return Err(PerceptionError::ScanCapacity);
     }
+    if state.beliefs.is_empty() {
+        return Ok(PerceivedClaims {
+            checkpoint: current,
+            claims: Vec::new(),
+        });
+    }
+    let index = PerceptionIndex::for_claims(state)?;
     let mut claims = Vec::new();
     claims
         .try_reserve_exact(state.beliefs.len().min(limits.maximum_selected_claims))
@@ -324,8 +388,8 @@ pub fn perceive_claims<'a>(
     for claim in &state.beliefs {
         work.visit()?;
         if !work.audience_permits(&claim.audience, observer)?
-            || !secret_claim_permits(state, claim, observer, &mut work)?
-            || !claim_evidence_permits(state, claim, observer, &mut work)?
+            || !secret_claim_permits(&index, claim, observer, &mut work)?
+            || !claim_evidence_permits(&index, claim, observer, &mut work)?
         {
             continue;
         }
@@ -341,8 +405,8 @@ pub fn perceive_claims<'a>(
 }
 
 fn journal_sources_permit(
-    state: &df_model::checkpoint::GameState,
-    entry: &df_model::checkpoint::JournalEntry,
+    index: &PerceptionIndex<'_>,
+    entry: &JournalEntry,
     observer: ObserverScope,
     work: &mut ClaimWork,
 ) -> Result<bool, PerceptionError> {
@@ -351,38 +415,19 @@ fn journal_sources_permit(
     }
     for id in &entry.source_facts {
         work.visit()?;
-        let mut source_fact = None;
-        for fact in &state.facts {
-            work.visit()?;
-            if fact.id == *id {
-                source_fact = Some(fact);
-                break;
-            }
-        }
-        let Some(fact) = source_fact else {
+        work.visit()?;
+        let Some(fact) = index.facts_by_id.get(id) else {
             return Ok(false);
         };
         if !work.audience_permits(&fact.audience, observer)? {
             return Ok(false);
         }
-        let mut is_accepted = false;
-        for decision in &state.decisions {
-            work.visit()?;
-            if decision.operation != fact.operation || decision.revision != fact.revision {
-                continue;
-            }
-            for accepted_id in &decision.facts {
-                work.visit()?;
-                if *accepted_id == fact.id {
-                    is_accepted = true;
-                    break;
-                }
-            }
-            if is_accepted {
-                break;
-            }
-        }
-        if !is_accepted {
+        work.visit()?;
+        work.visit()?;
+        if !index
+            .accepted_facts
+            .contains(&(fact.operation, fact.revision, fact.id))
+        {
             return Ok(false);
         }
     }
@@ -390,27 +435,20 @@ fn journal_sources_permit(
 }
 
 fn journal_claims_permit(
-    state: &df_model::checkpoint::GameState,
-    entry: &df_model::checkpoint::JournalEntry,
+    index: &PerceptionIndex<'_>,
+    entry: &JournalEntry,
     observer: ObserverScope,
     work: &mut ClaimWork,
 ) -> Result<bool, PerceptionError> {
     for id in &entry.attributed_claims {
         work.visit()?;
-        let mut attributed_claim = None;
-        for claim in &state.beliefs {
-            work.visit()?;
-            if claim.id == *id {
-                attributed_claim = Some(claim);
-                break;
-            }
-        }
-        let Some(claim) = attributed_claim else {
+        work.visit()?;
+        let Some(claim) = index.claims_by_id.get(id) else {
             return Ok(false);
         };
         if !work.audience_permits(&claim.audience, observer)?
-            || !secret_claim_permits(state, claim, observer, work)?
-            || !claim_evidence_permits(state, claim, observer, work)?
+            || !secret_claim_permits(index, claim, observer, work)?
+            || !claim_evidence_permits(index, claim, observer, work)?
         {
             return Ok(false);
         }
@@ -437,7 +475,7 @@ pub fn perceive_journal<'a>(
     maximum_scan_records: usize,
     maximum_record_comparisons: usize,
     maximum_selected_entries: usize,
-) -> Result<Vec<&'a df_model::checkpoint::JournalEntry>, PerceptionError> {
+) -> Result<Vec<&'a JournalEntry>, PerceptionError> {
     current
         .validate_resume(expected, admitted)
         .map_err(PerceptionError::Checkpoint)?;
@@ -462,6 +500,10 @@ pub fn perceive_journal<'a>(
     if state.continuity.journal.len() > work.scans {
         return Err(PerceptionError::ScanCapacity);
     }
+    if state.continuity.journal.is_empty() {
+        return Ok(Vec::new());
+    }
+    let index = PerceptionIndex::for_journal(state)?;
     let mut entries = Vec::new();
     entries
         .try_reserve_exact(state.continuity.journal.len().min(maximum_selected_entries))
@@ -469,8 +511,8 @@ pub fn perceive_journal<'a>(
     for entry in &state.continuity.journal {
         work.visit()?;
         if !work.audience_permits(&entry.audience, observer)?
-            || !journal_sources_permit(state, entry, observer, &mut work)?
-            || !journal_claims_permit(state, entry, observer, &mut work)?
+            || !journal_sources_permit(&index, entry, observer, &mut work)?
+            || !journal_claims_permit(&index, entry, observer, &mut work)?
         {
             continue;
         }

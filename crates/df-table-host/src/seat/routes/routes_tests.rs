@@ -1030,6 +1030,7 @@ async fn say_accepts_live_atlas_npcs_and_party_heroes_by_id_or_name_and_tracks_r
                     screen_position: ScreenPosition::Left,
                     description: "Posting desk.".to_owned(),
                 }],
+                discovered_features: Vec::new(),
             },
             RoomState {
                 party_staging: PartyStaging::Threshold {
@@ -1062,6 +1063,7 @@ async fn say_accepts_live_atlas_npcs_and_party_heroes_by_id_or_name_and_tracks_r
                     screen_position: ScreenPosition::Center,
                     description: "Oak bar.".to_owned(),
                 }],
+                discovered_features: Vec::new(),
             },
             RoomState {
                 party_staging: PartyStaging::Threshold {

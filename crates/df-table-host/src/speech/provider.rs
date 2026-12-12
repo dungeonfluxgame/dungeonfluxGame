@@ -34,7 +34,8 @@ use df_providers::{
     ELEVEN_V3_TTS_MODEL, ElevenSpeechRequest, ElevenSttRequest, NativeHttpCause,
     NativeSpeechProvider, ProviderLimits, SpeechAdapterCause, SpeechAdapterError,
     SpeechInputFormat, SpeechOutputFormat, SpeechTranscriptProfile, SupplierVoice,
-    TranscriptWordKind, VoiceDelivery, registered_speech_provider,
+    TranscriptWordKind, VoiceDelivery, VoiceExpression, has_v3_audio_tags,
+    registered_speech_provider, strip_v3_audio_tags,
 };
 use df_types::{
     LocaleTag, OperationId, RecoveryEpoch, RevisionLabel, RunId, SessionId, SessionRevision, Usage,
@@ -148,6 +149,15 @@ pub trait SpeechPort: Send + Sync {
             Ok(DeliveredSynthesis { synthesis, model })
         })
     }
+    /// Synthesizes `call` with an explicit [`VoiceExpression`] (delivery + optional emotional
+    /// intensity) and reports the actual model that produced the clip.
+    fn synthesize_with_expression(
+        &self,
+        call: SynthesisCall,
+        expression: VoiceExpression,
+    ) -> PortFuture<'_, Result<DeliveredSynthesis, SpeechError>> {
+        self.synthesize_with_delivery(call, expression.delivery)
+    }
     /// The TTS model this port attempts for `delivery`.
     fn delivery_tts_model(&self, delivery: VoiceDelivery) -> &'static str {
         let status = self.status();
@@ -155,6 +165,18 @@ pub trait SpeechPort: Send + Sync {
             ELEVEN_V3_TTS_MODEL
         } else {
             status.tts_model
+        }
+    }
+    /// The TTS model this port attempts for `expression` and `text` (routing inline `eleven_v3`
+    /// audio tags to `eleven_v3` even when `expression.delivery` is `Neutral`).
+    fn expression_tts_model(&self, expression: VoiceExpression, text: &str) -> &'static str {
+        let status = self.status();
+        if (expression.delivery.is_expressive() || has_v3_audio_tags(text))
+            && status.tts_model == TTS_MODEL
+        {
+            ELEVEN_V3_TTS_MODEL
+        } else {
+            self.delivery_tts_model(expression.delivery)
         }
     }
     fn transcribe(
@@ -279,7 +301,14 @@ impl SpeechPort for ElevenLabsPort {
     }
 
     fn synthesize(&self, call: SynthesisCall) -> PortFuture<'_, Result<Synthesis, SpeechError>> {
-        Box::pin(async move { speak_once(&self.ready()?.tts, call, VoiceDelivery::Neutral).await })
+        Box::pin(async move {
+            speak_once_expression(
+                &self.ready()?.tts,
+                call,
+                VoiceExpression::from_delivery(VoiceDelivery::Neutral),
+            )
+            .await
+        })
     }
 
     fn synthesize_with_delivery(
@@ -287,7 +316,24 @@ impl SpeechPort for ElevenLabsPort {
         call: SynthesisCall,
         delivery: VoiceDelivery,
     ) -> PortFuture<'_, Result<DeliveredSynthesis, SpeechError>> {
-        Box::pin(async move { speak_delivered(&self.ready()?.tts, call, delivery).await })
+        Box::pin(async move {
+            speak_delivered_expression(
+                &self.ready()?.tts,
+                call,
+                VoiceExpression::from_delivery(delivery),
+            )
+            .await
+        })
+    }
+
+    fn synthesize_with_expression(
+        &self,
+        call: SynthesisCall,
+        expression: VoiceExpression,
+    ) -> PortFuture<'_, Result<DeliveredSynthesis, SpeechError>> {
+        Box::pin(
+            async move { speak_delivered_expression(&self.ready()?.tts, call, expression).await },
+        )
     }
 
     fn transcribe(
@@ -406,13 +452,22 @@ fn should_fallback_from_v3(error: &SpeechError) -> bool {
     )
 }
 
-async fn speak_delivered(
+async fn speak_delivered_expression(
     provider: &NativeSpeechProvider,
     call: SynthesisCall,
-    delivery: VoiceDelivery,
+    expression: VoiceExpression,
 ) -> Result<DeliveredSynthesis, SpeechError> {
-    if !delivery.is_expressive() {
-        let synthesis = speak_once(provider, call, VoiceDelivery::Neutral).await?;
+    if !expression.delivery.is_expressive() && !has_v3_audio_tags(&call.text) {
+        let clean_call = SynthesisCall {
+            text: strip_v3_audio_tags(&call.text),
+            voice: call.voice,
+        };
+        let synthesis = speak_once_expression(
+            provider,
+            clean_call,
+            VoiceExpression::from_delivery(VoiceDelivery::Neutral),
+        )
+        .await?;
         return Ok(DeliveredSynthesis {
             synthesis,
             model: ELEVEN_TTS_MODEL,
@@ -422,7 +477,7 @@ async fn speak_delivered(
         text: call.text.clone(),
         voice: call.voice.clone(),
     };
-    match speak_once(provider, expressive_call, delivery).await {
+    match speak_once_expression(provider, expressive_call, expression).await {
         Ok(synthesis) => Ok(DeliveredSynthesis {
             synthesis,
             model: ELEVEN_V3_TTS_MODEL,
@@ -433,13 +488,27 @@ async fn speak_delivered(
                 format!(
                     "SPEECH delivery_fallback from={ELEVEN_V3_TTS_MODEL} to={ELEVEN_TTS_MODEL} \
                      delivery={} error={}",
-                    delivery.as_str(),
+                    expression.delivery.as_str(),
                     error.key()
                 ),
             );
-            // Retry once on Flash v2.5 with clean untagged text so the player still hears the
-            // line and never hears a raw delivery tag read aloud.
-            let synthesis = speak_once(provider, call, VoiceDelivery::Neutral).await?;
+            // Retry once on Flash v2.5 with all v3 audio tags stripped so Flash never reads
+            // cues like `[sighs]` or `[whispers]` aloud.
+            let stripped = strip_v3_audio_tags(&call.text);
+            let fallback_call = SynthesisCall {
+                text: if stripped.is_empty() {
+                    call.text
+                } else {
+                    stripped
+                },
+                voice: call.voice,
+            };
+            let synthesis = speak_once_expression(
+                provider,
+                fallback_call,
+                VoiceExpression::from_delivery(VoiceDelivery::Neutral),
+            )
+            .await?;
             Ok(DeliveredSynthesis {
                 synthesis,
                 model: ELEVEN_TTS_MODEL,
@@ -449,10 +518,10 @@ async fn speak_delivered(
     }
 }
 
-async fn speak_once(
+async fn speak_once_expression(
     provider: &NativeSpeechProvider,
     call: SynthesisCall,
-    delivery: VoiceDelivery,
+    expression: VoiceExpression,
 ) -> Result<Synthesis, SpeechError> {
     let characters = call.text.chars().count();
     let semantic = TtsSemantics {
@@ -488,7 +557,7 @@ async fn speak_once(
     )
     .map_err(unbuildable)?;
     let prepared = provider
-        .speak_with_delivery(&request, owner(&binding), pending(), delivery)
+        .speak_with_expression(&request, owner(&binding), pending(), expression)
         .await
         .map_err(adapter_error)?;
     let [first, _completed] = prepared.complete(owner(&binding)).map_err(adapter_error)?;

@@ -45,7 +45,8 @@ pub use speech_adapter::{
     EncodedSpeechAudio, NativeSpeechObservation, NativeSpeechProvider, PreparedSpeechResponse,
     PreparedSttResponse, SpeechAdapterCause, SpeechAdapterError, SpeechInputFormat,
     SpeechOutputFormat, SpeechResponseMetadata, SpeechTranscriptProfile, SupplierVoice,
-    TranscriptWord, TranscriptWordKind, ValidatedTranscript, VoiceDelivery,
+    TranscriptWord, TranscriptWordKind, ValidatedTranscript, VoiceDelivery, VoiceExpression,
+    has_v3_audio_tags, strip_v3_audio_tags,
 };
 
 #[cfg(not(target_arch = "wasm32"))]

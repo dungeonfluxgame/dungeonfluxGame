@@ -7,6 +7,9 @@ license.workspace = true
 [dependencies]
 df-types = { path = "../df-types" }
 df-model = { path = "../df-model" }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+sha2 = { version = "=0.10.9", default-features = false, features = ["std"] }
 
 [[test]]
 name = "witness_audience_contract"

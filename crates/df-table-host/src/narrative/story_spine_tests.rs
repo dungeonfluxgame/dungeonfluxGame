@@ -468,6 +468,7 @@ fn epistemic_firewall_keeps_dm_bible_out_of_npc_facts_while_sharing_clock_and_np
         presentation: Some("woman".to_owned()),
         pronouns: "she/her".to_owned(),
         magic: None,
+        ..PartyHeroSnapshot::default()
     }];
     let action = IncomingAction {
         seat: 1,
@@ -504,6 +505,8 @@ fn epistemic_firewall_keeps_dm_bible_out_of_npc_facts_while_sharing_clock_and_np
         voice_gender: VoiceGender::Male,
         voice_age: VoiceAge::Elder,
         delivery: VoiceDelivery::Weary,
+        spoken_performance: None,
+        emotion_shift: None,
         npc_knows: vec!["I am a potter.".to_owned()],
         addressed_npc: None,
     };
@@ -682,6 +685,7 @@ async fn macro_vs_tactical_clue_gate_filters_micro_steps_out_of_clue_board() {
                     screen_position: ScreenPosition::Center,
                     description: "Banded wooden chest".to_owned(),
                 }],
+                discovered_features: Vec::new(),
             },
             RoomState {
                 party_staging: PartyStaging::Threshold {
@@ -788,6 +792,7 @@ fn per_seat_asks_tailor_by_hero_filter_self_references_and_fallback_cleanly() {
             presentation: Some("woman".to_owned()),
             pronouns: "she/her".to_owned(),
             magic: None,
+            ..PartyHeroSnapshot::default()
         },
         PartyHeroSnapshot {
             seat: 2,
@@ -802,6 +807,7 @@ fn per_seat_asks_tailor_by_hero_filter_self_references_and_fallback_cleanly() {
             presentation: Some("man".to_owned()),
             pronouns: "he/him".to_owned(),
             magic: None,
+            ..PartyHeroSnapshot::default()
         },
         PartyHeroSnapshot {
             seat: 3,
@@ -816,6 +822,7 @@ fn per_seat_asks_tailor_by_hero_filter_self_references_and_fallback_cleanly() {
             presentation: Some("woman".to_owned()),
             pronouns: "she/her".to_owned(),
             magic: None,
+            ..PartyHeroSnapshot::default()
         },
     ];
 
@@ -998,6 +1005,7 @@ fn cast_sheet_wiring_composites_caches_and_budget_preserves_six_heroes_and_four_
                 description: "Scratched service counter.".to_owned(),
             },
         ],
+        discovered_features: Vec::new(),
     };
     let room_state = RoomState {
         party_staging: PartyStaging::Threshold {
@@ -1125,6 +1133,7 @@ async fn story_spine_bootstraps_routes_storyteller_model_and_persists_atomically
         &atlas,
         None,
         1,
+        None,
     )
     .await
     .expect("bootstrap succeeds");

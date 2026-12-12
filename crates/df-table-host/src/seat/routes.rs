@@ -2694,7 +2694,26 @@ async fn start_scenario(
     let story_adventure = super::adventure::is_story(state);
     let Some(scenario) = state.seats().scenario() else {
         let mode = super::adventure::mode(state);
-        if !matches!(mode, super::adventure::AdventureMode::Resume(_)) {
+        if let super::adventure::AdventureMode::Resume(save_id) = &mode {
+            let dir = super::saves::saves_directory(state);
+            let lookup = save_id.clone();
+            let save = crate::blocking::run_blocking(
+                move || super::saves::read_save(&dir, &lookup),
+                SeatError::Storage {
+                    cause: crate::io_cause::IoCause::Other,
+                },
+            )
+            .await?;
+            let seats: Vec<u64> = party.iter().map(|record| record.seat).collect();
+            super::saves::restore_live(state, &save, &seats).await?;
+            state.seats().set_active_save_id(Some(save.id.clone()));
+            state.seats().set_runner_state(Some(save.runner.clone()));
+            if let Some(checkpoint) = super::live_state::load_checkpoint(state)
+                && super::live_state::restore_live_session(state, &checkpoint).await
+            {
+                return Ok(());
+            }
+        } else {
             let seats: Vec<u64> = party.iter().map(|record| record.seat).collect();
             let forgotten = state.seats().talk().start_story_clean(&seats);
             if forgotten > 0 {
@@ -3040,7 +3059,10 @@ async fn pause_save_standalone(
         };
     if !gathering {
         state.narrative().stop_dm_session();
-        super::live_state::clear_checkpoint(state);
+        // Never wipe live checkpoints unless `capture_live` persisted a durable save (`Ok`).
+        if saved_id.is_some() {
+            super::live_state::clear_checkpoint(state);
+        }
         state.seats().set_active_save_id(None);
         state.seats().set_runner_state(None);
         {

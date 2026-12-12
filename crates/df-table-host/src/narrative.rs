@@ -5,6 +5,9 @@
 //! party persona binding + opening Act asks on `/play`, and typed musical impulses to
 //! `crate::tempo::TempoDirector`.
 
+pub mod engine_v2;
+#[cfg(test)]
+mod engine_v2_tests;
 mod scene_plate;
 mod story_spine;
 #[cfg(test)]
@@ -545,8 +548,11 @@ struct DirectorState {
     music_prepare_task: Option<JoinHandle<()>>,
     spine_bootstrap_task: Option<JoinHandle<()>>,
     spine_ready_rx: Option<watch::Receiver<bool>>,
+    harvester_task: Option<JoinHandle<()>>,
     world_atlas: Option<crate::world::atlas::WorldAtlas>,
     story_spine: StorySpineState,
+    v2: Option<engine_v2::NarrativeV2State>,
+    due_world_cues: Vec<String>,
     visual_mode: VisualDisplayMode,
     storyboard_insets: Vec<StoryboardInset>,
     next_inset_id: u64,
@@ -605,6 +611,115 @@ impl NarrativeDirector {
     pub(crate) fn with_spine_mut<R>(&self, mutate: impl FnOnce(&mut StorySpineState) -> R) -> R {
         let mut guard = self.lock();
         mutate(&mut guard.story_spine)
+    }
+
+    /// Returns the active [`df_narrative::engine::NarrativeEngineConfig`] (loaded from env).
+    pub(crate) fn v2_config(&self) -> df_narrative::engine::NarrativeEngineConfig {
+        let guard = self.lock();
+        guard
+            .v2
+            .as_ref()
+            .map(|state| state.config.clone())
+            .unwrap_or_else(df_narrative::engine::NarrativeEngineConfig::from_env)
+    }
+
+    /// Reads this session's unified [`engine_v2::NarrativeV2State`], lazily opening it from disk.
+    pub(crate) fn with_v2_ref<R>(
+        &self,
+        app: &AppState,
+        read: impl FnOnce(&engine_v2::NarrativeV2State) -> R,
+    ) -> R {
+        let mut guard = self.lock();
+        let v2 = guard.v2.get_or_insert_with(|| {
+            engine_v2::NarrativeV2State::load_or_new(app.seats().directory()).unwrap_or_else(|_| {
+                engine_v2::NarrativeV2State::empty_in_dir(app.seats().directory())
+            })
+        });
+        read(v2)
+    }
+
+    /// Mutates this session's unified [`engine_v2::NarrativeV2State`], lazily opening it from disk.
+    pub(crate) fn with_v2_mut<R>(
+        &self,
+        app: &AppState,
+        mutate: impl FnOnce(&mut engine_v2::NarrativeV2State) -> R,
+    ) -> R {
+        let mut guard = self.lock();
+        let v2 = guard.v2.get_or_insert_with(|| {
+            engine_v2::NarrativeV2State::load_or_new(app.seats().directory()).unwrap_or_else(|_| {
+                engine_v2::NarrativeV2State::empty_in_dir(app.seats().directory())
+            })
+        });
+        mutate(v2)
+    }
+
+    /// Resets in-memory and on-disk Narrative Engine v2 state when starting a new adventure.
+    pub(crate) fn reset_v2(&self, app: &AppState) {
+        let mut guard = self.lock();
+        guard.v2 = None;
+        guard.due_world_cues.clear();
+        engine_v2::NarrativeV2State::clear_files(app.seats().directory());
+    }
+
+    /// Reloads Narrative Engine v2 state from disk (called on checkpoint restore / resume).
+    pub(crate) fn reload_v2(&self, app: &AppState) {
+        let loaded = engine_v2::NarrativeV2State::load_or_new(app.seats().directory()).ok();
+        let mut guard = self.lock();
+        guard.v2 = loaded;
+        guard.due_world_cues.clear();
+    }
+
+    /// Writes tactical combat aftermath into both [`engine_v2::NarrativeV2State`] and the live
+    /// [`crate::world::atlas::WorldAtlas`] under a single lock acquisition.
+    pub(crate) fn apply_battle_aftermath(
+        &self,
+        app: &AppState,
+        aftermath: &engine_v2::BattleAftermathInput,
+    ) -> Result<Vec<df_knowledge::memory::FactId>, engine_v2::NarrativeV2Error> {
+        let mut guard = self.lock();
+        let DirectorState {
+            world_atlas, v2, ..
+        } = &mut *guard;
+        let atlas = world_atlas.get_or_insert_with(crate::world::atlas::WorldAtlas::seed_free_roam);
+        let state = v2.get_or_insert_with(|| {
+            engine_v2::NarrativeV2State::load_or_new(app.seats().directory()).unwrap_or_else(|_| {
+                engine_v2::NarrativeV2State::empty_in_dir(app.seats().directory())
+            })
+        });
+        let created = engine_v2::apply_battle_aftermath(state, atlas, aftermath)?;
+        state.save_all()?;
+        Ok(created)
+    }
+
+    /// Tracks the bounded background Canon Harvester task so `stop_dm_session` aborts it cleanly.
+    pub(crate) fn track_harvester(&self, handle: JoinHandle<()>) {
+        let mut guard = self.lock();
+        if let Some(earlier) = guard.harvester_task.replace(handle) {
+            earlier.abort();
+        }
+    }
+
+    /// Appends fired off-screen world cues (Grim Portents, schedule arrivals) for the next turn.
+    pub(crate) fn push_due_world_cues(&self, cues: Vec<String>) {
+        if cues.is_empty() {
+            return;
+        }
+        let mut guard = self.lock();
+        for cue in cues {
+            if !cue.trim().is_empty() && !guard.due_world_cues.contains(&cue) {
+                guard.due_world_cues.push(cue);
+            }
+        }
+        if guard.due_world_cues.len() > 16 {
+            let excess = guard.due_world_cues.len() - 16;
+            guard.due_world_cues.drain(..excess);
+        }
+    }
+
+    /// Drains queued off-screen world cues to inject into the next Pass-1 Director prompt.
+    pub(crate) fn take_due_world_cues(&self) -> Vec<String> {
+        let mut guard = self.lock();
+        std::mem::take(&mut guard.due_world_cues)
     }
 
     /// Tracks a bounded background Campaign Spine bootstrap task so `stop_dm_session` aborts it
@@ -1010,12 +1125,19 @@ impl NarrativeDirector {
     /// Stops any active autonomous Storyteller loop, background spine bootstrap, and scene-plate
     /// render owned by this session.
     pub fn stop_dm_session(&self) {
-        let (existing, spine_task) = {
+        let (existing, spine_task, harvester_task) = {
             let mut guard = self.lock();
             guard.spine_ready_rx = None;
-            (guard.dm_session.take(), guard.spine_bootstrap_task.take())
+            (
+                guard.dm_session.take(),
+                guard.spine_bootstrap_task.take(),
+                guard.harvester_task.take(),
+            )
         };
         if let Some(handle) = spine_task {
+            handle.abort();
+        }
+        if let Some(handle) = harvester_task {
             handle.abort();
         }
         if let Some(handle) = existing {
@@ -1036,12 +1158,70 @@ impl NarrativeDirector {
 
         let (seat_ids, hero_names) = bind_seated_personas(app).await;
         clear_story_spine(app);
+        self.reset_v2(app);
+        let party_snapshots = turn_loop::collect_party_snapshot(app).await;
+        let v2_heroes: Vec<engine_v2::HeroSnapshot> = party_snapshots
+            .iter()
+            .map(turn_loop::PartyHeroSnapshot::to_v2_hero_snapshot)
+            .collect();
+        let v2_config = self.v2_config();
+        let live_text_available = app
+            .text()
+            .is_some_and(|text| !text.status().profile.starts_with("scripted"));
         let (opening, atlas, initial_spine) = match &mode {
-            AdventureMode::FreeRoam => (
-                free_roam_opening(&hero_names),
-                WorldAtlas::seed_free_roam(),
-                StorySpineState::default(),
-            ),
+            AdventureMode::FreeRoam => {
+                if live_text_available {
+                    let constraints = self.constraints();
+                    let (forged, forged_atlas) = engine_v2::forge_world_for_free_roam(
+                        app,
+                        None,
+                        &constraints,
+                        &v2_heroes,
+                        &v2_config,
+                        None,
+                    )
+                    .await;
+                    let opening_place_id = forged_atlas.party_location.clone();
+                    let opening_place_name = forged_atlas
+                        .current_node()
+                        .map(|n| n.name.clone())
+                        .unwrap_or_else(|| forged.blueprint.charter.region_name.clone());
+                    let opening_beat = forged_world_opening(&forged, &opening_place_name);
+                    let mut graph = df_knowledge::memory::InMemoryFactGraph::new();
+                    let runtime = df_narrative::engine::StoryRuntimeState::from_forged_world(
+                        forged.blueprint,
+                        opening_place_id,
+                        &mut graph,
+                        0,
+                    );
+                    self.with_v2_mut(app, |v2| {
+                        let _ = v2.replace_state(runtime, graph);
+                    });
+                    (opening_beat, forged_atlas, StorySpineState::default())
+                } else {
+                    let fallback_atlas = WorldAtlas::seed_free_roam();
+                    let opening_place_id = fallback_atlas.party_location.clone();
+                    let mut graph = df_knowledge::memory::InMemoryFactGraph::new();
+                    for hero in &v2_heroes {
+                        graph.upsert_entity(engine_v2::entity_card_from_hero_snapshot(
+                            hero,
+                            &opening_place_id,
+                        ));
+                    }
+                    let runtime = df_narrative::engine::StoryRuntimeState {
+                        current_place_id: opening_place_id,
+                        ..Default::default()
+                    };
+                    self.with_v2_mut(app, |v2| {
+                        let _ = v2.replace_state(runtime, graph);
+                    });
+                    (
+                        free_roam_opening(&hero_names),
+                        fallback_atlas,
+                        StorySpineState::default(),
+                    )
+                }
+            }
             AdventureMode::Story | AdventureMode::Resume(_) => {
                 let story = self.load_story(app);
                 let atlas = story
@@ -1052,6 +1232,14 @@ impl NarrativeDirector {
                     .as_ref()
                     .map(StorySpineState::from_plotted_story)
                     .unwrap_or_default();
+                if let Some(plotted) = story.as_ref() {
+                    let (runtime, graph) = engine_v2::seed_v2_from_plotted_story(
+                        plotted, &atlas, &v2_heroes, &v2_config,
+                    );
+                    self.with_v2_mut(app, |v2| {
+                        let _ = v2.replace_state(runtime, graph);
+                    });
+                }
                 (story_mode_opening(story), atlas, spine)
             }
         };
@@ -1081,6 +1269,7 @@ impl NarrativeDirector {
                     &boot_atlas,
                     None,
                     1,
+                    None,
                 )
                 .await
                 {
@@ -1223,11 +1412,55 @@ impl NarrativeDirector {
         emit_tempo_signal(app, NarrativeSignal::OpeningScene).await;
 
         let opening_place_id = atlas.party_location.clone();
+        let opening_scene_npcs: Vec<turn_loop::SceneNpc> = atlas
+            .current_node()
+            .map(|node| {
+                node.npcs
+                    .iter()
+                    .map(|npc| turn_loop::SceneNpc {
+                        name: npc.name.clone(),
+                        look: npc.look.clone(),
+                        voice_gender: npc
+                            .voice_gender
+                            .as_deref()
+                            .and_then(crate::speech::VoiceGender::from_key)
+                            .unwrap_or_default(),
+                        voice_age: npc
+                            .voice_age
+                            .as_deref()
+                            .and_then(crate::speech::VoiceAge::from_key)
+                            .unwrap_or_default(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let opening_npc_names: Vec<String> = opening_scene_npcs
+            .iter()
+            .map(|npc| npc.name.clone())
+            .collect();
+        let mut opening_witness_ids: Vec<String> =
+            v2_heroes.iter().map(|hero| hero.id.clone()).collect();
+        opening_witness_ids.extend(opening_npc_names.iter().cloned());
+        self.with_v2_mut(app, |v2| {
+            engine_v2::record_v2_witnessed_beat(
+                v2,
+                &engine_v2::WitnessedBeatInput {
+                    place_id: &opening_place_id,
+                    turn: 0,
+                    turn_seq: 0,
+                    speaker_id: "storyteller",
+                    speaker_name: "Storyteller",
+                    text: &opening.narration,
+                    present_entity_ids: &opening_witness_ids,
+                },
+            );
+        });
         let opening_witnessed = vec![WitnessedBeat {
             place_id: opening_place_id.clone(),
             turn: 0,
             speaker: None,
             text: opening.narration.clone(),
+            present_npcs: opening_npc_names,
         }];
         let opening_shot = CameraShot::EstablishingWide;
 
@@ -1240,10 +1473,12 @@ impl NarrativeDirector {
             turn_number: 0,
             turns_since_last_plate: 0,
             recent_rolls: Vec::new(),
-            scene_npcs: Vec::new(),
+            scene_npcs: opening_scene_npcs.clone(),
             witnessed_beats: opening_witnessed.clone(),
             story_leads: Vec::new(),
             last_camera_shot: Some(opening_shot),
+            hero_visual_conditions: BTreeMap::new(),
+            npc_voice_aliases: BTreeMap::new(),
         };
         let handle = spawn_dm_loop(Arc::clone(app), seed);
         let plate_slot = handle.plate_slot();
@@ -1296,7 +1531,7 @@ impl NarrativeDirector {
                 location: clean_phrase(&opening.place),
                 prompt: plate_prompt,
                 heroes,
-                scene_npcs: Vec::new(),
+                scene_npcs: opening_scene_npcs,
                 continuity_base: None,
             },
         );
@@ -1335,6 +1570,30 @@ impl NarrativeDirector {
             }
         });
         self.set_atlas(restored_atlas.clone());
+        self.reload_v2(app);
+        if matches!(mode, AdventureMode::Story) {
+            let needs_story_seed = self.with_v2_ref(app, |v2| {
+                v2.runtime.charter.region_name.trim().is_empty()
+                    && v2.graph().entities().next().is_none()
+            });
+            if needs_story_seed && let Some(plotted) = self.load_story(app) {
+                let v2_config = self.v2_config();
+                let party_snapshots = turn_loop::collect_party_snapshot(app).await;
+                let v2_heroes: Vec<engine_v2::HeroSnapshot> = party_snapshots
+                    .iter()
+                    .map(turn_loop::PartyHeroSnapshot::to_v2_hero_snapshot)
+                    .collect();
+                let (runtime, graph) = engine_v2::seed_v2_from_plotted_story(
+                    &plotted,
+                    &restored_atlas,
+                    &v2_heroes,
+                    &v2_config,
+                );
+                self.with_v2_mut(app, |v2| {
+                    let _ = v2.replace_state(runtime, graph);
+                });
+            }
+        }
         if let Some(loaded_spine) = load_story_spine(app) {
             self.set_story_spine(loaded_spine);
         } else if matches!(mode, AdventureMode::Story) {
@@ -1452,6 +1711,8 @@ impl NarrativeDirector {
                 .last_camera_shot
                 .as_deref()
                 .and_then(CameraShot::from_key),
+            hero_visual_conditions: checkpoint.hero_visual_conditions.clone(),
+            npc_voice_aliases: checkpoint.npc_voice_aliases.clone(),
         };
         let handle = spawn_dm_loop(Arc::clone(app), seed);
         let plate_slot = handle.plate_slot();
@@ -1565,11 +1826,28 @@ fn atlas_from_story(story: &Story) -> WorldAtlas {
     let mut places = Vec::with_capacity(story.scenes.len());
     for (index, scene) in story.scenes.iter().enumerate() {
         let mut links = Vec::new();
+        let mut stage_summaries: Vec<String> = Vec::new();
         for way in &story.ways {
             if way.from == scene.id
                 && let Some((to_id, to_name)) = id_for_raw(&way.to)
                 && to_id != scene_ids[index]
             {
+                let travel_minutes = u32::try_from(way.stages.len().saturating_mul(10))
+                    .unwrap_or(15)
+                    .max(10);
+                for stage in &way.stages {
+                    if !stage.sight.trim().is_empty() {
+                        stage_summaries.push(stage.sight.trim().to_owned());
+                    }
+                    if let Some(worth) = stage
+                        .worth_a_look
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        stage_summaries.push(format!("Along the way: {worth}"));
+                    }
+                }
                 links.push(SeedLink {
                     to: to_id,
                     label: format!("Route to {to_name}"),
@@ -1578,7 +1856,7 @@ fn atlas_from_story(story: &Story) -> WorldAtlas {
                     bidirectional: true,
                     state: EdgeState::Open,
                     lock_reason: None,
-                    travel_minutes: 5,
+                    travel_minutes,
                 });
             }
         }
@@ -1591,15 +1869,27 @@ fn atlas_from_story(story: &Story) -> WorldAtlas {
                 bidirectional: true,
                 state: EdgeState::Open,
                 lock_reason: None,
-                travel_minutes: 5,
+                travel_minutes: 15,
             });
+        }
+        let (kind, scale) = match index {
+            0 => (PlaceKind::Street, PlaceScale::Settlement),
+            idx if idx + 1 == story.scenes.len() => (PlaceKind::Landmark, PlaceScale::Site),
+            _ => (PlaceKind::Room, PlaceScale::Site),
+        };
+        let mut summary = scene.dressing.join(", ");
+        if let Some(first_stage) = stage_summaries.first() {
+            if !summary.is_empty() {
+                summary.push_str(". ");
+            }
+            summary.push_str(first_stage);
         }
         places.push(SeedPlace {
             id: scene_ids[index].clone(),
             name: scene_names[index].clone(),
-            kind: PlaceKind::Landmark,
-            scale: PlaceScale::Site,
-            summary: scene.dressing.join(", "),
+            kind,
+            scale,
+            summary,
             parent_id: None,
             visibility: None,
             links,
@@ -1607,14 +1897,68 @@ fn atlas_from_story(story: &Story) -> WorldAtlas {
         });
     }
 
-    WorldAtlas::seed_from_named_places(
+    let mut atlas = WorldAtlas::seed_from_named_places(
         region_id,
         region_title,
         scene_ids[0].clone(),
         scene_names[0].clone(),
         &places,
     )
-    .unwrap_or_else(|_| WorldAtlas::seed_free_roam())
+    .unwrap_or_else(|_| WorldAtlas::seed_free_roam());
+
+    if let Some(region) = atlas.active_region_mut() {
+        let look = if !story.hook.trim().is_empty() {
+            story.hook.trim().to_owned()
+        } else {
+            story
+                .scenes
+                .first()
+                .map(|s| s.dressing.join(", "))
+                .unwrap_or_default()
+        };
+        region.look = look;
+
+        // Populate way stage hooks onto their source places.
+        for way in &story.ways {
+            let from_id = engine_v2::story_scene_atlas_id(story, &way.from);
+            if let Some(node) = region.nodes.get_mut(&from_id) {
+                for stage in &way.stages {
+                    if let Some(worth) = stage
+                        .worth_a_look
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        && !node.open_hooks.iter().any(|h| h == worth)
+                    {
+                        node.open_hooks.push(worth.to_owned());
+                    }
+                }
+            }
+        }
+
+        // Place each non-player StoryCharacter in their TRUE inferred scene place_id.
+        for character in story.characters.iter().filter(|c| !c.is_player()) {
+            let raw_scene = engine_v2::infer_character_scene_id(story, &character.id);
+            let target_id = engine_v2::story_scene_atlas_id(story, &raw_scene);
+            if let Some(node) = region.nodes.get_mut(&target_id)
+                && !node
+                    .npcs
+                    .iter()
+                    .any(|existing| existing.name.eq_ignore_ascii_case(&character.name))
+            {
+                node.npcs.push(crate::world::atlas::AtlasNpc {
+                    name: character.name.trim().to_owned(),
+                    look: character.look.trim().to_owned(),
+                    voice_gender: None,
+                    voice_age: None,
+                    portrait_media: None,
+                    visual_condition: None,
+                });
+            }
+        }
+    }
+
+    atlas
 }
 
 async fn bind_seated_personas(app: &AppState) -> (Vec<u64>, Vec<String>) {
@@ -1650,6 +1994,96 @@ async fn bind_seated_personas(app: &AppState) -> (Vec<u64>, Vec<String>) {
         let _ = open.save(Book::Seats).await;
     }
     (seat_ids, hero_names)
+}
+
+fn forged_world_opening(
+    forged: &engine_v2::ForgedWorldOutput,
+    opening_place_name: &str,
+) -> OpeningBeat {
+    let title = if forged.blueprint.charter.region_name.trim().is_empty() {
+        "Free Roam".to_owned()
+    } else {
+        forged.blueprint.charter.region_name.trim().to_owned()
+    };
+    let place = clean_phrase(opening_place_name);
+    let narration = if forged.opening_narration.trim().is_empty() {
+        format!(
+            "You arrive at {place} in {title}. {}",
+            forged.blueprint.charter.unmistakable_wonder.trim()
+        )
+    } else {
+        forged.opening_narration.trim().to_owned()
+    };
+    let plate_atmosphere = if forged.region_look.trim().is_empty() {
+        forged.blueprint.charter.unmistakable_wonder.clone()
+    } else {
+        forged.region_look.clone()
+    };
+    let mut cards = Vec::with_capacity(3);
+    if let Some(first_npc) = forged.blueprint.cast.iter().find(|c| {
+        c.kind == df_knowledge::memory::EntityKind::Npc
+            && c.location_id.as_deref() == Some(forged.opening_place_id.as_str())
+    }) {
+        cards.push(SuggestedLine {
+            label: format!("Speak with {}", first_npc.display_name),
+            line: format!(
+                "I step over to {} and ask what is stirring trouble here today.",
+                first_npc.display_name
+            ),
+            thing: None,
+        });
+    }
+    if let Some(first_exit) = forged
+        .places
+        .first()
+        .and_then(|place_spec| place_spec.exits.first())
+    {
+        cards.push(SuggestedLine {
+            label: clean_phrase(&first_exit.label),
+            line: format!(
+                "I head along {} to see who is active there.",
+                lowercase_leading_article(&first_exit.label)
+            ),
+            thing: None,
+        });
+    }
+    while cards.len() < 3 {
+        let fallback = match cards.len() {
+            0 => SuggestedLine {
+                label: "Survey the surroundings".to_owned(),
+                line: format!("I take in the sights, exits, and wary faces around {place}."),
+                thing: None,
+            },
+            1 => SuggestedLine {
+                label: "Ask about local news".to_owned(),
+                line: "I approach the nearest local worker and ask what has the district on edge."
+                    .to_owned(),
+                thing: None,
+            },
+            _ => SuggestedLine {
+                label: "Check the local notices".to_owned(),
+                line: "I look over any posted notices, faction marks, or signs of trouble nearby."
+                    .to_owned(),
+                thing: None,
+            },
+        };
+        cards.push(fallback);
+    }
+    let asking = Asking {
+        kind: AskKind::Line,
+        prompt: format!("{place} stirs around you. Where do you begin?"),
+        cards,
+        note: (!forged.blueprint.charter.active_tension.trim().is_empty())
+            .then(|| forged.blueprint.charter.active_tension.clone()),
+    };
+    OpeningBeat {
+        title,
+        place,
+        total_scenes: u16::try_from(forged.places.len().max(1)).unwrap_or(1),
+        narration,
+        plate_atmosphere,
+        asking,
+    }
 }
 
 fn free_roam_opening(hero_names: &[String]) -> OpeningBeat {

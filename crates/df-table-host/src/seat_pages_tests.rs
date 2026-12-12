@@ -446,6 +446,7 @@ async fn free_roam_seat_pages_populates_talk_to_from_atlas_sam3_and_party_and_up
                     screen_position: ScreenPosition::Left,
                     description: "Brass-rimmed notice desk.".to_owned(),
                 }],
+                discovered_features: Vec::new(),
             },
             RoomState {
                 party_staging: PartyStaging::Threshold {
@@ -492,6 +493,7 @@ async fn free_roam_seat_pages_populates_talk_to_from_atlas_sam3_and_party_and_up
                     screen_position: ScreenPosition::Center,
                     description: "Polished oak bar.".to_owned(),
                 }],
+                discovered_features: Vec::new(),
             },
             RoomState {
                 party_staging: PartyStaging::Threshold {

@@ -2435,3 +2435,179 @@ async fn elevenlabs_port_falls_back_from_v3_to_flash_with_clean_text_and_accurat
         "SPEND log must record fallback model eleven_flash_v2_5: {audit:?}"
     );
 }
+
+#[tokio::test]
+async fn elevenlabs_port_expression_uses_creative_stability_and_strips_tags_on_flash_fallback() {
+    use df_providers::{
+        CandidateRouteId, ELEVEN_TTS_MODEL, ELEVEN_V3_TTS_MODEL, ProviderLimits, VoiceDelivery,
+        VoiceExpression, registered_speech_provider,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::limits::{
+        MAXIMUM_PROVIDER_REQUEST_BYTES, MAXIMUM_PROVIDER_RESPONSE_BYTES, SPEECH_DEADLINE,
+    };
+    use super::provider::{ElevenLabsPort, SpeechPort};
+    use super::service::{Speech, VoiceAge, VoiceGender, VoiceProfile};
+
+    // Loopback server handling 3 requests:
+    // 1. High-intensity Solemn (75) -> HTTP 200 on eleven_v3 (Creative stability 0.0 + tags kept)
+    // 2. High-intensity Warm (80) with inline tags -> HTTP 400 on eleven_v3
+    // 3. Fallback on eleven_flash_v2_5 -> HTTP 200 (inline tags stripped!)
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let mut bodies: Vec<serde_json::Value> = Vec::new();
+        for attempt in 0..3 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let header_end = loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert!(n > 0, "unexpected EOF before headers");
+                raw.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let headers = String::from_utf8_lossy(&raw[..header_end]);
+            let content_len = headers
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            while raw.len() < header_end + content_len {
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..n]);
+            }
+            let parsed: serde_json::Value =
+                serde_json::from_slice(&raw[header_end..header_end + content_len]).unwrap();
+            bodies.push(parsed);
+
+            if attempt == 1 {
+                let err_body = concat!(
+                    r#"{"detail":{"type":"invalid_request","code":"voice_not_supported","#,
+                    r#""message":"Voice incompatible with eleven_v3"}}"#
+                )
+                .as_bytes();
+                let head = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    err_body.len()
+                );
+                socket.write_all(head.as_bytes()).await.unwrap();
+                socket.write_all(err_body).await.unwrap();
+            } else {
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    FAKE_MP3.len()
+                );
+                socket.write_all(head.as_bytes()).await.unwrap();
+                socket.write_all(FAKE_MP3).await.unwrap();
+            }
+        }
+        bodies
+    });
+
+    let limits = ProviderLimits::new(
+        SPEECH_DEADLINE,
+        MAXIMUM_PROVIDER_REQUEST_BYTES,
+        MAXIMUM_PROVIDER_RESPONSE_BYTES,
+    )
+    .build();
+    let tts = registered_speech_provider(CandidateRouteId::ElevenFlashV25Tts, "test-key", limits)
+        .unwrap()
+        .for_loopback_fixture(addr)
+        .unwrap();
+    let stt = registered_speech_provider(CandidateRouteId::ElevenScribeV2Stt, "test-key", limits)
+        .unwrap()
+        .for_loopback_fixture(addr)
+        .unwrap();
+    let port: Arc<dyn SpeechPort> = Arc::new(ElevenLabsPort::from_providers(tts, stt));
+
+    let running = start(&STARTER_FILES).await;
+    running.write_asset(
+        "voices.json",
+        r#"{"default": "voice-default-id", "voices": {"innkeeper": "EXAVITQu4vr4xnSDxMaL", "narrator": "JBFqnCBsd6RMkjVDRZzb"}}"#,
+    );
+    running.switch_speech_on();
+    let speech = Speech::new(Arc::clone(&running.state), port);
+
+    // 1. High-intensity Solemn uses Creative stability (0.0), preserves inline cues, and gets /high profile.
+    let solemn = speech
+        .speak_as(
+            "innkeeper",
+            VoiceProfile::new(VoiceGender::Female, VoiceAge::Adult)
+                .with_delivery(VoiceDelivery::Solemn)
+                .with_intensity(75),
+            "[sighs heavily] The harbor bell tolled twice.",
+        )
+        .await
+        .expect("solemn voiced");
+    let Voiced::Played {
+        voice_profile: solemn_profile,
+        ..
+    } = solemn
+    else {
+        panic!("expected Voiced::Played, got {solemn:?}");
+    };
+    assert_eq!(
+        solemn_profile,
+        format!("{ELEVEN_V3_TTS_MODEL}/character/solemn/high")
+    );
+
+    // 2. Fallback from v3 to Flash v2.5 strips inline `[chuckles warmly]` tag cleanly!
+    let warm_fallback = speech
+        .narrate_with_expression(
+            "[chuckles warmly] Pull up a chair, friend.",
+            VoiceExpression::with_intensity(VoiceDelivery::Warm, 80),
+        )
+        .await
+        .expect("narrate voiced via fallback");
+    let Voiced::Played {
+        voice_profile: fallback_profile,
+        ..
+    } = warm_fallback
+    else {
+        panic!("expected fallback Voiced::Played, got {warm_fallback:?}");
+    };
+    assert_eq!(fallback_profile, format!("{ELEVEN_TTS_MODEL}/character"));
+
+    let sent = server.await.unwrap();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[0]["model_id"], ELEVEN_V3_TTS_MODEL);
+    assert_eq!(
+        sent[0]["text"],
+        "[sighs heavily] The harbor bell tolled twice."
+    );
+    assert_eq!(
+        sent[0]["voice_settings"]["stability"],
+        serde_json::json!(0.0)
+    );
+
+    assert_eq!(sent[1]["model_id"], ELEVEN_V3_TTS_MODEL);
+    assert_eq!(
+        sent[1]["text"],
+        "[chuckles warmly] Pull up a chair, friend."
+    );
+    assert_eq!(
+        sent[1]["voice_settings"]["stability"],
+        serde_json::json!(0.0)
+    );
+
+    assert_eq!(sent[2]["model_id"], ELEVEN_TTS_MODEL);
+    assert_eq!(
+        sent[2]["text"], "Pull up a chair, friend.",
+        "Flash v2.5 fallback MUST strip inline v3 tags so it never speaks them aloud"
+    );
+}

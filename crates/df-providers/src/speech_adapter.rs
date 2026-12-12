@@ -86,6 +86,15 @@ const VOICE_LIST_JSON_LIMITS: TextSchemaLimits = TextSchemaLimits {
 };
 /// The longest voice name, label or description kept, in bytes (a guard against mistakes).
 const MAXIMUM_VOICE_TEXT_BYTES: usize = 65_536;
+/// Minimum character count inside `[...]` for a valid ElevenLabs `eleven_v3` inline audio tag.
+const MINIMUM_V3_AUDIO_TAG_CHARACTERS: usize = 2;
+/// Maximum character count inside `[...]` for a valid ElevenLabs `eleven_v3` inline audio tag.
+const MAXIMUM_V3_AUDIO_TAG_CHARACTERS: usize = 36;
+/// Emotional intensity threshold (`0..=100`) at or above which `eleven_v3` uses Creative (`0.0`)
+/// stability instead of Natural (`0.5`).
+const CREATIVE_STABILITY_INTENSITY_THRESHOLD: u8 = 60;
+/// Maximum emotional intensity value represented by [`VoiceExpression::intensity`].
+const MAXIMUM_EXPRESSION_INTENSITY: u8 = 100;
 
 /// Closed vocal delivery mode for ElevenLabs TTS (`eleven_v3` inline audio tags and stability).
 /// `Neutral` uses `eleven_flash_v2_5` unchanged; expressive variants route to `eleven_v3`.
@@ -227,23 +236,256 @@ impl VoiceDelivery {
         }
     }
 
-    /// Prefixes `clean_text` with the `eleven_v3` inline tag without duplicating an existing tag.
+    /// Prefixes `clean_text` with the `eleven_v3` inline tag unless it already begins with a
+    /// valid `eleven_v3` audio tag or already contains this delivery's tag.
+    #[must_use]
     pub fn apply_v3_tag(self, clean_text: &str) -> String {
         let Some(tag) = self.eleven_v3_tag() else {
             return clean_text.to_owned();
         };
         let trimmed = clean_text.trim_start();
-        if trimmed.is_empty() {
-            return clean_text.to_owned();
-        }
-        if trimmed
-            .get(..tag.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(tag))
+        if trimmed.is_empty()
+            || has_leading_v3_audio_tag(trimmed)
+            || contains_v3_audio_tag_ignore_ascii_case(trimmed, tag)
         {
             return clean_text.to_owned();
         }
         format!("{tag} {trimmed}")
     }
+}
+
+/// Vocal delivery paired with optional emotional intensity for ElevenLabs `eleven_v3` synthesis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct VoiceExpression {
+    pub delivery: VoiceDelivery,
+    /// Optional emotional intensity (0..=100). Values >= 60 select `eleven_v3` Creative
+    /// stability (`0.0`) for richer vocal dynamics even on normally-Natural deliveries like
+    /// `Warm`, `Solemn`, `Urgent`, `Hushed`, or `Weary`.
+    pub intensity: Option<u8>,
+}
+
+impl VoiceExpression {
+    /// Creates an expression from a closed [`VoiceDelivery`] with no intensity override.
+    #[must_use]
+    pub const fn from_delivery(delivery: VoiceDelivery) -> Self {
+        Self {
+            delivery,
+            intensity: None,
+        }
+    }
+
+    /// Creates an expression from a closed [`VoiceDelivery`] and an intensity clamped to `0..=100`.
+    #[must_use]
+    pub const fn with_intensity(delivery: VoiceDelivery, intensity: u8) -> Self {
+        let clamped = if intensity > MAXIMUM_EXPRESSION_INTENSITY {
+            MAXIMUM_EXPRESSION_INTENSITY
+        } else {
+            intensity
+        };
+        Self {
+            delivery,
+            intensity: Some(clamped),
+        }
+    }
+
+    /// Discrete `eleven_v3` stability (`0.0` Creative or `0.5` Natural). Intensity `>= 60`
+    /// elevates normally-Natural deliveries to Creative (`0.0`).
+    #[must_use]
+    pub const fn eleven_v3_stability(self) -> f64 {
+        match self.intensity {
+            Some(level) if level >= CREATIVE_STABILITY_INTENSITY_THRESHOLD => 0.0,
+            _ => self.delivery.eleven_v3_stability(),
+        }
+    }
+}
+
+fn is_valid_v3_audio_tag_inner(inner: &str) -> bool {
+    if !(MINIMUM_V3_AUDIO_TAG_CHARACTERS..=MAXIMUM_V3_AUDIO_TAG_CHARACTERS).contains(&inner.len()) {
+        return false;
+    }
+    let trimmed = inner.trim();
+    if trimmed.len() < MINIMUM_V3_AUDIO_TAG_CHARACTERS {
+        return false;
+    }
+    let mut alphabetic_count = 0usize;
+    for byte in inner.bytes() {
+        if byte.is_ascii_alphabetic() {
+            alphabetic_count += 1;
+        } else if !matches!(byte, b' ' | b'-' | b'\'') {
+            return false;
+        }
+    }
+    alphabetic_count >= MINIMUM_V3_AUDIO_TAG_CHARACTERS
+        && trimmed
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphabetic())
+}
+
+fn v3_audio_tag_end_at(text: &str, open_index: usize) -> Option<usize> {
+    let bytes = text.as_bytes().get(open_index..)?;
+    if bytes.first() != Some(&b'[') {
+        return None;
+    }
+    let search_limit = bytes.len().min(MAXIMUM_V3_AUDIO_TAG_CHARACTERS + 2);
+    let close_rel = bytes
+        .get(1..search_limit)?
+        .iter()
+        .position(|&byte| byte == b']')?;
+    let inner = text.get(open_index + 1..open_index + 1 + close_rel)?;
+    if is_valid_v3_audio_tag_inner(inner) {
+        Some(open_index + 1 + close_rel + 1)
+    } else {
+        None
+    }
+}
+
+fn has_leading_v3_audio_tag(trimmed: &str) -> bool {
+    v3_audio_tag_end_at(trimmed, 0).is_some()
+}
+
+fn contains_v3_audio_tag_ignore_ascii_case(text: &str, expected_tag: &str) -> bool {
+    let mut index = 0;
+    while let Some(rel) = text.get(index..).and_then(|slice| slice.find('[')) {
+        let open = index + rel;
+        if let Some(end) = v3_audio_tag_end_at(text, open) {
+            if text
+                .get(open..end)
+                .is_some_and(|found| found.eq_ignore_ascii_case(expected_tag))
+            {
+                return true;
+            }
+            index = end;
+        } else {
+            index = open + 1;
+        }
+    }
+    false
+}
+
+fn is_opening_delimiter(prefix: &str) -> bool {
+    let mut chars = prefix.chars().rev();
+    let Some(last) = chars.next() else {
+        return false;
+    };
+    if matches!(last, '(' | '[' | '{' | '\u{201C}' | '\u{2018}') {
+        return true;
+    }
+    if matches!(last, '"' | '\'') {
+        return chars
+            .next()
+            .is_none_or(|prev| prev.is_whitespace() || matches!(prev, '(' | '[' | '{'));
+    }
+    false
+}
+
+fn is_attached_following_punctuation(rest: &str) -> bool {
+    let mut chars = rest.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if matches!(
+        first,
+        '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '\u{2026}' | '\u{201D}' | '\u{2019}'
+    ) {
+        return true;
+    }
+    if first == '"' {
+        return chars.next().is_none_or(|next| {
+            next.is_whitespace()
+                || matches!(next, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}')
+        });
+    }
+    false
+}
+
+fn skip_horizontal_spaces(text: &str, mut index: usize) -> usize {
+    let bytes = text.as_bytes();
+    while bytes
+        .get(index)
+        .is_some_and(|&byte| byte == b' ' || byte == b'\t')
+    {
+        index += 1;
+    }
+    index
+}
+
+/// Returns `true` when `text` contains at least one valid ElevenLabs `eleven_v3` inline
+/// performance tag such as `[sighs]`, `[whispers]`, or `[voice trembling]`.
+#[must_use]
+pub fn has_v3_audio_tags(text: &str) -> bool {
+    let mut index = 0;
+    while let Some(rel) = text.get(index..).and_then(|slice| slice.find('[')) {
+        let open = index + rel;
+        if v3_audio_tag_end_at(text, open).is_some() {
+            return true;
+        }
+        index = open + 1;
+    }
+    false
+}
+
+/// Strips valid ElevenLabs `eleven_v3` inline performance tags (such as `[whispers]` or
+/// `[sighs]`) from `text` and normalizes whitespace at removed tag boundaries while leaving
+/// regular text and non-tag brackets (such as `[12]` or `[HP: 5]`) untouched.
+#[must_use]
+pub fn strip_v3_audio_tags(text: &str) -> String {
+    if !has_v3_audio_tags(text) {
+        return text.to_owned();
+    }
+    let mut output = String::with_capacity(text.len());
+    let mut cursor = 0;
+    while let Some(slice) = text.get(cursor..) {
+        let Some(rel) = slice.find('[') else {
+            output.push_str(slice);
+            break;
+        };
+        let open = cursor + rel;
+        let Some(tag_end) = v3_audio_tag_end_at(text, open) else {
+            if let Some(chunk) = text.get(cursor..open + 1) {
+                output.push_str(chunk);
+            }
+            cursor = open + 1;
+            continue;
+        };
+        if let Some(before) = text.get(cursor..open) {
+            output.push_str(before);
+        }
+        let len_before_trim = output.len();
+        while output.ends_with([' ', '\t']) {
+            output.pop();
+        }
+        let had_space_before = output.len() < len_before_trim;
+
+        let mut next = tag_end;
+        let mut had_space_in_or_after = false;
+        loop {
+            let after_spaces = skip_horizontal_spaces(text, next);
+            if after_spaces > next {
+                had_space_in_or_after = true;
+            }
+            if let Some(chained_end) = v3_audio_tag_end_at(text, after_spaces) {
+                next = chained_end;
+            } else {
+                next = after_spaces;
+                break;
+            }
+        }
+
+        let rest = text.get(next..).unwrap_or_default();
+        let prev_char = output.chars().last();
+        let next_char = rest.chars().next();
+        let needs_space = (had_space_before || had_space_in_or_after)
+            && prev_char.is_some_and(|ch| ch != '\n' && ch != '\r')
+            && next_char.is_some_and(|ch| ch != '\n' && ch != '\r')
+            && !is_opening_delimiter(&output)
+            && !is_attached_following_punctuation(rest);
+        if needs_space {
+            output.push(' ');
+        }
+        cursor = next;
+    }
+    output
 }
 
 impl Serialize for VoiceDelivery {
@@ -1063,15 +1305,36 @@ impl NativeSpeechProvider {
             .await
     }
 
-    /// Synthesizes speech with an explicit [`VoiceDelivery`]. `VoiceDelivery::Neutral` dispatches
-    /// on `eleven_flash_v2_5` with speaking speed; expressive deliveries dispatch on `eleven_v3`
-    /// with an inline audio tag and discrete stability (`0.0` or `0.5`) and no `speed` field.
+    /// Synthesizes speech with an explicit [`VoiceDelivery`]. `VoiceDelivery::Neutral` with plain
+    /// text dispatches on `eleven_flash_v2_5` with speaking speed; expressive deliveries or text
+    /// carrying inline `eleven_v3` audio tags dispatch on `eleven_v3` with discrete stability
+    /// (`0.0` or `0.5`) and no `speed` field.
     pub async fn speak_with_delivery<'a>(
         &self,
         request: &'a ElevenSpeechRequest,
         owner: RequestOwnerState<'_, ElevenSpeechBasis>,
         cancellation: impl Future<Output = ()>,
         delivery: VoiceDelivery,
+    ) -> Result<PreparedSpeechResponse<'a>, SpeechAdapterError> {
+        self.speak_with_expression(
+            request,
+            owner,
+            cancellation,
+            VoiceExpression::from_delivery(delivery),
+        )
+        .await
+    }
+
+    /// Synthesizes speech with an explicit [`VoiceExpression`]. Dispatches on `eleven_v3` with
+    /// inline audio tags and discrete stability (`0.0` or `0.5`, no `speed` field) when the
+    /// delivery is expressive or `text` carries inline `eleven_v3` audio tags; otherwise
+    /// dispatches on `eleven_flash_v2_5` with speaking speed.
+    pub async fn speak_with_expression<'a>(
+        &self,
+        request: &'a ElevenSpeechRequest,
+        owner: RequestOwnerState<'_, ElevenSpeechBasis>,
+        cancellation: impl Future<Output = ()>,
+        expression: VoiceExpression,
     ) -> Result<PreparedSpeechResponse<'a>, SpeechAdapterError> {
         let elapsed = owner.elapsed;
         request
@@ -1111,19 +1374,19 @@ impl NativeSpeechProvider {
         let mut body = BoundedRequestBody::new(self.http.limits().maximum_request_bytes);
         // ElevenLabs `eleven_v3` only accepts discrete stability `{0.0, 0.5, 1.0}` and rejects
         // `voice_settings.speed`.
-        let payload = if delivery.is_expressive() {
+        let payload = if expression.delivery.is_expressive() || has_v3_audio_tags(text) {
             serde_json::json!({
-                "text": delivery.apply_v3_tag(text),
+                "text": expression.delivery.apply_v3_tag(text),
                 "model_id": ELEVEN_V3_TTS_MODEL,
                 "language_code": ELEVEN_TTS_LANGUAGE,
                 "voice_settings": {
-                    "stability": delivery.eleven_v3_stability(),
+                    "stability": expression.eleven_v3_stability(),
                 },
             })
         } else {
             let speed = tts_speed_json_number(self.tts_speed());
             serde_json::json!({
-                "text": text,
+                "text": strip_v3_audio_tags(text),
                 "model_id": ELEVEN_TTS_MODEL,
                 "language_code": ELEVEN_TTS_LANGUAGE,
                 "voice_settings": {
@@ -2577,5 +2840,329 @@ mod tests {
             serde_json::json!(0.5)
         );
         assert!(solemn_body["voice_settings"].get("speed").is_none());
+    }
+
+    #[test]
+    fn v3_audio_tag_detection_recognizes_valid_tags_and_ignores_non_tag_brackets() {
+        for tagged in [
+            "[sighs] Long day.",
+            "[whispers] Keep your voice down.",
+            "[voice trembling] Do not look behind you.",
+            "[chuckles warmly] Pull up a chair.",
+            "Wait... [pauses] did you hear that?",
+            "[exhales heavily] We made it.",
+            "[short-lived gasp] There!",
+            "[can't stop laughing] That worked!",
+            "[ha] Nice try.",
+            &format!("[{}] Boundary length.", "a".repeat(36)),
+            "[unclosed [sighs] still detected.",
+        ] {
+            assert!(
+                has_v3_audio_tags(tagged),
+                "expected valid v3 audio tag in {tagged:?}"
+            );
+        }
+
+        for untagged in [
+            "Keep your voice down.",
+            "Empty [] brackets.",
+            "Single [a] letter.",
+            "Roll [12] for initiative.",
+            "Status [HP: 5] remaining.",
+            "Bonus [+2] to hit.",
+            "Blank [   ] spaces.",
+            "Dashes [---] only.",
+            "Hyphen start [-sighs] invalid.",
+            "Single alpha [a-] invalid.",
+            "Newline [sighs\nnow] invalid.",
+            &format!("[{}] Too long.", "a".repeat(37)),
+        ] {
+            assert!(
+                !has_v3_audio_tags(untagged),
+                "expected no valid v3 audio tag in {untagged:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn strip_v3_audio_tags_removes_cues_and_normalizes_whitespace_while_preserving_regular_text() {
+        let cases = [
+            ("Keep your voice down.", "Keep your voice down."),
+            (
+                "Take [12] damage, [HP: 5] left.",
+                "Take [12] damage, [HP: 5] left.",
+            ),
+            ("[whispers] Keep your voice down.", "Keep your voice down."),
+            (
+                "  [sighs] [whispers] Keep your voice down.",
+                "Keep your voice down.",
+            ),
+            (
+                "[sighs][whispers] Keep your voice down.",
+                "Keep your voice down.",
+            ),
+            (
+                "Wait... [whispers] someone is here.",
+                "Wait... someone is here.",
+            ),
+            (
+                "I thought  [pauses]  we were safe.",
+                "I thought we were safe.",
+            ),
+            ("Hello  [sighs]  [whispers]  world.", "Hello world."),
+            ("No [pauses], wait.", "No, wait."),
+            ("Run [gasps]!", "Run!"),
+            ("Who's there [whispers]?", "Who's there?"),
+            (
+                "Listen [clears throat]: we leave at dawn.",
+                "Listen: we leave at dawn.",
+            ),
+            ("I tried [sighs].", "I tried."),
+            ("Wait [pauses]...", "Wait..."),
+            ("\"[whispers] Come closer.\"", "\"Come closer.\""),
+            (
+                "\"Come closer.\" [sighs] He paused.",
+                "\"Come closer.\" He paused.",
+            ),
+            (
+                "He said [whispers] \"Come closer.\"",
+                "He said \"Come closer.\"",
+            ),
+            ("\"Come closer [whispers]\"", "\"Come closer\""),
+            ("([whispers] quietly)", "(quietly)"),
+            ("We should go. [sighs]", "We should go."),
+            ("[sighs]", ""),
+            ("[sighs] [whispers]", ""),
+            (
+                "[sighs] First line.\n[whispers] Second line.",
+                "First line.\nSecond line.",
+            ),
+            (
+                "First line. [sighs]\nSecond line.",
+                "First line.\nSecond line.",
+            ),
+            (
+                "[urgently] You take [12] damage, [HP: 5] left!",
+                "You take [12] damage, [HP: 5] left!",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                strip_v3_audio_tags(input),
+                expected,
+                "unexpected stripped output for {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn apply_v3_tag_avoids_double_prefixing_existing_or_matching_v3_tags() {
+        assert_eq!(
+            VoiceDelivery::Whisper.apply_v3_tag("[sighs heavily] Keep your voice down."),
+            "[sighs heavily] Keep your voice down."
+        );
+        assert_eq!(
+            VoiceDelivery::Weary.apply_v3_tag("  [exhales heavily] Long road ahead."),
+            "  [exhales heavily] Long road ahead."
+        );
+        assert_eq!(
+            VoiceDelivery::Urgent.apply_v3_tag("Wait... [whispers] someone is here."),
+            "[urgently] Wait... [whispers] someone is here."
+        );
+        assert_eq!(
+            VoiceDelivery::Whisper.apply_v3_tag("Wait... [whispers] someone is here."),
+            "Wait... [whispers] someone is here."
+        );
+        assert_eq!(
+            VoiceDelivery::Urgent.apply_v3_tag("[12] steps remain."),
+            "[urgently] [12] steps remain."
+        );
+        assert_eq!(
+            VoiceDelivery::Neutral.apply_v3_tag("[sighs] Keep your voice down."),
+            "[sighs] Keep your voice down."
+        );
+    }
+
+    #[test]
+    fn voice_expression_intensity_elevates_natural_deliveries_to_creative_stability() {
+        assert_eq!(
+            VoiceExpression::default(),
+            VoiceExpression {
+                delivery: VoiceDelivery::Neutral,
+                intensity: None,
+            }
+        );
+        assert_eq!(VoiceExpression::default().eleven_v3_stability(), 0.5);
+
+        for delivery in VoiceDelivery::ALL {
+            assert_eq!(
+                VoiceExpression::from_delivery(delivery).eleven_v3_stability(),
+                delivery.eleven_v3_stability()
+            );
+        }
+
+        for natural in [
+            VoiceDelivery::Neutral,
+            VoiceDelivery::Hushed,
+            VoiceDelivery::Urgent,
+            VoiceDelivery::Warm,
+            VoiceDelivery::Solemn,
+            VoiceDelivery::Weary,
+        ] {
+            assert_eq!(
+                VoiceExpression::with_intensity(natural, 0).eleven_v3_stability(),
+                0.5
+            );
+            assert_eq!(
+                VoiceExpression::with_intensity(natural, 59).eleven_v3_stability(),
+                0.5
+            );
+            assert_eq!(
+                VoiceExpression::with_intensity(natural, 60).eleven_v3_stability(),
+                0.0
+            );
+            assert_eq!(
+                VoiceExpression::with_intensity(natural, 100).eleven_v3_stability(),
+                0.0
+            );
+        }
+
+        assert_eq!(
+            VoiceExpression::with_intensity(VoiceDelivery::Whisper, 20).eleven_v3_stability(),
+            0.0
+        );
+        let clamped = VoiceExpression::with_intensity(VoiceDelivery::Solemn, 150);
+        assert_eq!(clamped.intensity, Some(100));
+        assert_eq!(clamped.eleven_v3_stability(), 0.0);
+    }
+
+    #[tokio::test]
+    async fn speak_with_expression_routes_tags_and_intensity_to_v3_and_neutral_to_flash() {
+        async fn send_expression(text: &str, expression: VoiceExpression) -> Value {
+            let make_binding = || RequestBinding {
+                identity: test_identity(),
+                semantic_basis: ElevenSpeechBasis {
+                    modality: RequestModality::Tts,
+                    source: ContentDigest([6; 32]),
+                    rights_revision: RevisionLabel::new(Some("r")).unwrap(),
+                    output_format_revision: RevisionLabel::new(Some("f")).unwrap(),
+                    semantic: TtsSemantics {
+                        locale: LocaleTag::parse("en-US").unwrap(),
+                        text: text.to_owned(),
+                        voice: "voice-1".to_owned(),
+                        output_format: SpeechOutputFormat::Mp3At22050Hz32Kbps,
+                        pcm_format: None,
+                        timebase: None,
+                    },
+                },
+                mode: ExecutionMode::Live,
+                deadline: Duration::from_secs(5),
+            };
+            let current = make_binding();
+            let make_owner = || RequestOwnerState {
+                current: Some(&current),
+                elapsed: Duration::ZERO,
+                cancelled: false,
+            };
+            let request = ElevenSpeechRequest::new(
+                make_binding(),
+                text.as_bytes(),
+                RequestUsage::new(
+                    0,
+                    Duration::ZERO,
+                    Usage::new(text.chars().count() as u128, UsageUnit::Character),
+                ),
+                RequestLimits::new(
+                    32_768,
+                    0,
+                    Duration::ZERO,
+                    Usage::new(10_000, UsageUnit::Character),
+                )
+                .unwrap(),
+                make_owner(),
+            )
+            .unwrap();
+            let (addr, handle) = capture_request_body("audio/mpeg", b"ID3-audio".to_vec()).await;
+            let provider = NativeSpeechProvider::new(
+                CandidateRouteId::ElevenFlashV25Tts,
+                "test-credential",
+                test_http_limits(),
+            )
+            .unwrap()
+            .for_loopback_fixture(addr)
+            .unwrap();
+            let _ = provider
+                .speak_with_expression(&request, make_owner(), std::future::pending(), expression)
+                .await
+                .unwrap();
+            serde_json::from_slice(&handle.await.unwrap()).unwrap()
+        }
+
+        // Plain Neutral text stays on Flash v2.5 with speaking speed and no stability key.
+        let plain_neutral = send_expression(
+            "Keep your voice down.",
+            VoiceExpression::from_delivery(VoiceDelivery::Neutral),
+        )
+        .await;
+        assert_eq!(plain_neutral["model_id"], ELEVEN_TTS_MODEL);
+        assert_eq!(plain_neutral["text"], "Keep your voice down.");
+        assert!(plain_neutral["voice_settings"].get("speed").is_some());
+        assert!(plain_neutral["voice_settings"].get("stability").is_none());
+
+        // Neutral delivery with inline v3 tags routes to eleven_v3 with discrete stability
+        // and no speed key.
+        let inline_tagged = send_expression(
+            "Wait... [whispers] someone is here.",
+            VoiceExpression::from_delivery(VoiceDelivery::Neutral),
+        )
+        .await;
+        assert_eq!(inline_tagged["model_id"], ELEVEN_V3_TTS_MODEL);
+        assert_eq!(inline_tagged["text"], "Wait... [whispers] someone is here.");
+        assert_eq!(
+            inline_tagged["voice_settings"]["stability"],
+            serde_json::json!(0.5)
+        );
+        assert!(inline_tagged["voice_settings"].get("speed").is_none());
+
+        // High intensity (>= 60) elevates Solemn to Creative stability (0.0).
+        let intense_solemn = send_expression(
+            "The oath is broken.",
+            VoiceExpression::with_intensity(VoiceDelivery::Solemn, 75),
+        )
+        .await;
+        assert_eq!(intense_solemn["model_id"], ELEVEN_V3_TTS_MODEL);
+        assert_eq!(intense_solemn["text"], "[solemnly] The oath is broken.");
+        assert_eq!(
+            intense_solemn["voice_settings"]["stability"],
+            serde_json::json!(0.0)
+        );
+        assert!(intense_solemn["voice_settings"].get("speed").is_none());
+
+        // Moderate intensity (< 60) keeps Solemn at Natural stability (0.5).
+        let calm_solemn = send_expression(
+            "The oath is broken.",
+            VoiceExpression::with_intensity(VoiceDelivery::Solemn, 40),
+        )
+        .await;
+        assert_eq!(calm_solemn["model_id"], ELEVEN_V3_TTS_MODEL);
+        assert_eq!(
+            calm_solemn["voice_settings"]["stability"],
+            serde_json::json!(0.5)
+        );
+        assert!(calm_solemn["voice_settings"].get("speed").is_none());
+
+        // Text that already starts with a v3 tag is not double-prefixed.
+        let leading_tag = send_expression(
+            "[sighs heavily] Keep your voice down.",
+            VoiceExpression::from_delivery(VoiceDelivery::Whisper),
+        )
+        .await;
+        assert_eq!(leading_tag["model_id"], ELEVEN_V3_TTS_MODEL);
+        assert_eq!(leading_tag["text"], "[sighs heavily] Keep your voice down.");
+        assert_eq!(
+            leading_tag["voice_settings"]["stability"],
+            serde_json::json!(0.0)
+        );
+        assert!(leading_tag["voice_settings"].get("speed").is_none());
     }
 }
