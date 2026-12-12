@@ -81,10 +81,13 @@ static MEDIA_NAME_CACHE: OnceLock<Mutex<MediaNameCache>> = OnceLock::new();
 static SIGNED_LINK_CACHE: OnceLock<Mutex<SignedLinkCache>> = OnceLock::new();
 static MEDIA_DIR_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedMediaDir>>> = OnceLock::new();
 
-/// The fields of an answer that hold a media library file the host chose: a picture, a plate, a
-/// portrait, a reference sheet, a pack item's picture, a campaign card art plate, a sound or an
-/// image's media. Any other string, a player's own words among them, is never signed.
-const MEDIA_FIELDS: [&str; 6] = ["picture", "plate", "portrait", "sheet", "media", "art"];
+/// The fields of an answer that hold a media library file the host chose: a picture, clue
+/// pictures, a plate, a portrait, a reference sheet, a pack item's picture, a campaign card art
+/// plate, a sound or an image's media. Any other string, a player's own words among them, is never
+/// signed.
+const MEDIA_FIELDS: [&str; 7] = [
+    "picture", "pictures", "plate", "portrait", "sheet", "media", "art",
+];
 
 /// The domain tag of a media link's signature.
 const LINK_TAG: &str = "df-table media link";
@@ -218,6 +221,7 @@ fn field_media(field: &Value, found: &mut Vec<String>) {
                 found.push(text.clone());
             }
         }
+        Value::Array(items) => items.iter().for_each(|item| field_media(item, found)),
         other => named_media(other, found),
     }
 }
@@ -346,11 +350,12 @@ pub(crate) fn extract_media_names(bytes: &[u8]) -> Vec<String> {
             }
             Ok(())
         }
-        fn visit_seq<A>(self, seq: A) -> Result<(), A::Error>
+        fn visit_seq<A>(self, mut seq: A) -> Result<(), A::Error>
         where
             A: SeqAccess<'de>,
         {
-            NestedMedia(self.0).visit_seq(seq)
+            while seq.next_element_seed(FieldMedia(self.0))?.is_some() {}
+            Ok(())
         }
         fn visit_map<A>(self, map: A) -> Result<(), A::Error>
         where

@@ -115,7 +115,7 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 | `ALPHA-097` | High | TV & Phone Clues Widget / Live `turn_loop.rs` Never Emits `SceneChange::Clues` (`ClueNote`) | Fixed in `v0.5.9` | Mapped `story_leads` into validated `ClueNote`s (`clue_notes_from_leads`) and emitted `SceneChange::Clues` (`sync_clue_board`) on every newly recorded lead and checkpoint resume so both TV Clue Board and Phone Clues tab populate live |
 | `ALPHA-098` | High | Architecture / Split-Party Gameplay Across Multiple Map Locations in One Session | Blueprint saved (`planning/split-party-gameplay.md`) | Full phased architecture covering Option C Hybrid TV intercuts + `"Elsewhere"` mini-plate pills, Location-Cluster Turns, Always-Open Pre-Queueing, Hybrid Cliffhanger Cutaways (`SpotlightScheduler`), `WorldRipple` cross-location causality, and distance-based split combat |
 | `ALPHA-099` | Blocker | Billing / Session Pool Never Debits or Settles Against PostgreSQL `finance` Wallet | Open | Session pool only mutates local `session-pool.json`; Postgres `finance.allocation`/`session_funding`/`usage_event` have 0 rows and unspent pools never refund on session close |
-| `ALPHA-100` | High | Billing / Paid `fal.ai` SAM3 Segmentation Calls Unmetered & Un-Gated | Open | All 29 `queue.fal.run` SAM3 calls in `41e7f720` ran with 0 `SPEND` metering and bypassed `InsufficientPool` even at `$0.00` pool balance |
+| `ALPHA-100` | High | Billing / Paid `fal.ai` SAM3 Segmentation Calls Unmetered & Un-Gated | Fixed in `v0.6.2` | SAM3 `fal.ai` calls now reserve/meter through `SessionSpendLedger` and enforce `InsufficientPool` |
 | `ALPHA-101` | Medium | Billing / Manual `"Add $5 to session pool"` Omits Idempotency `operation_id` | Open | Manual pool contributions record no `operation_id` in `applied_contribution_ops`, leaving double-tap/retry risk |
 | `ALPHA-102` | Medium | Billing / Mid-Session Portal Account Top-Ups Ignored by Running Sessions | Open | `df-table-host` only seeds `account_balances` once (`seed_account_balance_if_unset`), so mid-session credit purchases don't refresh active sessions |
 | `ALPHA-103` | Low | Billing / Scene-Plate Pre-Flight Estimate Too Low (`$0.048` vs `$0.10–$0.13`) & Empty-Pool Clock Retries | Open | Underestimated pre-flight causes small deficits; depleted 60s clock-plate timer retries every minute logging `reason=backend` instead of pausing on `insufficient_pool` |
@@ -574,14 +574,14 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-125` — Generated Clue Visual Evidence Images (1 or Many Per Clue) & Click-to-Inspect Gallery
 - **Severity:** Medium (high-immersion tabletop feature — clues are currently text-only instead of tangible visual evidence players can inspect)
 - **Area:** ImageGen / Story/DM / Phone / TV (`planning/clue-visual-gallery.md`, `crates/df-table-host/src/{narrative/, seat/live_state.rs, seat_pages.rs}`, `crates/df-playground`)
-- **Status:** Research blueprint in progress
+- **Status:** Fixed in `v0.6.5` (metered `POST /play/seat/clues/illustrate`, `?ml=` signing for `pictures` arrays, click-to-inspect multi-image gallery on Phone & TV)
 - **Observed (2026-12-11):** Clues tracked in the Clues widget/tab only display short text summaries with no visual prop/evidence imagery to click and inspect.
 - **Expected:** Automatically generate one or multiple photorealistic evidence/prop images per discovered clue (e.g. close-up of a wax-sealed letter, sketched map fragment, locket, signet ring, or newly uncovered detail appended as the clue evolves), 100% metered & gated through `SessionSpendLedger` and rendered asynchronously without blocking turn latency, so clicking any clue opens a crisp visual viewer/gallery displaying all images attached to that clue.
 
 ### `ALPHA-126` — Delete / Dismiss Clues From the Clues Board for Long Sessions
 - **Severity:** Medium (long-session clutter — resolved or redundant clues pile up on the TV Clues widget and Phone Clues tab with no way to remove them)
 - **Area:** Phone / TV / Story/DM (`crates/df-table-host/src/{seat/routes.rs, seat/live_state.rs, seat_pages.rs, narrative/turn_loop.rs}`, `crates/df-playground`)
-- **Status:** Open
+- **Status:** Fixed in `v0.6.5` (`POST /play/seat/clues/{delete,restore}` with 2-step confirmation, Undo, anti-respam, persisted in `clues-state.json`)
 - **Observed (2026-12-11):** Over long multi-hour sessions, clues accumulate in `story_leads` / the Clues board with no player/host way to delete or dismiss stale/resolved clues.
 - **Expected:** Add a clean **Delete / Dismiss** action on each clue card in the Phone `Clues` tab (backed by a session-scoped server route e.g. `DELETE /play/seat/clues/{id}` or `POST /play/seat/clues/delete` persisted in `live-state.json` and immediately pushed to the TV Clues widget + all phones, plus preventing the Storyteller from immediately re-adding a dismissed clue unless genuinely new information arises).
 
@@ -643,21 +643,21 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-134` — Scene Plate Cast & Prompt/Reference-Budget Synchronization (Composite Cast Sheet + Budgeted Prompt Architecture)
 - **Severity:** High (core visual immersion — heroes & NPCs drift or drop out when cast size exceeds the 3–5 reference image cap and 3,400-char prompt budget)
 - **Area:** ImageGen / Narrative (`planning/scene-plate-cast-sync-architecture.md`, `crates/df-table-host/src/{narrative/scene_plate.rs, imagegen/}`)
-- **Status:** Research architecture in progress
+- **Status:** Phase 1 & 2 shipped in `v0.6.5` (`df-imagery` `$0` Composite Cast Contact Sheet + 6-section `PromptBudgetConfig`); `scene_plate.rs` wiring queued in `v0.6.6`
 - **Observed (2026-12-11):** Across multi-character scenes (3–6 heroes + multiple NPCs), individual reference image slots hit provider caps (`DEFAULT_REFERENCE_CAP` / `CODEX_MAXIMUM_PICTURES = 5`) and verbose room/hero descriptions compete inside the `3,400`-char prompt cap, causing characters to morph, drop out, or lose sync with the narration.
 - **Expected:** Research and design a scalable architecture (e.g., `$0` server-side composite Cast Reference Contact Sheet stitching all active heroes + named NPCs into 1–2 crisp reference grids, strict per-section prompt character budgets that guarantee every present character & staging line fits without truncation, and SAM3 cast-presence verification).
 
 ### `ALPHA-135` — Remove Hardcoded 8-Clue Cap & Support Flexible Clue Consolidation / Combining / Removal
 - **Severity:** Medium (long-campaign playability — `MAXIMUM_STORY_LEADS = 8` silently drops/caps clues once 8 are collected)
 - **Area:** Phone / TV / Story/DM (`crates/df-table-host/src/narrative/turn_loop.rs`, `crates/df-playground/src/clues.rs`, `planning/clue-visual-gallery.md`)
-- **Status:** Blueprint complete (`planning/clue-visual-gallery.md`); queued behind `v0.6.4`
+- **Status:** Fixed in `v0.6.5` (`MAXIMUM_CLUE_NOTES = 1_000`, `MAXIMUM_STORY_LEADS = 64`, `POST /play/seat/clues/combine`, Delete/Undo)
 - **Observed (2026-12-11, `session=13701670`):** Clues cap out at **8** (`MAXIMUM_STORY_LEADS = 8` in `turn_loop.rs:70`), truncating/blocking further clue accumulation on longer sessions with no way to combine related leads or remove resolved ones.
 - **Expected:** Lift the 8-clue cap (unlimited campaign clues in storage with a generous protocol/UI safety ceiling + clean scrolling/pinned display on TV) and give players flexible clue management on the Phone `Clues` tab: **Combine / Consolidate** 2+ clues into a single unified clue (merging summaries and all attached `ALPHA-125` evidence images), **Delete / Dismiss** resolved clues (`ALPHA-126`), and mark clues solved/pinned.
 
 ### `ALPHA-136` — Strict FIFO Chat, Speech-Bubble & Voice Presentation Queue (Zero Clobbered Bubbles or Dropped Chats)
 - **Severity:** High (priority #1 in `v0.6.5` — destroys active speech bubbles at `117ms` when a player chats while an NPC/Storyteller is speaking or vice versa)
 - **Area:** TV / Phone / Story/DM (`crates/df-table-host/src/narrative/turn_loop.rs`, `crates/df-table-host/src/seat/talk.rs`, `crates/df-table-host/src/cast/`)
-- **Status:** Priority #1 next (`v0.6.5`, immediately after `v0.6.4` pushes)
+- **Status:** Fixed in `v0.6.5` (strict FIFO TV speech/voice queue with `active_tv_speech_until`, 2.4s min player dwell, 12s cap)
 - **Observed (`session=13701670`, `2026-12-11T22:52:16Z`):**
   - `22:52:16.411Z`: Edric's bubble + `voice-277.mp3` (`37,242` bytes ≈ `9.3s` audio) fired at `revision=27`, and `turn_done` immediately opened the next `ask` without tracking Edric's active playback window.
   - `22:52:16.498Z` (`+86ms`): Silvain submitted a 56-char `kind=talk` line.
@@ -704,14 +704,14 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-141` — Persistent Character Physical State / Condition Missing From Scene Plate Prompts (e.g. Nell Clean After Being Pulled From a Sewer)
 - **Severity:** High (breaks visual continuity between story events and rendered scene plates)
 - **Area:** ImageGen / Narrative (`crates/df-table-host/src/narrative/{world_book.rs, turn_loop.rs, scene_plate.rs}`)
-- **Status:** Queued (`v0.6.5`, alongside `ALPHA-134`)
+- **Status:** Fixed in `v0.6.5`
 - **Observed (`session=13701670`, `2026-12-11`):** Nell was just pulled out of a sewer in the story, yet the rendered display plate showed her in her clean baseline character design with no wet grime, mud, or drenched clothes. Both heroes and NPCs only carry their static initial `appearance` string into `build_room_plate_prompt`, with no tracked dynamic visual condition/state field.
 - **Expected:** Track a persisted `visual_condition: Option<String>` per NPC (on `StoredSceneNpc`) and per hero (in `WorldBook` / session state), updated by the Storyteller's structured turn output whenever a character's physical appearance changes (e.g. drenched in sewer grime, bloodied, soot-streaked, disguised, carrying a torch/child — and cleared when they wash, heal, or change clothes). Always include non-empty `visual_condition` prominently in `build_room_plate_prompt` (for both heroes and NPCs, explicitly overriding clean baseline clothes/hair while keeping facial identity locked to their reference!).
 
 ### `ALPHA-142` — Persist & Restore Tempo Engine State Across Reconnects / Restarts
 - **Severity:** Medium (mood continuity — reconnecting or redeploying mid-scene resets high-tension music back to baseline calm instead of preserving the scene's intensity)
 - **Area:** Voice/Audio / Tempo / Session Persistence (`crates/df-tempo`, `crates/df-table-host/src/{tempo/, seat/live_state.rs, sessions.rs, narrative.rs}`)
-- **Status:** Open (queued for `v0.6.5`)
+- **Status:** Fixed in `v0.6.5` (`<players_dir>/tempo-state.json` atomic save & restore)
 - **Observed (`session=13701670`, `2026-12-11`):** After the `v0.6.3` container restart during a tense scene, players logged back in and the Tempo engine started fresh at baseline instead of resuming the scene's active intensity/mood/track.
 - **Expected:** Persist the Tempo engine's current scene state (`mood`, `tension`/`intensity` level, `active_track` media & volume, and per-location intensity snapshot) in `live-state.json` whenever Tempo updates, and restore both the Tempo engine state and active TV music track cleanly when a session resumes/relogs.
 
@@ -725,49 +725,49 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-144` — Duplicate NPC Entity & Voice Split on Name Reveal (`"Woman Beneath the Stall"` + `"Nell Bracken"`)
 - **Severity:** High (splits one NPC into two characters with two different ElevenLabs voices, duplicates her in scene plate prompts, and breaks SAM3 bubble anchoring)
 - **Area:** Story/DM / Voice/Audio (`crates/df-table-host/src/narrative/turn_loop.rs`)
-- **Status:** Open (queued for `v0.6.5`)
+- **Status:** Fixed in `v0.6.5` (`replaces_name` reconciliation + `WorldAtlas::rename_npc` + voice alias carryover)
 - **Observed (`session=13701670`, `live-state.json` + `voices.json`):** After `"Woman Beneath the Stall"` revealed her name as `"Nell Bracken"`, `update_scene_npcs` appended `"Nell Bracken"` without retiring `"Woman Beneath the Stall"`. Both coexisted in `scene_npcs` with two distinct ElevenLabs voices (`EXAVITQu4vr4xnSDxMaL` vs `FGY2WhTYpPnrIDTdsKH5`), confusing scene plates and causing **7 consecutive `npc_dialogue_fallback`** drops.
 - **Expected:** Support an optional `replaces_name` / rename field in `SceneNpc` and prune/reconcile stale placeholder NPCs against `WorldAtlas` occupants while carrying over the existing ElevenLabs voice ID and SAM3 region alias cleanly.
 
 ### `ALPHA-145` — `npc_dialogue_fallback` Fires on 75% of NPC Replies (9 of 12), Dropping Anchored SAM3 Bubbles to DM Narration Box
 - **Severity:** High (breaks on-character speech bubbles on TV for most NPC lines)
 - **Area:** TV / Story/DM / SAM3 (`crates/df-table-host/src/narrative/turn_loop.rs:4370-4387`)
-- **Status:** Open (queued for `v0.6.5`, tightly linked to `ALPHA-144`)
+- **Status:** Fixed in `v0.6.5` (SAM3 rename alias carryover + candidate deduplication)
 - **Observed (`session=13701670`, `22:49Z–23:11Z`):** 9 of 12 `npc_epistemic_reply` beats (`Edric` 1×, `Nell Bracken` 7×, `Orrin Pike` 1×) hit `NARRATIVE npc_dialogue_fallback`, falling back from character-anchored speech bubbles to narration box because of NPC rename splits (`ALPHA-144`) and SAM3 candidate confusion when duplicate NPC entries compete.
 - **Expected:** Carry over SAM3 region aliases on NPC rename (`ALPHA-144`), deduplicate `build_identify_candidates`, and fall back cleanly to an off-screen/named NPC speaker card instead of DM narration when an NPC isn't yet segmented on the current plate.
 
 ### `ALPHA-146` — `HOST media_refused reason=unsigned file=head-3.png` (HTTP 404 on Every Container Restart / Reconnect)
 - **Severity:** High (guaranteed broken image 404s on client reconnect after every deploy/restart)
 - **Area:** Phone / TV / Client Reconnect (`crates/df-playground/src/app/frames.rs:110-119`, `crates/df-playground/src/path.rs`)
-- **Status:** Open (queued for `v0.6.5`)
+- **Status:** Fixed in `v0.6.5` (`mark_media_links_stale` avoids unsigned 404 bursts on restart)
 - **Observed (`22:49:25Z`, `23:10:22Z`, `23:12:05Z`):** Within `<600ms` of every container restart, `frames.rs` calls `forget_media_links()` on `boot_changed` before `/play/seat/view` delivers fresh signed `?ml=` links, causing existing DOM `<img>` requests (`head-3.png`, `plate-*.png`) to fire unsigned URLs and get rejected with `HOST media_refused reason=unsigned` (HTTP 404).
 - **Expected:** Avoid clearing `MEDIA_LINKS` until fresh signed links arrive (or defer re-rendering media `<img>` elements on `boot_changed` until the reconnect response populates signed links).
 
 ### `ALPHA-147` — 60s Clock Plate Refresh Reverts to Stale `anchor_media` (`Turn 32`), Erasing 16 Turns of Room Changes
 - **Severity:** High (visual regression — reverts opened floorboards, rescued NPCs, and scene evolution back to the room's initial arrival plate)
 - **Area:** ImageGen / Narrative (`crates/df-table-host/src/narrative/turn_loop.rs:1393-1401`)
-- **Status:** Open (queued for `v0.6.5`)
+- **Status:** Fixed in `v0.6.5` (`clock_refresh_continuity_mode` uses `PreferLatest`)
 - **Observed (`session=13701670`, `23:11:34Z`, Turn 48):** `clock_plate_refresh` passed Turn 32's `anchor_media` (`plate-...-6.png`, captured before Nell or Orrin were even out of the sewer!) as the edit base even though Turns 40–47 had dramatically altered the room and cast.
 - **Expected:** Use `ContinuityMode::PreferLatest` (or promote `anchor_media` whenever `room_state.state_changes` or `occupants` change significantly) for clock refreshes so background refreshes evolve forward instead of rewinding the room.
 
 ### `ALPHA-148` — Telemetry SQLite Indexing Broken (`session` 100% `NULL`, `df.event` Polluted, All Rows Hardcoded `INFO`)
 - **Severity:** Medium (breaks read-only OTLP telemetry filtering by session, event kind, and severity)
 - **Area:** Observability (`crates/df-table-host/src/observe/sink.rs:269-297`)
-- **Status:** Open
+- **Status:** Fixed in `v0.6.5`
 - **Observed (`telemetry.sqlite3`, 2,186 rows):** `session` column is `NULL` on 2,186/2,186 rows, `df.event` is polluted with `"session13701670"` because `deliver_line` treats the leading `session=<id>` token as the event kind, and all rows hardcode `RecordSeverity::Info` even for errors/refusals.
 - **Expected:** Parse optional leading `session=<id>` into the indexed `session` column, extract the actual subsystem + event token for `df.event`, and map error/refused/rejected/failed/warn events to appropriate `WARN`/`ERROR` severity.
 
 ### `ALPHA-149` — `SPEECH key_terms_unavailable error=no_layout` Drops STT Vocabulary Biasing Before SAM3 Scan Finishes
 - **Severity:** Medium (lower STT accuracy for character/place names right after a scene plate changes)
 - **Area:** Voice/Audio (`crates/df-table-host/src/speech/service.rs:556-566`)
-- **Status:** Open
+- **Status:** Fixed in `v0.6.5`
 - **Observed (`session=13701670`, `23:05:03Z`):** Whenever a player speaks during the 7–10s window while SAM3 is still scanning a new plate, `scene_terms` returns empty (`error=no_layout`), losing custom character/location keyterms on STT.
 - **Expected:** Fall back to in-memory seated hero names, `scene_npcs`, and `current_location` when the active plate has no SAM3 `layout` yet.
 
 ### `ALPHA-150` — Continuity-Edited Plates Return Non-3:2 Reshaped Aspect Ratio (`1602×981` vs `1672×1115`)
 - **Severity:** Medium (subtle cover-crop / framing jumps between fresh 3:2 plates and edited plates)
 - **Area:** ImageGen (`crates/df-imagery`)
-- **Status:** Open
+- **Status:** Fixed in `v0.6.5` (canonical `1536×1024` 3:2 guidance + Lanczos3 edit aspect normalization)
 - **Observed (`session=13701670`, 5× across `job=2, 9, 10, 12` & post-restart `job=1`):** Fresh renders return crisp 3:2 `1536×1024`, whereas continuity-edited plates returned `1602×981` (`IMAGEGEN reshaped asked=1672x1115 delivered=1602x981 backend=codex-cli`).
 - **Expected:** Request explicit `1536×1024` (3:2) aspect preservation on continuity edits and normalize/pad/crop consistently without unexpected framing drift.
 
@@ -788,7 +788,7 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-153` — 3D Battle Visuals & Encounter Roster Don't Reflect Custom Heroes' Look Studio Art or Current Tabletop Scene/Enemies
 - **Severity:** High (breaks immersion — `Roll Initiative` drops the party into the hardcoded Church `34eb266d` vs 4 generic Bandits using stock 3D models instead of custom hero portraits/standees and the actual scene enemies)
 - **Area:** 3D Battle (`crates/df-table-host/src/battle_session.rs`, `crates/df-battle-host`, `crates/df-battlefield`)
-- **Status:** Blueprint complete (`planning/narrative-to-battle-architecture.md`); queued for `v0.6.5`
+- **Status:** Fixed in `v0.6.5` (Phase 1: dynamic closed-schema SRD 5.2.1 encounter roster, custom Look Studio & NPC portraits, `$0` server-keyed cutout standees on 3D bases)
 - **Observed (`session=13701670`, `2026-12-11T23:19Z`):** Even though `BATTLE party loaded heroes=3 names=Bram_Ironheart,Silvain,Adolferu_Hiteru` loaded the party's names/classes/HP, `assets/battle/vfx/manifest.json` hardcoded `"hero-3": "kaelen"`, `"hero-4": "wren"` stock 3D models (and `hero-2` fell through to silhouette) and dropped them into the hardcoded Church level (`34eb266d`) fighting 4 generic Bandits instead of the actual tabletop encounter.
 - **Expected:** Implement `planning/narrative-to-battle-architecture.md`: dynamic closed-schema `EncounterSpec` (actual scene enemies mapped to the 330 SRD 5.2.1 stat blocks), `$0` Look Studio / NPC cutout standees in `df-battlefield` WebGPU + real portraits in Turn Order / Intro / Phone Hand, and scene-matched arena/atmosphere.
 
@@ -804,9 +804,126 @@ Live issue tracker for internal alpha playtesting on `https://dungeonfluxdnd.com
 ### `ALPHA-155` — Descriptive Scene-Transition Status Pill (`"Moving to <Location>"` Instead of Generic `"Updating scene"`)
 - **Severity:** Low (UX clarity — players want to immediately tell whether the TV is transitioning to a new location vs. refreshing the current scene)
 - **Area:** TV / Narrative (`crates/df-table-host/src/narrative/{scene_plate.rs, turn_loop.rs}`)
-- **Status:** Open (queued for `v0.6.5`)
+- **Status:** Fixed in `v0.6.5`
 - **Observed (2026-12-11):** Moving to a new room displays generic `"Updating scene"` on the TV transition indicator, leaving players unsure whether a location move is happening or just an in-place plate refresh.
 - **Expected:** When a scene-plate render is triggered by a location change (`location_changed`), display `"Moving to <Location>"` (e.g., `"Moving to The Old Tollhouse"`), reserving `"Updating scene"` for in-place visual refreshes in the same room.
+
+### `ALPHA-156` — Free Roam Plot Drift, Forgotten Canon & Fractal Micro-Stalling (Missing Persistent DM Story Bible / Campaign Spine)
+- **Severity:** **High** (core narrative quality — after ~20–30 turns, Free Roam forgets earlier plot events/NPC states, contradicts itself, and stalls for 10+ turns on micro-obstacles like one chest hinge)
+- **Area:** Story/DM (`planning/free-roam-story-spine-architecture.md`, `crates/df-table-host/src/narrative/{turn_loop.rs, story_spine.rs}`, `crates/df-table-host/src/seat/live_state.rs`)
+- **Status:** Blueprint complete (`planning/free-roam-story-spine-architecture.md`); `gpt-6.2-sol` live in `/etc/dungeonflux/demo.env`; implementation queued in `v0.6.6`
+- **Observed (`session=13701670`, Turns 71–80, `2026-12-11`):**
+  1. **Plot amnesia & retcons:** `MAXIMUM_TRANSCRIPT_TURNS = 16` + `MAXIMUM_STORY_LEADS = 8` evicted all macro-plot facts from Turns 1–64 (the tavern, Eldric, Nell's rescue, Orrin's first rescue, the Crystal Weaver). On Turn 73 the Storyteller put Orrin Pike *back* inside a locked chest; Silvain explicitly called it out (*"Weren't you in the market place after we pulled you out?"*), forcing an on-the-spot retcon (*"a silver thread caught my cuff and dragged me back"*).
+  2. **Clue board flooded by micro-steps:** All 8/8 `story_leads` on Turn 80 were micro-beats of opening one single chest (keyhole → taps → peg → loop → crack → hook), wiping every overarching quest clue.
+  3. **Fractal micro-stalling:** Opening one chest took **10 consecutive turns** (`71 → 80`) because each successful check spawned another sub-obstacle (iron lock → crystal seam → brass peg → taut loop → hairline crack → cuff hook) instead of resolving the obstacle and advancing the adventure!
+  4. **Global `Act` card leak (`ALPHA-111`):** Turn 79 showed Adolferu submitting Silvain's suggested action verbatim (*"...while Adolferu holds steady"*).
+- **Expected:** Upgrade Storyteller to `gpt-6.2-sol`, generate & persist a hidden **DM Story Bible / Campaign Spine** (`story-spine.json`) with authoritative in-world **`WorldClock`** (`day`, `hour:minute`, `period`, `weather`) + **Persistent Character & Action Ledger** (`who`, `what`, `place`, `world_time`, NPC `status`), separate Macro Leads from transient scene details, and enforce anti-micro-stalling pacing rules.
+
+### `ALPHA-157` — Shrink TV Dice Roller by 30% & Smooth Narration Box Return-to-Center Transition
+- **Severity:** Low (TV visual polish — dice roller feels oversized and narration box snaps abruptly back to center after a roll ends)
+- **Area:** TV / Dice (`assets/playground/theme.css`)
+- **Status:** Fixed in `v0.6.5`
+- **Observed (2026-12-11):** `.tv-roll .kit-roll` / `.tv-roll-wait .kit-roll` occupied `33cqw` (plus a `44cqw` right scrim), and `.tv-caption.tv-narration` snapped its width/padding/font-size back instantaneously when `.roll-gone` toggled instead of gliding smoothly into center.
+- **Expected:** Proportionally scale `.tv-roll .kit-roll` and `.tv-roll-wait .kit-roll` to `70%` (`transform: scale(.7); transform-origin: top right;`) with a tighter right scrim (`inset: 0 0 0 68cqw`), and smoothly transition `.tv-caption.tv-narration` (`left`, `bottom`, `transform: translateX(0) <-> translateX(-50%)`, `.kit-narration` width, `.kit-pane` padding/gap, `.kit-nar-line` font-size) over `560ms cubic-bezier(.22, 1, .36, 1)` synced cleanly with `.roll-left` fade-out.
+
+### `ALPHA-158` — Narrative Spellcasting & Healing Broken (Missing Spells/Slots in Storyteller Facts + Zero Mechanical Healing/Vitals Execution)
+- **Severity:** **High** (core D&D gameplay — players cannot mechanically cast spells or heal HP via spells, Lay on Hands, or potions during narrative play)
+- **Area:** Story/DM / Rules / Hero Vitals (`crates/df-table-host/src/narrative/turn_loop.rs`, `crates/df-table-host/src/creation/{cast.rs, vitals.rs}`, `crates/df-table-host/src/persona/check/flow.rs`)
+- **Status:** Fixed in `v0.6.5` (`creation/narrative_magic.rs`, hero magic/vitals facts in `turn_loop.rs`, closed-schema `magic_action`, and mechanical phone healing rolls)
+- **Observed (`session=13701670`, Turn 92, `2026-12-11`):**
+  - Adolferu (`hero 2`, `1/2` Level-1 spell slots left) said: *"I cast Cure Wounds on Silvain if I have it prepared and a spell slot available."*
+  - Storyteller replied: *"Silvain stands within reach of Adolferu’s healing touch, just two hit points short of full health. **Adolferu’s prepared spells and remaining spell slots are unconfirmed, so the casting is still pending.**"*
+  - Silvain stayed stuck at `8/10 HP` and Bram stayed at `0/11 HP` (despite `5/5` Lay on Hands and `2/2` Level-1 slots).
+  - **Root Causes:**
+    1. `build_turn_facts` (`party[]`) never sends each hero's prepared spells, cantrips, remaining spell slots, spellcasting modifier, or healing features (`lay_on_hands`, `second_wind`) to the Storyteller, so the DM literally cannot verify whether a hero has `Cure Wounds` prepared or a slot left!
+    2. `turn_loop.rs` has **no mechanical spell-cast or healing/vitals execution path**: `InboxEntry::Cast` only converts a phone cast into a text string without rolling healing dice or calling `creation::apply_vitals(..., VitalsChange::Heal { amount })`, and `StorytellerTurn` has no closed-schema `spell_cast` / `healing_action` field to spend slots/features, roll real SRD 5.2.1 healing dice (e.g. `2d8 + spellcasting_mod` for 2024 `Cure Wounds`), show the TV healing roll card, and mechanically update the target hero's HP in `hero-states.json` + TV party strip!
+- **Expected:**
+  1. Forward each seated hero's live `vitals` (`current_hp/max_hp`, `spell_slots`, `features` like `lay_on_hands`/`second_wind`, `hit_dice`) AND `prepared_spells` / `cantrips` / `spellcasting_modifier` in `build_turn_facts` (`party[]`).
+  2. Add a closed-schema mechanical `narrative_effect` / `healing_and_spell_request` on `StorytellerTurn` (plus direct mechanical handling on `InboxEntry::Cast`) that validates through `creation::cast_spell_from` / `df-rules`, rolls real SRD 5.2.1 healing/damage dice on the TV dice roller, calls `creation::apply_vitals(app, target_hero, VitalsChange::Heal / Damage / UseFeature / ShortRest / LongRest)`, and immediately refreshes the TV party HP bars and phone sheets!
+
+### `ALPHA-159` — Battle Music & Spend Records Double-Billed `O(N²)` Across Repeated Battles
+- **Severity:** **Blocker** (financial overcharge — Battle #2 billed `$1.104` for ONE `$0.552` ElevenLabs music call by re-billing Battle #1's `id=1`!)
+- **Area:** Billing / 3D Battle (`crates/df-table-host/src/battle_session.rs:1881`, `crates/df-battle-host/src/spend.rs:327-344`)
+- **Status:** Queued in `v0.6.6`
+- **Observed (`full-live-audit-1909.log`, Battle #2):** `df-battle` made 1 `music_v2` call (`id=2`, `$0.552`), yet `battle_session` billed BOTH `id=1` and `id=2` (`$1.104` total) because `launch_battle` creates a fresh empty `billed_spend_ids` set each launch and `records_for_level` returns the full cumulative history.
+- **Expected:** Persist `billed_spend_ids` (high-water mark) per session/level across launches AND filter acknowledged records (`?after_id=` / `synced_through_id`) in `df-battle-host/src/spend.rs`.
+
+### `ALPHA-160` — 3D Battle Audio Preloader Triggers 60× Nginx HTTP `429` (`limit_conn df_ws 32`) in 1s — Permanently Muting ~60% of Battle SFX & Music
+- **Severity:** **Blocker** (silences battle SFX, tension score, combat sting, and replay fetch on battle load!)
+- **Area:** 3D Battle / Audio / Nginx (`crates/df-battlefield/src/audio_mixer.rs:454-530`, `deploy/demo/nginx/dungeonflux.conf`)
+- **Status:** Nginx config fixed in `v0.6.5`; `audio_mixer.rs` concurrency cap & retry queued in `v0.6.6`
+- **Observed (`2026-12-12T00:07:41Z`, 60 nginx errors in 1s):** `audio_mixer.rs` fired 95+ simultaneous HTTP/2 fetches on manifest load; Nginx `limit_conn df_ws 32` rejected 59 streams + 1 `df_gameplay` burst with HTTP `429`, and `audio_mixer.rs:528` permanently locked each failed sound as `Loaded::Failed` with zero retry.
+- **Expected:** Cap `audio_mixer.rs` preloading to 4–6 concurrent fetches with retry on transient `429`/network errors (never locking `Loaded::Failed` permanently), and scope Nginx `limit_conn df_ws` to WebSocket upgrades / raise multiplexed HTTP/2 static asset limits with caching.
+
+### `ALPHA-161` — `WatchBattle` & `WatchHand` Idle Spin-Loop (`arena.advance()` Bumps `state_version` Every `1.2s` Forever)
+- **Severity:** High (`+1,921` empty ticks on ended battle; `32× 34.7 KB = 1.11 MB` identical snapshots pushed while waiting on `hero-3`!)
+- **Area:** 3D Battle (`crates/df-battle-host/src/arena.rs:1130-1184, 1353-1372`)
+- **Status:** Queued in `v0.6.6`
+- **Observed (`full-live-audit-1909.log`):** `paced_ticks` wakes every 1.2s forever even when ended/waiting and `arena.advance()` unconditionally calls `self.notify()`, spamming 35 KB gRPC snapshots with zero state change.
+- **Expected:** Only call `self.notify()` when `advance()` actually mutates state/feed/hand/holds, and stop/park `paced_ticks` once `phase == ended`.
+
+### `ALPHA-162` — `NARRATIVE plate_cancelled` Never Kills the Underlying `codex-cli` Render Job (`14/20` Cancelled Plates Still Ran 65s & Billed `$2.06`)
+- **Severity:** High (wasted `$2.06` across 22 min + saturated host with `running=2` concurrent 65s `codex-cli` processes)
+- **Area:** ImageGen / Narrative (`crates/df-table-host/src/imagegen/service.rs`, `crates/df-table-host/src/narrative/scene_plate.rs`)
+- **Status:** Fixed in `v0.6.5` (cooperative `ImageGenerator::cancel(job_id)` killing `codex-cli` processes + wired into `PlateSlot`)
+- **Observed (`full-live-audit-1909.log`):** `replace_render_task` only aborted the outer Tokio waiter without cancelling the `ImageGenerator` job or killing the `codex-cli` child process, so all `14/20` cancelled renders still ran to completion and billed `$0.15` each.
+- **Expected:** Add `ImageGenerator::cancel(job_id)` that aborts the worker task / kills the child process and skips storing & billing when cancelled, and call it from `PlateSlot::replace_render_task` / `stop`.
+
+### `ALPHA-163` — Launching a 3D Battle Still Fires a 67s `$0.165` Scene Plate + SAM3 Scan + Detached `-damage` Roll Card Over the Active Battle
+- **Severity:** High (wasted `$0.165` + stale damage roll card popping over active 3D combat)
+- **Area:** Story/DM / 3D Battle (`crates/df-table-host/src/narrative/turn_loop.rs:4140, 4659`, `crates/df-table-host/src/persona/check/flow.rs:1666-1689`)
+- **Status:** Plate render guard fixed in `v0.6.5`; delayed `-damage` roll card guard in `flow.rs` queued in `v0.6.6`
+- **Observed (`full-live-audit-1909.log`, Turn 96):** Immediately after `BATTLE launched`, `turn_loop` fired a 66.7s scene plate + SAM3 scan + `character_matches` vision call, and a delayed `-damage` roll card fired after battle launch.
+- **Expected:** Gate `render_plate` and delayed roll cards on `!battle_launched && !app.battle_session().status().active`.
+
+### `ALPHA-164` — Uncached `GET /v1/voices` Fires on 100% (`9/9`) of Elder / Non-Stock NPC Speech Lines (`+67–101ms` Every Line)
+- **Severity:** High (unnecessary network latency + ElevenLabs rate-limit risk on every NPC line)
+- **Area:** Voice/Audio (`crates/df-table-host/src/speech/service.rs:1243-1265, 1676-1691`)
+- **Status:** Fixed in `v0.6.5` (15-min TTL `/v1/voices` cache + verified Elder NPC cache)
+- **Observed (`full-live-audit-1909.log`):** `matches_profile_without_catalog` returned `false` for `VoiceAge::Elder`, triggering a live uncached `GET /v1/voices` (`50–101ms`) on all `9/9` `orrin_pike` speech lines.
+- **Expected:** Cache `listed_voices()` in memory with a 15-minute TTL and remember verified `(npc, voice_id, gender, age)` casts so already-matched NPC voices never re-query `/v1/voices`.
+
+### `ALPHA-165` — Free Roam STT Vocabulary Biasing Broken (`terms=1` on 3/3 Transcriptions — Zero Hero/NPC Names Sent)
+- **Severity:** High (degraded voice recognition for custom hero & NPC names in Free Roam)
+- **Area:** Voice/Audio (`crates/df-table-host/src/speech/service.rs:558-586`)
+- **Status:** Fixed in `v0.6.5`
+- **Observed (`full-live-audit-1909.log`):** Even when SAM3 had anchored 4 characters, `shown_cast` only looked up `personas/<id>.json` (absent in Free Roam) and never merged `fallback_scene_terms()`, sending only `terms=1` (`painters_day`).
+- **Expected:** Always merge `fallback_scene_terms()` (seated hero display names, active `scene_npcs`, current Atlas place name) into `scene_terms()` even when `shown_cast` succeeds.
+
+### `ALPHA-166` — Background Scene-Plate Arrival Wipes Active NPC Speech Bubble Mid-Sentence
+- **Severity:** High (cuts off NPC dialogue bubble while ElevenLabs audio is still playing!)
+- **Area:** TV / Narrative (`crates/df-table-host/src/narrative/scene_plate.rs:1639-1675, 1884`)
+- **Status:** Fixed in `v0.6.5`
+- **Observed (`full-live-audit-1909.log`, Turn 83):** `plate-...-23.png` landed right after `orrin_pike` started a 9s voice clip and `quiet_anchored_bubbles_changes(&[], &[])` immediately silenced Orrin's bubble mid-sentence.
+- **Expected:** Preserve any actively speaking `CueKind::Speaking` character across a plate swap (converting to/keeping a named speaker card until SAM3 re-anchors) instead of quieting mid-sentence.
+
+### `ALPHA-167` — `df-table-host` Polls `GET /battle/state` Every `500ms` (`242` Calls = 40% of Battle Logs)
+- **Severity:** Medium (loopback HTTP/serialization churn & log flooding during battles)
+- **Area:** 3D Battle (`crates/df-table-host/src/battle_session.rs:92`, `crates/df-battle-host/src/routes.rs:1711`)
+- **Status:** Queued in `v0.6.6`
+- **Observed (`full-live-audit-1909.log`):** `242` `BATTLE state served` lines (`77×` on identical `feed=37`) at 2 Hz.
+- **Expected:** Relax `WATCH_POLL_INTERVAL` to `2_000 ms` (or use ETag/status endpoint) and suppress duplicate unchanged `state served` info log spam.
+
+### `ALPHA-168` — Tempo Music Thrashing (`mystery <-> tension` Ping-Pong `13×` in 22 Min on `15s` Dwell Floor)
+- **Severity:** Medium (distracting constant music crossfades on every single turn in the same room)
+- **Area:** Voice/Audio / Tempo (`assets/playground/adventure.music.json:15`, `crates/df-tempo/src/presentation.rs:549`)
+- **Status:** Fixed in `v0.6.5` (`50s` non-interrupting dwell floor + `"interrupts": true` for `action`/combat)
+- **Observed (`full-live-audit-1909.log`):** `16` full track crossfades in `22` minutes (`13×` `mystery <-> tension` ping-pong, hitting `15,007–15,009ms` `min_dwell_ms` 3×).
+- **Expected:** Raise non-interrupting `min_dwell_ms` from `15,000 ms` to `50,000 ms` (keeping `combat_start` / `victory` as immediate interrupts) so scene music breathes smoothly instead of flipping every turn.
+
+### `ALPHA-169` — 3D Battle Intro Unacknowledged (`16.8s` Timeout, `played=false`) + Redundant `squares=0` `move hold` + Missing `goblin` Sprite Art
+- **Severity:** Medium (16.8s dead wait on battle start, extra 1.58s stationary attack stall, missing goblin sprite art)
+- **Area:** 3D Battle (`crates/df-battlefield/src/intro_page.rs`, `crates/df-battle-host/src/{intro.rs, models.rs, vfx.rs}`)
+- **Status:** Queued in `v0.6.6`
+- **Observed (`full-live-audit-1909.log`):** `BATTLE intro end ... reason=timeout held_ms=16801 played=false`, `move hold squares=0 ms=1577` overlapping `dice hold`, and `missing_art=tamsin,goblin,skeleton,zombie`.
+- **Expected:** Fix TV intro-end POST path under `/s/<sid>/battle` proxy, avoid redundant `squares=0` move holds when `dice hold` covers the attack, and ensure clean art/fallback for `goblin`/`skeleton`/`zombie`.
+
+### `ALPHA-170` — No-Op `PLAYGROUND narration_clear` Spam (`24/47`) & `turn_done` Misreporting `npc_voiced=false` on Post-Roll NPC Turns
+- **Severity:** Low (unnecessary TV revision churn & misleading telemetry on post-roll NPC turns)
+- **Area:** TV / Narrative (`crates/df-table-host/src/playground/`, `crates/df-table-host/src/narrative/turn_loop.rs:4327`)
+- **Status:** Fixed in `v0.6.5`
+- **Observed (`full-live-audit-1909.log`):** `24` of `47` `PLAYGROUND narration_clear` events fired when no narration box was active; all 3 post-roll NPC turns logged `turn_done ... npc_voiced=false` despite `post_roll_reaction_done ... npc_voiced=true`.
+- **Expected:** Elide `ClearNarration` when `scene.narration` is already `Clear`, and OR `post_roll` `npc_voiced` into `turn_done`.
 
 ---
 

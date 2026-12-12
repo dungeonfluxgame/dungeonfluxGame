@@ -115,6 +115,7 @@ fn combatant(id: &str, kind: &str, side: Side) -> CombatantView {
         temporary: 0,
         conditions: Vec::new(),
         death_saves: None,
+        visual: None,
     }
 }
 

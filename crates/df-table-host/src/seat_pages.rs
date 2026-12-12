@@ -1103,10 +1103,45 @@ pub(crate) fn atlas_places_and_edges(
     (places, edges, here_name)
 }
 
+/// Reconciles the live shared clue board against `<players_dir>/clues-state.json` so persisted
+/// evidence pictures, combined clues, and dismissed tombstones survive Storyteller lead syncs
+/// (`ALPHA-125` / `ALPHA-126` / `ALPHA-135`). No-op when nothing changed.
+pub(crate) async fn reconcile_live_clues(state: &Arc<AppState>) {
+    let reader = Arc::clone(state);
+    let saved = run_blocking(
+        move || {
+            let mut clues = crate::seat::live_state::load_clues_state(&reader);
+            clues.prune_missing_media(&media_directory(reader.playground().files()));
+            Ok::<_, ()>(clues)
+        },
+        (),
+    )
+    .await
+    .unwrap_or_default();
+    if saved.notes.is_empty() && saved.dismissed_clues.is_empty() && saved.absorbed_ids.is_empty() {
+        return;
+    }
+    let current = match state.playground().snapshot().scene.clues {
+        Edit::Set(board) => board.notes,
+        Edit::Keep | Edit::Clear => Vec::new(),
+    };
+    let (reconciled, changed) = saved.reconcile_board_notes(&current);
+    if !changed {
+        return;
+    }
+    let change = if reconciled.is_empty() {
+        df_playground::scene::SceneChange::ClearClues {}
+    } else {
+        df_playground::scene::SceneChange::Clues { notes: reconciled }
+    };
+    let _ = crate::playground::apply_scene_changes(state, vec![change]).await;
+}
+
 /// `GET PLAY_SEAT_PAGES`.
 pub(crate) async fn pages(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let result = async {
         let (seat, hero) = seat_character(&state, &headers).await?;
+        reconcile_live_clues(&state).await;
         let ask = state.seats().talk().ask_of(seat).cloned();
         // Everything the page says about what the hero and the shops hold is read from this one
         // snapshot: a purchase that commits while the page is built cannot show the old bag

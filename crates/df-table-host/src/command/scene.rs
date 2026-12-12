@@ -504,6 +504,7 @@ fn clue_note(word: &str) -> Result<ClueNote, CommandError> {
         detail: detail.to_owned(),
         worked_out,
         picture: picture.map(str::to_owned),
+        pictures: Vec::new(),
     })
 }
 

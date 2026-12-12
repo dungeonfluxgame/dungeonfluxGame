@@ -129,6 +129,7 @@ impl PausePage {
             &hero.id,
             &hero.kind,
             hero.size,
+            hero.portrait_url.as_deref(),
         );
         column.append_child(&portrait).ok()?;
         text_child(document, &column, "div", "pause-name", &hero.name)?;
@@ -161,6 +162,7 @@ impl PausePage {
             &foe.id,
             &foe.kind,
             foe.size,
+            foe.portrait_url.as_deref(),
         );
         item.append_child(&portrait).ok()?;
         let text = element(document, "div", "pause-foe-text")?;

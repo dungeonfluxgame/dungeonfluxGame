@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::bubble_place::Rect;
 use crate::checks;
-use crate::limits::{CLUE_NOTES_BEFORE_COMPACT, MAXIMUM_CAPTION_CHARACTERS, MAXIMUM_CLUE_NOTES};
+use crate::limits::{
+    CLUE_NOTES_BEFORE_COMPACT, MAXIMUM_CAPTION_CHARACTERS, MAXIMUM_CLUE_NOTES,
+    MAXIMUM_CLUE_PICTURES,
+};
 use crate::scene::SceneError;
 
 /// One clue on the board.
@@ -31,6 +34,38 @@ pub struct ClueNote {
     /// A picture of the thing from the media library, usually its close-up.
     #[serde(default)]
     pub picture: Option<String>,
+    /// Additional visual evidence pictures attached to this clue from the media library
+    /// (`ALPHA-125` / `ALPHA-135`). Kept alongside [`Self::picture`] for compatibility.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<String>,
+}
+
+impl ClueNote {
+    /// Returns every non-empty evidence picture attached to this clue (`picture` first, followed by
+    /// `pictures`), deduplicated in order.
+    pub fn all_pictures(&self) -> Vec<&str> {
+        let mut all: Vec<&str> = Vec::new();
+        if let Some(primary) = self
+            .picture
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            all.push(primary);
+        }
+        for extra in &self.pictures {
+            let trimmed = extra.trim();
+            if !trimmed.is_empty() && !all.contains(&trimmed) {
+                all.push(trimmed);
+            }
+        }
+        all
+    }
+
+    /// The primary cover picture to display on cards and tiles, if any.
+    pub fn primary_picture(&self) -> Option<&str> {
+        self.all_pictures().into_iter().next()
+    }
 }
 
 /// The clues found so far, oldest first.
@@ -103,6 +138,11 @@ impl ClueBoard {
                     hash = (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193);
                 }
             }
+            for extra in &note.pictures {
+                for byte in extra.as_bytes().iter().chain(&[0xfe]) {
+                    hash = (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193);
+                }
+            }
         }
         format!("clues-{}-{hash:08x}", self.notes.len())
     }
@@ -128,6 +168,15 @@ impl ClueBoard {
                 });
             }
             if let Some(picture) = &note.picture {
+                checks::labelled("a media name", picture)?;
+            }
+            if note.pictures.len() > MAXIMUM_CLUE_PICTURES {
+                return Err(SceneError::TooMany {
+                    what: "a clue's pictures",
+                    limit: MAXIMUM_CLUE_PICTURES,
+                });
+            }
+            for picture in &note.pictures {
                 checks::labelled("a media name", picture)?;
             }
             if self.notes[..index].iter().any(|other| other.id == note.id) {

@@ -2851,14 +2851,16 @@ body:has(.tv-role) {
 .tv-roll::before {
   content: "";
   position: absolute;
-  inset: 0 0 0 56cqw;
+  inset: 0 0 0 68cqw;
   background: linear-gradient(90deg, #0a091000, #0a091040 45%, #0a091066);
 }
 .tv-roll .kit-roll {
   position: absolute;
-  right: 2.6cqw;
-  top: 2.6cqw;
+  right: 2.2cqw;
+  top: 2.2cqw;
   width: 33cqw;
+  transform-origin: top right;
+  transform: scale(.7);
   animation:
     roll-slide var(--roll-in) cubic-bezier(.22, 1, .36, 1) calc(0ms - var(--roll-age)) 1 both,
     roll-slide-out var(--roll-exit) cubic-bezier(.4, 0, .2, 1) calc(var(--roll-off-at) - var(--roll-age)) 1 both;
@@ -2876,15 +2878,30 @@ body:has(.tv-role) {
 .tv-party.party-dodge-right { transform: translateX(28cqw); }
 .tv-party.party-dodge-hide { opacity: 0; pointer-events: none; transform: translateY(2cqw); }
 .tv-caption.tv-narration {
-  transition: bottom 400ms ease, left 400ms ease, transform 400ms ease;
+  will-change: transform, left, bottom;
+  transition:
+    bottom 560ms cubic-bezier(.22, 1, .36, 1),
+    left 560ms cubic-bezier(.22, 1, .36, 1),
+    transform 560ms cubic-bezier(.22, 1, .36, 1);
 }
-.tv-stage:has(.tv-roll:not(.roll-gone)) .tv-caption.tv-narration {
+.tv-caption.tv-narration .kit-narration {
+  transition: width 560ms cubic-bezier(.22, 1, .36, 1);
+}
+.tv-caption.tv-narration .kit-pane {
+  transition:
+    padding 560ms cubic-bezier(.22, 1, .36, 1),
+    gap 560ms cubic-bezier(.22, 1, .36, 1);
+}
+.tv-caption.tv-narration .kit-nar-line {
+  transition: font-size 420ms cubic-bezier(.22, 1, .36, 1);
+}
+.tv-stage:has(.tv-roll:not(.roll-left)) .tv-caption.tv-narration {
   bottom: 0;
   left: 0;
-  transform: none;
+  transform: translateX(0);
 }
-.tv-stage:has(.tv-roll:not(.roll-gone)) .tv-caption.tv-narration .kit-narration {
-  width: 61cqw;
+.tv-stage:has(.tv-roll:not(.roll-left)) .tv-caption.tv-narration .kit-narration {
+  width: 68cqw;
   --kit-cut: 1.4cqw;
   --kit-rim-w: .12cqw;
   --kit-halo-a: .5;
@@ -2893,23 +2910,23 @@ body:has(.tv-role) {
   --kit-rim: var(--kit-rim-gold);
   --kit-halo: linear-gradient(90deg, var(--kit-ember), var(--kit-amethyst) 55%, var(--kit-ember));
 }
-.tv-stage:has(.tv-roll:not(.roll-gone)) .tv-caption.tv-narration .kit-pane {
+.tv-stage:has(.tv-roll:not(.roll-left)) .tv-caption.tv-narration .kit-pane {
   padding: .7cqw 2cqw .8cqw 1.8cqw;
   gap: 1.2cqw;
 }
-.tv-stage:has(.tv-roll:not(.roll-gone)) .tv-caption.tv-narration :is(.kit-medal, .kit-nar-rule, .kit-nar-emphasis) {
+.tv-stage:has(.tv-roll:not(.roll-left)) .tv-caption.tv-narration :is(.kit-medal, .kit-nar-rule, .kit-nar-emphasis) {
   display: none;
 }
-.tv-stage:has(.tv-roll:not(.roll-gone)) .tv-caption.tv-narration .kit-nar-main {
+.tv-stage:has(.tv-roll:not(.roll-left)) .tv-caption.tv-narration .kit-nar-main {
   display: flex;
   align-items: baseline;
   gap: 1.2cqw;
 }
-.tv-stage:has(.tv-roll:not(.roll-gone)) .tv-caption.tv-narration .kit-nar-head {
+.tv-stage:has(.tv-roll:not(.roll-left)) .tv-caption.tv-narration .kit-nar-head {
   flex: none;
   margin: 0;
 }
-.tv-stage:has(.tv-roll:not(.roll-gone)) .tv-caption.tv-narration .kit-nar-line {
+.tv-stage:has(.tv-roll:not(.roll-left)) .tv-caption.tv-narration .kit-nar-line {
   font-size: 1.6cqw;
   line-height: 1.32;
 }
@@ -2938,9 +2955,11 @@ body:has(.tv-role) {
 }
 .tv-roll-wait .kit-roll {
   position: absolute;
-  right: 2.6cqw;
-  top: 2.6cqw;
+  right: 2.2cqw;
+  top: 2.2cqw;
   width: 33cqw;
+  transform-origin: top right;
+  transform: scale(.7);
   animation: roll-slide 550ms cubic-bezier(.22, 1, .36, 1) 1 both;
 }
 .tv-roll-wait .kit-roll-wait-target {

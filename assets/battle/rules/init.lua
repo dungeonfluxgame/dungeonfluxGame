@@ -30,7 +30,7 @@ local LIGHTING = { bright = true, dim = true, darkness = true, sunlight = true }
 -- reload.
 local STAT_SOURCES = "battle.stat_sources"
 -- The spawn entry's fields that choose the stat block.
-local SOURCE_FIELDS = { "id", "sheet", "class", "build", "level", "kind", "in_lair", "ac", "hp", "summoner" }
+local SOURCE_FIELDS = { "id", "sheet", "class", "build", "level", "kind", "in_lair", "ac", "hp", "summoner", "ally" }
 
 local function running()
     local battle = ecs.get_resource("battle.state")
@@ -51,7 +51,7 @@ local function build(entry, side)
         assert(built, "hero " .. entry.id .. ": " .. tostring(reason))
         combatant_stats, hp, start = built.stats, built.hp, built.resources
         kind, level = combatant_stats.class, combatant_stats.level
-    elseif side == "heroes" and not entry.summoner then
+    elseif side == "heroes" and not entry.summoner and not entry.ally then
         local class = entry.class or "fighter"
         local build_id = entry.build or heroes.default_build[class]
         local build, class_data
@@ -85,7 +85,8 @@ function M.spawn(entry, side)
     ecs.set_resource(STAT_SOURCES, sources)
     local entity = ecs.spawn()
     ecs.set(entity, "Combatant", { id = entry.id, name = entry.name or combatant_stats.name or entry.id, side = side,
-        kind = kind, level = level, size = combatant_stats.size, player = side == "heroes" and not entry.summoner,
+        kind = kind, level = level, size = combatant_stats.size,
+        player = side == "heroes" and not entry.summoner and not entry.ally,
         summoner = entry.summoner, spell = entry.spell })
     ecs.set(entity, "Position", { col = entry.col, row = entry.row })
     ecs.set(entity, "Health", { hp = hp, max = hp, temp = 0 })

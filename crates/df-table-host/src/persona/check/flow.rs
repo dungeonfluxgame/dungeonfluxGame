@@ -1554,6 +1554,66 @@ impl CheckRoutes {
         );
         Ok((view, damage_view, critical, summary))
     }
+
+    /// Mechanically rolls SRD 5.2.1 healing dice (spell, Second Wind, or Potion of Healing) using
+    /// the host's check kit and displays the resulting `RollView` dice card on TV (`ALPHA-158`).
+    pub(crate) async fn resolve_narrative_healing_roll(
+        app: &AppState,
+        seat: u64,
+        title: &str,
+        expression: df_rules::roll::DiceExpression,
+        modifier_label: df_rules::roll::ModifierLabel,
+    ) -> Result<RollView, CheckRouteError> {
+        use df_rules::roll::{DiceRequest, DieRole};
+
+        let request = RollRequest::Dice(DiceRequest {
+            role: DieRole::Healing,
+            expression,
+            modifier_label,
+            critical: false,
+            heroic_inspiration: None,
+        });
+        let fallback_kit;
+        let kit = match app.check_rolls() {
+            Some(routes) => &routes.kit,
+            None => {
+                let rules = Arc::new(crate::adapters::DfRulesOwner::new(
+                    crate::adapters::SeatRoster::default(),
+                    crate::adapters::ActionBook::default(),
+                ));
+                fallback_kit = crate::adapters::RulesCheckKit::new(
+                    rules,
+                    Arc::new(crate::adapters::RecordedDice::from_system_entropy()),
+                );
+                &fallback_kit
+            }
+        };
+        let report = kit.roll(&request).map_err(failed)?;
+        #[cfg(feature = "dev-surfaces")]
+        crate::fixture_host::note_roll(&report.draws);
+
+        let serial = NEXT_ROLL.fetch_add(1, Ordering::Relaxed);
+        let roll_id = format!("narrative-heal-seat{seat}-{serial}");
+        let mut view =
+            roll_view(roll_id.clone(), &request, &report.result, false).map_err(failed)?;
+        if !title.trim().is_empty() {
+            view.title = title.trim().to_owned();
+        }
+
+        // Best-effort TV dice card display; headless unit tests have no mounted scene.
+        let _ = apply(
+            app,
+            SceneChange::Roll {
+                view: view.clone(),
+                min_hold_ms: MINIMUM_ROLL_HOLD_MS,
+            },
+        )
+        .await;
+        if let Some(routes) = app.check_rolls() {
+            spawn_narrative_roll_card_lifecycle(&routes.persona.app, roll_id, None);
+        }
+        Ok(view)
+    }
 }
 
 async fn load_seat_or_baseline_sheet(app: &AppState, seat: u64) -> CheckSheet {

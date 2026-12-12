@@ -306,33 +306,38 @@ fn adventure_table_cools_from_combat_to_mystery_and_exploration_without_whipsaw(
     journey.boundary(0, None);
     assert_eq!(journey.playing_id(), Some("tavern_calm"));
 
-    // Combat surges intensity into action.
+    // Combat surges intensity into action immediately (interrupts=true bypasses 50s dwell).
     journey.boundary(20_000, Some("combat_start"));
     let hot = journey.run.moment(20_000).intensity;
     assert!(hot >= 900, "combat_start should peak intensity: {hot}");
     assert_eq!(journey.playing_id(), Some("action"));
 
-    // Leaving combat with mystery + scene_change strictly cools intensity and switches out of
-    // action/tension within two turns without whipsawing back on the next turn.
-    journey.boundary(36_000, Some("mystery"));
+    // Leaving combat cools intensity without whipsawing before the 50s dwell expires, then
+    // switches smoothly to mystery once dwell passes.
+    journey.boundary(45_000, Some("mystery"));
     let (m1_intensity, m1_momentum) = {
-        let m1 = journey.run.moment(36_000);
+        let m1 = journey.run.moment(45_000);
         (m1.intensity, m1.momentum)
     };
     assert!(m1_intensity < hot, "mystery must cool intensity from {hot}");
     assert_eq!(m1_momentum, super::request::Momentum::Falling);
+    assert_eq!(
+        journey.playing_id(),
+        Some("action"),
+        "50s dwell holds before switching out of action"
+    );
 
-    journey.boundary(52_000, Some("scene_change"));
-    let m2_intensity = journey.run.moment(52_000).intensity;
+    journey.boundary(75_000, Some("scene_change"));
+    let m2_intensity = journey.run.moment(75_000).intensity;
     assert!(m2_intensity < m1_intensity);
     assert_eq!(journey.playing_id(), Some("mystery"));
 
-    journey.boundary(68_000, Some("mystery"));
-    assert!(journey.run.moment(68_000).intensity <= 360);
+    journey.boundary(95_000, Some("mystery"));
+    assert!(journey.run.moment(95_000).intensity <= 360);
     assert_eq!(journey.playing_id(), Some("mystery"));
 
-    // Calm turns cool further back to tavern_calm.
-    journey.boundary(84_000, Some("calm"));
-    journey.boundary(100_000, Some("calm"));
+    // Calm turns cool further back to tavern_calm once mystery's 50s dwell finishes.
+    journey.boundary(115_000, Some("calm"));
+    journey.boundary(130_000, Some("calm"));
     assert_eq!(journey.playing_id(), Some("tavern_calm"));
 }

@@ -21,16 +21,29 @@ use crate::turn_order::{
 };
 use crate::wire::{BattleView, CreatureSize, vfx_file_address};
 
-/// Paints the art of combatant `id` of `kind` and `size` into `portrait` (its `--art`, marked
-/// `data-silhouette` and the kind's initial as `data-mark` when the art only stands in for missing
-/// art); false when the manifest names none.
+/// Paints the art of combatant `id` of `kind` and `size` into `portrait` (preferring an explicit
+/// tabletop `portrait_url` when present, otherwise falling back to the sprite manifest's `--art`,
+/// marked `data-silhouette` and the kind's initial as `data-mark` when standing in for missing
+/// art); false when neither supplies art.
 pub(crate) fn paint_portrait(
     portrait: &HtmlElement,
     sprites: Option<&SpriteManifest>,
     id: &str,
     kind: &str,
     size: CreatureSize,
+    portrait_url: Option<&str>,
 ) -> bool {
+    if let Some(url) = portrait_url.filter(|url| url.starts_with('/')) {
+        let address = crate::fetch::scoped(url);
+        let _ = portrait
+            .style()
+            .set_property("--art", &format!("url(\"{address}\")"));
+        let _ = portrait.toggle_attribute_with_force("data-silhouette", false);
+        let _ = portrait.toggle_attribute_with_force("data-custom-portrait", true);
+        let _ = portrait.remove_attribute("data-mark");
+        return true;
+    }
+    let _ = portrait.toggle_attribute_with_force("data-custom-portrait", false);
     let Some(art) = sprites.and_then(|sprites| sprites.art.get(sprites.art_for(id, kind, size)?))
     else {
         let initial: String = kind.chars().take(1).flat_map(char::to_uppercase).collect();
@@ -261,23 +274,30 @@ impl TurnOrderPanel {
         self.rows.get_mut(key)
     }
 
-    /// Sets each row's portrait from the art, for rows that have none yet.
+    /// Sets each row's portrait from the custom visual or manifest art, updating if the source
+    /// changes.
     fn paint_portraits(&self, battle: &BattleView) {
         for (key, row) in &self.rows {
-            if row.portrait.has_attribute("data-art") {
-                continue;
-            }
             let Some(combatant) = battle.combatants.iter().find(|one| &one.id == key) else {
                 continue;
             };
+            let portrait_url = combatant
+                .visual
+                .as_ref()
+                .and_then(|visual| visual.portrait_url.as_deref());
+            let desired_key = portrait_url.unwrap_or("manifest");
+            if row.portrait.get_attribute("data-art").as_deref() == Some(desired_key) {
+                continue;
+            }
             if paint_portrait(
                 &row.portrait,
                 self.sprites.as_ref(),
                 &combatant.id,
                 &combatant.kind,
                 combatant.size,
+                portrait_url,
             ) {
-                let _ = row.portrait.set_attribute("data-art", "");
+                let _ = row.portrait.set_attribute("data-art", desired_key);
             }
         }
     }

@@ -185,6 +185,8 @@ pub struct PauseFigure {
     pub conditions: Vec<String>,
     pub death_saves: Option<(u8, u8)>,
     pub standing: Standing,
+    /// Optional custom portrait URL supplied by the tabletop host.
+    pub portrait_url: Option<String>,
 }
 
 /// What the pause screen tells.
@@ -229,6 +231,10 @@ fn figure(combatant: &CombatantView) -> PauseFigure {
         } else {
             Standing::Up
         },
+        portrait_url: combatant
+            .visual
+            .as_ref()
+            .and_then(|visual| visual.portrait_url.clone()),
     }
 }
 

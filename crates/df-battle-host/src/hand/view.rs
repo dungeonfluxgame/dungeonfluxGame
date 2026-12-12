@@ -157,6 +157,7 @@ pub fn hand_view(
                 controlled: hand.controls(&fighter.view.id),
                 hit_points: fighter.view.hit_points,
                 maximum: fighter.view.maximum,
+                visual: None,
             })
             .collect(),
         sheet: context.hero.and_then(|hero| {
@@ -174,6 +175,7 @@ pub fn hand_view(
         opening: context.opening,
         turn_order: turn_order(snapshot, &fighters),
         next_wave: None,
+        visual: None,
     }
 }
 
@@ -188,6 +190,7 @@ fn turn_order(snapshot: &BattleSnapshot, fighters: &[Fighter<'_>]) -> Vec<OrderE
                 name: fighter.view.name.clone(),
                 side: hand_side(fighter.view.side),
                 initiative: slot.initiative,
+                visual: None,
             })
         })
         .collect()
@@ -281,6 +284,7 @@ fn sheet(
             .map(|waiting| offer(snapshot, waiting, fighter, fighters, name_of)),
         roll: draw.as_ref().map(roll_ask),
         last_roll: last_roll(snapshot, fighters, id, name_of),
+        visual: None,
     }
 }
 

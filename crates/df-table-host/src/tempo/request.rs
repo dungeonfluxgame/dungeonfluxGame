@@ -93,6 +93,16 @@ impl PhaseKey {
             TempoPhase::Release => Self::Release,
         }
     }
+
+    pub(super) fn into_phase(self) -> TempoPhase {
+        match self {
+            Self::Calm => TempoPhase::Calm,
+            Self::Build => TempoPhase::Build,
+            Self::Anticipation => TempoPhase::Anticipation,
+            Self::Peak => TempoPhase::Peak,
+            Self::Release => TempoPhase::Release,
+        }
+    }
 }
 
 /// Whether the journey's tempo is climbing, falling or level, from the engine's inertia.

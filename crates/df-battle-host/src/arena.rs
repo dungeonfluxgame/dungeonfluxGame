@@ -14,7 +14,9 @@ use df_battle_hand::wire::{HandError, HandView};
 use df_battle_script::{BattleConfig, BattleError, BattleRuntime, BattleSnapshot, HeroBattleState};
 use df_battlefield::dice_roll::RollView;
 use df_battlefield::timeline::{SeekTarget, TimelineView};
-use df_battlefield::wire::{BattleView, DataFailureView, InspectView, MusicView, NarrationView};
+use df_battlefield::wire::{
+    BattleView, CombatantVisual, DataFailureView, InspectView, MusicView, NarrationView,
+};
 
 use crate::dice::{CaptionHold, DiceHold, DicePoll, DiceThrows, maxima as dice_maxima};
 use crate::feed::SliceFailures;
@@ -125,13 +127,18 @@ pub struct Arena {
     toggles: Arc<ToggleRegistry>,
     /// Number of spawned player heroes atomically pre-claimed for phone control at launch.
     initial_claimed_count: usize,
+    /// Per-combatant custom portraits and standee URLs supplied at launch (`ALPHA-153`).
+    visuals: BTreeMap<String, CombatantVisual>,
 }
 
-/// Initial per-hero state and human phone-control claims applied atomically before step 0.
+/// Initial per-hero state, human phone-control claims, dynamic encounter roster, and custom
+/// combatant visuals applied atomically before step 0.
 #[derive(Debug, Default)]
 pub(crate) struct LaunchInit {
     pub(crate) hero_states: Vec<HeroBattleState>,
     pub(crate) claimed_heroes: Vec<String>,
+    pub(crate) encounter: Option<serde_json::Value>,
+    pub(crate) visuals: BTreeMap<String, CombatantVisual>,
 }
 
 /// Pre-claims valid spawned player heroes in `battle.hand.controlled` before step 0 is recorded so
@@ -303,7 +310,7 @@ impl Arena {
         reason = "internal constructor forwarding shared host handles"
     )]
     async fn launch(
-        config: BattleConfig,
+        mut config: BattleConfig,
         source: ReplaySource,
         tick: Duration,
         paused: bool,
@@ -315,11 +322,24 @@ impl Arena {
     ) -> Result<Arc<Self>, ArenaError> {
         let scene = config.scene_id.clone();
         let assets_root = config.assets_root.clone();
+        let visuals = init.visuals;
+        let encounter_for_ecs = init.encounter.clone();
+        if let Some(encounter) = init.encounter {
+            config.party.push(serde_json::json!({
+                "__df_dynamic_encounter": true,
+                "encounter": encounter,
+            }));
+        }
         let (runtime, timeline, music_table, model_timing, initial_claimed_count) =
             tokio::task::spawn_blocking(move || {
                 let music_table = read_table(&config.assets_root);
                 let model_timing = ModelTiming::read(&config.assets_root);
                 let runtime = BattleRuntime::new(config).map_err(ArenaError::Runtime)?;
+                if let Some(encounter) = encounter_for_ecs {
+                    runtime
+                        .set_resource("battle.encounter", encounter)
+                        .map_err(ArenaError::Runtime)?;
+                }
                 if !init.hero_states.is_empty() {
                     runtime
                         .sync_hero_states(&init.hero_states)
@@ -362,6 +382,7 @@ impl Arena {
             log_sink,
             toggles,
             initial_claimed_count,
+            visuals,
         });
         arena.show_opening().await;
         arena.notify();
@@ -372,6 +393,11 @@ impl Arena {
     /// Number of spawned player heroes pre-claimed for phone control when this arena launched.
     pub fn initial_claimed_count(&self) -> usize {
         self.initial_claimed_count
+    }
+
+    /// Per-combatant custom visuals supplied when this arena launched (`ALPHA-153`).
+    pub fn visuals(&self) -> &BTreeMap<String, CombatantVisual> {
+        &self.visuals
     }
 
     fn notify(&self) {

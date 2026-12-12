@@ -41,6 +41,21 @@ pub fn view_address(level: &str, hero: Option<&str>) -> String {
     }
 }
 
+/// Optional per-combatant presentation override supplied on launch (`ALPHA-153`).
+/// Never influences Lua rules; drives Phone Hand portraits and visual condition hints.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CombatantVisual {
+    /// Same-origin URL to a square headshot for Phone Hand headers, hero pickers, and turn order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portrait_url: Option<String>,
+    /// Same-origin URL to a `256x384` alpha-cutout standee for the 3D battlefield billboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standee_url: Option<String>,
+    /// Optional visual condition badge or tint hint carried from tabletop narrative (`ALPHA-141`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_condition: Option<String>,
+}
+
 /// A battle as one phone sees it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HandView {
@@ -68,6 +83,9 @@ pub struct HandView {
     /// Next gauntlet wave ready to launch once the heroes win the current wave.
     #[serde(default)]
     pub next_wave: Option<NextWaveOffer>,
+    /// Optional custom visual metadata for the active hero sheet on this phone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual: Option<CombatantVisual>,
 }
 
 /// The next gauntlet wave offered on the Phone Hand victory screen.
@@ -87,6 +105,8 @@ pub struct OrderEntry {
     pub side: HandSide,
     /// Its initiative total, when it rolled one.
     pub initiative: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual: Option<CombatantVisual>,
 }
 
 /// Where a battle is.
@@ -125,6 +145,8 @@ pub struct HeroEntry {
     pub controlled: bool,
     pub hit_points: i64,
     pub maximum: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual: Option<CombatantVisual>,
 }
 
 /// One line of the battle.
@@ -166,6 +188,8 @@ pub struct HeroSheet {
     /// Its newest roll in the battle's feed, explained.
     #[serde(default)]
     pub last_roll: Option<RollResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual: Option<CombatantVisual>,
 }
 
 /// Dice a hero's player rolls from the phone. The server draws the faces; the tap only lets the

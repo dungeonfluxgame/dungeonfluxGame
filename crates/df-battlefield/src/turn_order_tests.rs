@@ -24,6 +24,7 @@ pub(crate) fn combatant(id: &str, side: Side, kind: &str) -> CombatantView {
         temporary: 0,
         conditions: Vec::new(),
         death_saves: None,
+        visual: None,
     }
 }
 
@@ -339,6 +340,7 @@ fn glyphs_run_most_severe_first_as_the_pause_chips_do() {
         conditions,
         death_saves: None,
         standing: Standing::Up,
+        portrait_url: None,
     };
     for first in &conditions {
         for second in &conditions {

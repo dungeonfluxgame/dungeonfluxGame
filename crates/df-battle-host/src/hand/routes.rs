@@ -65,6 +65,7 @@ pub async fn view(
     match arena.hand(query.hero, None).await {
         Ok(mut answer) => {
             answer.view.next_wave = host.next_wave_offer(&level, &answer.view).await;
+            host.apply_hand_visuals(&level, &arena, &mut answer.view);
             Json(answer.view).into_response()
         }
         Err(error) => {
@@ -157,8 +158,9 @@ async fn answer(
     match arena.hand(Some(hero.clone()), Some(input)).await {
         Ok(HandAnswer {
             outcome: Ok(()),
-            view,
+            mut view,
         }) => {
+            host.apply_hand_visuals(level, &arena, &mut view);
             let elapsed_ms = started.elapsed().as_millis();
             let event = format!("hand_{}", input.key());
             let mut fields = serde_json::Map::new();

@@ -7,13 +7,16 @@ use web_sys::{Document, Element};
 use crate::dom::{append, element, set_action, set_style, text_element};
 use crate::kit::Rarity;
 use crate::overlay::Glyph;
+use crate::pages::screens::{
+    CLUE_COMBINE_TITLE_ID, ClueCardView, ClueCombineBar, ClueGalleryModal, CluesTabView,
+};
 use crate::phone_kit::draw::{glyph, shell};
 use crate::phone_kit::glyph::PhoneGlyph;
 use crate::phone_kit::page::{
     Block, Chip, Grid, MapNode, MapWay, Mark, NodeState, PickCard, Row, SliderRange, StageState,
     Stat, StripItem, Swatch, TALLY_MARKS, Token, bar_share, tally_text,
 };
-use crate::phone_kit::shell::{ButtonSpec, Pill, PillTone};
+use crate::phone_kit::shell::{ButtonSpec, EmptyState, Pill, PillTone};
 use crate::speaker_card::PortraitCrop;
 use crate::style::css_color;
 use crate::view::icons::{Icon, icon};
@@ -868,4 +871,524 @@ pub fn block(document: &Document, block: &Block) -> Result<Element, JsValue> {
             failures,
         } => tally(document, label, *successes, *failures),
     }
+}
+
+fn clue_action_button(
+    document: &Document,
+    class: &str,
+    label: &str,
+    action: &str,
+    disabled: bool,
+) -> Result<Element, JsValue> {
+    let btn = text_element(document, "button", class, label)?;
+    btn.set_attribute("type", "button")?;
+    set_action(&btn, action)?;
+    if disabled {
+        btn.set_attribute("disabled", "")?;
+    }
+    Ok(btn)
+}
+
+fn clue_card_element(document: &Document, card: &ClueCardView) -> Result<Element, JsValue> {
+    let class = if card.selected {
+        "ph-glass ph-lit ph-clue-card ph-clue-card-selected"
+    } else {
+        "ph-glass ph-clue-card"
+    };
+    let wrap = element(document, "article", class)?;
+    wrap.set_attribute("data-clue-id", &card.id)?;
+
+    let main = element(document, "button", "ph-clue-card-main")?;
+    main.set_attribute("type", "button")?;
+    set_action(&main, &card.inspect_action)?;
+
+    if !card.pictures.is_empty() {
+        let media_wrap = element(document, "span", "ph-clue-card-media")?;
+        if let Some(first) = card.pictures.first()
+            && let Some(img) = photo(document, "ph-clue-card-thumb", Some(first), &card.name)?
+        {
+            append(&media_wrap, &img)?;
+        }
+        if card.pictures.len() > 1 {
+            let count = text_element(
+                document,
+                "span",
+                "ph-clue-photo-badge",
+                &format!("{} photos", card.pictures.len()),
+            )?;
+            append(&media_wrap, &count)?;
+            let mini_row = element(document, "span", "ph-clue-mini-thumbs")?;
+            for (idx, pic) in card.pictures.iter().skip(1).take(3).enumerate() {
+                if let Some(img) = photo(
+                    document,
+                    "ph-clue-mini-thumb",
+                    Some(pic),
+                    &format!("{} evidence {}", card.name, idx + 2),
+                )? {
+                    append(&mini_row, &img)?;
+                }
+            }
+            append(&media_wrap, &mini_row)?;
+        }
+        append(&main, &media_wrap)?;
+    }
+
+    let copy = element(document, "span", "ph-clue-card-copy")?;
+    let head_row = element(document, "span", "ph-clue-card-head")?;
+    append(
+        &head_row,
+        &text_element(document, "span", "ph-clue-card-title", &card.name)?,
+    )?;
+    if card.on_table {
+        append(
+            &head_row,
+            &mark(
+                document,
+                &Mark {
+                    text: "On TV".to_owned(),
+                    tone: PillTone::Accent,
+                },
+            )?,
+        )?;
+    } else if card.worked_out {
+        append(
+            &head_row,
+            &mark(
+                document,
+                &Mark {
+                    text: "Worked out".to_owned(),
+                    tone: PillTone::Good,
+                },
+            )?,
+        )?;
+    }
+    if card.illustrating {
+        append(
+            &head_row,
+            &mark(
+                document,
+                &Mark {
+                    text: "Developing...".to_owned(),
+                    tone: PillTone::Accent,
+                },
+            )?,
+        )?;
+    }
+    append(&copy, &head_row)?;
+    if !card.detail.is_empty() {
+        append(
+            &copy,
+            &text_element(document, "span", "ph-clue-card-detail", &card.detail)?,
+        )?;
+    }
+    append(&main, &copy)?;
+    append(&wrap, &main)?;
+
+    let actions = element(document, "div", "ph-clue-card-actions")?;
+    if card.confirming_delete {
+        append(
+            &actions,
+            &clue_action_button(
+                document,
+                "ph-btn ph-btn-danger ph-clue-act-btn",
+                "Confirm delete",
+                &card.delete_action,
+                false,
+            )?,
+        )?;
+        append(
+            &actions,
+            &clue_action_button(
+                document,
+                "ph-btn ph-btn-secondary ph-clue-act-btn",
+                "Cancel",
+                &card.cancel_delete_action,
+                false,
+            )?,
+        )?;
+    } else {
+        let show_label = if card.on_table {
+            "Take off TV"
+        } else {
+            "Show on TV"
+        };
+        let show_class = if card.on_table {
+            "ph-btn ph-btn-primary ph-clue-act-btn"
+        } else {
+            "ph-btn ph-btn-secondary ph-clue-act-btn"
+        };
+        append(
+            &actions,
+            &clue_action_button(document, show_class, show_label, &card.show_action, false)?,
+        )?;
+
+        let select_label = if card.selected { "Selected" } else { "Select" };
+        let select_class = if card.selected {
+            "ph-btn ph-btn-primary ph-clue-act-btn"
+        } else {
+            "ph-btn ph-btn-secondary ph-clue-act-btn"
+        };
+        append(
+            &actions,
+            &clue_action_button(
+                document,
+                select_class,
+                select_label,
+                &card.select_action,
+                false,
+            )?,
+        )?;
+
+        if card.can_illustrate || card.illustrating {
+            let label = if card.illustrating {
+                "Developing..."
+            } else if card.pictures.is_empty() {
+                "Generate visual"
+            } else {
+                "Add picture"
+            };
+            append(
+                &actions,
+                &clue_action_button(
+                    document,
+                    "ph-btn ph-btn-secondary ph-clue-act-btn",
+                    label,
+                    &card.illustrate_action,
+                    card.illustrating,
+                )?,
+            )?;
+        }
+
+        append(
+            &actions,
+            &clue_action_button(
+                document,
+                "ph-btn ph-btn-danger ph-clue-act-btn",
+                "Delete",
+                &card.delete_action,
+                false,
+            )?,
+        )?;
+    }
+    append(&wrap, &actions)?;
+    Ok(wrap)
+}
+
+fn clue_combine_bar(document: &Document, bar: &ClueCombineBar) -> Result<Element, JsValue> {
+    let panel = element(document, "section", "ph-glass ph-lit ph-clue-combine-bar")?;
+    append(
+        &panel,
+        &text_element(
+            document,
+            "div",
+            "ph-clue-combine-heading",
+            &format!("Combine {} clues", bar.count),
+        )?,
+    )?;
+    let input = element(document, "input", "ph-input ph-clue-combine-input")?;
+    input.set_attribute("id", CLUE_COMBINE_TITLE_ID)?;
+    input.set_attribute("type", "text")?;
+    input.set_attribute("placeholder", &bar.default_title)?;
+    input.set_attribute("aria-label", "Optional merged clue title")?;
+    input.set_attribute("value", &bar.title_draft)?;
+    append(&panel, &input)?;
+
+    let row = element(document, "div", "ph-clue-combine-actions")?;
+    let label = if bar.busy {
+        "Combining...".to_owned()
+    } else {
+        format!("Combine {} clues", bar.count)
+    };
+    append(
+        &row,
+        &clue_action_button(
+            document,
+            "ph-btn ph-btn-primary ph-clue-act-btn",
+            &label,
+            &bar.combine_action,
+            bar.busy,
+        )?,
+    )?;
+    append(
+        &row,
+        &clue_action_button(
+            document,
+            "ph-btn ph-btn-secondary ph-clue-act-btn",
+            "Cancel",
+            &bar.cancel_action,
+            bar.busy,
+        )?,
+    )?;
+    append(&panel, &row)?;
+    Ok(panel)
+}
+
+/// Renders the interactive Phone `Clues` tab (thumbnails, Show on TV, Select to combine,
+/// Generate visual, Delete + Undo banner, and multi-select Combine action bar).
+pub fn draw_clues_tab(document: &Document, view: &CluesTabView) -> Result<Element, JsValue> {
+    let root = element(document, "div", "ph-clues-tab")?;
+    let subtitle = if view.cards.is_empty() {
+        "What the table has found shows up here.".to_owned()
+    } else if view.cards.len() == 1 {
+        "1 clue found. Tap to inspect, show on TV, or add a visual.".to_owned()
+    } else {
+        format!(
+            "{} clues found. Tap to inspect or select 2+ to combine.",
+            view.cards.len()
+        )
+    };
+    let head = element(document, "header", "ph-heading")?;
+    append(
+        &head,
+        &text_element(document, "h2", "ph-heading-title", "Clues")?,
+    )?;
+    append(
+        &head,
+        &text_element(document, "p", "ph-heading-caption", &subtitle)?,
+    )?;
+    append(&root, &head)?;
+
+    if let (Some(shown_name), Some(take_off)) = (&view.shown_on_table, &view.take_off_action) {
+        let bar = element(document, "div", "ph-clue-banner ph-clue-tv-banner")?;
+        append(
+            &bar,
+            &text_element(
+                document,
+                "span",
+                "ph-clue-banner-text",
+                &format!("Showing on TV: {shown_name}"),
+            )?,
+        )?;
+        append(
+            &bar,
+            &clue_action_button(
+                document,
+                "ph-btn ph-btn-secondary ph-clue-act-btn",
+                "Take off TV",
+                take_off,
+                false,
+            )?,
+        )?;
+        append(&root, &bar)?;
+    }
+
+    if let Some((deleted_title, restore_action, dismiss_action)) = &view.undo_banner {
+        let bar = element(document, "div", "ph-clue-banner ph-clue-undo")?;
+        bar.set_attribute("role", "status")?;
+        append(
+            &bar,
+            &text_element(
+                document,
+                "span",
+                "ph-clue-banner-text",
+                &format!("Removed \"{deleted_title}\"."),
+            )?,
+        )?;
+        let btns = element(document, "div", "ph-clue-undo-actions")?;
+        append(
+            &btns,
+            &clue_action_button(
+                document,
+                "ph-btn ph-btn-primary ph-clue-act-btn",
+                "Undo",
+                restore_action,
+                false,
+            )?,
+        )?;
+        append(
+            &btns,
+            &clue_action_button(
+                document,
+                "ph-btn ph-btn-secondary ph-clue-act-btn",
+                "Dismiss",
+                dismiss_action,
+                false,
+            )?,
+        )?;
+        append(&bar, &btns)?;
+        append(&root, &bar)?;
+    }
+
+    if let Some(msg) = &view.notice {
+        append(&root, &notice(document, PillTone::Good, msg)?)?;
+    }
+    if let Some(err) = &view.problem {
+        append(&root, &notice(document, PillTone::Warn, err)?)?;
+    }
+
+    if let Some(bar) = &view.combine_bar {
+        append(&root, &clue_combine_bar(document, bar)?)?;
+    }
+
+    if view.cards.is_empty() {
+        append(
+            &root,
+            &shell::empty(
+                document,
+                &EmptyState {
+                    title: "No clues yet".to_owned(),
+                    text: "What the table finds shows up here, to inspect, illustrate, or combine."
+                        .to_owned(),
+                    glyph: None,
+                },
+            )?,
+        )?;
+    } else {
+        let list = element(document, "div", "ph-clue-list")?;
+        for card in &view.cards {
+            append(&list, &clue_card_element(document, card)?)?;
+        }
+        append(&root, &list)?;
+    }
+    Ok(root)
+}
+
+/// Renders the full-screen multi-image click-to-inspect gallery modal for one clue (`ALPHA-125`).
+pub fn draw_clue_gallery_modal(
+    document: &Document,
+    modal: &ClueGalleryModal,
+) -> Result<Element, JsValue> {
+    let overlay = element(document, "div", "ph-viewer ph-clue-gallery-modal")?;
+    overlay.set_attribute("role", "dialog")?;
+    overlay.set_attribute("aria-label", &modal.title)?;
+    overlay.set_attribute("data-clue-modal", &modal.clue_id)?;
+
+    let scrim = element(document, "div", "ph-viewer-scrim")?;
+    set_action(&scrim, &modal.close_action)?;
+    append(&overlay, &scrim)?;
+
+    let head = element(document, "header", "ph-viewer-head")?;
+    let heading_label = if modal.pictures.len() > 1 {
+        format!(
+            "{} · Photo {} of {}",
+            modal.title,
+            modal.active_index + 1,
+            modal.pictures.len()
+        )
+    } else {
+        modal.title.clone()
+    };
+    append(
+        &head,
+        &text_element(document, "span", "ph-viewer-label", &heading_label)?,
+    )?;
+    let close = element(document, "button", "ph-viewer-control")?;
+    close.set_attribute("type", "button")?;
+    close.set_attribute("aria-label", "Close clue viewer")?;
+    set_action(&close, &modal.close_action)?;
+    append(
+        &close,
+        &glyph(document, PhoneGlyph::Close, "ph-viewer-glyph")?,
+    )?;
+    append(&head, &close)?;
+    append(&overlay, &head)?;
+
+    let frame = element(document, "figure", "ph-viewer-frame ph-clue-modal-stage")?;
+    if let Some(active) = modal.pictures.get(modal.active_index)
+        && let Some(img) = photo(document, "ph-viewer-image", Some(active), &modal.title)?
+    {
+        append(&frame, &img)?;
+    } else {
+        let dossier = element(document, "div", "ph-glass ph-clue-text-card")?;
+        append(
+            &dossier,
+            &text_element(document, "h3", "ph-clue-text-card-title", &modal.title)?,
+        )?;
+        append(
+            &dossier,
+            &text_element(
+                document,
+                "p",
+                "ph-clue-text-card-sub",
+                "No visual evidence image yet.",
+            )?,
+        )?;
+        append(&frame, &dossier)?;
+    }
+
+    if let Some(prev) = &modal.previous_action {
+        let btn = element(document, "button", "ph-viewer-control ph-viewer-previous")?;
+        btn.set_attribute("type", "button")?;
+        btn.set_attribute("aria-label", "Previous evidence photo")?;
+        set_action(&btn, prev)?;
+        append(&frame, &btn)?;
+    }
+    if let Some(next) = &modal.next_action {
+        let btn = element(document, "button", "ph-viewer-control ph-viewer-next")?;
+        btn.set_attribute("type", "button")?;
+        btn.set_attribute("aria-label", "Next evidence photo")?;
+        set_action(&btn, next)?;
+        append(&frame, &btn)?;
+    }
+    append(&overlay, &frame)?;
+
+    if modal.pictures.len() > 1 {
+        let thumbs = element(document, "div", "ph-clue-thumbs")?;
+        for (idx, pic) in modal.pictures.iter().enumerate() {
+            let class = if idx == modal.active_index {
+                "ph-clue-thumb ph-clue-thumb-active"
+            } else {
+                "ph-clue-thumb"
+            };
+            let btn = element(document, "button", class)?;
+            btn.set_attribute("type", "button")?;
+            btn.set_attribute("aria-label", &format!("Photo {}", idx + 1))?;
+            if idx == modal.active_index {
+                btn.set_attribute("aria-current", "true")?;
+            }
+            if let Some(action) = modal.thumb_actions.get(idx) {
+                set_action(&btn, action)?;
+            }
+            if let Some(img) = photo(document, "ph-clue-thumb-img", Some(pic), &modal.title)? {
+                append(&btn, &img)?;
+            }
+            append(&thumbs, &btn)?;
+        }
+        append(&overlay, &thumbs)?;
+    }
+
+    let words = element(document, "div", "ph-clue-words")?;
+    if !modal.detail.is_empty() {
+        append(
+            &words,
+            &text_element(document, "p", "ph-clue-text", &modal.detail)?,
+        )?;
+    }
+    append(&overlay, &words)?;
+
+    let dock = element(document, "div", "ph-viewer-dock")?;
+    let show_label = if modal.on_table {
+        "Take off TV"
+    } else {
+        "Show on TV"
+    };
+    append(
+        &dock,
+        &clue_action_button(
+            document,
+            "ph-btn ph-btn-primary ph-clue-act-btn",
+            show_label,
+            &modal.show_action,
+            false,
+        )?,
+    )?;
+    if let Some(illustrate) = &modal.illustrate_action {
+        let label = if modal.pictures.is_empty() {
+            "Generate visual"
+        } else {
+            "Add picture"
+        };
+        append(
+            &dock,
+            &clue_action_button(
+                document,
+                "ph-btn ph-btn-secondary ph-clue-act-btn",
+                label,
+                illustrate,
+                false,
+            )?,
+        )?;
+    }
+    append(&overlay, &dock)?;
+    Ok(overlay)
 }

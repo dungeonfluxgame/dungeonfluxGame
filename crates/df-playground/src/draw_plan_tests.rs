@@ -579,6 +579,7 @@ fn a_clue_put_on_the_table_and_a_chapter_title_each_redraw_their_own_piece() {
             detail: "A crowned serpent.".to_owned(),
             worked_out: false,
             picture: None,
+            pictures: Vec::new(),
         }],
     });
     let old = snapshot(&before);

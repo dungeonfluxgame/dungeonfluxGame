@@ -97,6 +97,17 @@ impl SpriteManifest {
         .map(String::as_str)
     }
 
+    /// Fallback art id skipping hardcoded demo `combatants` overrides (used while a combatant's
+    /// custom tabletop `CombatantVisual` standee loads so demo heroes like Kaelen/Wren never
+    /// hijack custom player heroes).
+    pub fn art_for_fallback(&self, kind: &str, size: CreatureSize) -> Option<&str> {
+        [self.kinds.get(kind), self.silhouettes.get(size.key())]
+            .into_iter()
+            .flatten()
+            .find(|art| self.art.contains_key(*art))
+            .map(String::as_str)
+    }
+
     /// Every art id a combatant or kind names that the manifest does not have.
     pub fn missing_art(&self) -> Vec<String> {
         self.combatants

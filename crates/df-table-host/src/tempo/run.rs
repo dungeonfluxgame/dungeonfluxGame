@@ -14,8 +14,9 @@ use df_tempo::presentation::{
 };
 use df_types::RevisionLabel;
 
-use super::limits::{MAXIMUM_PERMILLE, MAXIMUM_RECENT_IMPULSES};
+use super::limits::{MAXIMUM_PERMILLE, MAXIMUM_RECENT_IMPULSES, MAXIMUM_WINDOW_MS};
 use super::request::{EngineCause, Momentum, PhaseKey, TempoError};
+use super::state_store::PersistedTempoState;
 use super::table::{ImpulseRule, MusicTable};
 
 /// An impulse the run remembers.
@@ -76,6 +77,40 @@ impl TempoRun {
             target: rest,
             recent: VecDeque::new(),
         })
+    }
+
+    /// Restores a journey at `now_ms` from a persisted snapshot (`ALPHA-142`), clamping numeric
+    /// fields to valid engine bounds and keeping only impulses still defined and in-window.
+    pub(super) fn restore(
+        table: &MusicTable,
+        snapshot: &PersistedTempoState,
+        now_ms: u64,
+    ) -> Result<Self, TempoError> {
+        let mut run = Self::new(table, now_ms)?;
+        let max_permille = i64::from(MAXIMUM_PERMILLE);
+        run.state.intensity = i64::from(snapshot.intensity).clamp(0, max_permille);
+        run.state.inertia = i64::from(snapshot.inertia).clamp(-max_permille, max_permille);
+        if let Some((_, charge)) = run.state.fatigue.first_mut() {
+            *charge = u64::from(snapshot.fatigue.min(MAXIMUM_PERMILLE));
+        }
+        run.phase = snapshot.phase.into_phase();
+        run.target = snapshot.target.min(MAXIMUM_PERMILLE);
+        run.recent = snapshot
+            .recent
+            .iter()
+            .take(MAXIMUM_RECENT_IMPULSES)
+            .filter(|item| {
+                table.impulse(&item.kind).is_some()
+                    && item.age_ms <= max_window_for_kind(table, &item.kind)
+            })
+            .map(|item| Recent {
+                kind: item.kind.clone(),
+                intensity: item.intensity.min(MAXIMUM_PERMILLE),
+                at_ms: now_ms.saturating_sub(item.age_ms),
+                note: item.note.clone(),
+            })
+            .collect();
+        Ok(run)
     }
 
     /// Moves the tempo to `now_ms` with no impulse: the intensity settles toward its target.
@@ -162,4 +197,17 @@ impl TempoRun {
 /// A value the engine keeps within 0 to 1000, as a `u16`.
 fn permille(value: i64) -> u16 {
     u16::try_from(value.clamp(0, i64::from(MAXIMUM_PERMILLE))).unwrap_or_default()
+}
+
+/// Largest `recent.within_ms` window across profiles referencing `kind`, or `MAXIMUM_WINDOW_MS`
+/// when no profile constrains `kind` with a recency window.
+fn max_window_for_kind(table: &MusicTable, kind: &str) -> u64 {
+    table
+        .profiles
+        .iter()
+        .filter_map(|profile| profile.when.recent.as_ref())
+        .filter(|recent| recent.kinds.iter().any(|entry| entry == kind))
+        .map(|recent| recent.within_ms)
+        .max()
+        .unwrap_or(MAXIMUM_WINDOW_MS)
 }

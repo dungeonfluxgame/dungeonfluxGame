@@ -8,10 +8,11 @@
 //! (`1536x1024`, 3:2), edit-from-previous-plate continuity when staying in the same location,
 //! stale-job abort/discard on rapid scene shifts, and non-blocking SAM3 scanning on completion.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,7 @@ use tokio::task::JoinHandle;
 use df_campaign::table_link::descriptor::ProviderCapability;
 use df_playground::fixture::PlateKind;
 use df_playground::lobby::change::{RoleplayEdit, ScreenEdit};
+use df_playground::lobby::model::BubbleTone;
 use df_playground::overlay::{Edit, Glyph};
 use df_playground::scene::{ImageSlot, SceneChange};
 use df_scene_layout::{CharacterCue, CueKind, SceneLayout};
@@ -27,7 +29,7 @@ use df_scene_layout::{CharacterCue, CueKind, SceneLayout};
 use super::turn_loop::SceneNpc;
 use super::{MusicMood, clean_phrase};
 use crate::imagegen::model::PictureSize;
-use crate::imagegen::{Aspect, ImageRequest, JobState, JobView, Purpose};
+use crate::imagegen::{Aspect, ImageGenerator, ImageRequest, JobState, JobView, Purpose};
 use crate::locate::{
     CharacterRequest, IdentifyRequest, LAYOUT_DIRECTORY, LocateRequest, SCAN_BACKEND_VARIABLE,
     ask_identity, check_picture_name, identity_submission, prepare_identity, scan_picture_metered,
@@ -52,6 +54,13 @@ pub(super) const SCENE_PLATE_TIMEOUT: Duration = Duration::from_secs(180);
 const NPC_PORTRAIT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Maximum new background NPC portrait jobs spawned on a single turn (`ALPHA-113`).
 pub(super) const MAXIMUM_NPC_PORTRAITS_PER_TURN: usize = 2;
+/// Maximum renamed NPC alias entries tracked per session plate slot (`ALPHA-144`, `ALPHA-145`).
+const MAXIMUM_SPEAKER_ALIASES: usize = 64;
+/// Maximum historical aliases retained per renamed NPC slug (`ALPHA-144`).
+const MAXIMUM_ALIASES_PER_SPEAKER: usize = 8;
+/// Maximum character length of one hero or NPC visual condition clause injected into scene-plate
+/// prompts (`ALPHA-141`).
+const MAXIMUM_VISUAL_CONDITION_CHARS: usize = 160;
 /// Safe prompt length cap well below backend text limits (4,000 chars) so room blueprints,
 /// seated heroes, gaze/eye-line direction, and photorealism closing rules are never clipped
 /// (`ALPHA-068`, `ALPHA-122`).
@@ -126,19 +135,50 @@ pub(super) struct ActivePlate {
     pub(super) layout: Option<SceneLayout>,
 }
 
+/// Active `ImageGenerator` job tracked for cancellation when a scene plate is superseded or
+/// stopped (`ALPHA-162`).
+struct InFlightPlateJob {
+    generation: u64,
+    job_id: u64,
+    generator: Weak<ImageGenerator>,
+}
+
+impl InFlightPlateJob {
+    fn cancel(self) {
+        if let Some(generator) = self.generator.upgrade() {
+            generator.cancel(self.job_id);
+        }
+    }
+}
+
+impl fmt::Debug for InFlightPlateJob {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("InFlightPlateJob")
+            .field("generation", &self.generation)
+            .field("job_id", &self.job_id)
+            .finish()
+    }
+}
+
 /// Shared lifecycle cell for one session's in-flight scene-plate render, background SAM3 scan,
 /// monotonic generation counter, completion timestamp, active TV banner label, latest completed
-/// plate metadata, and deduplicated background NPC portrait jobs (`ALPHA-113`).
+/// plate metadata, renamed NPC SAM3 aliases (`ALPHA-144`, `ALPHA-145`), active TV speech deadline
+/// (`ALPHA-166`), and deduplicated background NPC portrait jobs (`ALPHA-113`).
 #[derive(Debug, Default)]
 pub(super) struct PlateSlot {
     render_task: Mutex<Option<JoinHandle<()>>>,
+    in_flight_job: Mutex<Option<InFlightPlateJob>>,
     scan_task: Mutex<Option<JoinHandle<()>>>,
     portrait_claimed: Mutex<HashSet<String>>,
     portrait_tasks: Mutex<Vec<JoinHandle<()>>>,
     generation: AtomicU64,
     last_plate_completed_at: Mutex<Option<Instant>>,
+    active_tv_speech_until: Mutex<Option<tokio::time::Instant>>,
     active_indicator: Mutex<Option<&'static str>>,
+    active_indicator_text: Mutex<Option<String>>,
     in_flight_location: Mutex<Option<String>>,
+    speaker_aliases: Mutex<BTreeMap<String, Vec<String>>>,
     active: Mutex<Option<ActivePlate>>,
 }
 
@@ -147,10 +187,12 @@ impl PlateSlot {
         Arc::new(Self::default())
     }
 
-    /// Bumps the generation counter and aborts any in-flight plate render or SAM3 scan task
-    /// without cancelling independent cached NPC portrait jobs.
+    /// Bumps the generation counter and aborts any in-flight plate render (including cancelling
+    /// its underlying `ImageGenerator` job via `ALPHA-162`) or SAM3 scan task without cancelling
+    /// independent cached NPC portrait jobs.
     fn stop_plate_tasks(&self) {
-        self.generation.fetch_add(1, Ordering::SeqCst);
+        let next_generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.cancel_in_flight_job_older_than(next_generation);
         if let Some(handle) = self
             .render_task
             .lock()
@@ -169,6 +211,10 @@ impl PlateSlot {
         }
         *self
             .active_indicator
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        *self
+            .active_indicator_text
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
         *self
@@ -198,6 +244,99 @@ impl PlateSlot {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        self.speaker_aliases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        *self
+            .active_tv_speech_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Records the live deadline until which an actively voiced/displayed speaker bubble on the TV
+    /// must be preserved across background scene-plate swaps (`ALPHA-166`).
+    pub(super) fn set_active_speech_until(&self, until: Option<tokio::time::Instant>) {
+        *self
+            .active_tv_speech_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = until;
+    }
+
+    /// Returns `true` when a live TV speech window is still active (`ALPHA-166`).
+    pub(super) fn has_active_speech(&self) -> bool {
+        self.active_tv_speech_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some_and(|until| until > tokio::time::Instant::now())
+    }
+
+    /// Tracks the started `ImageGenerator` job for `generation` so `replace_render_task` or
+    /// `stop` can cancel the backend process immediately (`ALPHA-162`). Returns `false` and
+    /// immediately cancels `job_id` if `generation` was already superseded.
+    fn record_in_flight_job(
+        &self,
+        generation: u64,
+        job_id: u64,
+        generator: Weak<ImageGenerator>,
+    ) -> bool {
+        let mut guard = self
+            .in_flight_job
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.generation.load(Ordering::SeqCst) != generation {
+            drop(guard);
+            if let Some(image_generator) = generator.upgrade() {
+                image_generator.cancel(job_id);
+            }
+            return false;
+        }
+        let earlier = guard.replace(InFlightPlateJob {
+            generation,
+            job_id,
+            generator,
+        });
+        drop(guard);
+        if let Some(earlier) = earlier {
+            earlier.cancel();
+        }
+        true
+    }
+
+    /// Clears the tracked `ImageGenerator` job if it still belongs to `generation`.
+    fn clear_in_flight_job(&self, generation: u64) {
+        let mut guard = self
+            .in_flight_job
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if guard
+            .as_ref()
+            .is_some_and(|job| job.generation == generation)
+        {
+            *guard = None;
+        }
+    }
+
+    /// Cancels and clears any tracked `ImageGenerator` job from a generation strictly older than
+    /// `min_generation` (`ALPHA-162`).
+    fn cancel_in_flight_job_older_than(&self, min_generation: u64) {
+        let earlier = {
+            let mut guard = self
+                .in_flight_job
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if guard
+                .as_ref()
+                .is_some_and(|job| job.generation < min_generation)
+            {
+                guard.take()
+            } else {
+                None
+            }
+        };
+        if let Some(earlier) = earlier {
+            earlier.cancel();
+        }
     }
 
     /// Claims one-shot portrait generation ownership for `slug` in this session (`ALPHA-113`).
@@ -207,6 +346,79 @@ impl PlateSlot {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(slug.to_ascii_lowercase())
+    }
+
+    /// Carries portrait generation claim ownership across an NPC rename (`ALPHA-144`) so an
+    /// already-claimed placeholder NPC never spawns a second duplicate portrait job under their
+    /// newly revealed name.
+    pub(super) fn migrate_npc_portrait_claim(&self, old_name: &str, new_name: &str) {
+        let (Some(old_slug), Some(new_slug)) = (
+            Speech::npc_voice_slug(old_name),
+            Speech::npc_voice_slug(new_name),
+        ) else {
+            return;
+        };
+        let mut claimed = self
+            .portrait_claimed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if claimed.contains(&old_slug) {
+            claimed.insert(new_slug);
+        }
+    }
+
+    /// Registers `old_name` (and its canonical slug plus any earlier aliases) as a SAM3 layout
+    /// lookup alias for `new_name` so `find_speaker_region(new_name)` immediately anchors onto
+    /// the existing plate's region without waiting for a fresh plate scan (`ALPHA-144`,
+    /// `ALPHA-145`).
+    pub(super) fn register_speaker_alias(&self, old_name: &str, new_name: &str) {
+        let old_trimmed = old_name.trim();
+        let new_trimmed = new_name.trim();
+        let (Some(old_slug), Some(new_slug)) = (
+            Speech::npc_voice_slug(old_trimmed),
+            Speech::npc_voice_slug(new_trimmed),
+        ) else {
+            return;
+        };
+        if old_slug.eq_ignore_ascii_case(&new_slug) {
+            return;
+        }
+        let mut guard = self
+            .speaker_aliases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut inherited = guard.get(&old_slug).cloned().unwrap_or_default();
+        if !inherited
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case(&old_slug))
+        {
+            inherited.push(old_slug);
+        }
+        if !inherited
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case(old_trimmed))
+        {
+            inherited.push(old_trimmed.to_owned());
+        }
+        let entry = guard.entry(new_slug.clone()).or_default();
+        for alias in inherited {
+            if entry.len() >= MAXIMUM_ALIASES_PER_SPEAKER {
+                break;
+            }
+            if !entry.iter().any(|item| item.eq_ignore_ascii_case(&alias)) {
+                entry.push(alias);
+            }
+        }
+        while guard.len() > MAXIMUM_SPEAKER_ALIASES {
+            let Some(evict) = guard
+                .keys()
+                .find(|key| key.as_str() != new_slug.as_str())
+                .cloned()
+            else {
+                break;
+            };
+            guard.remove(&evict);
+        }
     }
 
     fn track_portrait_task(&self, handle: JoinHandle<()>) {
@@ -264,17 +476,37 @@ impl PlateSlot {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn set_indicator(&self, indicator: &'static str) {
+    /// Returns the exact active TV banner text (e.g. `"Moving to Wayfarer's Rest"` or
+    /// `"Updating the scene..."`) while a plate render is in flight (`ALPHA-155`).
+    pub(super) fn active_indicator_text(&self) -> Option<String> {
+        if !self.is_render_in_flight() {
+            return None;
+        }
+        self.active_indicator_text
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_indicator(&self, indicator: &'static str, display_text: String) {
         *self
             .active_indicator
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(indicator);
+        *self
+            .active_indicator_text
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(display_text);
     }
 
     fn clear_indicator_if_generation(&self, generation: u64) {
         if self.generation.load(Ordering::SeqCst) == generation {
             *self
                 .active_indicator
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+            *self
+                .active_indicator_text
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = None;
             *self
@@ -368,9 +600,11 @@ impl PlateSlot {
         false
     }
 
-    /// Replaces the tracked render handle, aborting any earlier in-flight task. Returns `true`
-    /// when an unfinished prior task was aborted.
-    fn replace_render_task(&self, handle: JoinHandle<()>) -> bool {
+    /// Replaces the tracked render handle, aborting any earlier in-flight task and cancelling its
+    /// underlying `ImageGenerator` job (`ALPHA-162`). Returns `true` when an unfinished prior task
+    /// was aborted.
+    fn replace_render_task(&self, generation: u64, handle: JoinHandle<()>) -> bool {
+        self.cancel_in_flight_job_older_than(generation);
         let earlier = self
             .render_task
             .lock()
@@ -397,16 +631,29 @@ impl PlateSlot {
     }
 
     /// Looks up a matching character region in the active plate's cached SAM3 layout by normalized
-    /// id slug, exact display name, or unambiguous first-name match (`ALPHA-057`). Returns
-    /// `(matched_label, other_labels, media_file)`.
+    /// id slug, exact display name, unambiguous first-name match (`ALPHA-057`), or any registered
+    /// rename alias (`ALPHA-144`, `ALPHA-145`). Returns `(matched_label, other_labels, media)`.
     pub(super) fn find_speaker_region(
         &self,
         speaker_name: &str,
     ) -> Option<(String, Vec<String>, String)> {
+        let aliases: Vec<String> = Speech::npc_voice_slug(speaker_name)
+            .and_then(|slug| {
+                self.speaker_aliases
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&slug)
+                    .cloned()
+            })
+            .unwrap_or_default();
         let guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
         let plate = guard.as_ref()?;
         let layout = plate.layout.as_ref()?;
-        let matched = match_speaker_in_layout(layout, speaker_name)?;
+        let matched = match_speaker_in_layout(layout, speaker_name).or_else(|| {
+            aliases
+                .iter()
+                .find_map(|alias| match_speaker_in_layout(layout, alias))
+        })?;
         let others: Vec<String> = layout
             .names()
             .into_iter()
@@ -522,12 +769,41 @@ fn first_name_token(raw: &str) -> Option<&str> {
 /// Visual-only summary of one seated hero included in a scene-plate prompt and reference list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SeatedHeroVisual {
+    pub(super) seat: Option<u64>,
     pub(super) persona_id: String,
     pub(super) display_name: String,
     pub(super) species: String,
     pub(super) class: String,
     pub(super) description: String,
     pub(super) reference_picture: Option<String>,
+    pub(super) visual_condition: Option<String>,
+}
+
+/// Attaches active per-seat hero physical conditions (`ALPHA-141`) onto `heroes` before building a
+/// scene-plate prompt.
+pub(super) fn attach_hero_visual_conditions(
+    heroes: &mut [SeatedHeroVisual],
+    conditions: &BTreeMap<u64, String>,
+) {
+    for hero in heroes {
+        hero.visual_condition = hero
+            .seat
+            .and_then(|seat| conditions.get(&seat))
+            .map(|cond| cond.trim())
+            .filter(|cond| !cond.is_empty())
+            .map(str::to_owned);
+    }
+}
+
+/// Builds the descriptive TV status pill shown while transitioning to a new location (`ALPHA-155`).
+/// Falls back to `"Moving to new location"` when `location` is empty.
+pub(super) fn moving_to_scene_title(location: &str) -> String {
+    let clean = clean_phrase(location);
+    if clean.is_empty() {
+        "Moving to new location".to_owned()
+    } else {
+        format!("Moving to {clean}")
+    }
 }
 
 /// Native OpenAI/Codex landscape aspect (`1536x1024` -> `3:2`) so delivered plates never distort.
@@ -729,14 +1005,14 @@ pub(super) async fn collect_seated_hero_visuals(app: &AppState) -> Vec<SeatedHer
                 .persona
                 .clone()
                 .unwrap_or_else(|| crate::creation::rules::sheet_id(hero_id));
-            heroes.push((persona, hero));
+            heroes.push((record.seat, persona, hero));
         }
         heroes
     };
 
     let media_dir = media_directory(app.playground().files());
     let mut visuals = Vec::with_capacity(records.len());
-    for (persona_id, hero) in records {
+    for (seat, persona_id, hero) in records {
         let locked_look = LookStudio::locked_look(app, &hero)
             .await
             .ok()
@@ -784,12 +1060,14 @@ pub(super) async fn collect_seated_hero_visuals(app: &AppState) -> Vec<SeatedHer
             .map(str::to_owned);
 
         visuals.push(SeatedHeroVisual {
+            seat: Some(seat),
             persona_id,
             display_name: hero.name,
             species: hero.species,
             class: hero.class,
             description,
             reference_picture,
+            visual_condition: None,
         });
     }
     visuals
@@ -906,6 +1184,24 @@ pub(super) enum ContinuityMode {
     FreshAction,
 }
 
+/// Selects the continuity policy for a 60s wall-clock plate refresh (`ALPHA-147`): when the
+/// current room has accumulated persistent `state_changes`, active `occupants`, visible scene
+/// NPCs, or active physical wear conditions, evolve forward from the latest plate
+/// (`ContinuityMode::PreferLatest`) instead of rewinding to an earlier `anchor_media`.
+pub(super) fn clock_refresh_continuity_mode(
+    room_state: Option<&RoomState>,
+    has_scene_npcs: bool,
+    has_visual_conditions: bool,
+) -> ContinuityMode {
+    let room_evolved =
+        room_state.is_some_and(|rs| !rs.state_changes.is_empty() || !rs.occupants.is_empty());
+    if room_evolved || has_scene_npcs || has_visual_conditions {
+        ContinuityMode::PreferLatest
+    } else {
+        ContinuityMode::PreferAnchor
+    }
+}
+
 /// Returns `true` when combat erupts (`MusicMood::CombatStart`) or dramatic physical action
 /// changes the room during danger/tension with a wide or heroic camera shift (`ALPHA-091`),
 /// allowing a fresh plate render (`None` base) while preserving the locked `RoomBlueprint` and
@@ -999,6 +1295,7 @@ pub(super) fn build_opening_plate_prompt(
 /// Builds an in-play turn scene-plate prompt using DungeonFlux's house style and requested
 /// [`CameraShot`]. When `editing_base` is true, instructs the model to re-frame the exact same
 /// room from a fresh camera angle for visual continuity without static duplication.
+#[cfg(test)]
 pub(super) fn build_turn_plate_prompt(
     location: &str,
     visual_prompt: &str,
@@ -1006,10 +1303,32 @@ pub(super) fn build_turn_plate_prompt(
     editing_base: bool,
     camera_shot: CameraShot,
 ) -> String {
+    build_turn_plate_prompt_with_conditions(
+        location,
+        visual_prompt,
+        heroes,
+        &[],
+        &BTreeMap::new(),
+        editing_base,
+        camera_shot,
+    )
+}
+
+/// Builds an in-play turn scene-plate prompt while also injecting active NPC `visual_condition`
+/// wear clauses for unblueprinted rooms (`ALPHA-141`).
+pub(super) fn build_turn_plate_prompt_with_conditions(
+    location: &str,
+    visual_prompt: &str,
+    heroes: &[SeatedHeroVisual],
+    scene_npcs: &[SceneNpc],
+    npc_conditions: &BTreeMap<String, String>,
+    editing_base: bool,
+    camera_shot: CameraShot,
+) -> String {
     let style = BriefStyle::default();
     let place = location.trim();
     let detail = visual_prompt.trim();
-    let body = if editing_base {
+    let mut body = if editing_base {
         format!(
             "Re-frame this exact same room, lighting, architecture, and people from a fresh \
              camera angle using: {}. Edit this picture of {place} to show the next beat while \
@@ -1025,7 +1344,36 @@ pub(super) fn build_turn_plate_prompt(
             style.direction
         )
     };
+    let conditioned_npcs: Vec<String> = scene_npcs
+        .iter()
+        .filter_map(|npc| {
+            let condition = npc_condition_for(&npc.name, npc_conditions)?;
+            let look = npc_look_with_profile(
+                &npc.look,
+                Some(npc.voice_gender.key()),
+                Some(npc.voice_age.key()),
+            );
+            Some(format!(
+                "{look} — CURRENT PHYSICAL CONDITION visibly rendered on top of their locked \
+                 reference face and clothing: {condition}"
+            ))
+        })
+        .collect();
+    if !conditioned_npcs.is_empty() {
+        body.push_str(" Visible NPC physical conditions: ");
+        body.push_str(&conditioned_npcs.join("; "));
+        body.push('.');
+    }
     append_tail_preserving_heroes_and_closing(&body, heroes, &style)
+}
+
+fn npc_condition_for(npc_name: &str, npc_conditions: &BTreeMap<String, String>) -> Option<String> {
+    let slug = Speech::npc_voice_slug(npc_name)?;
+    let raw = npc_conditions.get(&slug)?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some(truncate_chars(raw, MAXIMUM_VISUAL_CONDITION_CHARS))
 }
 
 /// Prefixes an NPC's visual description with an explicit gender and age presentation derived
@@ -1057,6 +1405,18 @@ pub(super) fn npc_look_with_profile(
     }
 }
 
+/// Inputs for [`build_room_plate_prompt_with_conditions`] (`ALPHA-141`).
+pub(super) struct RoomPlatePromptInput<'a> {
+    pub(super) place_name: &'a str,
+    pub(super) blueprint: &'a RoomBlueprint,
+    pub(super) room_state: &'a RoomState,
+    pub(super) visual_beat: &'a str,
+    pub(super) heroes: &'a [SeatedHeroVisual],
+    pub(super) npc_conditions: &'a BTreeMap<String, String>,
+    pub(super) editing_base: bool,
+    pub(super) camera_shot: CameraShot,
+}
+
 /// Deterministically builds a scene-plate prompt grounded in a place's locked [`RoomBlueprint`],
 /// persistent [`RoomState`], and active [`CameraShot`] (`ALPHA-062`, `ALPHA-063`, `ALPHA-068`,
 /// `ALPHA-071`, `ALPHA-091`, `ALPHA-122`, `ALPHA-123`):
@@ -1076,6 +1436,32 @@ pub(super) fn build_room_plate_prompt(
     editing_base: bool,
     camera_shot: CameraShot,
 ) -> String {
+    let empty_conditions = BTreeMap::new();
+    build_room_plate_prompt_with_conditions(RoomPlatePromptInput {
+        place_name,
+        blueprint,
+        room_state,
+        visual_beat,
+        heroes,
+        npc_conditions: &empty_conditions,
+        editing_base,
+        camera_shot,
+    })
+}
+
+/// Room-blueprint scene-plate prompt builder that also injects persistent NPC `visual_condition`
+/// wear clauses on top of matching occupants' descriptions (`ALPHA-141`).
+pub(super) fn build_room_plate_prompt_with_conditions(input: RoomPlatePromptInput<'_>) -> String {
+    let RoomPlatePromptInput {
+        place_name,
+        blueprint,
+        room_state,
+        visual_beat,
+        heroes,
+        npc_conditions,
+        editing_base,
+        camera_shot,
+    } = input;
     let style = BriefStyle::default();
     let place = place_name.trim();
     let mut body = if editing_base {
@@ -1181,11 +1567,19 @@ pub(super) fn build_room_plate_prompt(
                 );
                 let anchor = zone_label(&occ.zone_id);
                 let activity = occ.activity.trim();
-                if activity.is_empty() {
+                let mut figure = if activity.is_empty() {
                     format!("{look} at {anchor}")
                 } else {
                     format!("{look} at {anchor} ({activity})")
+                };
+                if let Some(condition) = npc_condition_for(&occ.name, npc_conditions) {
+                    figure.push_str(
+                        " — CURRENT PHYSICAL CONDITION visibly rendered on top of their locked \
+                         reference face and clothing: ",
+                    );
+                    figure.push_str(&condition);
                 }
+                figure
             })
             .collect();
         body.push_str(" Room occupants: ");
@@ -1283,7 +1677,19 @@ fn append_party_visuals(prompt: &mut String, heroes: &[SeatedHeroVisual]) {
         .take(6)
         .map(|hero| {
             let summary = truncate_chars(hero.description.trim(), MAXIMUM_HERO_INLINE_CHARS);
-            format!("a person ({summary})")
+            match hero
+                .visual_condition
+                .as_deref()
+                .map(str::trim)
+                .filter(|cond| !cond.is_empty())
+                .map(|cond| truncate_chars(cond, MAXIMUM_VISUAL_CONDITION_CHARS))
+            {
+                Some(condition) => format!(
+                    "a person ({summary}; CURRENT PHYSICAL CONDITION — visibly render on top of \
+                     their locked reference face and clothing: {condition})"
+                ),
+                None => format!("a person ({summary})"),
+            }
         })
         .collect();
     prompt.push_str(" People in the scene: ");
@@ -1358,6 +1764,19 @@ pub(super) fn quiet_anchored_bubbles_changes(
     extra_regions: &[String],
     keep_regions: &[&str],
 ) -> Vec<SceneChange> {
+    quiet_anchored_bubbles_changes_with_policy(app, extra_regions, keep_regions, false)
+}
+
+/// Variant of [`quiet_anchored_bubbles_changes`] that preserves actively speaking anchored bubbles
+/// (`tone != BubbleTone::Thought` with non-empty `speaker` and `line`) when
+/// `preserve_active_speaking` is `true`, while still clearing `Thinking` and orphaned non-speaking
+/// bubbles (`ALPHA-166`).
+pub(super) fn quiet_anchored_bubbles_changes_with_policy(
+    app: &AppState,
+    extra_regions: &[String],
+    keep_regions: &[&str],
+    preserve_active_speaking: bool,
+) -> Vec<SceneChange> {
     let mut seen: Vec<String> = Vec::new();
     let mut changes = Vec::new();
     let mut push_if_needed = |region: &str| {
@@ -1381,6 +1800,13 @@ pub(super) fn quiet_anchored_bubbles_changes(
     if let Edit::Set(ref card) = app.playground().snapshot().scene.roleplay {
         for bubble in &card.bubbles {
             if let Some(anchor) = bubble.anchor.as_ref() {
+                let is_active_speaking = preserve_active_speaking
+                    && bubble.tone != BubbleTone::Thought
+                    && !bubble.speaker.trim().is_empty()
+                    && !bubble.line.trim().is_empty();
+                if is_active_speaking {
+                    continue;
+                }
                 push_if_needed(&anchor.region);
             }
         }
@@ -1410,6 +1836,7 @@ pub(super) async fn restore_cached_plate(
     }
 
     // Abort any prior location's in-flight render or SAM3 scan so it cannot overwrite the restore.
+    let prior_indicator = plate_slot.active_indicator_text();
     plate_slot.stop_plate_tasks();
     let layouts_dir = files.assets().join(LAYOUT_DIRECTORY);
     let media_for_task = media.to_owned();
@@ -1441,6 +1868,12 @@ pub(super) async fn restore_cached_plate(
     plate_slot.seed_restored(location.to_owned(), media.to_owned(), layout);
     clear_plate_indicator_if_matching(app, PAINTING_SCENE_TITLE).await;
     clear_plate_indicator_if_matching(app, UPDATING_SCENE_TITLE).await;
+    if let Some(title) = prior_indicator
+        && title != PAINTING_SCENE_TITLE
+        && title != UPDATING_SCENE_TITLE
+    {
+        clear_plate_indicator_if_matching(app, &title).await;
+    }
     if has_layout && !place_id.is_empty() {
         let _ = app
             .narrative()
@@ -1460,6 +1893,17 @@ pub(super) fn spawn_scene_plate_render(
     app: Arc<AppState>,
     plate_slot: Arc<PlateSlot>,
     spec: PlateRenderSpec,
+) {
+    spawn_scene_plate_render_with_title(app, plate_slot, spec, None);
+}
+
+/// Variant of [`spawn_scene_plate_render`] accepting an explicit dynamic TV banner title such as
+/// `"Moving to <Location>"` for room transitions (`ALPHA-155`).
+pub(super) fn spawn_scene_plate_render_with_title(
+    app: Arc<AppState>,
+    plate_slot: Arc<PlateSlot>,
+    spec: PlateRenderSpec,
+    custom_title: Option<String>,
 ) {
     let generator = app.image_generator();
     if !generator.generates() {
@@ -1495,17 +1939,22 @@ pub(super) fn spawn_scene_plate_render(
         }
     }
 
+    let prior_banner = plate_slot.active_indicator_text();
     let my_generation = plate_slot.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let media_name = next_plate_media_name(&app, &spec.place_id, spec.kind);
     let kind = spec.kind;
     let title_indicator = spec.title_indicator;
+    let banner_title = custom_title
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| title_indicator.to_owned());
     let place_id = spec.place_id;
     let turn_number = spec.turn_number;
     let location = spec.location;
     let prompt = spec.prompt;
     let heroes = spec.heroes;
     let scene_npcs = spec.scene_npcs;
-    plate_slot.set_indicator(title_indicator);
+    plate_slot.set_indicator(title_indicator, banner_title.clone());
     plate_slot.set_in_flight_location(location.clone());
 
     app.record_line(format!(
@@ -1519,7 +1968,8 @@ pub(super) fn spawn_scene_plate_render(
     let task_app = Arc::clone(&app);
     let task_slot = Arc::clone(&plate_slot);
     let handle = tokio::spawn(async move {
-        set_plate_indicator_if_idle(&task_app, title_indicator).await;
+        set_plate_indicator_if_idle_or_replacing(&task_app, &banner_title, prior_banner.as_deref())
+            .await;
         let avoid = house_avoid_terms();
         let built = ImageRequest::new(
             &prompt,
@@ -1542,7 +1992,7 @@ pub(super) fn spawn_scene_plate_render(
                     error.key()
                 ));
                 task_slot.clear_indicator_if_generation(my_generation);
-                clear_plate_indicator_if_matching(&task_app, title_indicator).await;
+                clear_plate_indicator_if_matching(&task_app, &banner_title).await;
                 return;
             }
         };
@@ -1555,12 +2005,20 @@ pub(super) fn spawn_scene_plate_render(
                     error.key()
                 ));
                 task_slot.clear_indicator_if_generation(my_generation);
-                clear_plate_indicator_if_matching(&task_app, title_indicator).await;
+                clear_plate_indicator_if_matching(&task_app, &banner_title).await;
                 return;
             }
         };
+        let job_id = started.view.job;
+        if !task_slot.record_in_flight_job(my_generation, job_id, Arc::downgrade(&generator)) {
+            task_slot.clear_indicator_if_generation(my_generation);
+            clear_plate_indicator_if_matching(&task_app, &banner_title).await;
+            return;
+        }
 
-        match tokio::time::timeout(SCENE_PLATE_TIMEOUT, started.finished).await {
+        let outcome = tokio::time::timeout(SCENE_PLATE_TIMEOUT, started.finished).await;
+        task_slot.clear_in_flight_job(my_generation);
+        match outcome {
             Ok(Ok(Ok(JobView {
                 state: JobState::Stored { provenance, .. },
                 ..
@@ -1571,10 +2029,16 @@ pub(super) fn spawn_scene_plate_render(
                         provenance.media_file
                     ));
                     task_slot.clear_indicator_if_generation(my_generation);
-                    clear_plate_indicator_if_matching(&task_app, title_indicator).await;
+                    clear_plate_indicator_if_matching(&task_app, &banner_title).await;
                     return;
                 }
-                let mut changes = quiet_anchored_bubbles_changes(&task_app, &[], &[]);
+                let preserve_speaking = task_slot.has_active_speech();
+                let mut changes = quiet_anchored_bubbles_changes_with_policy(
+                    &task_app,
+                    &[],
+                    &[],
+                    preserve_speaking,
+                );
                 changes.push(SceneChange::Image {
                     slot: ImageSlot::TvBackdrop,
                     media: provenance.media_file.clone(),
@@ -1664,16 +2128,17 @@ pub(super) fn spawn_scene_plate_render(
                 ));
             }
             Err(_) => {
+                generator.cancel(job_id);
                 task_app.record_line_and_echo(format!(
                     "NARRATIVE scene_plate_failed kind={kind} reason=timeout"
                 ));
             }
         }
         task_slot.clear_indicator_if_generation(my_generation);
-        clear_plate_indicator_if_matching(&task_app, title_indicator).await;
+        clear_plate_indicator_if_matching(&task_app, &banner_title).await;
     });
 
-    if plate_slot.replace_render_task(handle) {
+    if plate_slot.replace_render_task(my_generation, handle) {
         app.record_line(format!(
             "NARRATIVE plate_cancelled kind={kind} superseded_by={my_generation}"
         ));
@@ -2122,12 +2587,21 @@ async fn identify_plate_characters(
     .map(|(layout, _)| layout)
 }
 
-async fn set_plate_indicator_if_idle(app: &AppState, indicator: &str) {
-    let occupied = matches!(
+async fn set_plate_indicator_if_idle_or_replacing(
+    app: &AppState,
+    indicator: &str,
+    prior_plate_banner: Option<&str>,
+) {
+    let occupied_by_other = matches!(
         app.playground().snapshot().scene.roleplay,
-        Edit::Set(ref card) if card.title.is_some()
+        Edit::Set(ref card)
+            if card.title.as_ref().is_some_and(|title| {
+                title.text != PAINTING_SCENE_TITLE
+                    && title.text != UPDATING_SCENE_TITLE
+                    && prior_plate_banner.is_none_or(|prev| title.text != prev)
+            })
     );
-    if occupied {
+    if occupied_by_other {
         return;
     }
     let change = SceneChange::Screen {

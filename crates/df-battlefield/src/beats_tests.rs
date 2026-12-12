@@ -17,6 +17,7 @@ fn combatant(id: &str, hit_points: i64, conditions: &[&str]) -> CombatantView {
         temporary: 0,
         conditions: conditions.iter().map(|key| (*key).to_owned()).collect(),
         death_saves: None,
+        visual: None,
     }
 }
 

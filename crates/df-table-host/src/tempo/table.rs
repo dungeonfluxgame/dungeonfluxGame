@@ -145,6 +145,10 @@ pub struct Profile {
     /// The time a change into this profile takes, in milliseconds: the old track dips out, the
     /// new one dips in, half of it each.
     pub crossfade_ms: u32,
+    /// When true, switching into this profile (e.g. `action` on combat start) bypasses
+    /// `director.min_dwell_ms` so high-priority dramatic cues cut in immediately (`ALPHA-168`).
+    #[serde(default)]
+    pub interrupts: bool,
 }
 
 fn loops() -> bool {

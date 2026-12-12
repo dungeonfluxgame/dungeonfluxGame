@@ -1243,3 +1243,246 @@
 .ph-initiative-active {
   margin-top: 2px;
 }
+
+/* Interactive Phone Clues tab, combine bar, Undo banner, and multi-image gallery (ALPHA-125/126/135). */
+.ph-clues-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 16px;
+}
+.ph-clue-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--ui-tone-narrator);
+  border-radius: 12px;
+  background: #0a0f1ae6;
+}
+.ph-clue-banner-text {
+  flex: 1 1 180px;
+  font: 500 var(--ph-t-small)/1.35 var(--ui-font);
+  color: var(--ui-text-strong);
+}
+.ph-clue-undo-actions {
+  display: flex;
+  gap: 8px;
+}
+.ph-clue-combine-bar {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+.ph-clue-combine-heading {
+  font: 600 var(--ph-t-body)/1.25 var(--ui-font);
+  color: var(--ui-brass-hi);
+}
+.ph-clue-combine-input {
+  width: 100%;
+  min-height: 44px;
+}
+.ph-clue-combine-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ph-clue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ph-clue-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+.ph-clue-card-selected {
+  --rim: var(--ph-rim-lit);
+  --glow: #f1c46a88;
+}
+.ph-clue-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ph-clue-card-media {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ph-clue-card-thumb {
+  width: 100%;
+  max-height: 220px;
+  object-fit: cover;
+  border-radius: 8px;
+  background: #05070fb3;
+}
+.ph-clue-photo-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #070a14d9;
+  border: 1px solid #f1c46a88;
+  color: var(--ui-brass-hi);
+  font: 600 12px/1.2 var(--ui-font-sans);
+}
+.ph-clue-mini-thumbs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ph-clue-mini-thumbs::-webkit-scrollbar {
+  display: none;
+}
+.ph-clue-mini-thumb {
+  flex: 0 0 52px;
+  width: 52px;
+  height: 52px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid #f1d9a044;
+}
+.ph-clue-card-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ph-clue-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ph-clue-card-title {
+  font: 600 var(--ph-t-body)/1.25 var(--ui-font);
+  color: var(--ui-text-strong);
+  overflow-wrap: anywhere;
+}
+.ph-clue-card-detail {
+  font: 400 var(--ph-t-small)/1.4 var(--ui-font-sans);
+  color: var(--ui-muted-warm);
+  overflow-wrap: anywhere;
+}
+.ph-clue-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ph-clue-act-btn {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 86px;
+  min-height: 44px;
+  padding: 8px 12px;
+  font-size: 14px;
+  --ph-cut: 12px;
+}
+.ph-clue-gallery-modal {
+  grid-template-rows: auto minmax(0, 1fr) auto auto auto;
+}
+.ph-clue-modal-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ph-clue-text-card {
+  max-width: 320px;
+  padding: 20px;
+  text-align: center;
+}
+.ph-clue-text-card-title {
+  margin: 0 0 6px;
+  font: 600 var(--ph-t-lead)/1.25 var(--ui-font);
+  color: var(--ui-text-strong);
+}
+.ph-clue-text-card-sub {
+  margin: 0;
+  font: 400 var(--ph-t-small)/1.35 var(--ui-font-sans);
+  color: var(--ui-muted-warm);
+}
+.ph-clue-thumbs {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 16px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ph-clue-thumbs::-webkit-scrollbar {
+  display: none;
+}
+.ph-clue-thumb {
+  flex: 0 0 54px;
+  width: 54px;
+  height: 54px;
+  padding: 0;
+  border: 2px solid #f1d9a044;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #060912;
+  cursor: pointer;
+}
+.ph-clue-thumb-active {
+  border-color: var(--ui-tone-narrator);
+  box-shadow: 0 0 10px #f1c46a88;
+}
+.ph-clue-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ph-clue-gallery-modal .ph-clue-words {
+  grid-row: 4;
+  max-height: 24vh;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.ph-clue-gallery-modal .ph-clue-words::-webkit-scrollbar {
+  display: none;
+}
+.ph-clue-gallery-modal .ph-viewer-dock {
+  grid-row: 5;
+}
+.tv-shown-clue-gallery {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 100%;
+}
+.tv-shown-clue-strip {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.tv-shown-clue-thumb {
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 2px solid #f1d9a066;
+}

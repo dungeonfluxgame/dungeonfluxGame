@@ -31,6 +31,7 @@ fn note(id: &str) -> ClueNote {
         detail: "A close look shows scratches.".to_owned(),
         worked_out: false,
         picture: Some(format!("{id}.png")),
+        pictures: Vec::new(),
     }
 }
 
@@ -523,4 +524,58 @@ fn a_story_mark_outside_its_run_or_without_a_title_is_refused() {
     assert!(mark("The Charter", 0).check().is_err());
     assert!(mark("The Charter", 4).check().is_err());
     assert!(mark(" ", 1).check().is_err());
+}
+
+#[test]
+fn clue_board_allows_64_or_more_clues_and_deduplicates_all_pictures() {
+    use crate::limits::MAXIMUM_CLUE_PICTURES;
+
+    assert!(MAXIMUM_CLUE_NOTES >= 64);
+    let large = ClueBoard { notes: notes(64) };
+    assert!(large.check().is_ok());
+
+    let mut multi = note("ledger");
+    multi.picture = Some("ledger-cover.png".to_owned());
+    multi.pictures = vec![
+        "ledger-cover.png".to_owned(),
+        "ledger-seal.png".to_owned(),
+        "ledger-cipher.png".to_owned(),
+        "ledger-seal.png".to_owned(),
+    ];
+    assert_eq!(
+        multi.all_pictures(),
+        vec!["ledger-cover.png", "ledger-seal.png", "ledger-cipher.png"]
+    );
+    assert_eq!(multi.primary_picture(), Some("ledger-cover.png"));
+
+    let mut extra_only = note("seal");
+    extra_only.picture = None;
+    extra_only.pictures = vec!["wax-a.png".to_owned(), "wax-b.png".to_owned()];
+    assert_eq!(extra_only.all_pictures(), vec!["wax-a.png", "wax-b.png"]);
+    assert_eq!(extra_only.primary_picture(), Some("wax-a.png"));
+
+    let before = ClueBoard {
+        notes: vec![note("ledger")],
+    };
+    let after = ClueBoard { notes: vec![multi] };
+    assert_ne!(
+        before.board_identity(),
+        after.board_identity(),
+        "appending extra evidence pictures must change board identity"
+    );
+
+    let mut too_many = note("overflow");
+    too_many.pictures = (0..=MAXIMUM_CLUE_PICTURES)
+        .map(|idx| format!("pic-{idx}.png"))
+        .collect();
+    assert_eq!(
+        ClueBoard {
+            notes: vec![too_many]
+        }
+        .check(),
+        Err(SceneError::TooMany {
+            what: "a clue's pictures",
+            limit: MAXIMUM_CLUE_PICTURES
+        })
+    );
 }

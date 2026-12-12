@@ -26,6 +26,7 @@ mod desk;
     allow(dead_code, unused_imports, reason = "dev-only")
 )]
 mod format;
+pub mod narrative_magic;
 pub mod request;
 #[cfg(feature = "dev-surfaces")]
 pub mod routes;
@@ -52,6 +53,12 @@ pub(crate) use self::desk::{
     reopen_after_unready, seat_error, sheet_file, start_claimed, start_committed,
     start_intent_stale, start_play,
 };
+pub use self::narrative_magic::{
+    HeroFeatureSnapshot, HeroMagicSnapshot, HeroPreparedSpellSnapshot, HeroSpellSlotSnapshot,
+    LAY_ON_HANDS, NarrativeMagicAction, NarrativeMagicOutcome, collect_hero_magic_facts,
+    collect_hero_magic_snapshot, execute_narrative_magic_action, narrative_magic_action_schema,
+    resolve_phone_cast_healing,
+};
 pub use self::rules::{HeroRules, hero_profile};
 pub use self::view::sheet_view;
 pub(crate) use self::vitals::{
@@ -64,5 +71,7 @@ pub use self::vitals::{apply_vitals, hero_gear, hero_vitals};
 mod cast_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod creation_tests;
+#[cfg(test)]
+mod narrative_magic_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod vitals_tests;

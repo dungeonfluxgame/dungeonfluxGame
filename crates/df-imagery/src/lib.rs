@@ -132,9 +132,17 @@ pub mod execution;
 
 pub mod oneshot;
 
+pub mod cast_sheet;
+#[cfg(test)]
+mod cast_sheet_tests;
+
 pub mod gallery;
 #[cfg(test)]
 mod gallery_tests;
+
+pub mod prompt_budget;
+#[cfg(test)]
+mod prompt_budget_tests;
 
 pub mod picture_check;
 #[cfg(test)]

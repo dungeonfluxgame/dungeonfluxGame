@@ -48,6 +48,7 @@ pub(crate) mod routes;
     allow(dead_code, unused_imports, reason = "dev-only")
 )]
 mod run;
+pub(crate) mod state_store;
 #[cfg_attr(
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")
@@ -68,5 +69,7 @@ pub use self::routes::{LobbySignal, TempoDirector, TempoSignal};
 mod cue_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod routes_tests;
+#[cfg(test)]
+mod state_store_tests;
 #[cfg(test)]
 mod table_tests;

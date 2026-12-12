@@ -7,7 +7,8 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -18,8 +19,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Router};
 use serde::Deserialize;
+use tokio::task::JoinHandle;
 
+use df_playground::clues::ClueNote;
 use df_playground::home::change::HomeEdit;
+use df_playground::limits::{
+    MAXIMUM_CAPTION_CHARACTERS, MAXIMUM_CLUE_NOTES, MAXIMUM_CLUE_PICTURES, MAXIMUM_NAME_CHARACTERS,
+};
 use df_playground::look::wire::PackStatus;
 use df_playground::overlay::Edit;
 use df_playground::pages::wire::{BuyDone, PagesErrorKind};
@@ -32,12 +38,15 @@ use df_playground::path::{
 };
 use df_playground::scene::SceneChange;
 use df_playground::seat::wire::{
-    AnsweredBy, CastDone, ChronicleDecision, CodeCheck, CodeTaken, HelloReply,
-    HeroAccountLinkRequest, HeroChronicleEntry, HeroDeleteRequest, HeroExportRequest,
-    HeroImportRequest, HeroPassportReply, HeroRenameRequest, HeroesReply, HostChoice,
-    HostClaimReply, HostClaimRequest, JoinRequest, JoinStatus, LobbyStep, PoolContributeRequest,
-    RoomPrivacyReply, RoomPrivacyRequest, RoomReply, RoomState, SayKind, SeatAction, SeatCard,
-    SeatHeroAbility, SeatHeroProfile, SeatIntentReply, SeatOutcome, SeatStory, SeatStt, SeatView,
+    AnsweredBy, CastDone, ChronicleDecision, ClueCombineReply, ClueCombineRequest, ClueDeleteReply,
+    ClueDeleteRequest, ClueIllustrateReply, ClueIllustrateRequest, ClueRestoreReply,
+    ClueRestoreRequest, CodeCheck, CodeTaken, HelloReply, HeroAccountLinkRequest,
+    HeroChronicleEntry, HeroDeleteRequest, HeroExportRequest, HeroImportRequest, HeroPassportReply,
+    HeroRenameRequest, HeroesReply, HostChoice, HostClaimReply, HostClaimRequest, JoinRequest,
+    JoinStatus, LobbyStep, PLAY_SEAT_CLUES_COMBINE, PLAY_SEAT_CLUES_DELETE,
+    PLAY_SEAT_CLUES_ILLUSTRATE, PLAY_SEAT_CLUES_RESTORE, PoolContributeRequest, RoomPrivacyReply,
+    RoomPrivacyRequest, RoomReply, RoomState, SayKind, SeatAction, SeatCard, SeatHeroAbility,
+    SeatHeroProfile, SeatIntentReply, SeatOutcome, SeatStory, SeatStt, SeatView,
     SessionPoolSummary, SessionPoolView, StoryLine, TableHero, TablePlayer, TableStage, TvScreen,
 };
 use df_rules::local_journey::valid_character_name;
@@ -47,6 +56,10 @@ use df_table::ports::Clock;
 use super::HostTake;
 use super::book::{Book, Books, Holder, SeatRecord, VerifiedAccountId};
 use super::key::{KeyHash, SeatCaller};
+use super::live_state::{
+    PersistedCluesState, attach_media_to_note, load_checkpoint, load_clues_state,
+    normalize_clue_key, save_checkpoint, save_clues_state,
+};
 use super::request::{SeatActionError, SeatError};
 use super::room::Missed;
 use super::scenario::{self, HeroLaunch, persona_of};
@@ -55,6 +68,7 @@ use super::talk::{Begun, CastNote, Line};
 use crate::blocking::{run_blocking, run_tracked};
 use crate::dev_http::{RouteError, read_body, reply};
 use crate::engine::request::AudienceSpec;
+use crate::imagegen::{Aspect, ImageRequest, JobState, JobView, Purpose};
 use crate::observe::WallClock;
 use crate::state::AppState;
 use crate::world::InventoryError;
@@ -3894,6 +3908,594 @@ async fn seat_pool_contribute(
     answer_phone(&state, result)
 }
 
+/// Maximum visual evidence images generated per clue via the player button (`ALPHA-125`).
+const MAXIMUM_GENERATED_PICTURES_PER_CLUE: usize = 3;
+/// Maximum visual evidence images generated across one session (`ALPHA-125`).
+const MAXIMUM_CLUE_ILLUSTRATIONS_PER_SESSION: u32 = 12;
+/// Maximum concurrent clue illustration waiter tasks tracked globally.
+const MAXIMUM_CONCURRENT_CLUE_ILLUSTRATIONS: usize = 4;
+/// Bounded wait for a metered clue evidence illustration before giving up on board attachment.
+const CLUE_ILLUSTRATE_TIMEOUT: Duration = Duration::from_secs(120);
+
+static CLUE_ILLUSTRATE_TASKS: OnceLock<Mutex<Vec<JoinHandle<()>>>> = OnceLock::new();
+
+type ClueRouteErr = (StatusCode, String);
+
+fn clue_error_response(status: StatusCode, message: impl Into<String>) -> Response {
+    (
+        status,
+        axum::Json(serde_json::json!({ "error": message.into() })),
+    )
+        .into_response()
+}
+
+/// Authenticates a seated caller for clue management endpoints.
+async fn clue_route_seat(state: &Arc<AppState>, headers: &HeaderMap) -> Result<u64, ClueRouteErr> {
+    let caller = match seat_caller_from_header_or_cookie(state, headers).await {
+        Ok(caller) => caller,
+        Err(error) => {
+            state.record_line(format!("SEAT refused reason={}", error.key()));
+            let status = match error {
+                SeatError::MissingKey
+                | SeatError::InvalidKey
+                | SeatError::UnknownKey
+                | SeatError::UnknownSeat { .. } => StatusCode::UNAUTHORIZED,
+                _ => error.status(),
+            };
+            return Err((status, error.to_string()));
+        }
+    };
+    let seat = caller.record.seat;
+    if let Err(error) = check_seat_custody(state, seat).await {
+        state.record_line(format!("SEAT refused reason={}", error.key()));
+        return Err((StatusCode::FORBIDDEN, error.to_string()));
+    }
+    Ok(seat)
+}
+
+/// Loads the live clue notes (reconciled with persisted `clues-state.json`) and any currently
+/// projected TV `shown_clue` id.
+async fn load_live_clues_and_state(
+    state: &Arc<AppState>,
+) -> Result<(Vec<ClueNote>, Option<String>, PersistedCluesState), ClueRouteErr> {
+    let (board, shown) = shown_clues(state)
+        .await
+        .map_err(|error| (error.status(), error.to_string()))?;
+    let reader = Arc::clone(state);
+    let saved = run_blocking(move || Ok::<_, ()>(load_clues_state(&reader)), ())
+        .await
+        .unwrap_or_default();
+    let board_notes = board.map(|board| board.notes).unwrap_or_default();
+    let (notes, _) = saved.reconcile_board_notes(&board_notes);
+    Ok((notes, shown, saved))
+}
+
+/// Persists `clues_state` atomically, prunes `live-state.json` leads if present, pushes the live
+/// clue board (and optional `shown_clue` update) to TV and phones, and wakes listeners.
+async fn commit_clue_board(
+    state: &Arc<AppState>,
+    notes: Vec<ClueNote>,
+    mut clues_state: PersistedCluesState,
+    shown_update: Option<SceneChange>,
+) -> Result<Vec<ClueNote>, ClueRouteErr> {
+    clues_state.notes = notes.clone();
+    let writer = Arc::clone(state);
+    let persisted = clues_state.clone();
+    let _ = run_blocking(
+        move || {
+            save_clues_state(&writer, &persisted);
+            if let Some(checkpoint) = load_checkpoint(&writer) {
+                save_checkpoint(&writer, &checkpoint);
+            }
+            Ok::<_, ()>(())
+        },
+        (),
+    )
+    .await;
+
+    let mut changes = Vec::with_capacity(2);
+    if notes.is_empty() {
+        changes.push(SceneChange::ClearClues {});
+    } else {
+        changes.push(SceneChange::Clues {
+            notes: notes.clone(),
+        });
+    }
+    if let Some(update) = shown_update {
+        changes.push(update);
+    }
+    crate::playground::apply_scene_changes(state, changes)
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::CONFLICT,
+                "Could not update clue board.".to_owned(),
+            )
+        })?;
+    state.announce_change();
+    Ok(notes)
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
+fn clue_media_stem(clue_id: &str, ordinal: usize) -> String {
+    let mut slug = String::with_capacity(24);
+    for ch in clue_id.chars() {
+        if slug.len() >= 24 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if (ch == '-' || ch == '_' || ch == ' ') && !slug.ends_with('-') && !slug.is_empty()
+        {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_matches('-');
+    let slug = if slug.is_empty() { "item" } else { slug };
+    let stamp = now_ms() % 1_000_000;
+    format!("clue-{slug}-{ordinal}-{stamp}")
+}
+
+fn build_clue_evidence_prompt(note: &ClueNote) -> String {
+    let title = truncate_chars(note.name.trim(), 120);
+    let detail = truncate_chars(note.detail.trim(), 360);
+    let subject = if detail.is_empty() {
+        title
+    } else {
+        format!("{title} ({detail})")
+    };
+    format!(
+        concat!(
+            "Live-action 35mm forensic tabletop prop photograph of physical medieval-fantasy ",
+            "evidence: {subject}. Overhead or close-up 50mm film insert shot resting on dark ",
+            "weathered wood or rough linen under warm practical candlelight, natural shallow ",
+            "depth of field, crisp tactile wear, wax seals, ink smudges, and period materials; ",
+            "no modern objects, no hero proper names printed on signs or labels, strictly PG-13 ",
+            "with no gore or explicit content. Unretouched real 35mm film photograph, NOT a ",
+            "painting, illustration, concept art, digital art, anime, or 3D CGI render."
+        ),
+        subject = subject
+    )
+}
+
+/// `POST PLAY_SEAT_CLUES_DELETE`: removes a clue from the live TV & phone clue board, records its
+/// normalized id/title + snapshot in `clues-state.json` (and prunes matching `story_leads` in
+/// `live-state.json`), and broadcasts the updated board immediately (`ALPHA-126`).
+async fn seat_clue_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let seat = match clue_route_seat(&state, &headers).await {
+        Ok(seat) => seat,
+        Err((status, msg)) => return clue_error_response(status, msg),
+    };
+    let req: ClueDeleteRequest = match read_body(body) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            let seat_err = SeatError::from(error);
+            state.record_line(format!("SEAT refused reason={}", seat_err.key()));
+            return clue_error_response(seat_err.status(), seat_err.to_string());
+        }
+    };
+    let clue_id = req.clue_id.trim().to_owned();
+    if clue_id.is_empty() {
+        return clue_error_response(StatusCode::BAD_REQUEST, "A clue id is required.");
+    }
+    let (mut notes, shown, mut clues_state) = match load_live_clues_and_state(&state).await {
+        Ok(loaded) => loaded,
+        Err((status, msg)) => return clue_error_response(status, msg),
+    };
+    let Some(pos) = notes.iter().position(|note| note.id == clue_id) else {
+        let error = SeatError::UnknownClue { clue: clue_id };
+        state.record_line(format!("SEAT refused reason={}", error.key()));
+        return clue_error_response(error.status(), error.to_string());
+    };
+    let removed = notes.remove(pos);
+    clues_state.record_dismissed(removed, seat);
+    let shown_update =
+        (shown.as_deref() == Some(clue_id.as_str())).then_some(SceneChange::ClearShownClue {});
+    let remaining = match commit_clue_board(&state, notes, clues_state, shown_update).await {
+        Ok(updated) => updated.len(),
+        Err((status, msg)) => return clue_error_response(status, msg),
+    };
+    state.record_line(format!("SEAT clue deleted seat={seat} clue={clue_id}"));
+    (
+        StatusCode::OK,
+        axum::Json(ClueDeleteReply { clue_id, remaining }),
+    )
+        .into_response()
+}
+
+/// `POST PLAY_SEAT_CLUES_RESTORE`: restores a previously dismissed clue from `clues-state.json`
+/// with all already-generated evidence pictures intact at zero credit cost (`ALPHA-126`).
+async fn seat_clue_restore(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let seat = match clue_route_seat(&state, &headers).await {
+        Ok(seat) => seat,
+        Err((status, msg)) => return clue_error_response(status, msg),
+    };
+    let req: ClueRestoreRequest = match read_body(body) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            let seat_err = SeatError::from(error);
+            state.record_line(format!("SEAT refused reason={}", seat_err.key()));
+            return clue_error_response(seat_err.status(), seat_err.to_string());
+        }
+    };
+    let clue_id = req.clue_id.trim().to_owned();
+    let (mut notes, _, mut clues_state) = match load_live_clues_and_state(&state).await {
+        Ok(loaded) => loaded,
+        Err((status, msg)) => return clue_error_response(status, msg),
+    };
+    let Some(record) = clues_state.take_dismissed(&clue_id) else {
+        let error = SeatError::UnknownClue { clue: clue_id };
+        state.record_line(format!("SEAT refused reason={}", error.key()));
+        return clue_error_response(error.status(), error.to_string());
+    };
+    let Some(restored) = record.snapshot else {
+        let error = SeatError::UnknownClue { clue: clue_id };
+        return clue_error_response(error.status(), error.to_string());
+    };
+    if !notes.iter().any(|existing| existing.id == restored.id) && notes.len() < MAXIMUM_CLUE_NOTES
+    {
+        notes.push(restored.clone());
+    }
+    let total = match commit_clue_board(&state, notes, clues_state, None).await {
+        Ok(updated) => updated.len(),
+        Err((status, msg)) => return clue_error_response(status, msg),
+    };
+    state.record_line(format!("SEAT clue restored seat={seat} clue={clue_id}"));
+    (
+        StatusCode::OK,
+        axum::Json(ClueRestoreReply {
+            clue: restored,
+            total,
+        }),
+    )
+        .into_response()
+}
+
+/// `POST PLAY_SEAT_CLUES_COMBINE`: merges 2+ active clues into one consolidated `ClueNote`
+/// preserving all attached evidence pictures deduplicated and updating TV & phones (`ALPHA-135`).
+async fn seat_clue_combine(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let seat = match clue_route_seat(&state, &headers).await {
+        Ok(seat) => seat,
+        Err((status, msg)) => return clue_error_response(status, msg),
+    };
+    let req: ClueCombineRequest = match read_body(body) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            let seat_err = SeatError::from(error);
+            state.record_line(format!("SEAT refused reason={}", seat_err.key()));
+            return clue_error_response(seat_err.status(), seat_err.to_string());
+        }
+    };
+    let mut unique_ids: Vec<String> = Vec::new();
+    for id in req.clue_ids {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && !unique_ids.iter().any(|existing| existing == trimmed) {
+            unique_ids.push(trimmed.to_owned());
+        }
+    }
+    if unique_ids.len() < 2 {
+        return clue_error_response(
+            StatusCode::BAD_REQUEST,
+            "Select at least two clues to combine.",
+        );
+    }
+    let (notes, shown, mut clues_state) = match load_live_clues_and_state(&state).await {
+        Ok(loaded) => loaded,
+        Err((status, msg)) => return clue_error_response(status, msg),
+    };
+    let mut selected: Vec<&ClueNote> = Vec::with_capacity(unique_ids.len());
+    for id in &unique_ids {
+        let Some(note) = notes.iter().find(|note| &note.id == id) else {
+            let error = SeatError::UnknownClue { clue: id.clone() };
+            state.record_line(format!("SEAT refused reason={}", error.key()));
+            return clue_error_response(error.status(), error.to_string());
+        };
+        selected.push(note);
+    }
+
+    let primary = selected[0];
+    let merged_id = primary.id.clone();
+    let custom_name = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let merged_name = match custom_name {
+        Some(name) => truncate_chars(name, MAXIMUM_NAME_CHARACTERS),
+        None => {
+            let mut names: Vec<&str> = Vec::new();
+            for note in &selected {
+                let candidate = note.name.trim();
+                if !candidate.is_empty()
+                    && !names
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(candidate))
+                {
+                    names.push(candidate);
+                }
+            }
+            let joined = if names.is_empty() {
+                "Combined clue".to_owned()
+            } else {
+                names.join(" + ")
+            };
+            truncate_chars(&joined, MAXIMUM_NAME_CHARACTERS)
+        }
+    };
+
+    let custom_detail = req
+        .detail
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let merged_detail = match custom_detail {
+        Some(detail) => truncate_chars(detail, MAXIMUM_CAPTION_CHARACTERS),
+        None => {
+            let mut details: Vec<String> = Vec::new();
+            for note in &selected {
+                let candidate = note.detail.trim();
+                if candidate.is_empty() {
+                    continue;
+                }
+                let norm = normalize_clue_key(candidate);
+                if !details
+                    .iter()
+                    .any(|existing| normalize_clue_key(existing) == norm)
+                {
+                    details.push(candidate.to_owned());
+                }
+            }
+            truncate_chars(&details.join(" | "), MAXIMUM_CAPTION_CHARACTERS)
+        }
+    };
+
+    let worked_out = selected.iter().all(|note| note.worked_out);
+    let mut combined_pictures: Vec<String> = Vec::new();
+    for note in &selected {
+        for pic in note.all_pictures() {
+            if !combined_pictures.iter().any(|existing| existing == pic)
+                && combined_pictures.len() <= MAXIMUM_CLUE_PICTURES
+            {
+                combined_pictures.push(pic.to_owned());
+            }
+        }
+    }
+    let picture = combined_pictures.first().cloned();
+    let pictures: Vec<String> = combined_pictures
+        .into_iter()
+        .skip(1)
+        .take(MAXIMUM_CLUE_PICTURES)
+        .collect();
+
+    let merged_note = ClueNote {
+        id: merged_id.clone(),
+        name: merged_name,
+        detail: merged_detail,
+        worked_out,
+        picture,
+        pictures,
+    };
+
+    let absorbed: Vec<String> = unique_ids
+        .iter()
+        .filter(|id| *id != &merged_id)
+        .cloned()
+        .collect();
+    clues_state.record_absorbed(absorbed);
+
+    let mut updated_notes: Vec<ClueNote> = notes
+        .into_iter()
+        .filter(|note| !unique_ids.iter().any(|id| id == &note.id))
+        .collect();
+    // Place the consolidated clue at the newest end of the board so it is immediately visible.
+    updated_notes.push(merged_note.clone());
+
+    let shown_was_merged = shown
+        .as_deref()
+        .is_some_and(|shown_id| unique_ids.iter().any(|id| id == shown_id));
+    let shown_update = shown_was_merged.then(|| SceneChange::ShowClue {
+        clue: merged_id.clone(),
+    });
+    let merged_count = unique_ids.len();
+    let total = match commit_clue_board(&state, updated_notes, clues_state, shown_update).await {
+        Ok(updated) => updated.len(),
+        Err((status, msg)) => return clue_error_response(status, msg),
+    };
+    state.record_line(format!(
+        "SEAT clue combined seat={seat} clue={merged_id} count={merged_count}"
+    ));
+    (
+        StatusCode::OK,
+        axum::Json(ClueCombineReply {
+            clue: merged_note,
+            merged_count,
+            total,
+        }),
+    )
+        .into_response()
+}
+
+/// `POST PLAY_SEAT_CLUES_ILLUSTRATE`: starts a metered, pool-gated visual evidence render for
+/// `clue_id` via `AppState::image_generator().start(...)` and attaches the stored media filename
+/// asynchronously without blocking the seat response (`ALPHA-125`).
+async fn seat_clue_illustrate(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let seat = match clue_route_seat(&state, &headers).await {
+        Ok(seat) => seat,
+        Err((status, msg)) => return clue_error_response(status, msg),
+    };
+    let req: ClueIllustrateRequest = match read_body(body) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            let seat_err = SeatError::from(error);
+            state.record_line(format!("SEAT refused reason={}", seat_err.key()));
+            return clue_error_response(seat_err.status(), seat_err.to_string());
+        }
+    };
+    let clue_id = req.clue_id.trim().to_owned();
+    let (notes, _, clues_state) = match load_live_clues_and_state(&state).await {
+        Ok(loaded) => loaded,
+        Err((status, msg)) => return clue_error_response(status, msg),
+    };
+    let Some(note) = notes.iter().find(|note| note.id == clue_id) else {
+        let error = SeatError::UnknownClue { clue: clue_id };
+        state.record_line(format!("SEAT refused reason={}", error.key()));
+        return clue_error_response(error.status(), error.to_string());
+    };
+    let existing_count = note.all_pictures().len();
+    if existing_count >= MAXIMUM_GENERATED_PICTURES_PER_CLUE
+        || existing_count >= MAXIMUM_CLUE_PICTURES
+    {
+        return clue_error_response(
+            StatusCode::CONFLICT,
+            "This clue already has the maximum visual evidence images.",
+        );
+    }
+    if clues_state.images_generated >= MAXIMUM_CLUE_ILLUSTRATIONS_PER_SESSION {
+        return clue_error_response(
+            StatusCode::CONFLICT,
+            "Session visual evidence limit reached for this adventure.",
+        );
+    }
+    let generator = state.image_generator();
+    if !generator.generates() {
+        return clue_error_response(
+            StatusCode::CONFLICT,
+            "Visual evidence image generation is not enabled on this table.",
+        );
+    }
+    {
+        let tasks = CLUE_ILLUSTRATE_TASKS.get_or_init(|| Mutex::new(Vec::new()));
+        let mut guard = tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.retain(|handle| !handle.is_finished());
+        if guard.len() >= MAXIMUM_CONCURRENT_CLUE_ILLUSTRATIONS {
+            return clue_error_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Another visual evidence image is still developing. Try again shortly.",
+            );
+        }
+    }
+
+    let media_stem = clue_media_stem(&clue_id, existing_count + 1);
+    let media_name = format!("{media_stem}.png");
+    let prompt = build_clue_evidence_prompt(note);
+    let square = Aspect::new(1, 1).ok();
+    let request = match ImageRequest::new(&prompt, &media_stem, Some(Purpose::Plate), square) {
+        Ok(request) => request,
+        Err(error) => {
+            return clue_error_response(StatusCode::BAD_REQUEST, error.to_string());
+        }
+    };
+    let started = match generator.start(&state, request).await {
+        Ok(started) => started,
+        Err(error) => {
+            state.record_line(format!(
+                "SEAT clue illustrate_refused seat={seat} clue={clue_id} reason={}",
+                error.key()
+            ));
+            return clue_error_response(error.status(), error.to_string());
+        }
+    };
+
+    state.record_line(format!(
+        "SEAT clue illustrate_started seat={seat} clue={clue_id} media={media_name}"
+    ));
+
+    let task_state = Arc::clone(&state);
+    let task_clue_id = clue_id.clone();
+    let handle = tokio::spawn(async move {
+        match tokio::time::timeout(CLUE_ILLUSTRATE_TIMEOUT, started.finished).await {
+            Ok(Ok(Ok(JobView {
+                state: JobState::Stored { provenance, .. },
+                ..
+            }))) => {
+                let media_file = provenance.media_file;
+                let Ok((mut live_notes, _, mut saved_clues)) =
+                    load_live_clues_and_state(&task_state).await
+                else {
+                    return;
+                };
+                saved_clues.images_generated = saved_clues.images_generated.saturating_add(1);
+                if let Some(target) = live_notes.iter_mut().find(|note| note.id == task_clue_id) {
+                    attach_media_to_note(target, &media_file);
+                    let _ = commit_clue_board(&task_state, live_notes, saved_clues, None).await;
+                    task_state.record_line(format!(
+                        "SEAT clue illustrated seat={seat} clue={task_clue_id} media={media_file}"
+                    ));
+                } else {
+                    // Clue was deleted while rendering: attach to dismissed tombstone for $0 Undo
+                    // without resurrecting it on the active board.
+                    let _ = saved_clues.attach_media(&task_clue_id, &media_file);
+                    let writer = Arc::clone(&task_state);
+                    let _ = run_blocking(
+                        move || {
+                            save_clues_state(&writer, &saved_clues);
+                            Ok::<_, ()>(())
+                        },
+                        (),
+                    )
+                    .await;
+                }
+            }
+            Ok(Ok(Ok(_))) => {
+                task_state.record_line(format!(
+                    "SEAT clue illustrate_failed seat={seat} clue={task_clue_id} reason=not_stored"
+                ));
+            }
+            Ok(Ok(Err(error))) => {
+                task_state.record_line(format!(
+                    "SEAT clue illustrate_failed seat={seat} clue={task_clue_id} reason={}",
+                    error.key()
+                ));
+            }
+            Ok(Err(_)) => {
+                task_state.record_line(format!(
+                    "SEAT clue illustrate_failed seat={seat} clue={task_clue_id} reason=cancelled"
+                ));
+            }
+            Err(_) => {
+                task_state.record_line(format!(
+                    "SEAT clue illustrate_failed seat={seat} clue={task_clue_id} reason=timeout"
+                ));
+            }
+        }
+    });
+    {
+        let tasks = CLUE_ILLUSTRATE_TASKS.get_or_init(|| Mutex::new(Vec::new()));
+        let mut guard = tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.retain(|existing| !existing.is_finished());
+        guard.push(handle);
+    }
+
+    (
+        StatusCode::OK,
+        axum::Json(ClueIllustrateReply {
+            clue_id,
+            media: media_name,
+            status: "generating".to_owned(),
+        }),
+    )
+        .into_response()
+}
+
 /// The phone's seat routes, for the player listener and the loopback listener.
 pub(crate) fn player_router(state: Arc<AppState>) -> Router {
     Router::new()
@@ -3923,6 +4525,10 @@ pub(crate) fn player_router(state: Arc<AppState>) -> Router {
             path::PLAY_SEAT_BATTLE_INITIATIVE,
             post(seat_roll_initiative),
         )
+        .route(PLAY_SEAT_CLUES_DELETE, post(seat_clue_delete))
+        .route(PLAY_SEAT_CLUES_RESTORE, post(seat_clue_restore))
+        .route(PLAY_SEAT_CLUES_COMBINE, post(seat_clue_combine))
+        .route(PLAY_SEAT_CLUES_ILLUSTRATE, post(seat_clue_illustrate))
         // A recording is larger than any other body a phone sends: its route takes the speech
         // service's own bound.
         .route(

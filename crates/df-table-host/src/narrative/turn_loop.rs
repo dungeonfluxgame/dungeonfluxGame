@@ -11,6 +11,7 @@
 //! to `app.tempo()`, triggers bounded continuity-aware scene plates with cooldown and cancellation,
 //! and recovers fail-safely without wedging the table on empty-pool or provider errors.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,14 +32,20 @@ use df_rules::roll::{Ability, DiceExpression, Skill};
 use df_scene_layout::{CharacterCue, CueKind};
 
 use super::scene_plate::{
-    CameraShot, ContinuityMode, PlateRenderSpec, PlateSlot, ScenePlatePolicy, UPDATING_SCENE_TITLE,
-    build_room_plate_prompt, build_turn_plate_prompt, cached_plate_covers_npcs,
-    choose_continuity_base, collect_seated_hero_visuals, next_clock_camera_shot,
-    quiet_anchored_bubbles_changes, restore_cached_plate, should_break_continuity_for_action,
-    should_render_clock_plate, should_render_turn_plate_for_slot, spawn_missing_npc_portraits,
-    spawn_scene_plate_render,
+    CameraShot, ContinuityMode, PlateRenderSpec, PlateSlot, RoomPlatePromptInput, ScenePlatePolicy,
+    UPDATING_SCENE_TITLE, attach_hero_visual_conditions, build_room_plate_prompt_with_conditions,
+    build_turn_plate_prompt_with_conditions, cached_plate_covers_npcs, choose_continuity_base,
+    clock_refresh_continuity_mode, collect_seated_hero_visuals, moving_to_scene_title,
+    next_clock_camera_shot, quiet_anchored_bubbles_changes, restore_cached_plate,
+    should_break_continuity_for_action, should_render_clock_plate,
+    should_render_turn_plate_for_slot, spawn_missing_npc_portraits, spawn_scene_plate_render,
+    spawn_scene_plate_render_with_title,
 };
 use super::{MusicMood, NarrativeSignal, SessionZeroConstraints, clean_phrase, emit_tempo_signal};
+use crate::creation::{
+    HeroMagicSnapshot, NarrativeMagicAction, collect_hero_magic_facts,
+    execute_narrative_magic_action, narrative_magic_action_schema, resolve_phone_cast_healing,
+};
 use crate::persona::check::CheckRoutes;
 use crate::persona::story::content_safety_rule;
 use crate::seat::adventure::AdventureMode;
@@ -52,8 +59,9 @@ pub(super) use crate::speech::{VoiceAge, VoiceDelivery, VoiceGender, VoiceProfil
 use crate::state::AppState;
 use crate::text::{ServiceReason, TEXT_DEADLINE, TextAskError, TextRuntime};
 use crate::world::atlas::{
-    CompassDir, EdgeKind, OccupantDelta, PartyStaging, PlaceDiscovery, PlaceKind, PlaceMutation,
-    PlaceScale, RoomBlueprint, RoomState, RoomStateDelta, ScreenPosition, SpatialUpdate,
+    CompassDir, EdgeKind, MAXIMUM_TRACKED_NPC_CONDITIONS, OccupantDelta, PartyStaging,
+    PlaceDiscovery, PlaceKind, PlaceMutation, PlaceScale, RoomBlueprint, RoomState, RoomStateDelta,
+    ScreenPosition, SpatialUpdate,
 };
 
 /// Maximum recent transcript entries forwarded to the Storyteller on each turn.
@@ -68,8 +76,21 @@ const MAXIMUM_WITNESSED_BEATS: usize = 24;
 const MAXIMUM_NPC_WITNESSED_BEATS: usize = 8;
 /// Maximum legitimate knowledge bullets forwarded per speaking NPC (`ALPHA-096`).
 const MAXIMUM_NPC_KNOWS: usize = 8;
-/// Maximum persistent active story leads retained across turns and restarts (`ALPHA-096`).
-const MAXIMUM_STORY_LEADS: usize = 8;
+/// Maximum persistent active story leads retained across turns and restarts (`ALPHA-096`,
+/// `ALPHA-135`).
+pub(super) const MAXIMUM_STORY_LEADS: usize = 64;
+/// Minimum dwell time a player's TV speech bubble stays readable before the next speaker or
+/// incoming chat replaces it (`ALPHA-136`).
+pub(super) const MINIMUM_PLAYER_BUBBLE_DWELL_MS: u64 = 2_400;
+/// Maximum duration the FIFO TV speech queue waits for an active voice clip or bubble before
+/// advancing to the next queued chat (`ALPHA-136`).
+pub(super) const MAXIMUM_SPEECH_QUEUE_WAIT_MS: u64 = 12_000;
+/// Maximum per-seat hero physical wear conditions tracked on live loop state (`ALPHA-141`).
+const MAXIMUM_TRACKED_HERO_CONDITIONS: usize = 16;
+/// Maximum renamed NPC voice-slug aliases tracked per session (`ALPHA-144`).
+const MAXIMUM_NPC_VOICE_ALIASES: usize = 64;
+/// Maximum character length of one persisted hero or NPC visual condition note (`ALPHA-141`).
+const MAXIMUM_VISUAL_CONDITION_CHARS: usize = 160;
 /// Poll interval passed to `SeatDesk::next_line` so active seats refresh dynamically.
 const INBOX_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// Backoff when no seats are currently seated at the table.
@@ -168,8 +189,17 @@ pub(super) const STORYTELLER_TURN_INSTRUCTION: &str = concat!(
     "spoken aloud, or events in other locations the NPC was not part of in npc_knows or dialogue. ",
     "Always populate scene_npcs with every notable NPC currently visible in the scene (each ",
     "with concise name, vivid visual look, voice_gender of \"female\", \"male\", or \"neutral\", ",
-    "and voice_age of \"child\" for children/kids/boys/girls, \"elder\" for elderly figures, or ",
-    "\"adult\" otherwise), or an empty array [] if no notable NPCs are visible. Keep every NPC's ",
+    "voice_age of \"child\" for children/kids/boys/girls, \"elder\" for elderly figures, or ",
+    "\"adult\" otherwise, optional replaces_name, and optional visual_condition), or an empty ",
+    "array [] if no notable NPCs are visible. When an unnamed or placeholder NPC (e.g. 'Woman ",
+    "Beneath the Stall') reveals their real name (e.g. 'Nell Bracken'), set replaces_name to ",
+    "the old placeholder name so the engine seamlessly renames them, preserves their voice & ",
+    "portrait, and never duplicates them. Whenever a hero or NPC acquires persistent physical ",
+    "wear or mess (e.g. drenched in sewer muck, soot-streaked, rain-soaked, mud-spattered, ",
+    "bandaged, torn cloak), record it in visual_condition_updates (and on ",
+    "scene_npcs[].visual_condition for NPCs) so scene plates preserve that physical condition on ",
+    "top of their locked face across turns; set condition to null in visual_condition_updates ",
+    "only when they wash, dry off, heal, or change clothes. Keep every NPC's ",
     "visual gender presentation (woman/man) and age presentation strictly consistent with their ",
     "voice_gender and voice_age across scene_npcs, room occupants, and scene_visual_prompt. ",
     "Always strictly respect every hero's and NPC's pronouns / presentation from facts (e.g., ",
@@ -223,6 +253,10 @@ pub(super) const STORYTELLER_TURN_INSTRUCTION: &str = concat!(
     "string. Set roll_request to ",
     "null unless an SRD check, saving throw, or attack roll is genuinely warranted, using an ",
     "active seat number from party and dc_or_ac between 5 and 30. ",
+    "Whenever a hero casts a spell, uses Lay on Hands, Second Wind, or a Healing Potion, takes ",
+    "narrative damage, or takes a Short or Long Rest, emit magic_action referencing the hero's ",
+    "exact prepared_spells, spell_slots, and features from party[]; otherwise set magic_action ",
+    "to null. Never fabricate spell slot expenditure or HP healing in prose without magic_action. ",
     "Whenever open hostile combat erupts (an ambush, bar fight, armed brawl, monsters attacking, ",
     "or a player starting a fight with armed foes), set combat_trigger with the best-fitting ",
     "preset, scene (\"church\" for stone halls, streets, ruins, or sanctuaries; \"barn\" for ",
@@ -339,6 +373,54 @@ pub(super) struct SceneNpc {
     pub(super) voice_gender: VoiceGender,
     #[serde(default)]
     pub(super) voice_age: VoiceAge,
+}
+
+/// Notable NPC entry parsed from a [`StorytellerTurn`], carrying optional rename reconciliation
+/// (`ALPHA-144`) and persistent physical wear (`ALPHA-141`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TurnSceneNpc {
+    pub(super) name: String,
+    pub(super) look: String,
+    pub(super) voice_gender: VoiceGender,
+    #[serde(default)]
+    pub(super) voice_age: VoiceAge,
+    #[serde(default)]
+    pub(super) replaces_name: Option<String>,
+    #[serde(default)]
+    pub(super) visual_condition: Option<String>,
+}
+
+impl TurnSceneNpc {
+    pub(super) fn as_scene_npc(&self) -> SceneNpc {
+        SceneNpc {
+            name: self.name.clone(),
+            look: self.look.clone(),
+            voice_gender: self.voice_gender,
+            voice_age: self.voice_age,
+        }
+    }
+}
+
+/// Closed target kind for [`VisualConditionUpdate`] (`ALPHA-141`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum VisualConditionTarget {
+    Hero,
+    Npc,
+}
+
+/// Closed-schema physical wear/condition update for a hero or NPC (`ALPHA-141`). Setting
+/// `condition` to `None` clears the tracked wear when the character washes, heals, or changes.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct VisualConditionUpdate {
+    pub(super) target_type: VisualConditionTarget,
+    #[serde(default)]
+    pub(super) seat: Option<u64>,
+    pub(super) name: String,
+    #[serde(default)]
+    pub(super) condition: Option<String>,
 }
 
 /// Direct 1st-person dialogue delivered by an NPC in their own distinct voice (`ALPHA-040`,
@@ -496,7 +578,9 @@ pub(super) struct StorytellerTurn {
     pub(super) speaker: String,
     pub(super) speaker_kind: SpeakerKind,
     pub(super) npc_speech: Option<NpcSpeech>,
-    pub(super) scene_npcs: Vec<SceneNpc>,
+    pub(super) scene_npcs: Vec<TurnSceneNpc>,
+    #[serde(default)]
+    pub(super) visual_condition_updates: Vec<VisualConditionUpdate>,
     pub(super) location: String,
     pub(super) prompt_for_party: String,
     #[serde(default)]
@@ -508,6 +592,8 @@ pub(super) struct StorytellerTurn {
     pub(super) render_scene_plate: bool,
     pub(super) scene_visual_prompt: String,
     pub(super) roll_request: Option<TurnRollRequest>,
+    #[serde(default)]
+    pub(super) magic_action: Option<NarrativeMagicAction>,
     #[serde(default)]
     pub(super) combat_trigger: Option<CombatTrigger>,
     pub(super) spatial_update: SpatialUpdate,
@@ -570,6 +656,7 @@ pub(super) fn storyteller_turn_schema() -> Value {
             "speaker_kind",
             "npc_speech",
             "scene_npcs",
+            "visual_condition_updates",
             "location",
             "prompt_for_party",
             "suggested_actions",
@@ -579,6 +666,7 @@ pub(super) fn storyteller_turn_schema() -> Value {
             "render_scene_plate",
             "scene_visual_prompt",
             "roll_request",
+            "magic_action",
             "combat_trigger",
             "spatial_update",
             "discoveries",
@@ -628,12 +716,43 @@ pub(super) fn storyteller_turn_schema() -> Value {
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["name", "look", "voice_gender", "voice_age"],
+                    "required": [
+                        "name",
+                        "look",
+                        "voice_gender",
+                        "voice_age",
+                        "replaces_name",
+                        "visual_condition"
+                    ],
                     "properties": {
                         "name": { "type": "string" },
                         "look": { "type": "string" },
                         "voice_gender": { "type": "string", "enum": genders },
-                        "voice_age": { "type": "string", "enum": ages }
+                        "voice_age": { "type": "string", "enum": ages },
+                        "replaces_name": {
+                            "anyOf": [{ "type": "null" }, { "type": "string" }]
+                        },
+                        "visual_condition": {
+                            "anyOf": [{ "type": "null" }, { "type": "string" }]
+                        }
+                    }
+                }
+            },
+            "visual_condition_updates": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["target_type", "seat", "name", "condition"],
+                    "properties": {
+                        "target_type": { "type": "string", "enum": ["hero", "npc"] },
+                        "seat": {
+                            "anyOf": [{ "type": "null" }, { "type": "integer" }]
+                        },
+                        "name": { "type": "string" },
+                        "condition": {
+                            "anyOf": [{ "type": "null" }, { "type": "string" }]
+                        }
                     }
                 }
             },
@@ -707,6 +826,9 @@ pub(super) fn storyteller_turn_schema() -> Value {
                         }
                     }
                 ]
+            },
+            "magic_action": {
+                "anyOf": [{ "type": "null" }, narrative_magic_action_schema()]
             },
             "combat_trigger": {
                 "anyOf": [
@@ -1099,7 +1221,44 @@ pub(super) fn parse_turn_response(
         if npc.name.is_empty() {
             return Err(TurnParseError::EmptyField("scene_npcs.name"));
         }
+        let name_slug = Speech::npc_voice_slug(&npc.name);
+        npc.replaces_name = npc
+            .replaces_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|old| {
+                !old.is_empty()
+                    && !old.eq_ignore_ascii_case(&npc.name)
+                    && name_slug.as_deref().is_none_or(|slug| {
+                        Speech::npc_voice_slug(old)
+                            .as_deref()
+                            .is_none_or(|old_slug| !old_slug.eq_ignore_ascii_case(slug))
+                    })
+            })
+            .map(str::to_owned);
+        npc.visual_condition = npc
+            .visual_condition
+            .as_deref()
+            .map(str::trim)
+            .filter(|cond| !cond.is_empty())
+            .map(truncate_condition);
     }
+    parsed.visual_condition_updates = parsed
+        .visual_condition_updates
+        .into_iter()
+        .filter_map(|mut update| {
+            update.name = update.name.trim().to_owned();
+            update.condition = update
+                .condition
+                .as_deref()
+                .map(str::trim)
+                .filter(|cond| !cond.is_empty())
+                .map(truncate_condition);
+            let has_target = !update.name.is_empty()
+                || (update.target_type == VisualConditionTarget::Hero && update.seat.is_some());
+            has_target.then_some(update)
+        })
+        .collect();
     if !parsed.render_scene_plate {
         parsed.scene_visual_prompt.clear();
     }
@@ -1180,6 +1339,125 @@ pub(super) struct DmLoopState {
     pub(super) last_npc_speaker: Option<String>,
     pub(super) last_activity_at: Instant,
     pub(super) last_clock_refresh_at: Option<Instant>,
+    pub(super) active_tv_speech_until: Option<tokio::time::Instant>,
+    pub(super) hero_visual_conditions: BTreeMap<u64, String>,
+    pub(super) npc_visual_conditions: BTreeMap<String, String>,
+    pub(super) npc_voice_aliases: BTreeMap<String, String>,
+}
+
+fn truncate_condition(text: &str) -> String {
+    if text.chars().count() <= MAXIMUM_VISUAL_CONDITION_CHARS {
+        return text.to_owned();
+    }
+    text.chars().take(MAXIMUM_VISUAL_CONDITION_CHARS).collect()
+}
+
+/// Computes the expected TV speech-window duration in milliseconds for an audio clip (`ALPHA-136`):
+/// uses `AppState::estimated_audio_duration(bytes)` capped at [`MAXIMUM_SPEECH_QUEUE_WAIT_MS`]
+/// when `clip_bytes` is non-zero, or [`MINIMUM_PLAYER_BUBBLE_DWELL_MS`] (`2_400 ms`) for
+/// voiceless bubbles.
+pub(super) fn voice_clip_duration_ms(clip_bytes: Option<u64>) -> u64 {
+    match clip_bytes {
+        Some(bytes) if bytes > 0 => {
+            let millis = AppState::estimated_audio_duration(bytes).as_millis();
+            u64::try_from(millis)
+                .unwrap_or(MAXIMUM_SPEECH_QUEUE_WAIT_MS)
+                .min(MAXIMUM_SPEECH_QUEUE_WAIT_MS)
+        }
+        _ => MINIMUM_PLAYER_BUBBLE_DWELL_MS,
+    }
+}
+
+fn effective_player_bubble_dwell() -> Duration {
+    #[cfg(test)]
+    {
+        Duration::from_millis(20)
+    }
+    #[cfg(not(test))]
+    {
+        Duration::from_millis(MINIMUM_PLAYER_BUBBLE_DWELL_MS)
+    }
+}
+
+/// Returns the live FIFO speech-window duration for a spoken clip or voiceless TV bubble
+/// (`ALPHA-136`).
+pub(super) fn effective_speech_window(clip_bytes: Option<u64>) -> Duration {
+    match clip_bytes {
+        Some(bytes) if bytes > 0 => Duration::from_millis(voice_clip_duration_ms(Some(bytes))),
+        _ => effective_player_bubble_dwell(),
+    }
+}
+
+/// Computes the remaining capped wait before the active TV speech window finishes (`ALPHA-136`).
+pub(super) fn speech_queue_remaining(
+    active_until: Option<tokio::time::Instant>,
+    now: tokio::time::Instant,
+) -> Duration {
+    active_until
+        .map(|deadline| deadline.saturating_duration_since(now))
+        .unwrap_or(Duration::ZERO)
+        .min(Duration::from_millis(MAXIMUM_SPEECH_QUEUE_WAIT_MS))
+}
+
+/// Awaits any remaining active TV speech/bubble window (capped at [`MAXIMUM_SPEECH_QUEUE_WAIT_MS`]
+/// and immediately abortable on `cancel_rx`) so incoming player chats and NPC replies never
+/// clobber an active speaker mid-clip (`ALPHA-136`). Returns `false` when cancelled.
+pub(super) async fn wait_for_active_tv_speech(
+    active_until: Option<tokio::time::Instant>,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> bool {
+    if *cancel_rx.borrow() {
+        return false;
+    }
+    let remaining = speech_queue_remaining(active_until, tokio::time::Instant::now());
+    if remaining.is_zero() {
+        return true;
+    }
+    tokio::select! {
+        _ = cancel_rx.changed() => !*cancel_rx.borrow(),
+        _ = tokio::time::sleep(remaining) => !*cancel_rx.borrow(),
+    }
+}
+
+/// Records `new_name`'s canonical slug as reusing `old_name`'s original voice slug so renaming a
+/// placeholder NPC never switches ElevenLabs voices (`ALPHA-144`).
+pub(super) fn register_npc_voice_alias(
+    aliases: &mut BTreeMap<String, String>,
+    old_name: &str,
+    new_name: &str,
+) {
+    let (Some(old_slug), Some(new_slug)) = (
+        Speech::npc_voice_slug(old_name),
+        Speech::npc_voice_slug(new_name),
+    ) else {
+        return;
+    };
+    if old_slug.eq_ignore_ascii_case(&new_slug) {
+        return;
+    }
+    let root_voice_slug = aliases.get(&old_slug).cloned().unwrap_or(old_slug);
+    aliases.insert(new_slug.clone(), root_voice_slug);
+    while aliases.len() > MAXIMUM_NPC_VOICE_ALIASES {
+        let Some(evict) = aliases
+            .keys()
+            .find(|key| key.as_str() != new_slug.as_str())
+            .cloned()
+        else {
+            break;
+        };
+        aliases.remove(&evict);
+    }
+}
+
+/// Resolves the canonical voice-lookup key passed to `Speech::speak_as` so renamed NPCs retain
+/// their original ElevenLabs voice (`ALPHA-144`).
+pub(super) fn voice_speaker_for<'a>(
+    aliases: &'a BTreeMap<String, String>,
+    speaker_name: &'a str,
+) -> &'a str {
+    Speech::npc_voice_slug(speaker_name)
+        .and_then(|slug| aliases.get(&slug).map(String::as_str))
+        .unwrap_or(speaker_name)
 }
 
 /// Maps a closed Look Studio `presentation` value (`"woman"`, `"man"`, `"androgynous"`) to a
@@ -1222,6 +1500,7 @@ pub(super) struct PartyHeroSnapshot {
     pub(super) backstory: String,
     pub(super) presentation: Option<String>,
     pub(super) pronouns: String,
+    pub(super) magic: Option<HeroMagicSnapshot>,
 }
 
 impl PartyHeroSnapshot {
@@ -1249,6 +1528,11 @@ async fn run_dm_loop(
     plate_slot: Arc<PlateSlot>,
     npc_followup: Arc<Mutex<Option<JoinHandle<()>>>>,
 ) {
+    let seeded_npc_conditions = app
+        .narrative()
+        .atlas_snapshot()
+        .map(|atlas| atlas.npc_visual_conditions().clone())
+        .unwrap_or_default();
     let mut state = DmLoopState {
         adventure_title: seed.adventure_title,
         adventure_mode: seed.adventure_mode,
@@ -1265,6 +1549,10 @@ async fn run_dm_loop(
         last_npc_speaker: None,
         last_activity_at: Instant::now(),
         last_clock_refresh_at: None,
+        active_tv_speech_until: None,
+        hero_visual_conditions: BTreeMap::new(),
+        npc_visual_conditions: seeded_npc_conditions,
+        npc_voice_aliases: BTreeMap::new(),
     };
     app.record_line_and_echo(format!(
         "NARRATIVE dm_loop_started mode={} location={:?}",
@@ -1340,13 +1628,40 @@ async fn run_dm_loop(
             }
             InboxEntry::Cast { note, .. } => {
                 state.last_activity_at = Instant::now();
-                let text = format!(
+                let mut text = format!(
                     "Casts {} (level {}{}): {}",
                     note.name,
                     note.level,
                     if note.ritual { ", ritual" } else { "" },
                     note.summary
                 );
+                let caster_hero = match app.seats().open().await {
+                    Ok(mut open) => open
+                        .books()
+                        .records()
+                        .iter()
+                        .find(|record| record.seat == seat)
+                        .and_then(|record| record.hero),
+                    Err(_) => None,
+                };
+                if let Some(hero_id) = caster_hero
+                    && let Some(outcome) = resolve_phone_cast_healing(
+                        &app,
+                        seat,
+                        hero_id,
+                        hero_id,
+                        &note.spell,
+                        note.level,
+                    )
+                    .await
+                {
+                    text.push(' ');
+                    text.push_str(&outcome.summary);
+                    record_recent_roll(&mut state.recent_rolls, outcome.summary.clone());
+                    if outcome.applied {
+                        app.seats().hear(None, &outcome.summary);
+                    }
+                }
                 let action = IncomingAction {
                     seat,
                     kind: "cast",
@@ -1373,11 +1688,16 @@ async fn run_dm_loop(
     app.record_line_and_echo("NARRATIVE dm_loop_stopped".to_owned());
 }
 
-async fn trigger_clock_plate_refresh(
+pub(super) async fn trigger_clock_plate_refresh(
     app: &Arc<AppState>,
     state: &mut DmLoopState,
     plate_slot: &Arc<PlateSlot>,
 ) {
+    if app.battle_session().status().active {
+        state.last_clock_refresh_at = Some(Instant::now());
+        app.record_line_and_echo("NARRATIVE plate_skipped reason=battle_active".to_owned());
+        return;
+    }
     let elapsed_secs = plate_slot
         .elapsed_since_last_plate()
         .map_or(0, |elapsed| elapsed.as_secs());
@@ -1405,6 +1725,11 @@ async fn trigger_clock_plate_refresh(
             ),
         };
 
+    let continuity_mode = clock_refresh_continuity_mode(
+        room_state.as_ref(),
+        !state.scene_npcs.is_empty(),
+        !state.hero_visual_conditions.is_empty() || !state.npc_visual_conditions.is_empty(),
+    );
     let continuity_base = choose_continuity_base(
         app,
         plate_slot,
@@ -1412,26 +1737,30 @@ async fn trigger_clock_plate_refresh(
         &place_name,
         cached_plate.as_ref(),
         false,
-        ContinuityMode::PreferAnchor,
+        continuity_mode,
     );
     let clock_shot = next_clock_camera_shot(state.last_camera_shot, !state.scene_npcs.is_empty());
-    let heroes = collect_seated_hero_visuals(app).await;
+    let mut heroes = collect_seated_hero_visuals(app).await;
+    attach_hero_visual_conditions(&mut heroes, &state.hero_visual_conditions);
     let ambient_beat =
         "Subtle ambient continuation of the current scene preserving all room details and people.";
     let prompt = match (&blueprint, &room_state) {
-        (Some(bp), Some(rs)) => build_room_plate_prompt(
+        (Some(bp), Some(rs)) => build_room_plate_prompt_with_conditions(RoomPlatePromptInput {
+            place_name: &place_name,
+            blueprint: bp,
+            room_state: rs,
+            visual_beat: ambient_beat,
+            heroes: &heroes,
+            npc_conditions: &state.npc_visual_conditions,
+            editing_base: continuity_base.is_some(),
+            camera_shot: clock_shot,
+        }),
+        _ => build_turn_plate_prompt_with_conditions(
             &place_name,
-            bp,
-            rs,
             ambient_beat,
             &heroes,
-            continuity_base.is_some(),
-            clock_shot,
-        ),
-        _ => build_turn_plate_prompt(
-            &place_name,
-            ambient_beat,
-            &heroes,
+            &state.scene_npcs,
+            &state.npc_visual_conditions,
             continuity_base.is_some(),
             clock_shot,
         ),
@@ -1500,6 +1829,7 @@ async fn active_seat_ids(app: &AppState) -> Vec<u64> {
 pub(super) async fn collect_party_snapshot(app: &AppState) -> Vec<PartyHeroSnapshot> {
     struct RawSeatHero {
         seat: u64,
+        hero_id: Option<u64>,
         persona: String,
         name: String,
         species: String,
@@ -1531,6 +1861,7 @@ pub(super) async fn collect_party_snapshot(app: &AppState) -> Vec<PartyHeroSnaps
                             hero_presentation_and_pronouns(hero.look.as_ref());
                         RawSeatHero {
                             seat: record.seat,
+                            hero_id: record.hero,
                             persona,
                             name: hero.name.clone(),
                             species: hero.species.clone(),
@@ -1542,6 +1873,7 @@ pub(super) async fn collect_party_snapshot(app: &AppState) -> Vec<PartyHeroSnaps
                     }
                     None => RawSeatHero {
                         seat: record.seat,
+                        hero_id: record.hero,
                         persona,
                         name: record.name.clone(),
                         species: "human".to_owned(),
@@ -1555,24 +1887,35 @@ pub(super) async fn collect_party_snapshot(app: &AppState) -> Vec<PartyHeroSnaps
             .collect()
     };
 
+    let hero_ids: Vec<u64> = raw_seats.iter().filter_map(|raw| raw.hero_id).collect();
+    let magic_facts = collect_hero_magic_facts(app, &hero_ids).await;
+
     let mut party = Vec::with_capacity(raw_seats.len());
     for raw in raw_seats {
         let summary = crate::creation::hero_summary(app, &raw.persona)
             .await
             .ok()
             .flatten();
+        let magic = raw.hero_id.and_then(|id| magic_facts.get(&id).cloned());
         party.push(PartyHeroSnapshot {
             seat: raw.seat,
             name: raw.name,
             species: raw.species,
             class: raw.class,
             level: 1,
-            hp: summary.map(|sheet| sheet.current_hp),
-            max_hp: summary.map(|sheet| sheet.max_hp),
+            hp: magic
+                .as_ref()
+                .map(|m| m.current_hp)
+                .or_else(|| summary.map(|sheet| sheet.current_hp)),
+            max_hp: magic
+                .as_ref()
+                .map(|m| m.max_hp)
+                .or_else(|| summary.map(|sheet| sheet.max_hp)),
             armor_class: summary.map(|sheet| sheet.armor_class),
             backstory: raw.backstory,
             presentation: raw.presentation,
             pronouns: raw.pronouns,
+            magic,
         });
     }
     party
@@ -1611,18 +1954,31 @@ pub(super) fn build_turn_facts(state: &DmLoopState, context: TurnFactsContext<'_
     let party_json: Vec<Value> = party
         .iter()
         .map(|hero| {
+            let magic = hero.magic.as_ref();
             json!({
                 "seat": hero.seat,
                 "name": hero.name,
                 "species": hero.species,
                 "class": hero.class,
                 "level": hero.level,
-                "hp": hero.hp,
-                "max_hp": hero.max_hp,
+                "hp": magic.map(|m| m.current_hp).or(hero.hp),
+                "max_hp": magic.map(|m| m.max_hp).or(hero.max_hp),
+                "temp_hp": magic.map(|m| m.temp_hp),
+                "hit_dice_left": magic.map(|m| m.hit_dice_left),
+                "hit_dice_max": magic.map(|m| m.hit_dice_max),
                 "armor_class": hero.armor_class,
                 "presentation": hero.presentation,
                 "pronouns": hero.effective_pronouns(),
                 "backstory": hero.backstory,
+                "visual_condition": state.hero_visual_conditions.get(&hero.seat),
+                "spell_slots": magic.map_or(&[][..], |m| m.spell_slots.as_slice()),
+                "features": magic.map_or(&[][..], |m| m.features.as_slice()),
+                "spellcasting_ability": magic.and_then(|m| m.spellcasting_ability.as_deref()),
+                "spellcasting_mod": magic.and_then(|m| m.spellcasting_mod),
+                "spell_save_dc": magic.and_then(|m| m.spell_save_dc),
+                "spell_attack_bonus": magic.and_then(|m| m.spell_attack_bonus),
+                "cantrips": magic.map_or(&[][..], |m| m.cantrips.as_slice()),
+                "prepared_spells": magic.map_or(&[][..], |m| m.prepared_spells.as_slice()),
             })
         })
         .collect();
@@ -1630,11 +1986,14 @@ pub(super) fn build_turn_facts(state: &DmLoopState, context: TurnFactsContext<'_
         .scene_npcs
         .iter()
         .map(|npc| {
+            let condition = Speech::npc_voice_slug(&npc.name)
+                .and_then(|slug| state.npc_visual_conditions.get(&slug));
             json!({
                 "name": npc.name,
                 "look": npc.look,
                 "voice_gender": npc.voice_gender.key(),
                 "voice_age": npc.voice_age.key(),
+                "visual_condition": condition,
             })
         })
         .collect();
@@ -1875,18 +2234,219 @@ pub(super) fn should_defer_arrival_npc(
     plate_slot.find_speaker_region(&npc.speaker).is_none()
 }
 
+/// Reconciles placeholder NPC renames (`replaces_name`) across `state.scene_npcs`,
+/// `state.npc_voice_aliases`, `state.npc_visual_conditions`, `state.last_npc_speaker`,
+/// `WorldAtlas`, and `plate_slot` SAM3 aliases (`ALPHA-144`, `ALPHA-145`).
+pub(super) fn reconcile_npc_renames(
+    app: &AppState,
+    state: &mut DmLoopState,
+    plate_slot: &PlateSlot,
+    reported: &[TurnSceneNpc],
+) {
+    for incoming in reported {
+        let Some(old_name) = incoming
+            .replaces_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|old| !old.is_empty())
+        else {
+            continue;
+        };
+        let new_name = incoming.name.trim();
+        if new_name.is_empty() {
+            continue;
+        }
+        let old_slug = Speech::npc_voice_slug(old_name);
+        let new_slug = Speech::npc_voice_slug(new_name);
+        let look_override = (!incoming.look.is_empty()).then_some(incoming.look.as_str());
+
+        let _ = app
+            .narrative()
+            .with_atlas_mut(|atlas| atlas.rename_npc(old_name, new_name, look_override));
+        plate_slot.register_speaker_alias(old_name, new_name);
+        plate_slot.migrate_npc_portrait_claim(old_name, new_name);
+        register_npc_voice_alias(&mut state.npc_voice_aliases, old_name, new_name);
+
+        if let (Some(old_s), Some(new_s)) = (old_slug.as_deref(), new_slug.as_deref())
+            && old_s != new_s
+            && let Some(cond) = state.npc_visual_conditions.remove(old_s)
+        {
+            state
+                .npc_visual_conditions
+                .entry(new_s.to_owned())
+                .or_insert(cond);
+        }
+
+        if state.last_npc_speaker.as_deref().is_some_and(|last| {
+            last.eq_ignore_ascii_case(old_name)
+                || old_slug.as_deref().is_some_and(|slug| {
+                    Speech::npc_voice_slug(last)
+                        .as_deref()
+                        .is_some_and(|last_slug| last_slug.eq_ignore_ascii_case(slug))
+                })
+        }) {
+            state.last_npc_speaker = Some(new_name.to_owned());
+        }
+
+        remove_scene_npc(&mut state.scene_npcs, old_name);
+        upsert_scene_npc(&mut state.scene_npcs, &incoming.as_scene_npc());
+
+        app.record_line_and_echo(format!(
+            "NARRATIVE npc_renamed from={old_name:?} to={new_name:?}"
+        ));
+    }
+}
+
+/// Applies closed-schema persistent physical wear/condition updates for heroes and NPCs
+/// (`ALPHA-141`). Setting `condition: None` clears the tracked wear when they wash or change.
+pub(super) fn apply_visual_condition_updates(
+    app: &AppState,
+    state: &mut DmLoopState,
+    party: &[PartyHeroSnapshot],
+    updates: &[VisualConditionUpdate],
+    reported_npcs: &[TurnSceneNpc],
+) {
+    for npc in reported_npcs {
+        if let Some(cond) = npc
+            .visual_condition
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            set_npc_condition_in_state_and_atlas(app, state, &npc.name, Some(cond));
+        }
+    }
+    for update in updates {
+        let condition = update
+            .condition
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        match update.target_type {
+            VisualConditionTarget::Hero => {
+                let seat = update
+                    .seat
+                    .filter(|s| party.iter().any(|hero| hero.seat == *s))
+                    .or_else(|| {
+                        let target = update.name.trim();
+                        (!target.is_empty()).then(|| {
+                            party
+                                .iter()
+                                .find(|hero| hero.name.eq_ignore_ascii_case(target))
+                                .map(|hero| hero.seat)
+                        })?
+                    });
+                let Some(seat_id) = seat else {
+                    continue;
+                };
+                match condition {
+                    Some(text) => {
+                        state
+                            .hero_visual_conditions
+                            .insert(seat_id, truncate_condition(text));
+                        while state.hero_visual_conditions.len() > MAXIMUM_TRACKED_HERO_CONDITIONS {
+                            let Some(evict) = state
+                                .hero_visual_conditions
+                                .keys()
+                                .find(|key| **key != seat_id)
+                                .copied()
+                            else {
+                                break;
+                            };
+                            state.hero_visual_conditions.remove(&evict);
+                        }
+                    }
+                    None => {
+                        state.hero_visual_conditions.remove(&seat_id);
+                    }
+                }
+            }
+            VisualConditionTarget::Npc => {
+                if !update.name.trim().is_empty() {
+                    set_npc_condition_in_state_and_atlas(app, state, &update.name, condition);
+                }
+            }
+        }
+    }
+}
+
+fn set_npc_condition_in_state_and_atlas(
+    app: &AppState,
+    state: &mut DmLoopState,
+    npc_name: &str,
+    condition: Option<&str>,
+) {
+    let Some(slug) = Speech::npc_voice_slug(npc_name) else {
+        return;
+    };
+    let clean = condition.map(str::trim).filter(|text| !text.is_empty());
+    match clean {
+        Some(text) => {
+            let truncated = truncate_condition(text);
+            state
+                .npc_visual_conditions
+                .insert(slug.clone(), truncated.clone());
+            while state.npc_visual_conditions.len() > MAXIMUM_TRACKED_NPC_CONDITIONS {
+                let Some(evict) = state
+                    .npc_visual_conditions
+                    .keys()
+                    .find(|key| key.as_str() != slug.as_str())
+                    .cloned()
+                else {
+                    break;
+                };
+                state.npc_visual_conditions.remove(&evict);
+            }
+            let _ = app
+                .narrative()
+                .with_atlas_mut(|atlas| atlas.set_npc_visual_condition(npc_name, Some(&truncated)));
+        }
+        None => {
+            state.npc_visual_conditions.remove(&slug);
+            let _ = app
+                .narrative()
+                .with_atlas_mut(|atlas| atlas.set_npc_visual_condition(npc_name, None));
+        }
+    }
+}
+
+fn remove_scene_npc(scene_npcs: &mut Vec<SceneNpc>, name: &str) {
+    let target = name.trim();
+    if target.is_empty() {
+        return;
+    }
+    let target_slug = Speech::npc_voice_slug(target);
+    scene_npcs.retain(|existing| {
+        !existing.name.eq_ignore_ascii_case(target)
+            && !target_slug.as_deref().is_some_and(|slug| {
+                Speech::npc_voice_slug(&existing.name)
+                    .as_deref()
+                    .is_some_and(|existing_slug| existing_slug.eq_ignore_ascii_case(slug))
+            })
+    });
+}
+
 /// Updates `state.scene_npcs` and `state.last_npc_speaker` from the Storyteller's turn report.
-/// Clears prior-room NPCs when `location_changed` is true; otherwise merges by normalized id/name.
+/// Clears prior-room NPCs when `location_changed` is true, replaces with canonical room occupants
+/// when `authoritative_room_sync` is true (preventing stale placeholder duplicates; `ALPHA-144`),
+/// and otherwise prunes `removed_names` and merges by normalized id/name.
 fn update_scene_npcs(
     state: &mut DmLoopState,
     location_changed: bool,
+    authoritative_room_sync: bool,
     reported: &[SceneNpc],
+    removed_names: &[&str],
     spoken: Option<&NpcSpeech>,
 ) {
-    if location_changed {
+    if location_changed || authoritative_room_sync {
         state.scene_npcs = reported.iter().take(MAXIMUM_SCENE_NPCS).cloned().collect();
-        state.last_npc_speaker = None;
+        if location_changed {
+            state.last_npc_speaker = None;
+        }
     } else {
+        for removed in removed_names {
+            remove_scene_npc(&mut state.scene_npcs, removed);
+        }
         for npc in reported {
             upsert_scene_npc(&mut state.scene_npcs, npc);
         }
@@ -1990,6 +2550,21 @@ async fn process_player_turn(
         },
     );
 
+    // Strict FIFO TV speech queue (`ALPHA-136`): if an active NPC or player speech window is
+    // still playing, await the remaining window (capped at 12 s and abortable on `cancel_rx`)
+    // BEFORE displaying the incoming player's bubble so active speech is never clobbered mid-clip.
+    let pending_wait =
+        speech_queue_remaining(state.active_tv_speech_until, tokio::time::Instant::now());
+    if !pending_wait.is_zero() {
+        app.record_line(format!(
+            "NARRATIVE speech_queue_wait reason=incoming_player_chat wait_ms={}",
+            pending_wait.as_millis()
+        ));
+        if !wait_for_active_tv_speech(state.active_tv_speech_until, cancel_rx).await {
+            return;
+        }
+    }
+
     let thinking_region = resolve_thinking_region(
         plate_slot,
         action.target.as_deref(),
@@ -2005,6 +2580,11 @@ async fn process_player_turn(
         thinking_region.as_deref(),
     )
     .await;
+    set_active_tv_speech_until(
+        state,
+        plate_slot,
+        Some(tokio::time::Instant::now() + effective_player_bubble_dwell()),
+    );
     if let Some(region_label) = &thinking_region
         && player_speaking_region.as_deref() != Some(region_label.as_str())
     {
@@ -2492,10 +3072,12 @@ fn lead_headline_and_detail(lead: &str) -> (String, String) {
 }
 
 /// Maps persisted `story_leads` into validated `ClueNote` entries for the TV Clue Board and
-/// per-phone Clues tab (`ALPHA-097`).
+/// per-phone Clues tab (`ALPHA-097`, `ALPHA-135`). Respects
+/// `df_playground::limits::MAXIMUM_CLUE_NOTES` dynamically so `ClueBoard::check()` always passes.
 pub(super) fn clue_notes_from_leads(leads: &[String]) -> Vec<df_playground::clues::ClueNote> {
+    let limit = MAXIMUM_STORY_LEADS.min(df_playground::limits::MAXIMUM_CLUE_NOTES);
     let mut notes: Vec<df_playground::clues::ClueNote> = Vec::new();
-    for lead in leads.iter().take(MAXIMUM_STORY_LEADS) {
+    for lead in leads.iter().take(limit) {
         let trimmed = lead.trim();
         if trimmed.is_empty() {
             continue;
@@ -2513,6 +3095,7 @@ pub(super) fn clue_notes_from_leads(leads: &[String]) -> Vec<df_playground::clue
             detail,
             worked_out: false,
             picture: None,
+            pictures: Vec::new(),
         });
     }
     notes
@@ -2620,19 +3203,19 @@ pub(super) async fn ask_storyteller_turn(
     Err(TurnFailure::Service("answer_refused"))
 }
 
-struct TurnDelivery<'a> {
-    seat_ids: &'a [u64],
-    party: &'a [PartyHeroSnapshot],
-    action_seat: u64,
-    actor_name: &'a str,
-    action_kind: &'a str,
-    action_text: &'a str,
-    action_target: Option<&'a str>,
-    thinking_region: Option<String>,
-    player_speaking_region: Option<String>,
-    plate_slot: &'a Arc<PlateSlot>,
-    npc_followup: &'a Arc<Mutex<Option<JoinHandle<()>>>>,
-    cancel_rx: &'a mut watch::Receiver<bool>,
+pub(super) struct TurnDelivery<'a> {
+    pub(super) seat_ids: &'a [u64],
+    pub(super) party: &'a [PartyHeroSnapshot],
+    pub(super) action_seat: u64,
+    pub(super) actor_name: &'a str,
+    pub(super) action_kind: &'a str,
+    pub(super) action_text: &'a str,
+    pub(super) action_target: Option<&'a str>,
+    pub(super) thinking_region: Option<String>,
+    pub(super) player_speaking_region: Option<String>,
+    pub(super) plate_slot: &'a Arc<PlateSlot>,
+    pub(super) npc_followup: &'a Arc<Mutex<Option<JoinHandle<()>>>>,
+    pub(super) cancel_rx: &'a mut watch::Receiver<bool>,
 }
 
 struct NpcExchangeSeed {
@@ -2672,6 +3255,24 @@ struct PostRollOutcome {
     asking: Asking,
     battle_launched: bool,
     exchange_seed: Option<NpcExchangeSeed>,
+    npc_voiced: bool,
+}
+
+fn set_active_tv_speech_until(
+    state: &mut DmLoopState,
+    plate_slot: &PlateSlot,
+    until: Option<tokio::time::Instant>,
+) {
+    state.active_tv_speech_until = until;
+    plate_slot.set_active_speech_until(until);
+}
+
+fn record_recent_roll(recent_rolls: &mut Vec<String>, summary: String) {
+    recent_rolls.push(summary);
+    if recent_rolls.len() > MAXIMUM_RECENT_ROLLS {
+        let excess = recent_rolls.len() - MAXIMUM_RECENT_ROLLS;
+        recent_rolls.drain(..excess);
+    }
 }
 
 fn effective_post_roll_settle_delay() -> Duration {
@@ -2853,26 +3454,31 @@ async fn trigger_turn_plate_render(
     } else {
         turn.scene_visual_prompt.clone()
     };
-    let heroes = collect_seated_hero_visuals(app).await;
+    let mut heroes = collect_seated_hero_visuals(app).await;
+    attach_hero_visual_conditions(&mut heroes, &state.hero_visual_conditions);
     let prompt = match (room_blueprint, room_state) {
-        (Some(bp), Some(rs)) => build_room_plate_prompt(
+        (Some(bp), Some(rs)) => build_room_plate_prompt_with_conditions(RoomPlatePromptInput {
+            place_name: &state.current_location,
+            blueprint: bp,
+            room_state: rs,
+            visual_beat: &visual_detail,
+            heroes: &heroes,
+            npc_conditions: &state.npc_visual_conditions,
+            editing_base: continuity_base.is_some(),
+            camera_shot: turn.camera_shot,
+        }),
+        _ => build_turn_plate_prompt_with_conditions(
             &state.current_location,
-            bp,
-            rs,
             &visual_detail,
             &heroes,
-            continuity_base.is_some(),
-            turn.camera_shot,
-        ),
-        _ => build_turn_plate_prompt(
-            &state.current_location,
-            &visual_detail,
-            &heroes,
+            &state.scene_npcs,
+            &state.npc_visual_conditions,
             continuity_base.is_some(),
             turn.camera_shot,
         ),
     };
-    spawn_scene_plate_render(
+    let transition_title = location_changed.then(|| moving_to_scene_title(&state.current_location));
+    spawn_scene_plate_render_with_title(
         Arc::clone(app),
         Arc::clone(plate_slot),
         PlateRenderSpec {
@@ -2886,12 +3492,13 @@ async fn trigger_turn_plate_render(
             scene_npcs: state.scene_npcs.clone(),
             continuity_base,
         },
+        transition_title,
     );
     state.turns_since_last_plate = 0;
     state.last_camera_shot = Some(turn.camera_shot);
 }
 
-async fn apply_storyteller_turn(
+pub(super) async fn apply_storyteller_turn(
     app: &Arc<AppState>,
     state: &mut DmLoopState,
     turn: StorytellerTurn,
@@ -2920,6 +3527,11 @@ async fn apply_storyteller_turn(
     {
         earlier.abort();
     }
+
+    // Reconcile any placeholder NPC renames (`replaces_name`) across `WorldAtlas`, `PlateSlot`
+    // SAM3 aliases, voice aliases, and `state.scene_npcs` BEFORE applying room-state deltas so
+    // the renamed NPC never duplicates their placeholder entry (`ALPHA-144`, `ALPHA-145`).
+    reconcile_npc_renames(app, state, plate_slot, &turn.scene_npcs);
 
     // Apply structured Living Atlas spatial updates, write-once room blueprint, and room state
     // deltas atomically (`ALPHA-062`, `ALPHA-063`, Living Atlas Phase 1B).
@@ -3094,10 +3706,25 @@ async fn apply_storyteller_turn(
     }
 
     state.current_location = canonical_place_name;
+    apply_visual_condition_updates(
+        app,
+        state,
+        party,
+        &turn.visual_condition_updates,
+        &turn.scene_npcs,
+    );
 
     // Sync currently present NPCs from canonical `room_state.occupants` plus any reported
     // `turn.scene_npcs` BEFORE backtrack cache evaluation so a cached plate missing a newly
     // present NPC is never blindly restored (`ALPHA-094`).
+    let reported_scene_npcs: Vec<SceneNpc> = turn
+        .scene_npcs
+        .iter()
+        .map(TurnSceneNpc::as_scene_npc)
+        .collect();
+    let authoritative_room_sync = room_state
+        .as_ref()
+        .is_some_and(|rs| !rs.occupants.is_empty());
     let mut synced_npcs: Vec<SceneNpc> = room_state
         .as_ref()
         .filter(|rs| !rs.occupants.is_empty())
@@ -3120,9 +3747,21 @@ async fn apply_storyteller_turn(
                 })
                 .collect()
         })
-        .unwrap_or_else(|| turn.scene_npcs.clone());
-    for npc in &turn.scene_npcs {
+        .unwrap_or_else(|| reported_scene_npcs.clone());
+    for npc in &reported_scene_npcs {
         upsert_scene_npc(&mut synced_npcs, npc);
+    }
+    let mut removed_npc_names: Vec<&str> = turn
+        .scene_npcs
+        .iter()
+        .filter_map(|npc| npc.replaces_name.as_deref())
+        .collect();
+    if let Some(delta) = turn.room_state_delta.as_ref() {
+        for update in &delta.occupant_updates {
+            if let OccupantDelta::Remove { name } = update {
+                removed_npc_names.push(name.as_str());
+            }
+        }
     }
 
     let mut present_npc_names: Vec<String> =
@@ -3261,7 +3900,9 @@ async fn apply_storyteller_turn(
     update_scene_npcs(
         state,
         location_changed,
+        authoritative_room_sync,
         &synced_npcs,
+        &removed_npc_names,
         effective_npc_speech.as_ref(),
     );
     let _ = spawn_missing_npc_portraits(Arc::clone(app), Arc::clone(plate_slot), &state.scene_npcs);
@@ -3390,11 +4031,7 @@ async fn apply_storyteller_turn(
                     view.total,
                     roll.dc_or_ac,
                 ));
-                state.recent_rolls.push(summary.clone());
-                if state.recent_rolls.len() > MAXIMUM_RECENT_ROLLS {
-                    let excess = state.recent_rolls.len() - MAXIMUM_RECENT_ROLLS;
-                    state.recent_rolls.drain(..excess);
-                }
+                record_recent_roll(&mut state.recent_rolls, summary.clone());
                 Some((summary, outcome_key))
             }
             Err(error) => {
@@ -3411,6 +4048,16 @@ async fn apply_storyteller_turn(
         None
     };
     let resolved_roll_summary = resolved_roll.as_ref().map(|(summary, _)| summary.as_str());
+
+    // 1b. Mechanically resolve any requested narrative spell, healing, damage, or rest action
+    //     (`ALPHA-158`), updating live vitals/slots and recording the real outcome.
+    let magic_applied_summary = if let Some(action) = &turn.magic_action {
+        let outcome = execute_narrative_magic_action(app, action).await;
+        record_recent_roll(&mut state.recent_rolls, outcome.summary.clone());
+        outcome.applied.then_some(outcome.summary)
+    } else {
+        None
+    };
 
     // 2. Voice Storyteller 3rd-person narration (when non-empty) and optional 1st-person NPC
     //    dialogue concurrently in distinct voices (`ALPHA-040`, `ALPHA-045`, `ALPHA-057`,
@@ -3430,7 +4077,8 @@ async fn apply_storyteller_turn(
                         let age = resolved_npc_voice_age(npc, &state.scene_npcs);
                         let profile =
                             VoiceProfile::new(npc.voice_gender, age).with_delivery(npc.delivery);
-                        speech.speak_as(&npc.speaker, profile, &npc.line).await
+                        let voice_key = voice_speaker_for(&state.npc_voice_aliases, &npc.speaker);
+                        speech.speak_as(voice_key, profile, &npc.line).await
                     }
                     None => None,
                 }
@@ -3451,6 +4099,20 @@ async fn apply_storyteller_turn(
         }
         _ => (None, None),
     };
+
+    // Wait for the player's own minimum bubble dwell before quieting their bubble for Storyteller
+    // narration or NPC dialogue (`ALPHA-136`).
+    let player_dwell_wait =
+        speech_queue_remaining(state.active_tv_speech_until, tokio::time::Instant::now());
+    if !player_dwell_wait.is_zero() {
+        app.record_line(format!(
+            "NARRATIVE speech_queue_wait reason=player_bubble_dwell wait_ms={}",
+            player_dwell_wait.as_millis()
+        ));
+        if !wait_for_active_tv_speech(state.active_tv_speech_until, cancel_rx).await {
+            return;
+        }
+    }
 
     let region_match = effective_npc_speech
         .as_ref()
@@ -3505,6 +4167,12 @@ async fn apply_storyteller_turn(
             narration_bytes,
             crate::persona::routes::rest_of_narration(&turn.narration),
         );
+        let until = narration_bytes
+            .is_some_and(|bytes| bytes > 0)
+            .then(|| tokio::time::Instant::now() + effective_speech_window(narration_bytes));
+        set_active_tv_speech_until(state, plate_slot, until);
+    } else {
+        set_active_tv_speech_until(state, plate_slot, None);
     }
 
     // 3. Record primary narration, NPC dialogue, and mechanical roll outcome in Story before any
@@ -3518,6 +4186,9 @@ async fn apply_storyteller_turn(
             talk.hear(Some(npc.speaker.as_str()), &npc.line);
         }
         if let Some(summary) = resolved_roll_summary {
+            talk.hear(None, summary);
+        }
+        if let Some(summary) = magic_applied_summary.as_deref() {
             talk.hear(None, summary);
         }
     }
@@ -3566,22 +4237,29 @@ async fn apply_storyteller_turn(
     // 6. Scene-plate update schedule with 1-turn same-location cooldown, 60s refresh interval,
     //    room blueprint consistency, hero refs, Free Roam NPCs for SAM3, continuity, action-first
     //    fresh combat plates, and superseded-job cancellation (`ALPHA-036`, `ALPHA-043`,
-    //    `ALPHA-045`, `ALPHA-057`, `ALPHA-059`, `ALPHA-062`, `ALPHA-063`, `ALPHA-091`).
+    //    `ALPHA-045`, `ALPHA-057`, `ALPHA-059`, `ALPHA-062`, `ALPHA-063`, `ALPHA-091`,
+    //    `ALPHA-163`).
+    let mut plate_rendered = false;
     if render_plate {
-        trigger_turn_plate_render(
-            app,
-            state,
-            plate_slot,
-            TurnPlateContext {
-                active_place_id: &active_place_id,
-                turn: &turn,
-                location_changed,
-                cached_plate: cached_plate.as_ref(),
-                room_blueprint: room_blueprint.as_ref(),
-                room_state: room_state.as_ref(),
-            },
-        )
-        .await;
+        if battle_launched || app.battle_session().status().active {
+            app.record_line_and_echo("NARRATIVE plate_skipped reason=battle_active".to_owned());
+        } else {
+            trigger_turn_plate_render(
+                app,
+                state,
+                plate_slot,
+                TurnPlateContext {
+                    active_place_id: &active_place_id,
+                    turn: &turn,
+                    location_changed,
+                    cached_plate: cached_plate.as_ref(),
+                    room_blueprint: room_blueprint.as_ref(),
+                    room_state: room_state.as_ref(),
+                },
+            )
+            .await;
+            plate_rendered = true;
+        }
     }
 
     if record_story_lead(&mut state.story_leads, turn.story_lead_update.as_deref()) {
@@ -3620,6 +4298,14 @@ async fn apply_storyteller_turn(
                     already_presented: false,
                 })
             } else {
+                let total_window = delay
+                    .saturating_add(effective_speech_window(npc_bytes))
+                    .min(Duration::from_millis(MAXIMUM_SPEECH_QUEUE_WAIT_MS));
+                set_active_tv_speech_until(
+                    state,
+                    plate_slot,
+                    Some(tokio::time::Instant::now() + total_window),
+                );
                 let follow_app = Arc::clone(app);
                 let follow_handle = tokio::spawn(async move {
                     if !delay.is_zero() {
@@ -3632,6 +4318,11 @@ async fn apply_storyteller_turn(
             }
         } else {
             present_npc_speech(app, &npc, npc_clip, npc_bytes, region_match).await;
+            set_active_tv_speech_until(
+                state,
+                plate_slot,
+                Some(tokio::time::Instant::now() + effective_speech_window(npc_bytes)),
+            );
             primary_has_exchange.then_some(NpcExchangeSeed {
                 npc,
                 clip_name: None,
@@ -3651,6 +4342,7 @@ async fn apply_storyteller_turn(
     //    recurse) before opening the next party Ask.
     let mut final_asking = asking_from_turn(&turn, resolved_roll_summary);
     let mut exchange_seed = primary_exchange_seed;
+    let mut post_roll_npc_voiced = false;
     if let Some((roll_summary, roll_outcome)) = &resolved_roll
         && !battle_launched
         && !*cancel_rx.borrow()
@@ -3684,6 +4376,7 @@ async fn apply_storyteller_turn(
             {
                 final_asking = outcome.asking;
                 battle_launched |= outcome.battle_launched;
+                post_roll_npc_voiced = outcome.npc_voiced;
                 exchange_seed = if battle_launched {
                     None
                 } else {
@@ -3740,6 +4433,8 @@ async fn apply_storyteller_turn(
     let npc_gender = effective_npc_speech
         .as_ref()
         .map_or("none", |npc| npc.voice_gender.key());
+    let any_npc_voiced =
+        matches!(npc_voiced, Some(crate::speech::Voiced::Played { .. })) || post_roll_npc_voiced;
     app.record_line_and_echo(format!(
         "NARRATIVE turn_done turn={} location={:?} mood={} shot={} voiced={} npc_voiced={} \
          gender={npc_gender} npcs={} plate={} ask={ask_id}",
@@ -3748,9 +4443,9 @@ async fn apply_storyteller_turn(
         turn.music_mood.key(),
         turn.camera_shot.key(),
         matches!(narration_voiced, Some(crate::speech::Voiced::Played { .. })),
-        matches!(npc_voiced, Some(crate::speech::Voiced::Played { .. })),
+        any_npc_voiced,
         state.scene_npcs.len(),
-        render_plate,
+        plate_rendered,
     ));
 }
 
@@ -3819,6 +4514,7 @@ async fn run_post_roll_resolution_beat(
         }
     };
     let followup = sanitize_post_roll_turn(raw_followup);
+    reconcile_npc_renames(app, state, plate_slot, &followup.scene_npcs);
 
     // Apply any non-relocating room state deltas, discoveries, or place mutations revealed by the
     // roll outcome.
@@ -3854,8 +4550,40 @@ async fn run_post_roll_resolution_beat(
         })
         .unwrap_or((None, None, None));
 
+    apply_visual_condition_updates(
+        app,
+        state,
+        party,
+        &followup.visual_condition_updates,
+        &followup.scene_npcs,
+    );
+
     let mut followup_npc = followup.npc_speech.clone();
-    update_scene_npcs(state, false, &followup.scene_npcs, followup_npc.as_ref());
+    let followup_scene_npcs: Vec<SceneNpc> = followup
+        .scene_npcs
+        .iter()
+        .map(TurnSceneNpc::as_scene_npc)
+        .collect();
+    let mut followup_removed: Vec<&str> = followup
+        .scene_npcs
+        .iter()
+        .filter_map(|npc| npc.replaces_name.as_deref())
+        .collect();
+    if let Some(delta) = followup.room_state_delta.as_ref() {
+        for update in &delta.occupant_updates {
+            if let OccupantDelta::Remove { name } = update {
+                followup_removed.push(name.as_str());
+            }
+        }
+    }
+    update_scene_npcs(
+        state,
+        false,
+        false,
+        &followup_scene_npcs,
+        &followup_removed,
+        followup_npc.as_ref(),
+    );
     let _ = spawn_missing_npc_portraits(Arc::clone(app), Arc::clone(plate_slot), &state.scene_npcs);
 
     let mut thinking_label = None;
@@ -3939,7 +4667,8 @@ async fn run_post_roll_resolution_beat(
                         let age = resolved_npc_voice_age(npc, &state.scene_npcs);
                         let profile =
                             VoiceProfile::new(npc.voice_gender, age).with_delivery(npc.delivery);
-                        speech.speak_as(&npc.speaker, profile, &npc.line).await
+                        let voice_key = voice_speaker_for(&state.npc_voice_aliases, &npc.speaker);
+                        speech.speak_as(voice_key, profile, &npc.line).await
                     }
                     None => None,
                 }
@@ -3996,6 +4725,13 @@ async fn run_post_roll_resolution_beat(
             narration_bytes,
             crate::persona::routes::rest_of_narration(&followup.narration),
         );
+        if narration_bytes.is_some_and(|bytes| bytes > 0) {
+            set_active_tv_speech_until(
+                state,
+                plate_slot,
+                Some(tokio::time::Instant::now() + effective_speech_window(narration_bytes)),
+            );
+        }
     }
 
     {
@@ -4042,24 +4778,27 @@ async fn run_post_roll_resolution_beat(
         }
     }
 
-    if followup.render_scene_plate
-        && app.image_generator().generates()
-        && !plate_slot.is_rendering_location(&state.current_location)
-    {
-        trigger_turn_plate_render(
-            app,
-            state,
-            plate_slot,
-            TurnPlateContext {
-                active_place_id,
-                turn: &followup,
-                location_changed: false,
-                cached_plate: cached_plate.as_ref(),
-                room_blueprint: room_blueprint.as_ref(),
-                room_state: room_state.as_ref(),
-            },
-        )
-        .await;
+    if followup.render_scene_plate {
+        if battle_launched || app.battle_session().status().active {
+            app.record_line_and_echo("NARRATIVE plate_skipped reason=battle_active".to_owned());
+        } else if app.image_generator().generates()
+            && !plate_slot.is_rendering_location(&state.current_location)
+        {
+            trigger_turn_plate_render(
+                app,
+                state,
+                plate_slot,
+                TurnPlateContext {
+                    active_place_id,
+                    turn: &followup,
+                    location_changed: false,
+                    cached_plate: cached_plate.as_ref(),
+                    room_blueprint: room_blueprint.as_ref(),
+                    room_state: room_state.as_ref(),
+                },
+            )
+            .await;
+        }
     }
 
     if record_story_lead(
@@ -4094,6 +4833,14 @@ async fn run_post_roll_resolution_beat(
                     already_presented: false,
                 })
             } else {
+                let total_window = delay
+                    .saturating_add(effective_speech_window(npc_bytes))
+                    .min(Duration::from_millis(MAXIMUM_SPEECH_QUEUE_WAIT_MS));
+                set_active_tv_speech_until(
+                    state,
+                    plate_slot,
+                    Some(tokio::time::Instant::now() + total_window),
+                );
                 let follow_app = Arc::clone(app);
                 let follow_handle = tokio::spawn(async move {
                     if !delay.is_zero() {
@@ -4106,6 +4853,11 @@ async fn run_post_roll_resolution_beat(
             }
         } else {
             present_npc_speech(app, &npc, npc_clip, npc_bytes, region_match).await;
+            set_active_tv_speech_until(
+                state,
+                plate_slot,
+                Some(tokio::time::Instant::now() + effective_speech_window(npc_bytes)),
+            );
             followup_has_exchange.then_some(NpcExchangeSeed {
                 npc,
                 clip_name: None,
@@ -4130,6 +4882,7 @@ async fn run_post_roll_resolution_beat(
         asking: asking_from_turn(&followup, Some(roll_summary)),
         battle_launched,
         exchange_seed,
+        npc_voiced: npc_voiced_played,
     })
 }
 
@@ -4175,6 +4928,11 @@ async fn run_npc_exchange_loop(
             seed.region_match,
         )
         .await;
+        set_active_tv_speech_until(
+            state,
+            plate_slot,
+            Some(tokio::time::Instant::now() + effective_speech_window(seed.clip_bytes)),
+        );
     }
 
     let mut beats_remaining = MAXIMUM_NPC_EXCHANGE_BEATS;
@@ -4288,9 +5046,8 @@ async fn run_npc_exchange_loop(
             Some(speech) => {
                 let profile = VoiceProfile::new(target_npc.voice_gender, target_npc.voice_age)
                     .with_delivery(reply.delivery);
-                speech
-                    .speak_as(&target_npc.name, profile, &reply.line)
-                    .await
+                let voice_key = voice_speaker_for(&state.npc_voice_aliases, &target_npc.name);
+                speech.speak_as(voice_key, profile, &reply.line).await
             }
             None => None,
         };
@@ -4329,6 +5086,11 @@ async fn run_npc_exchange_loop(
         };
         let fresh_region = plate_slot.find_speaker_region(&target_npc.name);
         present_npc_speech(app, &spoken, clip_name, clip_bytes, fresh_region).await;
+        set_active_tv_speech_until(
+            state,
+            plate_slot,
+            Some(tokio::time::Instant::now() + effective_speech_window(clip_bytes)),
+        );
 
         app.seats().hear(Some(&target_npc.name), &reply.line);
         record_witnessed_beat(

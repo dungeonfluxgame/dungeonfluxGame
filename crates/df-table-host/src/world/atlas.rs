@@ -36,6 +36,8 @@ pub const MAXIMUM_ZONES_PER_ROOM: usize = 8;
 pub const MAXIMUM_OCCUPANTS_PER_ROOM: usize = 12;
 /// Maximum persistent visual state changes retained inside one room (`ALPHA-063`).
 pub const MAXIMUM_ROOM_STATE_CHANGES: usize = 12;
+/// Maximum NPC visual condition entries retained across a session atlas (`ALPHA-141`).
+pub const MAXIMUM_TRACKED_NPC_CONDITIONS: usize = 64;
 /// Canonical region id for the Free Roam starting seed.
 pub const FREE_ROAM_REGION_ID: &str = "lantern_crossroads_region";
 /// Canonical starting place id for the Free Roam starting seed.
@@ -363,6 +365,8 @@ pub struct AtlasNpc {
     pub voice_age: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portrait_media: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_condition: Option<String>,
 }
 
 /// Closed screen-space anchor used by [`RoomZone`] so scene plates keep furniture and exits
@@ -648,6 +652,9 @@ pub struct WorldAtlas {
     /// Persistent cached NPC portrait media filenames keyed by canonical NPC slug (`ALPHA-113`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub npc_portraits: BTreeMap<String, String>,
+    /// Persistent physical wear/condition notes for NPCs keyed by canonical NPC slug (`ALPHA-141`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub npc_visual_conditions: BTreeMap<String, String>,
 }
 
 /// Closed-schema spatial transition emitted by a Storyteller turn or player travel action.
@@ -1161,6 +1168,7 @@ impl WorldAtlas {
             regions,
             party_location: FREE_ROAM_START_ID.to_owned(),
             npc_portraits: BTreeMap::new(),
+            npc_visual_conditions: BTreeMap::new(),
         }
     }
 
@@ -1217,6 +1225,7 @@ impl WorldAtlas {
             regions,
             party_location: starting_id,
             npc_portraits: BTreeMap::new(),
+            npc_visual_conditions: BTreeMap::new(),
         })
     }
 
@@ -1443,6 +1452,216 @@ impl WorldAtlas {
         None
     }
 
+    /// Sets or clears a persistent visual wear/condition string for `npc_name` (keyed by canonical
+    /// NPC slug, bounded to [`MAXIMUM_TRACKED_NPC_CONDITIONS`]; `ALPHA-141`).
+    pub fn set_npc_visual_condition(&mut self, npc_name: &str, condition: Option<&str>) -> bool {
+        let clean_name = npc_name.trim();
+        let Some(slug) = npc_portrait_key(clean_name) else {
+            return false;
+        };
+        let normalized = normalize_optional_text(condition);
+        let changed = match &normalized {
+            Some(text) => {
+                let inserted = self
+                    .npc_visual_conditions
+                    .insert(slug.clone(), text.clone());
+                while self.npc_visual_conditions.len() > MAXIMUM_TRACKED_NPC_CONDITIONS {
+                    let Some(evict) = self
+                        .npc_visual_conditions
+                        .keys()
+                        .find(|key| key.as_str() != slug.as_str())
+                        .cloned()
+                    else {
+                        break;
+                    };
+                    self.npc_visual_conditions.remove(&evict);
+                }
+                inserted.as_deref() != Some(text.as_str())
+            }
+            None => self.npc_visual_conditions.remove(&slug).is_some(),
+        };
+        for region in self.regions.values_mut() {
+            for node in region.nodes.values_mut() {
+                for npc in &mut node.npcs {
+                    if npc_name_matches(&npc.name, clean_name, &slug) {
+                        npc.visual_condition = normalized.clone();
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    /// Looks up the active persistent visual condition for `npc_name` (`ALPHA-141`).
+    #[must_use]
+    pub fn npc_visual_condition(&self, npc_name: &str) -> Option<&str> {
+        let slug = npc_portrait_key(npc_name.trim())?;
+        self.npc_visual_conditions
+            .get(&slug)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    }
+
+    /// Returns all active NPC visual conditions keyed by canonical NPC slug (`ALPHA-141`).
+    #[must_use]
+    pub fn npc_visual_conditions(&self) -> &BTreeMap<String, String> {
+        &self.npc_visual_conditions
+    }
+
+    /// Reconciles an unnamed/placeholder NPC (e.g. `"Woman Beneath the Stall"`) being revealed
+    /// under their real name (e.g. `"Nell Bracken"`), migrating cached portrait & visual
+    /// condition and renaming or deduplicating occupants across every region (`ALPHA-144`).
+    pub fn rename_npc(&mut self, old_name: &str, new_name: &str, new_look: Option<&str>) -> bool {
+        let clean_old = old_name.trim();
+        let clean_new = new_name.trim();
+        let (Some(old_slug), Some(new_slug)) =
+            (npc_portrait_key(clean_old), npc_portrait_key(clean_new))
+        else {
+            return false;
+        };
+        if old_slug == new_slug && clean_old.eq_ignore_ascii_case(clean_new) {
+            return false;
+        }
+        let clean_look = normalize_optional_text(new_look);
+        let mut changed = false;
+
+        if old_slug != new_slug {
+            if let Some(portrait) = self.npc_portraits.remove(&old_slug) {
+                self.npc_portraits
+                    .entry(new_slug.clone())
+                    .or_insert(portrait);
+                changed = true;
+            }
+            if let Some(condition) = self.npc_visual_conditions.remove(&old_slug) {
+                self.npc_visual_conditions
+                    .entry(new_slug.clone())
+                    .or_insert(condition);
+                changed = true;
+            }
+        }
+
+        let migrated_portrait = self.npc_portraits.get(&new_slug).cloned();
+        let migrated_condition = self.npc_visual_conditions.get(&new_slug).cloned();
+        let conditions = self.npc_visual_conditions.clone();
+
+        for region in self.regions.values_mut() {
+            for node in region.nodes.values_mut() {
+                if let Some(room_state) = node.room_state.as_mut() {
+                    let old_idx = room_state
+                        .occupants
+                        .iter()
+                        .position(|occ| npc_name_matches(&occ.name, clean_old, &old_slug));
+                    let new_idx = room_state
+                        .occupants
+                        .iter()
+                        .position(|occ| npc_name_matches(&occ.name, clean_new, &new_slug));
+                    match (old_idx, new_idx) {
+                        (Some(oi), Some(ni)) if oi != ni => {
+                            let old_occ = room_state.occupants.remove(oi);
+                            let target_idx = if oi < ni { ni - 1 } else { ni };
+                            if let Some(target) = room_state.occupants.get_mut(target_idx) {
+                                if target.portrait_media.is_none() {
+                                    target.portrait_media = old_occ
+                                        .portrait_media
+                                        .or_else(|| migrated_portrait.clone());
+                                }
+                                if target.look.trim().is_empty() {
+                                    target.look = clean_look.clone().unwrap_or(old_occ.look);
+                                }
+                                if target.voice_gender.is_none() {
+                                    target.voice_gender = old_occ.voice_gender;
+                                }
+                                if target.voice_age.is_none() {
+                                    target.voice_age = old_occ.voice_age;
+                                }
+                            }
+                            node.npcs =
+                                mirror_occupants_to_npcs(&room_state.occupants, &conditions);
+                            changed = true;
+                        }
+                        (Some(oi), _) => {
+                            if let Some(occ) = room_state.occupants.get_mut(oi) {
+                                occ.name = clean_new.to_owned();
+                                if let Some(look) = &clean_look {
+                                    occ.look = look.clone();
+                                }
+                                if occ.portrait_media.is_none() {
+                                    occ.portrait_media = migrated_portrait.clone();
+                                }
+                            }
+                            node.npcs =
+                                mirror_occupants_to_npcs(&room_state.occupants, &conditions);
+                            changed = true;
+                        }
+                        (None, Some(ni)) => {
+                            if let Some(occ) = room_state.occupants.get_mut(ni)
+                                && occ.portrait_media.is_none()
+                                && migrated_portrait.is_some()
+                            {
+                                occ.portrait_media = migrated_portrait.clone();
+                                changed = true;
+                            }
+                            if changed {
+                                node.npcs =
+                                    mirror_occupants_to_npcs(&room_state.occupants, &conditions);
+                            }
+                        }
+                        (None, None) => {}
+                    }
+                } else {
+                    let old_idx = node
+                        .npcs
+                        .iter()
+                        .position(|npc| npc_name_matches(&npc.name, clean_old, &old_slug));
+                    let new_idx = node
+                        .npcs
+                        .iter()
+                        .position(|npc| npc_name_matches(&npc.name, clean_new, &new_slug));
+                    match (old_idx, new_idx) {
+                        (Some(oi), Some(ni)) if oi != ni => {
+                            let old_npc = node.npcs.remove(oi);
+                            let target_idx = if oi < ni { ni - 1 } else { ni };
+                            if let Some(target) = node.npcs.get_mut(target_idx) {
+                                if target.portrait_media.is_none() {
+                                    target.portrait_media = old_npc
+                                        .portrait_media
+                                        .or_else(|| migrated_portrait.clone());
+                                }
+                                if target.visual_condition.is_none() {
+                                    target.visual_condition = old_npc
+                                        .visual_condition
+                                        .or_else(|| migrated_condition.clone());
+                                }
+                                if target.look.trim().is_empty() {
+                                    target.look = clean_look.clone().unwrap_or(old_npc.look);
+                                }
+                            }
+                            changed = true;
+                        }
+                        (Some(oi), _) => {
+                            if let Some(npc) = node.npcs.get_mut(oi) {
+                                npc.name = clean_new.to_owned();
+                                if let Some(look) = &clean_look {
+                                    npc.look = look.clone();
+                                }
+                                if npc.portrait_media.is_none() {
+                                    npc.portrait_media = migrated_portrait.clone();
+                                }
+                                if npc.visual_condition.is_none() {
+                                    npc.visual_condition = migrated_condition.clone();
+                                }
+                            }
+                            changed = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        changed
+    }
+
     /// Marks `place_id`'s cached scene plate dirty so the next visit re-renders from it.
     pub fn mark_plate_dirty(&mut self, place_id: &str) -> Result<(), AtlasError> {
         let node = self.require_node_mut(place_id)?;
@@ -1485,6 +1704,7 @@ impl WorldAtlas {
         initial_state: RoomState,
     ) -> Result<bool, AtlasError> {
         let cached_portraits = self.npc_portraits.clone();
+        let conditions = self.npc_visual_conditions.clone();
         let node = self.require_node_mut(place_id)?;
         if node.room_blueprint.is_some() {
             return Ok(false);
@@ -1507,7 +1727,7 @@ impl WorldAtlas {
                 }
             }
         }
-        let mirrored_npcs = mirror_occupants_to_npcs(&clean_state.occupants);
+        let mirrored_npcs = mirror_occupants_to_npcs(&clean_state.occupants, &conditions);
 
         node.room_blueprint = Some(clean_blueprint);
         node.room_state = Some(clean_state);
@@ -1530,6 +1750,7 @@ impl WorldAtlas {
         delta: &RoomStateDelta,
     ) -> Result<(), AtlasError> {
         let cached_portraits = self.npc_portraits.clone();
+        let conditions = self.npc_visual_conditions.clone();
         let node = self.require_node_mut(place_id)?;
         let valid_zones: Option<BTreeSet<String>> = node.room_blueprint.as_ref().map(|bp| {
             bp.zones
@@ -1654,7 +1875,7 @@ impl WorldAtlas {
         }
 
         if occupants_changed {
-            node.npcs = mirror_occupants_to_npcs(&staged.occupants);
+            node.npcs = mirror_occupants_to_npcs(&staged.occupants, &conditions);
         }
         if (delta.plate_dirty || added_state_change)
             && let Some(plate) = node.cached_plate.as_mut()
@@ -1666,18 +1887,33 @@ impl WorldAtlas {
     }
 
     /// Renders structured JSON describing the current place's locked [`RoomBlueprint`] and
-    /// [`RoomState`] (plus `needs_blueprint`) for Storyteller turn-fact injection (`ALPHA-063`).
+    /// [`RoomState`] (plus `needs_blueprint` and active occupant `npc_visual_conditions`) for
+    /// Storyteller turn-fact injection (`ALPHA-063`, `ALPHA-141`).
     #[must_use]
     pub fn render_room_context_json(&self) -> Value {
         let Some(current) = self.current_node() else {
             return Value::Null;
         };
+        let npc_conditions: BTreeMap<String, String> = current
+            .room_state
+            .as_ref()
+            .map(|rs| {
+                rs.occupants
+                    .iter()
+                    .filter_map(|occ| {
+                        self.npc_visual_condition(&occ.name)
+                            .map(|cond| (occ.name.clone(), cond.to_owned()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         json!({
             "place_id": current.id,
             "place_name": current.name,
             "needs_blueprint": current.room_blueprint.is_none(),
             "room_blueprint": current.room_blueprint,
             "room_state": current.room_state,
+            "npc_visual_conditions": npc_conditions,
         })
     }
 
@@ -2008,7 +2244,10 @@ fn trim_party_staging(staging: PartyStaging) -> PartyStaging {
     }
 }
 
-fn mirror_occupants_to_npcs(occupants: &[RoomOccupant]) -> Vec<AtlasNpc> {
+fn mirror_occupants_to_npcs(
+    occupants: &[RoomOccupant],
+    conditions: &BTreeMap<String, String>,
+) -> Vec<AtlasNpc> {
     occupants
         .iter()
         .take(MAXIMUM_NPCS_PER_PLACE)
@@ -2018,6 +2257,8 @@ fn mirror_occupants_to_npcs(occupants: &[RoomOccupant]) -> Vec<AtlasNpc> {
             voice_gender: occ.voice_gender.clone(),
             voice_age: occ.voice_age.clone(),
             portrait_media: occ.portrait_media.clone(),
+            visual_condition: npc_portrait_key(&occ.name)
+                .and_then(|slug| conditions.get(&slug).cloned()),
         })
         .collect()
 }
@@ -3434,6 +3675,7 @@ mod tests {
                     voice_gender: Some("male".to_owned()),
                     voice_age: None,
                     portrait_media: None,
+                    visual_condition: None,
                 }],
             )
             .unwrap();
@@ -3450,6 +3692,7 @@ mod tests {
                     voice_gender: Some("female".to_owned()),
                     voice_age: None,
                     portrait_media: None,
+                    visual_condition: None,
                 }],
             )
             .unwrap();
@@ -3494,6 +3737,7 @@ mod tests {
                 voice_gender: None,
                 voice_age: None,
                 portrait_media: None,
+                visual_condition: None,
             });
             lighthouse
                 .thing_notes
@@ -3603,6 +3847,7 @@ mod tests {
                     voice_gender: Some("female".to_owned()),
                     voice_age: None,
                     portrait_media: None,
+                    visual_condition: None,
                 }],
             )
             .unwrap();
@@ -4143,5 +4388,83 @@ mod tests {
         .expect("legacy RoomOccupant deserializes");
         assert_eq!(legacy.voice_age, None);
         assert_eq!(legacy.portrait_media, None);
+    }
+
+    #[test]
+    fn alpha_144_and_141_atlas_rename_npc_migrates_portrait_condition_and_deduplicates() {
+        let mut atlas = WorldAtlas::seed_free_roam();
+        atlas
+            .install_room_blueprint(
+                "wayfarers_rest",
+                sample_tavern_blueprint(),
+                RoomState {
+                    party_staging: PartyStaging::Threshold {
+                        entrance: "Oak door.".to_owned(),
+                    },
+                    occupants: vec![RoomOccupant {
+                        name: "Woman Beneath the Stall".to_owned(),
+                        look: "shaking woman in a torn wool shawl".to_owned(),
+                        voice_gender: Some("female".to_owned()),
+                        voice_age: Some("adult".to_owned()),
+                        portrait_media: None,
+                        zone_id: "oak_bar".to_owned(),
+                        activity: "huddling behind crates".to_owned(),
+                    }],
+                    state_changes: Vec::new(),
+                },
+            )
+            .expect("install blueprint");
+        atlas.set_npc_portrait(
+            "Woman Beneath the Stall",
+            "npc-portrait-demo-woman-beneath-the-stall.png".to_owned(),
+        );
+        assert!(atlas.set_npc_visual_condition(
+            "Woman Beneath the Stall",
+            Some("drenched in sewer muck and grime")
+        ));
+        assert_eq!(
+            atlas.npc_visual_condition("Woman Beneath the Stall"),
+            Some("drenched in sewer muck and grime")
+        );
+
+        assert!(atlas.rename_npc(
+            "Woman Beneath the Stall",
+            "Nell Bracken",
+            Some("wiry courier in a torn wool shawl")
+        ));
+        assert_eq!(
+            atlas.npc_portrait("Nell Bracken"),
+            Some("npc-portrait-demo-woman-beneath-the-stall.png")
+        );
+        assert_eq!(atlas.npc_portrait("Woman Beneath the Stall"), None);
+        assert_eq!(
+            atlas.npc_visual_condition("Nell Bracken"),
+            Some("drenched in sewer muck and grime")
+        );
+        assert_eq!(atlas.npc_visual_condition("Woman Beneath the Stall"), None);
+
+        let room = atlas
+            .node("wayfarers_rest")
+            .unwrap()
+            .room_state
+            .as_ref()
+            .unwrap();
+        assert_eq!(room.occupants.len(), 1);
+        assert_eq!(room.occupants[0].name, "Nell Bracken");
+        assert_eq!(
+            room.occupants[0].portrait_media.as_deref(),
+            Some("npc-portrait-demo-woman-beneath-the-stall.png")
+        );
+        let mirrored = &atlas.node("wayfarers_rest").unwrap().npcs;
+        assert_eq!(mirrored.len(), 1);
+        assert_eq!(mirrored[0].name, "Nell Bracken");
+        assert_eq!(
+            mirrored[0].visual_condition.as_deref(),
+            Some("drenched in sewer muck and grime")
+        );
+
+        // Clearing condition removes it cleanly.
+        assert!(atlas.set_npc_visual_condition("Nell Bracken", None));
+        assert_eq!(atlas.npc_visual_condition("Nell Bracken"), None);
     }
 }

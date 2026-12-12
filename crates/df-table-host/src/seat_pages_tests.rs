@@ -776,3 +776,93 @@ async fn seat_pages_surfaces_cached_npc_portrait_for_who_is_here_and_media_links
         "NPC portrait field must be picked up by media_links for ?ml= signing: {signed_media:?}"
     );
 }
+
+#[tokio::test]
+async fn media_links_signs_all_clue_pictures_and_reconcile_restores_persisted_evidence() {
+    use df_playground::clues::ClueNote;
+    use df_playground::overlay::Edit;
+    use df_playground::scene::SceneChange;
+
+    let running = crate::test_support::start(&crate::test_support::STARTER_FILES).await;
+    let state = &running.state;
+    let fixtures = state.playground().files().assets().join("fixtures");
+    std::fs::create_dir_all(&fixtures).expect("create fixtures dir");
+    let fixture_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/playground/fixtures/painters_day.json");
+    std::fs::copy(&fixture_src, fixtures.join("painters_day.json"))
+        .expect("copy painters_day.json");
+    crate::playground::reconcile_fixtures(state).expect("reconcile fixtures");
+    let _ = crate::playground::go_fixture(state, "painters_day.json").await;
+    let media_dir = crate::media_library::media_directory(state.playground().files());
+    std::fs::create_dir_all(&media_dir).expect("create media dir");
+    std::fs::write(media_dir.join("clue-ev-1.png"), b"\x89PNG\r\n\x1a\n1").unwrap();
+    std::fs::write(media_dir.join("clue-ev-2.png"), b"\x89PNG\r\n\x1a\n2").unwrap();
+
+    // 1. Verify media_links extracts BOTH `picture` and every filename in `pictures: Vec<String>`.
+    let note = ClueNote {
+        id: "harbour_ledger".to_owned(),
+        name: "Harbour Ledger".to_owned(),
+        detail: "Scraped ink on page 14.".to_owned(),
+        worked_out: false,
+        picture: Some("clue-ev-1.png".to_owned()),
+        pictures: vec!["clue-ev-2.png".to_owned()],
+    };
+    let payload = serde_json::to_vec(&note).expect("serialize clue note");
+    let extracted = crate::media_links::extract_media_names(&payload);
+    assert_eq!(extracted, vec!["clue-ev-1.png", "clue-ev-2.png"]);
+
+    // 2. Persist evidence pictures + a dismissed clue in clues-state.json, then overwrite live
+    //    TV board with plain picture-less notes (simulating a Storyteller lead sync) and verify
+    //    `reconcile_live_clues` restores both evidence photos and filters out the dismissed clue.
+    let mut saved = crate::seat::live_state::PersistedCluesState::default();
+    saved.notes.push(note.clone());
+    saved.record_dismissed(
+        ClueNote {
+            id: "stale_rumor".to_owned(),
+            name: "Stale Rumor".to_owned(),
+            detail: "Already dismissed.".to_owned(),
+            worked_out: false,
+            picture: None,
+            pictures: Vec::new(),
+        },
+        1,
+    );
+    crate::seat::live_state::save_clues_state(state, &saved);
+
+    crate::playground::apply_scene_changes(
+        state,
+        vec![SceneChange::Clues {
+            notes: vec![
+                ClueNote {
+                    id: "harbour_ledger".to_owned(),
+                    name: "Harbour Ledger".to_owned(),
+                    detail: "Scraped ink on page 14.".to_owned(),
+                    worked_out: false,
+                    picture: None,
+                    pictures: Vec::new(),
+                },
+                ClueNote {
+                    id: "stale_rumor".to_owned(),
+                    name: "Stale Rumor".to_owned(),
+                    detail: "Already dismissed.".to_owned(),
+                    worked_out: false,
+                    picture: None,
+                    pictures: Vec::new(),
+                },
+            ],
+        }],
+    )
+    .await
+    .expect("apply initial clues");
+
+    crate::seat_pages::reconcile_live_clues(state).await;
+    let Edit::Set(board) = state.playground().snapshot().scene.clues else {
+        panic!("clue board must stay populated");
+    };
+    assert_eq!(board.notes.len(), 1);
+    assert_eq!(board.notes[0].id, "harbour_ledger");
+    assert_eq!(
+        board.notes[0].all_pictures(),
+        vec!["clue-ev-1.png", "clue-ev-2.png"]
+    );
+}

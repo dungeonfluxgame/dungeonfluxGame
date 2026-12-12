@@ -7,8 +7,9 @@ use super::fixtures::{
     boundary_failed, dice_drawn, operation_of, received, spawned, step_finished,
 };
 use super::{
-    DegradedNotice, EventLevel, HistoryFilter, HostEventSink, LossCause, Losses, MemoryOutlet,
-    ObservedRecord, OutletError, OutletStatus, RecordClass, RecordOutlet,
+    AttributeValue, DegradedNotice, EventLevel, HistoryFilter, HostEventSink, LossCause, Losses,
+    MemoryOutlet, ObservedRecord, OutletError, OutletStatus, RecordClass, RecordOutlet,
+    RecordSeverity, compose_shared_path,
 };
 use crate::event_log::EventLog;
 
@@ -370,4 +371,145 @@ fn a_refusal_and_a_later_loss_after_accept_share_the_one_degraded_line() {
 fn health_has_no_shared_path_part_when_the_sink_has_no_shared_path() {
     let (sink, _log, _clock) = sink();
     assert_eq!(sink.health().shared, None);
+}
+
+#[test]
+fn deliver_line_extracts_leading_session_real_event_kind_and_severity() {
+    let (sink, _log, _clock) = sink();
+    sink.deliver_line("session=13701670 NARRATIVE turn_done turn=3");
+    sink.deliver_line("session=13701670 HOST media_refused reason=unsigned file=head-3.png");
+    sink.deliver_line("session=13701670 SPEND billed kind=text micro_usd=420");
+    sink.deliver_line("session=13701670 NARRATIVE turn_failed error=timeout");
+    sink.deliver_line("session=13701670 SPEECH key_terms_unavailable error=no_layout");
+    sink.deliver_line("session=13701670 TEMPO prepared profiles=5 reused=5 composed=0 failed=0");
+    sink.deliver_line("HOST spool failed cause=io");
+    sink.deliver_line("NARRATIVE turn_cancelled reason=stopped");
+    sink.deliver_line("HOST panic message=boom");
+    sink.deliver_line("TEMPO cue_rejected reason=stale");
+    sink.deliver_line("NARRATIVE tempo_warning action=signal error=no_table");
+
+    let records = sink.query(&HistoryFilter::default(), 20).records;
+    assert_eq!(records.len(), 11);
+
+    let session_attr = |record: &ObservedRecord| {
+        record
+            .attributes
+            .iter()
+            .find(|(name, _)| name == "df.session")
+            .map(|(_, value)| value.clone())
+    };
+    let event_attr = |record: &ObservedRecord| {
+        record
+            .attributes
+            .iter()
+            .find(|(name, _)| name == "df.event")
+            .map(|(_, value)| value.clone())
+    };
+
+    assert_eq!(
+        session_attr(&records[0]),
+        Some(AttributeValue::Text("13701670".to_owned()))
+    );
+    assert_eq!(records[0].kind, "NARRATIVE.turn_done");
+    assert_eq!(
+        event_attr(&records[0]),
+        Some(AttributeValue::Text("NARRATIVE.turn_done".to_owned()))
+    );
+    assert_eq!(records[0].severity, RecordSeverity::Info);
+
+    assert_eq!(
+        session_attr(&records[1]),
+        Some(AttributeValue::Text("13701670".to_owned()))
+    );
+    assert_eq!(records[1].kind, "HOST.media_refused");
+    assert_eq!(records[1].severity, RecordSeverity::Warn);
+
+    assert_eq!(records[2].kind, "SPEND.billed");
+    assert_eq!(records[2].severity, RecordSeverity::Info);
+
+    assert_eq!(records[3].kind, "NARRATIVE.turn_failed");
+    assert_eq!(records[3].severity, RecordSeverity::Error);
+
+    assert_eq!(records[4].kind, "SPEECH.key_terms_unavailable");
+    assert_eq!(records[4].severity, RecordSeverity::Warn);
+
+    assert_eq!(records[5].kind, "TEMPO.prepared");
+    assert_eq!(records[5].severity, RecordSeverity::Info);
+
+    assert_eq!(session_attr(&records[6]), None);
+    assert_eq!(records[6].kind, "HOST.spool");
+    assert_eq!(records[6].severity, RecordSeverity::Error);
+
+    assert_eq!(records[7].kind, "NARRATIVE.turn_cancelled");
+    assert_eq!(records[7].severity, RecordSeverity::Warn);
+
+    assert_eq!(records[8].kind, "HOST.panic");
+    assert_eq!(records[8].severity, RecordSeverity::Error);
+
+    assert_eq!(records[9].kind, "TEMPO.cue_rejected");
+    assert_eq!(records[9].severity, RecordSeverity::Warn);
+
+    assert_eq!(records[10].kind, "NARRATIVE.tempo_warning");
+    assert_eq!(records[10].severity, RecordSeverity::Warn);
+}
+
+#[test]
+fn deliver_line_indexes_session_column_in_sqlite_telemetry_store() {
+    let directory = tempfile::TempDir::new().expect("a directory");
+    let root = directory.path().join("telemetry");
+    let (path, _line) = compose_shared_path(Some(&root));
+    let path = path.expect("the shared path opens");
+    let sink = HostEventSink::new(
+        Arc::new(EventLog::default()),
+        Arc::new(ManualClock::starting_at(10_000)),
+    )
+    .with_outlet(path.outlet());
+
+    sink.deliver_line("session=13701670 NARRATIVE turn_done turn=1");
+    sink.deliver_line("session=99887766 HOST media_refused reason=unsigned file=head-3.png");
+    path.shutdown(std::time::Duration::from_secs(10))
+        .expect("the store drains cleanly");
+
+    let mut reader = df_telemetry::DiagnosticReader::open(&root).expect("read-only reader");
+    let filtered = reader
+        .query(
+            &df_telemetry::QueryFilter {
+                session: Some("13701670".to_owned()),
+                ..df_telemetry::QueryFilter::default()
+            },
+            0,
+            100,
+        )
+        .expect("query succeeds");
+    assert_eq!(filtered.records.len(), 1);
+    assert!(
+        filtered.records[0]
+            .otlp
+            .windows("NARRATIVE.turn_done".len())
+            .any(|window| window == b"NARRATIVE.turn_done")
+    );
+    assert!(
+        !filtered.records[0]
+            .otlp
+            .windows("session13701670".len())
+            .any(|window| window == b"session13701670")
+    );
+    let warn_only = reader
+        .query(
+            &df_telemetry::QueryFilter {
+                session: Some("99887766".to_owned()),
+                minimum_severity: Some(13),
+                ..df_telemetry::QueryFilter::default()
+            },
+            0,
+            100,
+        )
+        .expect("severity query succeeds");
+    assert_eq!(warn_only.records.len(), 1);
+    assert!(
+        warn_only.records[0]
+            .otlp
+            .windows("HOST.media_refused".len())
+            .any(|window| window == b"HOST.media_refused")
+    );
 }

@@ -150,10 +150,34 @@ pub fn shown(
     layer.set_attribute("role", "dialog")?;
     layer.set_attribute("aria-label", &note.name)?;
     layer.set_attribute("data-clue-id", &note.id)?;
-    if let Some(picture) = photo(
+    let pictures = note.all_pictures();
+    if pictures.len() > 1 {
+        let gallery = element(document, "div", "tv-shown-clue-gallery")?;
+        if let Some(primary) = photo(
+            document,
+            "tv-shown-clue-image",
+            pictures.first().copied(),
+            &note.name,
+        )? {
+            append(&gallery, &primary)?;
+        }
+        let strip = element(document, "div", "tv-shown-clue-strip")?;
+        for (idx, media) in pictures.iter().enumerate() {
+            if let Some(thumb) = photo(
+                document,
+                "tv-shown-clue-thumb",
+                Some(media),
+                &format!("{} evidence {}", note.name, idx + 1),
+            )? {
+                append(&strip, &thumb)?;
+            }
+        }
+        append(&gallery, &strip)?;
+        append(&layer, &gallery)?;
+    } else if let Some(picture) = photo(
         document,
         "tv-shown-clue-image",
-        note.picture.as_deref(),
+        pictures.first().copied(),
         &note.name,
     )? {
         append(&layer, &picture)?;

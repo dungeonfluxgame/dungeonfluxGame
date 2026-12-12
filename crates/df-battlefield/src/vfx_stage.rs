@@ -6,9 +6,12 @@
 //! their own motion to the velocity picture, effects blend over them (premultiplied) and leave
 //! the velocity as it is, so the blur smears only what moves. It reports each effect's start and
 //! end to the host, which records them as `BATTLE vfx` lines.
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
-use wasm_bindgen_futures::spawn_local;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
 
 use countersplat_render::camera::Mat4;
 
@@ -19,21 +22,23 @@ use crate::figures::{Pose, Vertex};
 use crate::footsteps::{FOOTSTEP_FAMILY, Footsteps, Walker};
 use crate::motion_blur::VELOCITY_FORMAT;
 use crate::post::SCENE_FORMAT;
-use crate::sprites::{Sprite, SpriteArt, SpriteVertex, add_sprite, picture_tint, side_rim};
+use crate::sprites::{Facing, Sprite, SpriteVertex, add_sprite, picture_tint, side_rim};
 use crate::status::{Bearer, BodyLook, PictureLook, Status, add_shadow, add_status, body_slots};
 use crate::vfx::{MAX_FAMILIES, Shader, VfxManifest};
 use crate::vfx_play::{Aim, Landing, Place, Staged, StagedArea, VfxPlay};
 use crate::vfx_shapes::{Mask, Paint, VfxVertex, billboard};
 use crate::wire::{
-    CreatureSize, CueKind, FeedLine, GridView, Side, VFX_MANIFEST_FILE, VfxLogEntry, VfxLogReport,
-    VfxPhase, vfx_file_address, vfx_log_address,
+    CombatantView, CreatureSize, CueKind, FeedLine, GridView, Side, VFX_MANIFEST_FILE, VfxLogEntry,
+    VfxLogReport, VfxPhase, vfx_file_address, vfx_log_address,
 };
 
 const SHADER: &str = include_str!("vfx.wgsl");
 /// The stage uniform: two matrices, the eye and clock, the view's size and the family table.
 const STAGE_BYTES: u64 = 160 + MAX_FAMILIES as u64 * 32;
-/// The most sprite pictures the array holds.
+/// The most static sprite pictures the array holds.
 const MOST_SPRITES: usize = 64;
+/// Extra texture array layers reserved for runtime custom hero & NPC standee cutouts (`ALPHA-153`).
+const DYNAMIC_STANDEE_SLOTS: u32 = 16;
 /// The effects' log is sent at most this often, in milliseconds.
 const LOG_EVERY_MS: f64 = 1000.0;
 /// A figure's base radius for each square of the creature's space, in metres.
@@ -96,6 +101,19 @@ pub struct FigureState<'a> {
     /// Whether its rigged model stands for it (`model_stage`): it is dressed, but its sprite is
     /// not drawn.
     pub modelled: bool,
+    /// Optional custom cutout standee URL (`CombatantVisual::standee_url`).
+    pub standee_url: Option<&'a str>,
+    /// Whether this combatant carries custom tabletop visual metadata (suppressing hardcoded demo
+    /// `hero-3`/`hero-4` overrides).
+    pub has_custom_visual: bool,
+}
+
+type PendingStandee = (String, Option<Vec<u8>>);
+
+enum DynamicStandeeSlot {
+    Loading,
+    Ready { layer: u32 },
+    Failed,
 }
 
 /// How a modelled figure looks this frame: what its sprite would be tinted, flashed and faded by.
@@ -156,6 +174,13 @@ pub struct VfxStage {
     family_table: Vec<u8>,
     /// Each art id's layer in the sprite array.
     layers: BTreeMap<String, u32>,
+    /// The sprite texture array kept alive so dynamic hero/NPC standees upload into reserved slots.
+    sprite_texture: Option<wgpu::Texture>,
+    layer_px: [u32; 2],
+    static_layer_count: u32,
+    dynamic_layers_used: u32,
+    dynamic_standees: BTreeMap<String, DynamicStandeeSlot>,
+    pending_standees: Rc<RefCell<Vec<PendingStandee>>>,
     play: VfxPlay,
     /// The dust the walkers kick up.
     footsteps: Footsteps,
@@ -337,6 +362,12 @@ impl VfxStage {
             families: BTreeMap::new(),
             family_table: vec![0; MAX_FAMILIES * 32],
             layers: BTreeMap::new(),
+            sprite_texture: None,
+            layer_px: [256, 384],
+            static_layer_count: 0,
+            dynamic_layers_used: 0,
+            dynamic_standees: BTreeMap::new(),
+            pending_standees: Rc::new(RefCell::new(Vec::new())),
             play: VfxPlay::default(),
             footsteps: Footsteps::default(),
             figures: Vec::new(),
@@ -415,20 +446,97 @@ impl VfxStage {
         }
         self.family_table = table;
         let size = manifest.sprites.layer_px;
-        let texture = sprite_array(device, size, library.pictures.len() as u32);
+        let static_count = library.pictures.len() as u32;
+        let texture = sprite_array(
+            device,
+            size,
+            static_count.saturating_add(DYNAMIC_STANDEE_SLOTS),
+        );
         self.layers.clear();
         for (layer, (id, rgba)) in library.pictures.iter().enumerate() {
             write_layer(queue, &texture, size, layer as u32, rgba);
             self.layers.insert(id.clone(), layer as u32);
         }
         self.bind_group = bind(device, &self.layout, &self.uniform, &texture, &self.sampler);
+        self.sprite_texture = Some(texture);
+        self.layer_px = size;
+        self.static_layer_count = static_count;
+        self.dynamic_layers_used = 0;
+        self.dynamic_standees.clear();
+        self.pending_standees.borrow_mut().clear();
         self.library = Some(manifest);
     }
 
-    /// Whether combatant `id` of `kind` and `size` is drawn as a picture (and its stand-in body
-    /// is not).
-    pub fn has_art(&self, id: &str, kind: &str, size: CreatureSize) -> bool {
-        self.art_layer(id, kind, size).is_some()
+    /// Uploads any decoded custom standee PNGs into reserved GPU texture-array layers and starts
+    /// background fetches for any newly seen `CombatantVisual::standee_url` (`ALPHA-153`).
+    pub fn ensure_standees(&mut self, queue: &wgpu::Queue, combatants: &[CombatantView]) {
+        let Some(texture) = self.sprite_texture.as_ref() else {
+            return;
+        };
+        let expected_bytes = (self.layer_px[0] as usize)
+            .saturating_mul(self.layer_px[1] as usize)
+            .saturating_mul(4);
+        let ready: Vec<(String, Option<Vec<u8>>)> =
+            std::mem::take(&mut *self.pending_standees.borrow_mut());
+        for (url, decoded) in ready {
+            match decoded {
+                Some(rgba)
+                    if rgba.len() == expected_bytes
+                        && self.dynamic_layers_used < DYNAMIC_STANDEE_SLOTS =>
+                {
+                    let layer = self.static_layer_count + self.dynamic_layers_used;
+                    self.dynamic_layers_used += 1;
+                    write_layer(queue, texture, self.layer_px, layer, &rgba);
+                    self.dynamic_standees
+                        .insert(url, DynamicStandeeSlot::Ready { layer });
+                }
+                _ => {
+                    self.dynamic_standees
+                        .insert(url, DynamicStandeeSlot::Failed);
+                }
+            }
+        }
+        let [width, height] = self.layer_px;
+        for combatant in combatants {
+            let Some(url) = combatant
+                .visual
+                .as_ref()
+                .and_then(|visual| visual.standee_url.as_deref())
+                .filter(|url| url.starts_with('/'))
+            else {
+                continue;
+            };
+            if self.dynamic_standees.contains_key(url) {
+                continue;
+            }
+            if self.dynamic_layers_used >= DYNAMIC_STANDEE_SLOTS {
+                continue;
+            }
+            let owned_url = url.to_owned();
+            self.dynamic_standees
+                .insert(owned_url.clone(), DynamicStandeeSlot::Loading);
+            let pending = Rc::clone(&self.pending_standees);
+            spawn_local(async move {
+                let rgba = match fetch::bytes(&owned_url).await {
+                    Ok(bytes) => decode_standee_rgba(&bytes, width, height).await.ok(),
+                    Err(_) => None,
+                };
+                pending.borrow_mut().push((owned_url, rgba));
+            });
+        }
+    }
+
+    /// Whether combatant `id` has a sprite (custom standee or manifest art).
+    pub fn has_art_for(
+        &self,
+        id: &str,
+        kind: &str,
+        size: CreatureSize,
+        standee_url: Option<&str>,
+        has_custom_visual: bool,
+    ) -> bool {
+        self.art_layer_for(id, kind, size, standee_url, has_custom_visual)
+            .is_some()
     }
 
     /// The art id of combatant `id` of `kind` and `size` (`sprites::SpriteManifest::art_for`),
@@ -453,10 +561,28 @@ impl VfxStage {
         })
     }
 
-    fn art_layer(&self, id: &str, kind: &str, size: CreatureSize) -> Option<(u32, &SpriteArt)> {
+    fn art_layer_for(
+        &self,
+        id: &str,
+        kind: &str,
+        size: CreatureSize,
+        standee_url: Option<&str>,
+        has_custom_visual: bool,
+    ) -> Option<(u32, Facing, bool)> {
+        if let Some(url) = standee_url
+            && let Some(DynamicStandeeSlot::Ready { layer }) = self.dynamic_standees.get(url)
+        {
+            return Some((*layer, Facing::Front, false));
+        }
         let sprites = &self.library.as_ref()?.sprites;
-        let art = sprites.art_for(id, kind, size)?;
-        Some((*self.layers.get(art)?, sprites.art.get(art)?))
+        let art_id = if has_custom_visual {
+            sprites.art_for_fallback(kind, size)?
+        } else {
+            sprites.art_for(id, kind, size)?
+        };
+        let layer = *self.layers.get(art_id)?;
+        let art = sprites.art.get(art_id)?;
+        Some((layer, art.faces, art.silhouette))
     }
 
     /// Plays `line`'s cue on `grid`, its creatures where `place_of` says they stood and when they
@@ -653,7 +779,13 @@ impl VfxStage {
         }
         let mut kept = Vec::with_capacity(figures.len());
         for figure in figures {
-            let Some((layer, art)) = self.art_layer(figure.id, figure.kind, figure.size) else {
+            let Some((layer, faces, silhouette)) = self.art_layer_for(
+                figure.id,
+                figure.kind,
+                figure.size,
+                figure.standee_url,
+                figure.has_custom_visual,
+            ) else {
                 continue;
             };
             let statuses = self.statuses(figure);
@@ -674,8 +806,8 @@ impl VfxStage {
                     side: figure.side,
                     pose: figure.pose,
                     layer,
-                    faces: art.faces,
-                    silhouette: art.silhouette,
+                    faces,
+                    silhouette,
                     flash: self.play.flash(figure.id, now_ms),
                     flash_family: self.play.flash_family(figure.id, now_ms).unwrap_or(0),
                     look,
@@ -958,6 +1090,52 @@ impl VfxStage {
             let _ = fetch::post_text(&address, &body).await;
         });
     }
+}
+
+/// Decodes PNG or WebP standee bytes into straight RGBA8 pixels sized `width x height` via the
+/// browser's `ImageBitmap` + `OffscreenCanvas` pipeline.
+async fn decode_standee_rgba(bytes: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let window = web_sys::window().ok_or_else(|| "no window".to_owned())?;
+    let array = js_sys::Uint8Array::from(bytes);
+    let parts = js_sys::Array::of1(&array.into());
+    let blob = web_sys::Blob::new_with_u8_array_sequence(&parts)
+        .map_err(|_| "standee blob failed".to_owned())?;
+    let bitmap_promise = window
+        .create_image_bitmap_with_blob(&blob)
+        .map_err(|_| "createImageBitmap failed".to_owned())?;
+    let bitmap_js = JsFuture::from(bitmap_promise)
+        .await
+        .map_err(|_| "standee decode failed".to_owned())?;
+    let bitmap: web_sys::ImageBitmap = bitmap_js
+        .dyn_into()
+        .map_err(|_| "standee bitmap cast failed".to_owned())?;
+    let canvas = web_sys::OffscreenCanvas::new(width, height)
+        .map_err(|_| "OffscreenCanvas failed".to_owned())?;
+    let ctx_js = canvas
+        .get_context("2d")
+        .map_err(|_| "OffscreenCanvas 2d failed".to_owned())?
+        .ok_or_else(|| "no 2d context".to_owned())?;
+    let ctx: web_sys::OffscreenCanvasRenderingContext2d = ctx_js
+        .dyn_into()
+        .map_err(|_| "2d context cast failed".to_owned())?;
+    ctx.clear_rect(0.0, 0.0, f64::from(width), f64::from(height));
+    let draw_ok = ctx
+        .draw_image_with_image_bitmap_and_dw_and_dh(
+            &bitmap,
+            0.0,
+            0.0,
+            f64::from(width),
+            f64::from(height),
+        )
+        .is_ok();
+    bitmap.close();
+    if !draw_ok {
+        return Err("drawImage failed".to_owned());
+    }
+    let data = ctx
+        .get_image_data(0.0, 0.0, f64::from(width), f64::from(height))
+        .map_err(|_| "getImageData failed".to_owned())?;
+    Ok(data.data().0)
 }
 
 /// Each figure bobs on its own phase, from its id.

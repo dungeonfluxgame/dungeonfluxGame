@@ -36,23 +36,33 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use df_playground::controls::ControlsChange;
+use df_playground::limits::MAXIMUM_VOLUME_PERCENT;
 use df_playground::scene::SceneChange;
+use df_table::ports::Clock as _;
 use df_types::saturating_millis;
 
-use super::cue::{Choice, Playing, decide};
-use super::limits::{ORDER_QUEUE_CAPACITY, PAUSE_MUSIC_CREATION_DEFAULT, PAUSE_MUSIC_CREATION_ENV};
+use super::cue::{Choice, Playing, decide, wanted};
+use super::limits::{
+    ORDER_QUEUE_CAPACITY, PAUSE_MUSIC_CREATION_DEFAULT, PAUSE_MUSIC_CREATION_ENV,
+    PERSIST_THROTTLE_MS,
+};
 use super::request::{
     CreationPauseRequest, CreationPauseView, DecisionAction, DecisionReason, DecisionView,
     ImpulseRequest, PlayingView, PrepareReport, PrepareStatus, Prepared, RecentView, TableLoaded,
     TempoError, TempoView,
 };
 use super::run::{Moment, TempoRun};
+use super::state_store::{
+    PersistedRecentImpulse, PersistedTempoState, TEMPO_STATE_VERSION, load_from_dir, save_to_dir,
+};
 use super::table::MusicTable;
 #[cfg(feature = "dev-surfaces")]
 use crate::blocking::run_owned;
 use crate::dev_http::{parse_body, reply};
+use crate::media_library::media_directory;
 use crate::music::routes::held_files;
 use crate::music::{MusicService, MusicSource};
+use crate::observe::WallClock;
 use crate::playground::apply_scene_change;
 use crate::state::AppState;
 
@@ -133,6 +143,13 @@ struct Loaded {
     last: Option<DecisionView>,
 }
 
+struct PersistMark {
+    at_ms: u64,
+    profile: Option<String>,
+    mood: Option<String>,
+    track_media: Option<String>,
+}
+
 #[derive(Default)]
 struct Session {
     loaded: Option<Loaded>,
@@ -140,6 +157,8 @@ struct Session {
     generation: u64,
     /// Where each profile's track came from at the last `tempo prepare`.
     sources: HashMap<String, MusicSource>,
+    /// Last snapshot written to `<players_dir>/tempo-state.json`, used to throttle signal writes.
+    last_persisted: Option<PersistMark>,
 }
 
 /// What a boundary leaves to do after it has answered.
@@ -147,6 +166,7 @@ struct Boundary {
     view: TempoView,
     switch: Option<Switch>,
     wake_at: Instant,
+    persist: bool,
 }
 
 /// What moves the run at a boundary.
@@ -270,6 +290,10 @@ impl Core {
         let session = &mut *guard;
         let loaded = session.loaded.as_mut().ok_or(TempoError::NoTable)?;
         let scheduled = matches!(step, Step::Wake);
+        let persist = matches!(step, Step::Impulse(_));
+        if matches!(step, Step::Reset) {
+            session.last_persisted = None;
+        }
         self.move_run(loaded, &mut session.generation, step, now_ms)?;
         let (switch, decision) = self.choose(loaded, session.generation, &files, now_ms, scheduled);
         let wake_at = self.next_wake(&loaded.table, &decision, now_ms);
@@ -283,6 +307,7 @@ impl Core {
             view,
             switch,
             wake_at,
+            persist,
         })
     }
 
@@ -574,6 +599,49 @@ impl Core {
                 .as_ref()
                 .map_or("none", |audible| audible.file.as_str())
         ));
+        self.persist_now(true).await;
+    }
+
+    fn take_persist_snapshot(&self, force: bool) -> Option<PersistedTempoState> {
+        let mut session = self.session();
+        let now_ms = self.now_ms();
+        let loaded = session.loaded.as_ref()?;
+        let snapshot = snapshot_state(loaded, now_ms);
+        let should_write = force
+            || session.last_persisted.as_ref().is_none_or(|mark| {
+                mark.profile != snapshot.profile
+                    || mark.mood != snapshot.mood
+                    || mark.track_media != snapshot.track_media
+                    || now_ms.saturating_sub(mark.at_ms) >= PERSIST_THROTTLE_MS
+            });
+        if !should_write {
+            return None;
+        }
+        session.last_persisted = Some(PersistMark {
+            at_ms: now_ms,
+            profile: snapshot.profile.clone(),
+            mood: snapshot.mood.clone(),
+            track_media: snapshot.track_media.clone(),
+        });
+        Some(snapshot)
+    }
+
+    async fn persist_now(&self, force: bool) {
+        let Some(snapshot) = self.take_persist_snapshot(force) else {
+            return;
+        };
+        let dir = self.app.players_dir().to_path_buf();
+        match tokio::task::spawn_blocking(move || save_to_dir(&dir, &snapshot)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(reason)) => {
+                self.app
+                    .record_line(format!("TEMPO state_save_failed reason={reason}"));
+            }
+            Err(_) => {
+                self.app
+                    .record_line("TEMPO state_save_failed reason=task_stopped".to_owned());
+            }
+        }
     }
 
     /// The profile, table and audible track of a track change, or none when the order is stale.
@@ -612,6 +680,48 @@ fn state_fields(moment: &Moment<'_>) -> String {
         moment.fatigue,
         moment.now_ms
     )
+}
+
+fn snapshot_state(loaded: &Loaded, now_ms: u64) -> PersistedTempoState {
+    let moment = loaded.run.moment(now_ms);
+    let profile = loaded
+        .playing
+        .and_then(|playing| loaded.table.profiles.get(playing.index))
+        .map(|profile| profile.id.clone());
+    let mood = moment
+        .recent
+        .back()
+        .map(|impulse| impulse.kind.clone())
+        .or_else(|| profile.clone());
+    let (track_media, volume_percent) = match &loaded.audible {
+        Some(audible) => (Some(audible.file.clone()), Some(audible.volume_percent)),
+        None => (None, None),
+    };
+    let recent = moment
+        .recent
+        .iter()
+        .map(|impulse| PersistedRecentImpulse {
+            kind: impulse.kind.clone(),
+            intensity: impulse.intensity,
+            age_ms: now_ms.saturating_sub(impulse.at_ms),
+            note: impulse.note.clone(),
+        })
+        .collect();
+    PersistedTempoState {
+        version: TEMPO_STATE_VERSION,
+        profile,
+        mood,
+        phase: moment.phase,
+        intensity: moment.intensity,
+        inertia: moment.inertia,
+        momentum: moment.momentum,
+        target: moment.target,
+        fatigue: moment.fatigue,
+        track_media,
+        volume_percent,
+        recent,
+        saved_at_ms: WallClock.now_ms(),
+    }
 }
 
 fn view_of(
@@ -920,6 +1030,159 @@ impl TempoDirector {
         self.step(Step::Reset).await
     }
 
+    /// Reloads `<players_dir>/tempo-state.json` if present, restores the Tempo engine's intensity,
+    /// phase, inertia, fatigue, recent impulses, and active profile onto the currently loaded
+    /// table, and immediately re-applies the persisted music track onto the TV scene (`ALPHA-142`).
+    ///
+    /// Returns `Ok(true)` when a valid persisted snapshot was restored, or `Ok(false)` when no
+    /// snapshot existed or the file was unreadable/corrupt (logged and safely ignored).
+    pub async fn restore_persisted(&self) -> Result<bool, TempoError> {
+        let table = self.core.table()?;
+        let players_dir = self.core.app.players_dir().to_path_buf();
+        let media_dir = media_directory(self.core.app.playground().files());
+        let loaded_disk = tokio::task::spawn_blocking(move || {
+            let snapshot = load_from_dir(&players_dir)?;
+            let media_exists = snapshot
+                .as_ref()
+                .and_then(|state| state.track_media.as_deref())
+                .filter(|name| {
+                    !name.trim().is_empty()
+                        && !name.contains('/')
+                        && !name.contains('\\')
+                        && !name.contains("..")
+                })
+                .is_some_and(|name| media_dir.join(name).is_file());
+            Ok::<_, &'static str>((snapshot, media_exists))
+        })
+        .await;
+        let (snapshot, track_media_exists) = match loaded_disk {
+            Ok(Ok((Some(snapshot), media_exists))) => (snapshot, media_exists),
+            Ok(Ok((None, _))) => return Ok(false),
+            Ok(Err(reason)) => {
+                self.core
+                    .app
+                    .record_line(format!("TEMPO state_restore_ignored reason={reason}"));
+                return Ok(false);
+            }
+            Err(_) => {
+                self.core
+                    .app
+                    .record_line("TEMPO state_restore_ignored reason=task_stopped".to_owned());
+                return Ok(false);
+            }
+        };
+
+        let files = self.core.ready_files(&table).await;
+        let (track_to_apply, wake_at, summary) = {
+            let mut guard = self.core.session();
+            let now_ms = self.core.now_ms();
+            let session = &mut *guard;
+            let loaded = session.loaded.as_mut().ok_or(TempoError::NoTable)?;
+            let run = TempoRun::restore(&loaded.table, &snapshot, now_ms)?;
+            let profile_index = snapshot
+                .profile
+                .as_deref()
+                .and_then(|id| loaded.table.profiles.iter().position(|p| p.id == id))
+                .or_else(|| {
+                    let chosen = wanted(&loaded.table, &run.moment(now_ms));
+                    files.get(chosen).and_then(Option::as_ref).map(|_| chosen)
+                });
+            loaded.run = run;
+            loaded.playing = profile_index.map(|index| Playing {
+                index,
+                since_ms: now_ms,
+            });
+            loaded.last = None;
+            session.generation += 1;
+
+            let profile_ref = profile_index.and_then(|idx| loaded.table.profiles.get(idx));
+            let track_to_apply =
+                if track_media_exists && let Some(media) = snapshot.track_media.clone() {
+                    let default_vol = profile_ref.map_or(30, |profile| profile.volume_percent);
+                    let volume = snapshot
+                        .volume_percent
+                        .unwrap_or(default_vol)
+                        .min(MAXIMUM_VOLUME_PERCENT);
+                    let looping = profile_ref.is_none_or(|profile| profile.looping);
+                    Some((media, loaded.table.director.target, volume, looping))
+                } else if let Some(index) = profile_index
+                    && let Some(file) = files.get(index).cloned().flatten()
+                    && let Some(profile) = loaded.table.profiles.get(index)
+                {
+                    Some((
+                        file,
+                        loaded.table.director.target,
+                        profile.volume_percent,
+                        profile.looping,
+                    ))
+                } else {
+                    None
+                };
+            let restored_profile = profile_ref.map(|profile| profile.id.clone());
+            let moment = loaded.run.moment(now_ms);
+            let summary = (
+                restored_profile
+                    .clone()
+                    .unwrap_or_else(|| "none".to_owned()),
+                moment.phase.key(),
+                moment.intensity,
+                moment.inertia,
+                moment.fatigue,
+            );
+            let tick_ms = loaded.table.director.tick_ms;
+            session.last_persisted = Some(PersistMark {
+                at_ms: now_ms,
+                profile: restored_profile,
+                mood: snapshot.mood.clone(),
+                track_media: track_to_apply
+                    .as_ref()
+                    .map(|(media, _, _, _)| media.clone()),
+            });
+            let wake_at = self.core.started + Duration::from_millis(now_ms.saturating_add(tick_ms));
+            (track_to_apply, wake_at, summary)
+        };
+
+        let applied_track = if let Some((media, target, volume_percent, looping)) = track_to_apply {
+            let change = SceneChange::Music {
+                media: media.clone(),
+                target,
+                volume_percent,
+                looping,
+            };
+            if apply_scene_change(&self.core.app, change).await.is_ok() {
+                if let Some(loaded) = self.core.session().loaded.as_mut() {
+                    loaded.audible = Some(Audible {
+                        file: media.clone(),
+                        volume_percent,
+                    });
+                }
+                media
+            } else {
+                self.core.app.record_line(format!(
+                    "TEMPO restore_cue_failed track={media} error=scene"
+                ));
+                "none".to_owned()
+            }
+        } else {
+            "none".to_owned()
+        };
+
+        let conductor = self
+            .conductor
+            .get_or_init(|| Conductor::start(Arc::clone(&self.core)));
+        if conductor.orders.try_send(Order::Wake(wake_at)).is_err() {
+            self.core
+                .app
+                .record_line("TEMPO order_dropped reason=queue_full".to_owned());
+        }
+        let (profile_id, phase_key, intensity, inertia, fatigue) = summary;
+        self.core.app.record_line(format!(
+            "TEMPO restored profile={profile_id} phase={phase_key} intensity={intensity} \
+             inertia={inertia} fatigue={fatigue} track={applied_track}"
+        ));
+        Ok(true)
+    }
+
     /// Runs a boundary and hands its leftover work to the conductor, started with the first.
     async fn step(&self, step: Step) -> Result<TempoView, TempoError> {
         let mut boundary = self.core.boundary(step).await?;
@@ -927,6 +1190,9 @@ impl TempoDirector {
             .conductor
             .get_or_init(|| Conductor::start(Arc::clone(&self.core)));
         conductor.dispatch(&self.core.app, &mut boundary);
+        if boundary.persist {
+            self.core.persist_now(false).await;
+        }
         Ok(boundary.view)
     }
 }

@@ -228,9 +228,19 @@ pub const MEDIA_LINKS_HEADER: &str = "x-df-media-links";
 /// The query parameter that carries a media file's signed link.
 pub const MEDIA_LINK_PARAM: &str = "ml";
 
+/// One signed media link remembered by the page.
+#[derive(Clone)]
+struct MediaLink {
+    link: String,
+    /// Set when the host restarts so the existing signed URL remains in place for DOM elements
+    /// already showing it (avoiding unsigned fallback 404s) and is replaced atomically as soon as
+    /// fresh `x-df-media-links` arrive.
+    stale: bool,
+}
+
 thread_local! {
     /// The signed links the page was given, by media name (`keeps_link` says which one is kept).
-    static MEDIA_LINKS: std::cell::RefCell<std::collections::BTreeMap<String, String>> =
+    static MEDIA_LINKS: std::cell::RefCell<std::collections::BTreeMap<String, MediaLink>> =
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
     /// Active session identifier when the page was loaded from `/s/<session_id>/...`.
     static SESSION_ID: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
@@ -329,21 +339,42 @@ pub fn keeps_link(kept: &str, offered: &str) -> bool {
     }
 }
 
-/// Keeps the signed links of a `MEDIA_LINKS_HEADER` value: a file's link only changes when
-/// `keeps_link` lets it, so its address stays the same and the browser's copy is used.
+/// Keeps the signed links of a `MEDIA_LINKS_HEADER` value: a fresh file's link only changes when
+/// `keeps_link` lets it, so its address stays the same and the browser's copy is used. Stale links
+/// from a prior host boot are replaced atomically as soon as a fresh header arrives.
 pub fn remember_media_links(header: &str) {
     MEDIA_LINKS.with(|links| {
         let mut links = links.borrow_mut();
         for (name, link) in header.split(';').filter_map(|pair| pair.split_once('=')) {
-            if links.get(name).is_some_and(|kept| keeps_link(kept, link)) {
+            if links
+                .get(name)
+                .is_some_and(|kept| !kept.stale && keeps_link(&kept.link, link))
+            {
                 continue;
             }
-            links.insert(name.to_owned(), link.to_owned());
+            links.insert(
+                name.to_owned(),
+                MediaLink {
+                    link: link.to_owned(),
+                    stale: false,
+                },
+            );
         }
     });
 }
 
-/// Forgets every signed link: the host restarted, and its links died with it.
+/// Marks every remembered signed link stale after a host restart without clearing it, so DOM
+/// elements keep their existing signed URLs (never emitting unsigned fallback URLs) until fresh
+/// `x-df-media-links` headers arrive and replace them atomically.
+pub fn mark_media_links_stale() {
+    MEDIA_LINKS.with(|links| {
+        for entry in links.borrow_mut().values_mut() {
+            entry.stale = true;
+        }
+    });
+}
+
+/// Forgets every signed link.
 pub fn forget_media_links() {
     MEDIA_LINKS.with(|links| links.borrow_mut().clear());
 }
@@ -351,7 +382,7 @@ pub fn forget_media_links() {
 /// The address of the media file `name`, with its signed link when the page was given one.
 pub fn media_file(name: &str) -> String {
     let address = scoped_path(&MEDIA_FILE.replace(NAME_PLACEHOLDER, name));
-    match MEDIA_LINKS.with(|links| links.borrow().get(name).cloned()) {
+    match MEDIA_LINKS.with(|links| links.borrow().get(name).map(|entry| entry.link.clone())) {
         Some(link) => format!("{address}?{MEDIA_LINK_PARAM}={link}"),
         None => address,
     }

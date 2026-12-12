@@ -2037,6 +2037,8 @@ impl App {
         }
         let mut triangles = Vec::new();
         let mut previous: Vec<[f32; 3]> = Vec::new();
+        self.stage
+            .ensure_standees(&self.gpu.queue, &battle.combatants);
         let mut before = Vec::new();
         let mut moved = false;
         let mut pictured = Vec::with_capacity(battle.combatants.len());
@@ -2047,6 +2049,13 @@ impl App {
             };
             let base = mover.at(now_ms);
             let pose = pose_shown(&self.held_poses, combatant, now_ms);
+            let standee_url = combatant
+                .visual
+                .as_ref()
+                .and_then(|visual| visual.standee_url.as_deref());
+            let has_custom_visual = combatant.visual.as_ref().is_some_and(|visual| {
+                visual.standee_url.is_some() || visual.portrait_url.is_some()
+            });
             bases.push(FigureBase {
                 id: &combatant.id,
                 centre: base,
@@ -2069,10 +2078,13 @@ impl App {
                 side: combatant.side,
                 pose,
                 conditions: &combatant.conditions,
-                modelled: self
-                    .stage
-                    .art_id(&combatant.id, &combatant.kind, combatant.size)
-                    .is_some_and(|art| self.models.is_ready(art)),
+                modelled: !has_custom_visual
+                    && self
+                        .stage
+                        .art_id(&combatant.id, &combatant.kind, combatant.size)
+                        .is_some_and(|art| self.models.is_ready(art)),
+                standee_url,
+                has_custom_visual,
             });
             if self.figures_stale || animating {
                 let figure = Figure {
@@ -2081,9 +2093,13 @@ impl App {
                     size: combatant.size,
                     side: combatant.side,
                     pose,
-                    body: !self
-                        .stage
-                        .has_art(&combatant.id, &combatant.kind, combatant.size),
+                    body: !self.stage.has_art_for(
+                        &combatant.id,
+                        &combatant.kind,
+                        combatant.size,
+                        standee_url,
+                        has_custom_visual,
+                    ),
                 };
                 let first = triangles.len();
                 add_figure(&mut triangles, &figure);
@@ -2132,6 +2148,13 @@ impl App {
         self.stage.set_figures(&pictured, now_ms);
         let mut modelled = Vec::with_capacity(battle.combatants.len());
         for combatant in &battle.combatants {
+            if combatant
+                .visual
+                .as_ref()
+                .is_some_and(|visual| visual.standee_url.is_some() || visual.portrait_url.is_some())
+            {
+                continue;
+            }
             let Some(art) = self
                 .stage
                 .art_id(&combatant.id, &combatant.kind, combatant.size)

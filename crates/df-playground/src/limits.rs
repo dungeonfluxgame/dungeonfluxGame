@@ -126,6 +126,8 @@ pub const MAXIMUM_FOCUS_CHARACTERS: usize = 1_000;
 pub const MAXIMUM_LOBBY_SEATS: usize = 1_000;
 /// Most notes on the clue board.
 pub const MAXIMUM_CLUE_NOTES: usize = 1_000;
+/// Most visual evidence pictures attached to one clue note (including combined clues).
+pub const MAXIMUM_CLUE_PICTURES: usize = 32;
 /// Most speech bubbles on a roleplay card.
 pub const MAXIMUM_SPEECH_BUBBLES: usize = 1_000;
 /// Most character markers on a roleplay card.

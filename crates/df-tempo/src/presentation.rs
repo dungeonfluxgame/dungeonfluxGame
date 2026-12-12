@@ -594,4 +594,160 @@ mod tests {
         assert_eq!(d3.wanted, 2, "must not whipsaw back into tension");
         assert!(matches!(d3.choice, CueChoice::Keep(_)));
     }
+
+    #[test]
+    fn fifty_second_dwell_prevents_mystery_tension_ping_pong_while_interrupts_switch_immediately() {
+        use crate::cue::{CueChoice, CueCondition, CueRules, Playing, RecentCondition, decide};
+        use crate::run::TempoRun;
+
+        let adventure_policy = PresentationPolicy {
+            inertia_half_life_millis: 16_000,
+            decay_half_life_millis: 60_000,
+            fatigue_half_life_millis: 120_000,
+            fatigue_charge_permille: 120,
+            fatigue_attenuation_permille: 300,
+            thresholds: [180, 440, 720],
+            hysteresis_permille: 40,
+        };
+        let policy_ref = ContentReference {
+            package: df_types::RevisionLabel::new(Some("tempo")).unwrap(),
+            entry: df_types::RevisionLabel::new(Some("adventure")).unwrap(),
+        };
+        let conditions = [
+            // 0: action (combat_start interrupt)
+            CueCondition {
+                intensity_min: Some(660),
+                recent: Some(RecentCondition {
+                    kinds: vec!["combat_start".to_owned(), "danger".to_owned()],
+                    within_ms: 300_000,
+                }),
+                ..CueCondition::default()
+            },
+            // 1: victory (victory interrupt)
+            CueCondition {
+                recent: Some(RecentCondition {
+                    kinds: vec!["victory".to_owned()],
+                    within_ms: 60_000,
+                }),
+                ..CueCondition::default()
+            },
+            // 2: tension
+            CueCondition {
+                intensity_min: Some(420),
+                recent: Some(RecentCondition {
+                    kinds: vec![
+                        "tension".to_owned(),
+                        "danger".to_owned(),
+                        "combat_start".to_owned(),
+                    ],
+                    within_ms: 300_000,
+                }),
+                ..CueCondition::default()
+            },
+            // 3: mystery
+            CueCondition {
+                intensity_min: Some(220),
+                recent: Some(RecentCondition {
+                    kinds: vec!["mystery".to_owned()],
+                    within_ms: 300_000,
+                }),
+                ..CueCondition::default()
+            },
+            // 4: tavern_calm (base)
+            CueCondition::default(),
+        ];
+        let rules = CueRules {
+            min_dwell_ms: 50_000,
+            hold_margin_permille: 45,
+        };
+        let ready = [true; 5];
+        let interrupts = [true, true, false, false, false];
+
+        let mut run = TempoRun::new(adventure_policy, 35, 100, policy_ref, 0).unwrap();
+        // Start in mystery at t = 1_000.
+        run.impulse("mystery", 300, false, 360, 1_000).unwrap();
+        let playing = Some(Playing {
+            index: 3,
+            since_ms: 1_000,
+        });
+
+        // 15s later: tension impulse wants tension, but 50s dwell holds mystery (no thrash).
+        run.impulse("tension", 460, false, 520, 16_000).unwrap();
+        let held_at_16s = decide(
+            &conditions,
+            4,
+            rules,
+            &run.moment(16_000),
+            playing,
+            &ready,
+            &interrupts,
+        );
+        assert_eq!(held_at_16s.wanted, 2);
+        assert_eq!(held_at_16s.choice, CueChoice::Hold { until_ms: 51_000 });
+
+        // 35s later: another tension impulse is still held before the 50s dwell expires.
+        run.impulse("tension", 460, false, 520, 36_000).unwrap();
+        let held_at_36s = decide(
+            &conditions,
+            4,
+            rules,
+            &run.moment(36_000),
+            playing,
+            &ready,
+            &interrupts,
+        );
+        assert_eq!(held_at_36s.wanted, 2);
+        assert_eq!(held_at_36s.choice, CueChoice::Hold { until_ms: 51_000 });
+
+        // At t = 51_000 (full 50s dwell elapsed), non-interrupting tension switches cleanly.
+        run.advance(51_000, 520).unwrap();
+        let switched_at_51s = decide(
+            &conditions,
+            4,
+            rules,
+            &run.moment(51_000),
+            playing,
+            &ready,
+            &interrupts,
+        );
+        assert_eq!(switched_at_51s.wanted, 2);
+        assert!(matches!(switched_at_51s.choice, CueChoice::Switch(_)));
+        let playing = Some(Playing {
+            index: 2,
+            since_ms: 51_000,
+        });
+
+        // 5s into tension, combat_start interrupts immediately with zero dwell delay.
+        run.impulse("combat_start", 850, false, 840, 56_000)
+            .unwrap();
+        let combat_now = decide(
+            &conditions,
+            4,
+            rules,
+            &run.moment(56_000),
+            playing,
+            &ready,
+            &interrupts,
+        );
+        assert_eq!(combat_now.wanted, 0);
+        assert!(matches!(combat_now.choice, CueChoice::Switch(_)));
+        let playing = Some(Playing {
+            index: 0,
+            since_ms: 56_000,
+        });
+
+        // 5s into combat, victory also interrupts immediately with zero dwell delay.
+        run.impulse("victory", -360, true, 140, 61_000).unwrap();
+        let victory_now = decide(
+            &conditions,
+            4,
+            rules,
+            &run.moment(61_000),
+            playing,
+            &ready,
+            &interrupts,
+        );
+        assert_eq!(victory_now.wanted, 1);
+        assert!(matches!(victory_now.choice, CueChoice::Switch(_)));
+    }
 }

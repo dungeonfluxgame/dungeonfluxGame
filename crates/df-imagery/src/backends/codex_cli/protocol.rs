@@ -57,9 +57,11 @@ pub(crate) const IMAGE_RELAY_INSTRUCTIONS: &str = concat!(
     "camera, lens, film-stock, lighting, composition, and Avoid: / Never show: ",
     "anti-illustration and anti-painting directives verbatim into the image_generation tool ",
     "call; never rewrite, soften, or embellish them into painterly, illustrative, or ",
-    "fantasy-art prose. Never run shell or filesystem commands and never try to copy or move ",
-    "files -- image_generation saves the image automatically. Once image_generation ",
-    "completes, reply immediately with OK.",
+    "fantasy-art prose. Honor the requested output aspect ratio and native size (such as ",
+    "1536x1024 for 3:2 landscape) and on edits keep the exact aspect ratio of the first ",
+    "attached base image without cropping or drifting. Never run shell or filesystem commands ",
+    "and never try to copy or move files -- image_generation saves the image automatically. ",
+    "Once image_generation completes, reply immediately with OK.",
 );
 
 const JSONRPC_VERSION: &str = "2.0";
@@ -599,6 +601,52 @@ fn token_count(value: &Value, camel: &str, snake: &str) -> Option<u64> {
         .and_then(Value::as_u64)
 }
 
+/// Aspect-ratio match tolerance (3%) for snapping requested dimensions to Codex native aspect
+/// labels (e.g. `1672x1115` -> `3:2 landscape (1536x1024)`).
+const CANONICAL_ASPECT_TOLERANCE_PERCENT: u64 = 3;
+
+fn within_aspect_percent(first: (u32, u32), second: (u32, u32), max_percent: u64) -> bool {
+    let across = u64::from(first.0) * u64::from(second.1);
+    let down = u64::from(second.0) * u64::from(first.1);
+    across.abs_diff(down) * 100 <= across.max(down) * max_percent
+}
+
+fn gcd_u32(mut first: u32, mut second: u32) -> u32 {
+    while second != 0 {
+        let remainder = first % second;
+        first = second;
+        second = remainder;
+    }
+    first.max(1)
+}
+
+/// Human- and tool-readable aspect-ratio and native-size hint for `image_generation`.
+pub(crate) fn canonical_aspect_guidance(width_px: u32, height_px: u32) -> String {
+    if within_aspect_percent(
+        (width_px, height_px),
+        (3, 2),
+        CANONICAL_ASPECT_TOLERANCE_PERCENT,
+    ) {
+        return "3:2 landscape (1536x1024)".to_owned();
+    }
+    if within_aspect_percent(
+        (width_px, height_px),
+        (2, 3),
+        CANONICAL_ASPECT_TOLERANCE_PERCENT,
+    ) {
+        return "2:3 portrait (1024x1536)".to_owned();
+    }
+    if within_aspect_percent(
+        (width_px, height_px),
+        (1, 1),
+        CANONICAL_ASPECT_TOLERANCE_PERCENT,
+    ) {
+        return "1:1 square (1024x1024)".to_owned();
+    }
+    let divisor = gcd_u32(width_px, height_px);
+    format!("{}:{}", width_px / divisor, height_px / divisor)
+}
+
 /// Instruction text for one image turn: the frozen operation, base and
 /// reference roles, and the explicit output contract come first as
 /// instructions, then the caller text as content. The image tool saves its
@@ -612,11 +660,23 @@ pub(crate) fn image_instruction(
     alpha_label: &str,
     user_text: &str,
 ) -> String {
+    let aspect_hint = canonical_aspect_guidance(width_px, height_px);
+    let aspect_clause = if operation.starts_with("edit") {
+        format!(
+            concat!(
+                "Preserve the exact {aspect_hint} aspect ratio and framing of the first ",
+                "localImage base image with no crop, letterbox, or aspect-ratio drift. ",
+            ),
+            aspect_hint = aspect_hint,
+        )
+    } else {
+        format!("Use the {aspect_hint} aspect ratio. ")
+    };
     format!(
         concat!(
             "Image operation {operation} for the attached references in order. ",
             "Deliver exactly {width_px} by {height_px} pixels in {format_label} format with ",
-            "{alpha_label} handling. ",
+            "{alpha_label} handling. {aspect_clause}",
             "Pass the camera, lens, film-stock, lighting, composition, and Avoid: / Never show: ",
             "anti-illustration and anti-painting directives in Image content verbatim into ",
             "image_generation; never rewrite, soften, or embellish them into painterly, ",
@@ -629,6 +689,7 @@ pub(crate) fn image_instruction(
         height_px = height_px,
         format_label = format_label,
         alpha_label = alpha_label,
+        aspect_clause = aspect_clause,
         user_text = user_text,
     )
 }

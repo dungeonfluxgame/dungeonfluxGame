@@ -1,14 +1,13 @@
-//! The picture generator: it starts a job, runs the backend in a blocking task under a named
-//! deadline, checks the bytes, stores the picture through the media library's staged upload and
-//! records the request and the outcome.
+//! The picture generator: it starts a job, awaits the backend under a named deadline, checks the
+//! bytes, stores the picture through the media library's staged upload and records the request and
+//! the outcome.
 //!
-//! The host owns the `.await`: the backend is blocking and runs in `spawn_blocking`, and the job
-//! itself is a task that goes on when the caller stops waiting (a dev command that gives up after
-//! its own timeout does not cancel a Codex turn that is three minutes in). The job's task handle is
-//! kept in its record, with the job's state for `media generate status`; the task ends when its
-//! job does and is cancelled only when the runtime stops (a blocking backend call cannot be
-//! stopped part way, so nothing else cancels it). Nothing here limits how many pictures are made
-//! or what they cost: the ledger of this feature is the audit line, which records and never
+//! The host owns the `.await`: each job runs on its own task whose handle is kept in its record
+//! alongside its state for `media generate status`. Dropping a caller's waiter stops only waiting;
+//! calling `ImageGenerator::cancel` aborts the job's task directly so the in-flight backend future
+//! drops immediately (terminating child processes such as `codex-cli`), releases its spend
+//! reservation without committing, and skips storage. Nothing here limits how many pictures are
+//! made or what they cost: the ledger of this feature is the audit line, which records and never
 //! blocks.
 //!
 //! The picture is stored as the backend delivered it. The workspace's WebP encoder lives behind
@@ -17,7 +16,7 @@
 
 use std::path::PathBuf;
 use std::sync::{
-    Arc, Mutex, MutexGuard, PoisonError, RwLock,
+    Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak,
     atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -142,14 +141,17 @@ pub struct Started {
 struct JobRecord {
     job: u64,
     name: String,
+    backend: &'static str,
     deadline: Duration,
     started_ms: u64,
     /// Set when the job ended.
     elapsed_ms: Option<u64>,
     state: JobState,
-    /// The job's task, kept by its owner. Set right after the task is spawned; dropped with the
-    /// record, which is never forgotten while the job runs.
+    /// The job's task, kept by its owner until the job ends or is cancelled.
     task: Option<JoinHandle<()>>,
+    /// Weak handle to the host audit log so `cancel(job_id)` can record without creating an `Arc`
+    /// cycle with `AppState`.
+    app: Option<Weak<AppState>>,
 }
 
 impl JobRecord {
@@ -376,6 +378,57 @@ impl ImageGenerator {
             .any(|record| record.name == name && record.is_running())
     }
 
+    /// Aborts a running or queued job so its backend future drops immediately (terminating any
+    /// child process such as `codex-cli`), releases its spend reservation without committing or
+    /// storing to disk, decrements the running count, and records `IMAGEGEN cancelled`. Returns
+    /// `false` if the job already finished or does not exist.
+    pub fn cancel(&self, job_id: u64) -> bool {
+        let now_ms = self.clock.now_ms();
+        let (task, app, name, backend, elapsed_ms) = {
+            let mut jobs = self.jobs();
+            let Some(record) = jobs.iter_mut().find(|record| record.job == job_id) else {
+                return false;
+            };
+            if !record.is_running() {
+                return false;
+            }
+            let elapsed_ms = now_ms.saturating_sub(record.started_ms);
+            record.elapsed_ms = Some(elapsed_ms);
+            record.state = JobState::Failed {
+                error: GenerateError::Stopped { job: Some(job_id) },
+                message: "the generation was cancelled".to_owned(),
+            };
+            (
+                record.task.take(),
+                record.app.take(),
+                record.name.clone(),
+                record.backend,
+                elapsed_ms,
+            )
+        };
+        if let Some(task) = task {
+            task.abort();
+        }
+        if let Some(app) = app.and_then(|weak| weak.upgrade()) {
+            app.record_line_and_echo(
+                ImageGenEvent::Cancelled {
+                    job: job_id,
+                    name,
+                    duration: Duration::from_millis(elapsed_ms),
+                    backend,
+                }
+                .line(),
+            );
+        }
+        true
+    }
+
+    fn is_job_id_running(&self, job: u64) -> bool {
+        self.jobs()
+            .iter()
+            .any(|record| record.job == job && record.is_running())
+    }
+
     /// How the job that ended last ended: `stored`, or its error's key. `None` before any ended.
     pub fn last_outcome(&self) -> Option<&'static str> {
         let jobs = self.jobs();
@@ -502,7 +555,7 @@ impl ImageGenerator {
             }
             Err(_) => return Err(GenerateError::Stopped { job: None }),
         }
-        let (view, running) = match self.open_job(request.name()) {
+        let (view, running) = match self.open_job(request.name(), app, backend.name()) {
             Ok(opened) => opened,
             Err(error) => {
                 drop(go_tx);
@@ -557,8 +610,9 @@ impl ImageGenerator {
         }
         let job = view.job;
         let (end, finished) = oneshot::channel();
-        let _ = go_tx.send((job, request, end));
-        self.keep_task(job, task);
+        if self.attach_task(job, task) {
+            let _ = go_tx.send((job, request, end));
+        }
         Ok(Started { view, finished })
     }
 
@@ -586,17 +640,30 @@ impl ImageGenerator {
         checked.map_err(|backend| GenerateError::Backend { job: None, backend })
     }
 
-    /// Hands the job's task to its record. The record is there: a running job is never
-    /// forgotten, and one that already ended keeps its record until a later job opens.
-    fn keep_task(&self, job: u64, task: JoinHandle<()>) {
-        if let Some(record) = self.jobs().iter_mut().find(|record| record.job == job) {
+    /// Hands the job's task to its record if the job is still running, or aborts the task
+    /// immediately if the job was cancelled before the handle was attached.
+    fn attach_task(&self, job: u64, task: JoinHandle<()>) -> bool {
+        let mut jobs = self.jobs();
+        if let Some(record) = jobs
+            .iter_mut()
+            .find(|record| record.job == job && record.is_running())
+        {
             record.task = Some(task);
+            return true;
         }
+        drop(jobs);
+        task.abort();
+        false
     }
 
     /// Adds a running job named `name`, unless one of that name is running. Gives its view and how
     /// many jobs are running now, this one included.
-    fn open_job(&self, name: &str) -> Result<(JobView, usize), GenerateError> {
+    fn open_job(
+        &self,
+        name: &str,
+        app: &Arc<AppState>,
+        backend: &'static str,
+    ) -> Result<(JobView, usize), GenerateError> {
         let mut jobs = self.jobs();
         if jobs
             .iter()
@@ -611,11 +678,13 @@ impl ImageGenerator {
         let record = JobRecord {
             job: self.next_job.fetch_add(1, Ordering::Relaxed),
             name: name.to_owned(),
+            backend,
             deadline: self.deadline,
             started_ms: now_ms,
             elapsed_ms: None,
             state: JobState::Running,
             task: None,
+            app: Some(Arc::downgrade(app)),
         };
         let view = record.view(now_ms);
         jobs.push(record);
@@ -645,41 +714,50 @@ impl ImageGenerator {
                 message: error.to_string(),
             },
         };
-        let view = self.close_job(job, request.name(), state);
+        let (view, closed) = self.close_job(job, request.name(), state);
         if let Err(error) = outcome {
-            app.record_line_and_echo(
-                ImageGenEvent::Failed {
-                    job,
-                    name: request.name().to_owned(),
-                    error: error.clone(),
-                    duration: Duration::from_millis(view.elapsed_ms),
-                    backend: backend.name(),
-                }
-                .line(),
-            );
+            if closed {
+                app.record_line_and_echo(
+                    ImageGenEvent::Failed {
+                        job,
+                        name: request.name().to_owned(),
+                        error: error.clone(),
+                        duration: Duration::from_millis(view.elapsed_ms),
+                        backend: backend.name(),
+                    }
+                    .line(),
+                );
+            }
             return Err(error);
         }
         Ok(view)
     }
 
-    /// Sets how the job ended and gives its view.
-    fn close_job(&self, job: u64, name: &str, state: JobState) -> JobView {
+    /// Sets how the job ended and gives its view plus whether this call closed a running record.
+    /// A record already closed by `cancel` is left untouched.
+    fn close_job(&self, job: u64, name: &str, state: JobState) -> (JobView, bool) {
         let now_ms = self.clock.now_ms();
         let mut jobs = self.jobs();
         // A running job is never forgotten, so its record is there.
         match jobs.iter_mut().find(|record| record.job == job) {
-            Some(record) => {
+            Some(record) if record.is_running() => {
                 record.elapsed_ms = Some(now_ms.saturating_sub(record.started_ms));
                 record.state = state;
-                record.view(now_ms)
+                record.task = None;
+                record.app = None;
+                (record.view(now_ms), true)
             }
-            None => JobView {
-                job,
-                name: name.to_owned(),
-                deadline_ms: saturating_millis(self.deadline),
-                elapsed_ms: 0,
-                state,
-            },
+            Some(record) => (record.view(now_ms), false),
+            None => (
+                JobView {
+                    job,
+                    name: name.to_owned(),
+                    deadline_ms: saturating_millis(self.deadline),
+                    elapsed_ms: 0,
+                    state,
+                },
+                true,
+            ),
         }
     }
 
@@ -742,15 +820,23 @@ impl ImageGenerator {
             priority: request.priority(),
         };
         let image = match self.generate(job, &backend_request, backend).await {
-            Ok(image) => image,
+            Ok(image) => {
+                if !self.is_job_id_running(job) {
+                    reservation.release();
+                    return Err(GenerateError::Stopped { job: Some(job) });
+                }
+                image
+            }
             Err(error) => {
-                if matches!(
-                    &error,
-                    GenerateError::Backend {
-                        backend: BackendError::Timeout | BackendError::Unreadable { .. },
-                        ..
-                    }
-                ) {
+                if self.is_job_id_running(job)
+                    && matches!(
+                        &error,
+                        GenerateError::Backend {
+                            backend: BackendError::Timeout | BackendError::Unreadable { .. },
+                            ..
+                        }
+                    )
+                {
                     let (spend_entry, pool_balance) =
                         reservation.commit(crate::spend::SpendCharge {
                             kind: df_commerce::margin::ModelKind::Image,

@@ -237,6 +237,18 @@ fn adventure_music_prepare_enabled() -> bool {
 /// playback when creation is not paused, and spawns bounded background track preparation when
 /// `DF_ADVENTURE_MUSIC_PREPARE` is enabled and music is configured or cached (`ALPHA-052`).
 pub(crate) async fn load_adventure_music_table(app: &Arc<AppState>, tempo: &Arc<TempoDirector>) {
+    let _ = load_adventure_music_table_with_restore(app, tempo, false).await;
+}
+
+/// Loads `adventure.music.json` into `tempo` and, when `restore_persisted` is `true`, attempts to
+/// reload `<players_dir>/tempo-state.json` first (`ALPHA-142`). Returns `true` if persisted tempo
+/// state was restored (so callers preserve the restored tension/profile instead of resetting to
+/// `OpeningScene`).
+async fn load_adventure_music_table_with_restore(
+    app: &Arc<AppState>,
+    tempo: &Arc<TempoDirector>,
+    restore_persisted: bool,
+) -> bool {
     let assets_path = app
         .playground()
         .files()
@@ -264,14 +276,28 @@ pub(crate) async fn load_adventure_music_table(app: &Arc<AppState>, tempo: &Arc<
             "NARRATIVE tempo_warning action=load_table source={source} error={}",
             error.key()
         ));
-        return;
+        return false;
     }
-    if let Err(error) = tempo.reset().await {
+    let restored = if restore_persisted {
+        match tempo.restore_persisted().await {
+            Ok(restored) => restored,
+            Err(error) => {
+                app.record_line_and_echo(format!(
+                    "NARRATIVE tempo_warning action=restore source={source} error={}",
+                    error.key()
+                ));
+                false
+            }
+        }
+    } else {
+        false
+    };
+    if !restored && let Err(error) = tempo.reset().await {
         app.record_line_and_echo(format!(
             "NARRATIVE tempo_warning action=reset source={source} error={}",
             error.key()
         ));
-        return;
+        return false;
     }
     if !tempo.creation_paused() {
         let _ = app
@@ -279,15 +305,18 @@ pub(crate) async fn load_adventure_music_table(app: &Arc<AppState>, tempo: &Arc<
             .change_all(vec![ControlsChange::Music(true)], &[], 0, |_| {});
     }
     app.record_line(format!(
-        "NARRATIVE tempo_loaded table={ADVENTURE_MUSIC_TABLE_FILE} source={source}"
+        "NARRATIVE tempo_loaded table={ADVENTURE_MUSIC_TABLE_FILE} source={source} \
+         restored={restored}"
     ));
-    maybe_spawn_adventure_music_prepare(app, tempo, bytes);
+    maybe_spawn_adventure_music_prepare(app, tempo, bytes, restored);
+    restored
 }
 
 fn maybe_spawn_adventure_music_prepare(
     app: &Arc<AppState>,
     tempo: &Arc<TempoDirector>,
     table_bytes: Vec<u8>,
+    restored: bool,
 ) {
     if !adventure_music_prepare_enabled() {
         app.record_line("NARRATIVE tempo_prepare_skipped reason=disabled".to_owned());
@@ -317,7 +346,7 @@ fn maybe_spawn_adventure_music_prepare(
     let task_app = Arc::clone(app);
     let task_tempo = Arc::clone(tempo);
     let handle = tokio::spawn(async move {
-        prepare_adventure_tracks(&task_app, &task_tempo, &table_bytes).await;
+        prepare_adventure_tracks(&task_app, &task_tempo, &table_bytes, restored).await;
     });
     guard.music_prepare_task = Some(handle);
 }
@@ -327,6 +356,7 @@ async fn prepare_adventure_tracks(
     app: &Arc<AppState>,
     tempo: &Arc<TempoDirector>,
     _table_bytes: &[u8],
+    restored: bool,
 ) {
     let paused = tempo.creation_paused();
     match tempo.prepare().await {
@@ -353,7 +383,9 @@ async fn prepare_adventure_tracks(
                         error.key()
                     ));
                 }
-                emit_tempo_signal(app, NarrativeSignal::OpeningScene).await;
+                if !restored {
+                    emit_tempo_signal(app, NarrativeSignal::OpeningScene).await;
+                }
             }
         }
         Err(error) => {
@@ -370,6 +402,7 @@ async fn prepare_adventure_tracks(
     app: &Arc<AppState>,
     tempo: &Arc<TempoDirector>,
     table_bytes: &[u8],
+    restored: bool,
 ) {
     let Ok(table) = crate::tempo::table::MusicTable::from_json(table_bytes) else {
         app.record_line_and_echo(
@@ -425,7 +458,9 @@ async fn prepare_adventure_tracks(
         let _ = app
             .playground()
             .change_all(vec![ControlsChange::Music(true)], &[], 0, |_| {});
-        emit_tempo_signal(app, NarrativeSignal::OpeningScene).await;
+        if !restored {
+            emit_tempo_signal(app, NarrativeSignal::OpeningScene).await;
+        }
     }
 }
 
@@ -1050,10 +1085,14 @@ impl NarrativeDirector {
             })
             .collect();
 
-        if let Some(tempo) = app.tempo() {
-            load_adventure_music_table(app, tempo).await;
+        let tempo_restored = if let Some(tempo) = app.tempo() {
+            load_adventure_music_table_with_restore(app, tempo, true).await
+        } else {
+            false
+        };
+        if !tempo_restored {
+            emit_tempo_signal(app, NarrativeSignal::OpeningScene).await;
         }
-        emit_tempo_signal(app, NarrativeSignal::OpeningScene).await;
 
         let seed = DmSessionSeed {
             adventure_title: title.clone(),

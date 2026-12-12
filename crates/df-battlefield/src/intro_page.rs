@@ -87,6 +87,7 @@ pub struct IntroPlayer {
     place_name: String,
     root: HtmlElement,
     sprites: Option<SpriteManifest>,
+    portraits: BTreeMap<String, String>,
     enabled: bool,
     /// The newest opening started, skipped or found too late to play.
     handled: Option<u64>,
@@ -103,6 +104,7 @@ impl IntroPlayer {
             place_name: place_name.to_owned(),
             root,
             sprites: None,
+            portraits: BTreeMap::new(),
             enabled,
             handled: None,
             playing: None,
@@ -154,6 +156,15 @@ impl IntroPlayer {
         ladder: &TurnOrderPanel,
         dice: &mut DiceStage,
     ) {
+        for combatant in &battle.combatants {
+            if let Some(url) = combatant
+                .visual
+                .as_ref()
+                .and_then(|visual| visual.portrait_url.as_ref())
+            {
+                self.portraits.insert(combatant.id.clone(), url.clone());
+            }
+        }
         let thrown = battle
             .dice_rolls
             .iter()
@@ -425,6 +436,7 @@ impl IntroPlayer {
             first,
             &card.kind,
             card.size,
+            self.portraits.get(first).map(String::as_str),
         );
         root.append_child(&portrait).ok()?;
         let body = element(document, "div", "intro-card-body")?;

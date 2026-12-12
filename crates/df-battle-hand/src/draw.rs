@@ -183,13 +183,41 @@ fn health(
     Ok(bar)
 }
 
+/// Renders a circular hero portrait medallion when `portrait_url` is supplied (`ALPHA-153`),
+/// falling back cleanly to the single-initial medallion otherwise.
+fn medallion(
+    document: &Document,
+    tag: &str,
+    name: &str,
+    portrait_url: Option<&str>,
+) -> Result<Element, JsValue> {
+    if let Some(url) = portrait_url.filter(|url| url.starts_with('/')) {
+        let holder = element(document, tag, "bh-medallion bh-medallion-portrait")?;
+        holder.set_attribute("aria-hidden", "true")?;
+        let image = element(document, "img", "bh-portrait-img")?;
+        image.set_attribute("src", &crate::fetch::scoped(url))?;
+        image.set_attribute("alt", "")?;
+        image.set_attribute("decoding", "async")?;
+        add(&holder, &image)?;
+        return Ok(holder);
+    }
+    let holder = text(document, tag, "bh-medallion", initial(name))?;
+    holder.set_attribute("aria-hidden", "true")?;
+    Ok(holder)
+}
+
 /// The header: who the phone plays and what it has left.
 pub fn header(document: &Document, sheet: &HeroSheet) -> Result<Element, JsValue> {
     let head = element(document, "header", "bh-head")?;
     let top = element(document, "div", "bh-head-top")?;
-    let medallion = text(document, "div", "bh-medallion", initial(&sheet.name))?;
-    medallion.set_attribute("aria-hidden", "true")?;
-    add(&top, &medallion)?;
+    let portrait_url = sheet
+        .visual
+        .as_ref()
+        .and_then(|visual| visual.portrait_url.as_deref());
+    add(
+        &top,
+        &medallion(document, "div", &sheet.name, portrait_url)?,
+    )?;
     let who = element(document, "div", "bh-who")?;
     add(&who, &text(document, "h1", "bh-name", &sheet.name)?)?;
     add(&who, &text(document, "p", "bh-summary", &sheet.summary)?)?;
@@ -398,9 +426,13 @@ pub fn hero_list(document: &Document, heroes: &[HeroEntry]) -> Result<Element, J
         let copy = present::hero_card_copy(hero);
         let card = button(document, "bh-hero-card", DO_HERO)?;
         card.set_attribute("data-hero", &hero.id)?;
+        let portrait_url = hero
+            .visual
+            .as_ref()
+            .and_then(|visual| visual.portrait_url.as_deref());
         add(
             &card,
-            &text(document, "span", "bh-medallion", initial(&hero.name))?,
+            &medallion(document, "span", &hero.name, portrait_url)?,
         )?;
         let words = element(document, "span", "bh-hero-words")?;
         add(&words, &text(document, "span", "bh-hero-name", &hero.name)?)?;

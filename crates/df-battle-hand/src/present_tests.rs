@@ -42,6 +42,7 @@ fn sample_sheet(controlled: bool) -> HeroSheet {
         offer: None,
         roll: None,
         last_roll: None,
+        visual: None,
     }
 }
 
@@ -59,6 +60,7 @@ fn sample_view(turn: Option<TurnView>) -> HandView {
         opening: false,
         turn_order: Vec::new(),
         next_wave: None,
+        visual: None,
     }
 }
 
@@ -461,6 +463,7 @@ fn offer_banner_and_jump_bar_and_move_words_are_clear() {
         controlled: false,
         hit_points: 20,
         maximum: 28,
+        visual: None,
     });
     assert_eq!(hero_copy.status, "Available");
     assert_eq!(hero_copy.hp_text, "20/28 HP");

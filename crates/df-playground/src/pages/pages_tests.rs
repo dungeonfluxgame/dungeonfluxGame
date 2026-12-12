@@ -287,6 +287,7 @@ fn board() -> ClueBoard {
         detail: format!("What the {id} shows."),
         worked_out: false,
         picture: picture.map(str::to_owned),
+        pictures: Vec::new(),
     };
     ClueBoard {
         notes: vec![
@@ -520,6 +521,7 @@ fn the_clues_page_lists_each_note_of_the_board_as_a_card_that_opens_it() {
             detail: "Ring thrice where the river bends.".to_owned(),
             worked_out: false,
             picture: Some("shrine-verse.png".to_owned()),
+            pictures: Vec::new(),
         }],
     };
     let ui = PagesUi::default();
@@ -1105,4 +1107,133 @@ fn roll_tab_renders_roll_initiative_button_when_live_and_hides_it_when_battle_ac
         block,
         Block::Notice { text, .. } if text.contains("unreachable")
     )));
+}
+
+#[test]
+fn clue_tap_actions_round_trip_cleanly() {
+    use super::screens::ClueTap;
+
+    let taps = [
+        ClueTap::Inspect {
+            clue_id: "harbour_ledger".to_owned(),
+            image_index: 2,
+        },
+        ClueTap::CloseInspect,
+        ClueTap::ShowOnTv("harbour_ledger".to_owned()),
+        ClueTap::TakeOffTv,
+        ClueTap::ToggleSelect("harbour_ledger".to_owned()),
+        ClueTap::CombineSelected,
+        ClueTap::CancelCombine,
+        ClueTap::ConfirmDelete("harbour_ledger".to_owned()),
+        ClueTap::CancelDelete,
+        ClueTap::Delete("harbour_ledger".to_owned()),
+        ClueTap::Restore("harbour_ledger".to_owned()),
+        ClueTap::DismissUndo,
+        ClueTap::Illustrate("harbour_ledger".to_owned()),
+    ];
+    for tap in taps {
+        assert_eq!(ClueTap::from_action(&tap.action()), Some(tap));
+    }
+    assert_eq!(ClueTap::from_action("pages:clue-seal"), None);
+    assert_eq!(ClueTap::from_action("seat:clue:delete:"), None);
+    assert_eq!(ClueTap::from_action("seat:clue:inspect:0:"), None);
+}
+
+#[test]
+fn phone_clues_tab_renders_combine_delete_undo_and_multi_image_gallery_controls() {
+    use super::screens::{ClueTabUi, ClueTap, build_clues_tab};
+
+    let board = ClueBoard {
+        notes: vec![
+            ClueNote {
+                id: "wax_seal".to_owned(),
+                name: "Broken Wax Seal".to_owned(),
+                detail: "Stamped with a twin-serpent crest.".to_owned(),
+                worked_out: false,
+                picture: Some("clue-wax-1.png".to_owned()),
+                pictures: vec!["clue-wax-2.png".to_owned(), "clue-wax-3.png".to_owned()],
+            },
+            ClueNote {
+                id: "ledger_page".to_owned(),
+                name: "Harbour Ledger".to_owned(),
+                detail: "Midnight cargo scraped out.".to_owned(),
+                worked_out: false,
+                picture: None,
+                pictures: Vec::new(),
+            },
+        ],
+    };
+
+    // Selecting 2 clues reveals the Combine action bar; confirming delete swaps that card's action
+    // to Delete; inspecting the 3-image clue populates gallery prev/next & thumbnail switchers.
+    let ui = ClueTabUi {
+        selected: vec!["wax_seal".to_owned(), "ledger_page".to_owned()],
+        combine_title: "Smuggler Conspiracy".to_owned(),
+        confirm_delete: Some("ledger_page".to_owned()),
+        last_deleted: Some(("old_rumor".to_owned(), "Dockhand Rumor".to_owned())),
+        illustrating: Vec::new(),
+        inspecting: Some(("wax_seal".to_owned(), 1)),
+        busy: false,
+        notice: None,
+        problem: None,
+    };
+
+    let view = build_clues_tab(Some(&board), Some("wax_seal"), &ui);
+    assert_eq!(view.cards.len(), 2);
+    // Board order is newest first: ledger_page, then wax_seal.
+    assert_eq!(view.cards[0].id, "ledger_page");
+    assert!(view.cards[0].confirming_delete);
+    assert_eq!(
+        view.cards[0].delete_action,
+        ClueTap::Delete("ledger_page".to_owned()).action()
+    );
+    assert!(view.cards[0].can_illustrate);
+
+    assert_eq!(view.cards[1].id, "wax_seal");
+    assert_eq!(view.cards[1].pictures.len(), 3);
+    assert!(view.cards[1].on_table);
+    assert!(
+        !view.cards[1].can_illustrate,
+        "3 pictures reaches per-clue generate cap"
+    );
+
+    let bar = view.combine_bar.expect("2 selected clues show combine bar");
+    assert_eq!(bar.count, 2);
+    assert_eq!(bar.title_draft, "Smuggler Conspiracy");
+    assert_eq!(bar.combine_action, ClueTap::CombineSelected.action());
+    assert_eq!(bar.cancel_action, ClueTap::CancelCombine.action());
+
+    let (undo_title, undo_action, dismiss_action) = view.undo_banner.expect("undo banner shown");
+    assert_eq!(undo_title, "Dockhand Rumor");
+    assert_eq!(
+        undo_action,
+        ClueTap::Restore("old_rumor".to_owned()).action()
+    );
+    assert_eq!(dismiss_action, ClueTap::DismissUndo.action());
+
+    let modal = view.modal.expect("multi-image clue opens gallery modal");
+    assert_eq!(modal.clue_id, "wax_seal");
+    assert_eq!(modal.active_index, 1);
+    assert_eq!(modal.pictures.len(), 3);
+    assert_eq!(modal.thumb_actions.len(), 3);
+    assert_eq!(
+        modal.previous_action,
+        Some(
+            ClueTap::Inspect {
+                clue_id: "wax_seal".to_owned(),
+                image_index: 0,
+            }
+            .action()
+        )
+    );
+    assert_eq!(
+        modal.next_action,
+        Some(
+            ClueTap::Inspect {
+                clue_id: "wax_seal".to_owned(),
+                image_index: 2,
+            }
+            .action()
+        )
+    );
 }

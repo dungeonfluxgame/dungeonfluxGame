@@ -108,8 +108,9 @@ pub fn apply_controls(reply: ControlsReply) -> ControlsUpdate {
         super::toolbar::refresh_plate();
     }
     if update.boot_changed && following {
-        // The host restarted: its media links died with it, and a phone says hello again.
-        crate::path::forget_media_links();
+        // The host restarted: mark old media links stale (do not wipe them before fresh signed
+        // links arrive, so existing DOM elements never fire unsigned 404 requests) and reconnect.
+        crate::path::mark_media_links_stale();
         // The restarted host may offer different routes; it is asked again.
         with_app_mut(|app| {
             app.dev_host = None;
@@ -193,15 +194,17 @@ async fn follow_files(revision: String) -> bool {
 
 /// Takes one frame from the host as the page's own and draws what it changed.
 async fn apply_frame(frame: Frame) {
-    if let Some(links) = &frame.media_links {
-        crate::path::remember_media_links(links);
-    }
     let was_down = with_app(|app| app.connection_problem.is_some());
     let boot_id = frame.controls.boot_id.clone();
     let update = apply_controls(frame.controls);
     if update.stale_run {
         // A frame of an older run of the host: nothing in it is newer than what the page has.
         return;
+    }
+    // Apply the frame's signed links after `apply_controls` so a boot-change handoff marks prior
+    // links stale first and then immediately replaces them with this frame's fresh links.
+    if let Some(links) = &frame.media_links {
+        crate::path::remember_media_links(links);
     }
     let canvas_changed = apply_canvas(&boot_id, frame.canvas);
     let files_changed = follow_files(frame.asset_revision).await;

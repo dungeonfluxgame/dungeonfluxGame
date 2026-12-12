@@ -24,11 +24,14 @@ use df_battle_script::{
 };
 use df_battlefield::finisher::path as finisher_path;
 use df_battlefield::timeline::{self, SeekTarget};
-use df_battlefield::wire::{DevReply, SceneView, path};
+use df_battlefield::wire::{CombatantVisual, DevReply, SceneView, path, standee_address};
 
 use crate::arena::{Arena, ArenaError, LaunchInit};
 use crate::audio;
 use crate::catalog::{CatalogLevel, FileError, LevelCatalog};
+use crate::encounter::{
+    DynamicEncounter, SrdMonsterCatalog, compile_encounter_for_lua, sanitize_visuals,
+};
 use crate::finisher::{self, FinisherDirector};
 use crate::floor::{FloorGrid, GridFit};
 use crate::gauntlet::{AdvanceBeginError, GauntletBook};
@@ -139,6 +142,10 @@ pub struct BattleHost {
     log_sink: Arc<LogSink>,
     /// Live battle and dynamic custom toggles managed via MCP.
     toggles: Arc<ToggleRegistry>,
+    /// Verified SRD 5.2.1 monster ids loaded from `assets/battle/data/monsters/cr_*.lua`.
+    srd_monsters: SrdMonsterCatalog,
+    /// Bounded cache of `$0` keyed `256x384` RGBA standee PNGs per `(level, combatant_id)`.
+    standees: Arc<crate::standee::StandeeStore>,
 }
 
 /// Owned reservation of one global + per-key `/battle/grpc` WebSocket tunnel slot, released on
@@ -303,6 +310,7 @@ rows={rows}",
         }
         let default_level =
             default_level(&settings.assets_directory).filter(|level| floors.contains_key(level));
+        let srd_monsters = SrdMonsterCatalog::load(&settings.assets_directory);
         Self {
             catalog,
             floors,
@@ -324,6 +332,8 @@ rows={rows}",
             grpc_tunnels_by_key: Arc::new(std::sync::Mutex::new(HashMap::new())),
             log_sink: Arc::new(LogSink::new()),
             toggles: Arc::new(ToggleRegistry::new()),
+            srd_monsters,
+            standees: Arc::new(crate::standee::StandeeStore::new()),
         }
     }
 
@@ -372,6 +382,16 @@ rows={rows}",
     /// Returns the live toggle registry for this host.
     pub fn toggles(&self) -> &Arc<ToggleRegistry> {
         &self.toggles
+    }
+
+    /// Returns the bounded in-memory custom standee store for this host.
+    pub fn standees(&self) -> &Arc<crate::standee::StandeeStore> {
+        &self.standees
+    }
+
+    /// Returns the verified SRD 5.2.1 monster catalog loaded from `assets/battle/data/monsters`.
+    pub fn srd_monsters(&self) -> &SrdMonsterCatalog {
+        &self.srd_monsters
     }
 
     /// Records a structured battle event into [`LogSink`] and forwards it to `df_observe`.
@@ -486,14 +506,28 @@ rows={rows}",
         hero_states: Vec<HeroBattleState>,
         claimed_heroes: Vec<String>,
     ) -> Result<usize, BattleHostError> {
-        let mut arenas = self.arenas.lock().await;
-        let replaced = arenas.remove(level);
         let init = LaunchInit {
             hero_states,
             claimed_heroes,
+            ..LaunchInit::default()
         };
+        self.start_with_launch_init(level, Some(preset), party, init)
+            .await
+    }
+
+    /// Starts `level`'s battle with full [`LaunchInit`] options (dynamic encounter roster,
+    /// initial hero states, pre-claimed heroes, and custom combatant visuals).
+    pub(crate) async fn start_with_launch_init(
+        &self,
+        level: &str,
+        preset: Option<String>,
+        party: Vec<serde_json::Value>,
+        init: LaunchInit,
+    ) -> Result<usize, BattleHostError> {
+        let mut arenas = self.arenas.lock().await;
+        let replaced = arenas.remove(level);
         let arena = self
-            .launch_with_preset_and_init(level, Some(preset), party, init)
+            .launch_with_preset_and_init(level, preset, party, init)
             .await?;
         let claimed = arena.initial_claimed_count();
         arenas.insert(level.to_owned(), arena);
@@ -539,23 +573,13 @@ rows={rows}",
         hero_states: Vec<HeroBattleState>,
         claimed_heroes: Vec<String>,
     ) -> Result<usize, BattleHostError> {
-        let mut arenas = self.arenas.lock().await;
-        let replaced = arenas.remove(level);
         let init = LaunchInit {
             hero_states,
             claimed_heroes,
+            ..LaunchInit::default()
         };
-        let arena = self
-            .launch_with_preset_and_init(level, self.settings.preset.clone(), party, init)
-            .await?;
-        let claimed = arena.initial_claimed_count();
-        arenas.insert(level.to_owned(), arena);
-        drop(arenas);
-        if let Some(replaced) = replaced {
-            retire(replaced).await;
-        }
-        self.notify_state_changed();
-        Ok(claimed)
+        self.start_with_launch_init(level, self.settings.preset.clone(), party, init)
+            .await
     }
 
     /// Extracts live [`BattleHeroStatesView`] for `level` from its running battle snapshot.
@@ -626,6 +650,7 @@ rows={rows}",
     /// Stops `level`'s battle (its recording stays on disk); whether one was running.
     pub async fn stop(&self, level: &str) -> bool {
         let stopped = self.arenas.lock().await.remove(level);
+        self.standees.clear_level(level);
         let was_running = stopped.is_some();
         if let Some(arena) = stopped {
             retire(arena).await;
@@ -1173,6 +1198,14 @@ pub fn play_router(host: Arc<BattleHost>) -> Router {
         .route(path::INSPECT, get(inspect))
         .route(path::VFX_FILE, get(vfx::file))
         .route(path::MODEL_FILE, get(models::file))
+        .route(
+            path::STANDEE,
+            get(crate::standee::get_standee)
+                .post(crate::standee::upload_standee)
+                .layer(DefaultBodyLimit::max(
+                    crate::standee::MAXIMUM_STANDEE_SOURCE_BYTES,
+                )),
+        )
         .route(path::VFX_LOG, post(vfx::log))
         .route(path::AUDIO_FILE, get(audio::file))
         .route(path::AUDIO_LOG, post(audio::log))
@@ -1527,6 +1560,7 @@ impl BattleHost {
             None
         };
         view.waiting_on = waiting_on;
+        self.apply_combatant_visuals(level, arena, &mut view.combatants);
         view.dice_rolls = arena.dice_rolls_shared(Arc::clone(&snapshot), &view).await;
         view.opening = arena.opening(&view.dice_rolls);
         view.narration = arena.narration();
@@ -1573,7 +1607,70 @@ impl BattleHost {
             .await
             .map_err(BattleHostError::Battle)?;
         answer.view.next_wave = self.next_wave_offer(level, &answer.view).await;
+        self.apply_hand_visuals(level, &arena, &mut answer.view);
         Ok(answer.view)
+    }
+
+    /// Resolves the effective [`CombatantVisual`] for `(level, combatant_id)`, combining launch
+    /// visuals with any cached `$0` keyed standee in [`Self::standees`].
+    pub(crate) fn resolved_visual(
+        &self,
+        level: &str,
+        arena: &Arena,
+        combatant_id: &str,
+    ) -> Option<CombatantVisual> {
+        let mut visual = arena
+            .visuals()
+            .get(combatant_id)
+            .cloned()
+            .unwrap_or_default();
+        if visual.standee_url.is_none() && self.standees.has(level, combatant_id) {
+            visual.standee_url = Some(standee_address(level, combatant_id));
+        }
+        if visual.portrait_url.is_some()
+            || visual.standee_url.is_some()
+            || visual.visual_condition.is_some()
+        {
+            Some(visual)
+        } else {
+            None
+        }
+    }
+
+    fn apply_combatant_visuals(
+        &self,
+        level: &str,
+        arena: &Arena,
+        combatants: &mut [df_battlefield::wire::CombatantView],
+    ) {
+        for combatant in combatants {
+            combatant.visual = self.resolved_visual(level, arena, &combatant.id);
+        }
+    }
+
+    /// Populates custom hero/NPC portrait and standee metadata on a
+    /// [`df_battle_hand::wire::HandView`].
+    pub(crate) fn apply_hand_visuals(
+        &self,
+        level: &str,
+        arena: &Arena,
+        view: &mut df_battle_hand::wire::HandView,
+    ) {
+        let to_hand = |visual: CombatantVisual| df_battle_hand::wire::CombatantVisual {
+            portrait_url: visual.portrait_url,
+            standee_url: visual.standee_url,
+            visual_condition: visual.visual_condition,
+        };
+        for hero in &mut view.heroes {
+            hero.visual = self.resolved_visual(level, arena, &hero.id).map(to_hand);
+        }
+        for entry in &mut view.turn_order {
+            entry.visual = self.resolved_visual(level, arena, &entry.id).map(to_hand);
+        }
+        if let Some(sheet) = view.sheet.as_mut() {
+            sheet.visual = self.resolved_visual(level, arena, &sheet.id).map(to_hand);
+            view.visual = sheet.visual.clone();
+        }
     }
 }
 
@@ -1751,8 +1848,9 @@ async fn dev_battle_hero_states(
 }
 
 /// Optional JSON body for `POST /dev/battle/reset` and `POST /battle/launch/{level}` to inject a
-/// live tabletop party (1-6 heroes), encounter preset override, live [`HeroBattleState`]
-/// resources, and/or hero ids pre-claimed for human phone control without restarting `df-battle`.
+/// live tabletop party (1-6 heroes), encounter preset or dynamic SRD encounter roster, live
+/// [`HeroBattleState`] resources, hero ids pre-claimed for human phone control, and/or custom
+/// combatant portraits and standees without restarting `df-battle`.
 #[derive(Default, Deserialize)]
 pub struct ResetBody {
     #[serde(default)]
@@ -1763,6 +1861,10 @@ pub struct ResetBody {
     pub hero_states: Option<Vec<HeroBattleState>>,
     #[serde(default)]
     pub claimed_heroes: Option<Vec<String>>,
+    #[serde(default)]
+    pub encounter: Option<DynamicEncounter>,
+    #[serde(default)]
+    pub visuals: BTreeMap<String, CombatantVisual>,
 }
 
 fn parse_reset_body(body: &[u8]) -> Result<ResetBody, (StatusCode, String)> {
@@ -1798,22 +1900,33 @@ async fn launch_or_reset_level(
     let hero_states = parsed.hero_states.unwrap_or_default();
     let synced_count = hero_states.len();
     let claimed_heroes = parsed.claimed_heroes.unwrap_or_default();
-    let outcome = match parsed.preset {
-        Some(preset) if !preset.trim().is_empty() => {
-            host.start_preset_with_states_and_claims(
-                level,
-                preset.trim().to_owned(),
-                party,
-                hero_states,
-                claimed_heroes,
-            )
-            .await
-        }
-        _ => {
-            host.start_with_states_and_claims(level, party, hero_states, claimed_heroes)
-                .await
-        }
+    let mut merged_visuals = BTreeMap::new();
+    let compiled_encounter = if let Some(encounter) = parsed.encounter {
+        merged_visuals.extend(encounter.visuals.clone());
+        compile_encounter_for_lua(&encounter, host.srd_monsters(), level)
+    } else {
+        None
     };
+    merged_visuals.extend(parsed.visuals);
+    let visuals = sanitize_visuals(merged_visuals);
+    let dynamic_encounter = compiled_encounter.is_some();
+    let visual_count = visuals.len();
+    let preset = parsed
+        .preset
+        .as_deref()
+        .map(str::trim)
+        .filter(|preset| !preset.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| host.settings.preset.clone());
+    let init = LaunchInit {
+        hero_states,
+        claimed_heroes,
+        encounter: compiled_encounter,
+        visuals,
+    };
+    let outcome = host
+        .start_with_launch_init(level, preset, party, init)
+        .await;
     let mut reply = DevReply {
         levels: vec![level.to_owned()],
         paused: host.toggles.is_enabled("paused"),
@@ -1827,7 +1940,8 @@ async fn launch_or_reset_level(
         }
     };
     record(format!(
-        "BATTLE {action} level={} ok={} dynamic_party=true hero_states={} claimed={} paused={}",
+        "BATTLE {action} level={} ok={} dynamic_party=true dynamic_encounter={dynamic_encounter} \
+         hero_states={} claimed={} visuals={visual_count} paused={}",
         sanitize_log_token(level),
         reply.errors.is_empty(),
         synced_count,
@@ -1871,7 +1985,9 @@ async fn dev_reset(
         && (parsed.party.is_some()
             || parsed.preset.is_some()
             || parsed.hero_states.is_some()
-            || parsed.claimed_heroes.is_some())
+            || parsed.claimed_heroes.is_some()
+            || parsed.encounter.is_some()
+            || !parsed.visuals.is_empty())
     {
         return launch_or_reset_level(&host, level, parsed, "dev action=reset").await;
     }

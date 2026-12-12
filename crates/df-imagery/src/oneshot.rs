@@ -19,10 +19,13 @@
 //! `generate` is `Send`, so a host awaits it on its own task; only the attempt folder and the
 //! delivered file are touched on blocking threads.
 
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageFormat, ImageReader, Limits, imageops};
 use sha2::{Digest, Sha256};
 
 use crate::backends::codex_cli::process::{ProcessRunner, TokioProcessRunner};
@@ -32,7 +35,7 @@ use crate::backends::codex_cli::{
     GenerationFailureKind, ImageKind, StagedReference, UnknownReason, execute,
 };
 use crate::listed::listed_enum;
-use crate::output::{Dimensions, OutputFormat};
+use crate::output::{Dimensions, MAXIMUM_OUTPUT_PIXELS, OutputFormat};
 use crate::request::TextPrompt;
 
 /// The backend's name in provenance.
@@ -457,6 +460,11 @@ where
         ));
     }
     let (folder, attempt) = AttemptFolder::create(&config.work_root).await?;
+    let base_dims = request
+        .base
+        .as_deref()
+        .and_then(describe)
+        .map(|(_, width, height)| (width, height));
     let (kind, references) = match stage_pictures(attempt.inputs(), request).await {
         Ok(staged) => staged,
         Err(error) => {
@@ -528,13 +536,53 @@ where
         })?;
         Ok((delivered, described))
     });
-    let ((bytes, input_tokens, output_tokens), (mime, width_px, height_px)) = match described {
-        Ok(described) => described,
-        Err(error) => {
-            record_unreturned_cleanup(cleanup, &error);
-            return Err(error);
+    let ((mut bytes, input_tokens, output_tokens), (mut mime, mut width_px, mut height_px)) =
+        match described {
+            Ok(described) => described,
+            Err(error) => {
+                record_unreturned_cleanup(cleanup, &error);
+                return Err(error);
+            }
+        };
+    if let Some(base_px) = base_dims {
+        let asked_px = (request.width_px, request.height_px);
+        let delivered_px = (width_px, height_px);
+        if should_normalize_edit_aspect(asked_px, delivered_px) {
+            let original = bytes;
+            let normalized = tokio::task::spawn_blocking(move || {
+                normalize_edit_aspect(&original, delivered_px, asked_px, base_px)
+                    .map_err(|()| original)
+            })
+            .await;
+            match normalized {
+                Ok(Ok(fixed)) => {
+                    df_observe::record_audit_line(
+                        "IMAGERY",
+                        format!(
+                            "IMAGERY aspect_normalized from={}x{} to={}x{} asked={}x{}",
+                            delivered_px.0,
+                            delivered_px.1,
+                            fixed.width_px,
+                            fixed.height_px,
+                            asked_px.0,
+                            asked_px.1,
+                        ),
+                    );
+                    bytes = fixed.bytes;
+                    mime = fixed.mime;
+                    width_px = fixed.width_px;
+                    height_px = fixed.height_px;
+                }
+                Ok(Err(original)) => {
+                    bytes = original;
+                }
+                Err(_) => {
+                    record_unreturned_cleanup(cleanup, &OneShotError::Internal);
+                    return Err(OneShotError::Internal);
+                }
+            }
         }
-    };
+    }
     Ok(OneShotImage {
         sha256_hex: crate::lower_hex(&Sha256::digest(&bytes)),
         bytes,
@@ -545,6 +593,172 @@ where
         input_tokens,
         output_tokens,
         cleanup,
+    })
+}
+
+/// Aspect-ratio tolerance matching `df-table-host::imagegen::service::SHAPE_TOLERANCE_PERCENT`.
+const ASPECT_TOLERANCE_PERCENT: u64 = 3;
+
+/// Maximum continuity-edit aspect drift (%) eligible for gentle framing-preserving normalization.
+/// Larger drifts (e.g. a flipped orientation) stay untouched so the caller sees the reshape.
+const MAXIMUM_NORMALIZE_ASPECT_DRIFT_PERCENT: u64 = 25;
+
+/// Minimum long side (in pixels) before snapping an unmatched-base edit to a canonical native size.
+const CANONICAL_SNAP_MINIMUM_LONG_SIDE_PX: u32 = 512;
+
+/// Largest width or height admitted when normalizing a delivered edit artifact, in pixels.
+const MAXIMUM_NORMALIZE_DIMENSION_PX: u32 = 16_384;
+
+/// Hard cap on decoder allocations during edit aspect normalization (128 MiB).
+const MAXIMUM_NORMALIZE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
+
+struct NormalizedEdit {
+    bytes: Vec<u8>,
+    mime: &'static str,
+    width_px: u32,
+    height_px: u32,
+}
+
+fn within_aspect_tolerance(first: (u32, u32), second: (u32, u32), max_percent: u64) -> bool {
+    if first.0 == 0 || first.1 == 0 || second.0 == 0 || second.1 == 0 {
+        return false;
+    }
+    let across = u64::from(first.0) * u64::from(second.1);
+    let down = u64::from(second.0) * u64::from(first.1);
+    across.abs_diff(down) * 100 <= across.max(down) * max_percent
+}
+
+fn should_normalize_edit_aspect(asked_px: (u32, u32), delivered_px: (u32, u32)) -> bool {
+    delivered_px.0 >= 4
+        && delivered_px.1 >= 4
+        && !within_aspect_tolerance(asked_px, delivered_px, ASPECT_TOLERANCE_PERCENT)
+        && within_aspect_tolerance(
+            asked_px,
+            delivered_px,
+            MAXIMUM_NORMALIZE_ASPECT_DRIFT_PERCENT,
+        )
+}
+
+fn target_edit_dimensions(
+    asked_px: (u32, u32),
+    delivered_px: (u32, u32),
+    base_px: (u32, u32),
+) -> (u32, u32) {
+    if within_aspect_tolerance(asked_px, base_px, ASPECT_TOLERANCE_PERCENT) {
+        return base_px;
+    }
+    if delivered_px.0.max(delivered_px.1) >= CANONICAL_SNAP_MINIMUM_LONG_SIDE_PX {
+        if within_aspect_tolerance(asked_px, (3, 2), ASPECT_TOLERANCE_PERCENT) {
+            return (1536, 1024);
+        }
+        if within_aspect_tolerance(asked_px, (2, 3), ASPECT_TOLERANCE_PERCENT) {
+            return (1024, 1536);
+        }
+        if within_aspect_tolerance(asked_px, (1, 1), ASPECT_TOLERANCE_PERCENT) {
+            return (1024, 1024);
+        }
+    }
+    let (_, _, crop_w, crop_h) = framing_preserving_crop(delivered_px, asked_px);
+    (crop_w, crop_h)
+}
+
+/// Computes a gentle framing-preserving crop inside `delivered_px` matching `target_aspect`.
+///
+/// Horizontally wider outputs are center-cropped equally from left and right edges (preserving
+/// 100% of vertical framing); vertically taller outputs use an upper-third anchor so headroom
+/// above characters is preserved.
+fn framing_preserving_crop(
+    delivered_px: (u32, u32),
+    target_aspect: (u32, u32),
+) -> (u32, u32, u32, u32) {
+    let (src_w, src_h) = delivered_px;
+    let (tgt_w, tgt_h) = target_aspect;
+    let lhs = u64::from(src_w) * u64::from(tgt_h);
+    let rhs = u64::from(tgt_w) * u64::from(src_h);
+    if lhs > rhs {
+        let wanted =
+            (u64::from(src_h) * u64::from(tgt_w) + u64::from(tgt_h) / 2) / u64::from(tgt_h);
+        let crop_w = u32::try_from(wanted).unwrap_or(src_w).clamp(1, src_w);
+        ((src_w - crop_w) / 2, 0, crop_w, src_h)
+    } else if lhs < rhs {
+        let wanted =
+            (u64::from(src_w) * u64::from(tgt_h) + u64::from(tgt_w) / 2) / u64::from(tgt_w);
+        let crop_h = u32::try_from(wanted).unwrap_or(src_h).clamp(1, src_h);
+        (0, (src_h - crop_h) / 3, src_w, crop_h)
+    } else {
+        (0, 0, src_w, src_h)
+    }
+}
+
+fn normalize_edit_aspect(
+    bytes: &[u8],
+    delivered_px: (u32, u32),
+    asked_px: (u32, u32),
+    base_px: (u32, u32),
+) -> Result<NormalizedEdit, ()> {
+    let format = match image::guess_format(bytes).map_err(|_| ())? {
+        format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP) => format,
+        _ => return Err(()),
+    };
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAXIMUM_NORMALIZE_DIMENSION_PX);
+    limits.max_image_height = Some(MAXIMUM_NORMALIZE_DIMENSION_PX);
+    limits.max_alloc = Some(MAXIMUM_NORMALIZE_ALLOC_BYTES);
+
+    let pixels = u64::from(delivered_px.0)
+        .checked_mul(u64::from(delivered_px.1))
+        .ok_or(())?;
+    if pixels > MAXIMUM_OUTPUT_PIXELS {
+        return Err(());
+    }
+
+    let (target_w, target_h) = target_edit_dimensions(asked_px, delivered_px, base_px);
+    let target_pixels = u64::from(target_w)
+        .checked_mul(u64::from(target_h))
+        .ok_or(())?;
+    if target_w == 0 || target_h == 0 || target_pixels > MAXIMUM_OUTPUT_PIXELS {
+        return Err(());
+    }
+
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(limits);
+    let decoded = reader.decode().map_err(|_| ())?;
+    if (decoded.width(), decoded.height()) != delivered_px {
+        return Err(());
+    }
+
+    let (crop_x, crop_y, crop_w, crop_h) =
+        framing_preserving_crop(delivered_px, (target_w, target_h));
+    let has_alpha = decoded.color().has_alpha();
+    let encoded_image = if has_alpha {
+        let rgba = decoded.to_rgba8();
+        let cropped = imageops::crop_imm(&rgba, crop_x, crop_y, crop_w, crop_h).to_image();
+        let final_rgba = if (crop_w, crop_h) == (target_w, target_h) {
+            cropped
+        } else {
+            imageops::resize(&cropped, target_w, target_h, FilterType::Lanczos3)
+        };
+        DynamicImage::ImageRgba8(final_rgba)
+    } else {
+        let rgb = decoded.to_rgb8();
+        let cropped = imageops::crop_imm(&rgb, crop_x, crop_y, crop_w, crop_h).to_image();
+        let final_rgb = if (crop_w, crop_h) == (target_w, target_h) {
+            cropped
+        } else {
+            imageops::resize(&cropped, target_w, target_h, FilterType::Lanczos3)
+        };
+        DynamicImage::ImageRgb8(final_rgb)
+    };
+
+    let mut out = Cursor::new(Vec::new());
+    encoded_image
+        .write_to(&mut out, ImageFormat::Png)
+        .map_err(|_| ())?;
+    Ok(NormalizedEdit {
+        bytes: out.into_inner(),
+        mime: "image/png",
+        width_px: target_w,
+        height_px: target_h,
     })
 }
 
@@ -1185,6 +1399,152 @@ mod tests {
             }
         );
         assert_eq!(eof_runner.spawns.load(Ordering::SeqCst), 1);
+
+        let _ = std::fs::remove_dir_all(&work_root);
+    }
+
+    fn png_with_center_marker(width: u32, height: u32) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(width, height, |x, y| {
+            let in_center =
+                x >= width / 3 && x < (width * 2) / 3 && y >= height / 3 && y < (height * 2) / 3;
+            if in_center {
+                image::Rgb([220, 40, 40])
+            } else {
+                image::Rgb([40, 80, 160])
+            }
+        });
+        let mut bytes = Vec::new();
+        DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn continuity_edit_aspect_normalization_fixes_1602x981_drift_to_crisp_1536x1024() {
+        // Reproduces ALPHA-150: asked=1672x1115 (3:2), base=1536x1024 (3:2),
+        // Codex edit delivered 1602x981 (~8.2% aspect drift).
+        let asked = (1672, 1115);
+        let base = (1536, 1024);
+        let drifted = (1602, 981);
+
+        assert!(should_normalize_edit_aspect(asked, drifted));
+        // Already-crisp 1536x1024 edit needs zero normalization.
+        assert!(!should_normalize_edit_aspect(asked, (1536, 1024)));
+        // Catastrophic orientation flip (> 25% drift) must not be destructively cropped.
+        assert!(!should_normalize_edit_aspect(asked, (1024, 1536)));
+
+        // Framing-preserving crop trims only 65px from left/right (4%), 0px vertically.
+        assert_eq!(framing_preserving_crop(drifted, base), (65, 0, 1472, 981));
+
+        let delivered_bytes = png_with_center_marker(1602, 981);
+        let normalized = normalize_edit_aspect(&delivered_bytes, drifted, asked, base).unwrap();
+        assert_eq!((normalized.width_px, normalized.height_px), (1536, 1024));
+        assert_eq!(normalized.mime, "image/png");
+        assert!(within_aspect_tolerance(
+            asked,
+            (normalized.width_px, normalized.height_px),
+            ASPECT_TOLERANCE_PERCENT,
+        ));
+
+        let decoded = image::load_from_memory(&normalized.bytes)
+            .unwrap()
+            .to_rgb8();
+        assert_eq!(decoded.dimensions(), (1536, 1024));
+        assert_eq!(decoded.get_pixel(768, 512).0, [220, 40, 40]);
+    }
+
+    #[tokio::test]
+    async fn oneshot_edit_normalizes_1602x981_to_base_1536x1024_and_keeps_fresh_untouched() {
+        struct FixedOutputRunner {
+            output_png: Vec<u8>,
+        }
+
+        impl ProcessRunner for FixedOutputRunner {
+            type Session = ScriptedSession;
+
+            async fn spawn(
+                &self,
+                spec: &crate::backends::codex_cli::process::ProcessSpec,
+                _limits: &crate::backends::codex_cli::process::StreamLimits,
+            ) -> Result<Self::Session, crate::backends::codex_cli::process::ProcessError>
+            {
+                let outputs = spec.cwd.parent().unwrap().join("outputs");
+                let file = outputs.join("delivered.png");
+                std::fs::write(&file, &self.output_png).unwrap();
+                let mut lines = base_handshake_lines();
+                let completed = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "method": "turn/completed",
+                    "params": {
+                        "threadId": "thread-1",
+                        "turn": {
+                            "id": "turn-1",
+                            "status": "completed",
+                            "items": [{
+                                "id": "item-edit",
+                                "type": "imageGeneration",
+                                "status": "completed",
+                                "savedPath": file.to_string_lossy(),
+                            }]
+                        }
+                    }
+                })
+                .to_string()
+                .into_bytes();
+                lines.push(completed);
+                Ok(ScriptedSession {
+                    lines: lines.into(),
+                })
+            }
+        }
+
+        let work_root = attempt_work_root("alpha-150");
+        std::fs::create_dir_all(&work_root).unwrap();
+        let config = OneShotConfig {
+            executable: work_root.join("fake-codex.exe"),
+            work_root: work_root.clone(),
+            agent_model: None,
+            codex_home: None,
+            extra_args: Vec::new(),
+            reasoning_effort: Some("low".to_owned()),
+            deadline: Duration::from_secs(10),
+        };
+        let drifted_png = png_with_center_marker(1602, 981);
+        let base_3_2_png = png_with_center_marker(1536, 1024);
+        let runner = FixedOutputRunner {
+            output_png: drifted_png.clone(),
+        };
+
+        // Continuity edit (`base: Some(1536x1024)`): 1602x981 normalizes to crisp 1536x1024.
+        let edit_req = OneShotRequest {
+            prompt: "The baker hands over a loaf.".to_owned(),
+            width_px: 1672,
+            height_px: 1115,
+            base: Some(base_3_2_png),
+            references: Vec::new(),
+        };
+        let edited = generate_with_runner(&config, &edit_req, &runner)
+            .await
+            .expect("continuity edit succeeds");
+        assert_eq!((edited.width_px, edited.height_px), (1536, 1024));
+        assert_eq!(
+            edited.sha256_hex,
+            crate::lower_hex(&Sha256::digest(&edited.bytes))
+        );
+
+        // Fresh render (`base: None`): delivered bytes stay untouched.
+        let fresh_req = OneShotRequest {
+            prompt: "A bakery interior.".to_owned(),
+            width_px: 1672,
+            height_px: 1115,
+            base: None,
+            references: Vec::new(),
+        };
+        let fresh = generate_with_runner(&config, &fresh_req, &runner)
+            .await
+            .expect("fresh render succeeds");
+        assert_eq!((fresh.width_px, fresh.height_px), (1602, 981));
 
         let _ = std::fs::remove_dir_all(&work_root);
     }

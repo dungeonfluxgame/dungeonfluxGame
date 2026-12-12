@@ -1207,3 +1207,249 @@ async fn say_accepts_live_atlas_npcs_and_party_heroes_by_id_or_name_and_tracks_r
         other => panic!("expected line, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn seat_clue_delete_restore_combine_and_metered_illustrate_routes_work_end_to_end() {
+    use df_playground::clues::ClueNote;
+    use df_playground::overlay::Edit;
+    use df_playground::path::SEAT_KEY_HEADER;
+    use df_playground::scene::SceneChange;
+    use df_playground::seat::wire::{
+        ClueCombineReply, ClueDeleteReply, ClueIllustrateReply, ClueRestoreReply,
+        PLAY_SEAT_CLUES_COMBINE, PLAY_SEAT_CLUES_DELETE, PLAY_SEAT_CLUES_ILLUSTRATE,
+        PLAY_SEAT_CLUES_RESTORE, hex_digits,
+    };
+    use futures::future::BoxFuture;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use crate::imagegen::{
+        BackendError, BackendRequest, GeneratedImage, ImageBackend, ImageGenerator,
+    };
+    use crate::seat::book::{Book, Holder};
+
+    // Valid minimal 1x1 PNG bytes for the fake image backend.
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    struct FastEvidenceBackend {
+        calls: Arc<AtomicU32>,
+    }
+
+    impl ImageBackend for FastEvidenceBackend {
+        fn name(&self) -> &'static str {
+            "openai"
+        }
+
+        fn check(&self) -> Result<(), BackendError> {
+            Ok(())
+        }
+
+        fn generate<'a>(
+            &'a self,
+            _request: &'a BackendRequest,
+            _deadline: Duration,
+        ) -> BoxFuture<'a, Result<GeneratedImage, BackendError>> {
+            let calls = Arc::clone(&self.calls);
+            Box::pin(async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(GeneratedImage {
+                    bytes: TINY_PNG.to_vec(),
+                    mime: "image/png".to_owned(),
+                    width_px: 1024,
+                    height_px: 1024,
+                    sha256_hex: "0".repeat(64),
+                    duration: Duration::from_millis(5),
+                    input_tokens: None,
+                    output_tokens: None,
+                    cleanup: None,
+                })
+            })
+        }
+    }
+
+    let running = start(&STARTER_FILES).await;
+    let state = Arc::clone(&running.state);
+    let fixtures = state.playground().files().assets().join("fixtures");
+    std::fs::create_dir_all(&fixtures).expect("create fixtures dir");
+    let fixture_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/playground/fixtures/painters_day.json");
+    std::fs::copy(&fixture_src, fixtures.join("painters_day.json"))
+        .expect("copy painters_day.json");
+    crate::playground::reconcile_fixtures(&state).expect("reconcile fixtures");
+    let _ = crate::playground::go_fixture(&state, "painters_day.json").await;
+    let media_dir = crate::media_library::media_directory(state.playground().files());
+    std::fs::create_dir_all(&media_dir).expect("create media dir");
+    std::fs::write(media_dir.join("ev-seal.png"), TINY_PNG).expect("write ev-seal");
+    std::fs::write(media_dir.join("ev-wax.png"), TINY_PNG).expect("write ev-wax");
+    std::fs::write(media_dir.join("ev-ink.png"), TINY_PNG).expect("write ev-ink");
+
+    let backend_calls = Arc::new(AtomicU32::new(0));
+    state.set_image_generator(Arc::new(ImageGenerator::new(
+        Arc::new(FastEvidenceBackend {
+            calls: Arc::clone(&backend_calls),
+        }) as Arc<dyn ImageBackend>,
+    )));
+
+    let phone_key = hex_digits(&[0x5a; 32]);
+    let key_hash = KeyHash::of(&phone_key);
+    {
+        let mut open = state.seats().open().await.expect("open books");
+        open.books().seat(&key_hash, 1, Holder::Guest, "Lyra", 1);
+        let hero = open
+            .books()
+            .add_hero(1, "Lyra", "elf", "wizard")
+            .expect("add hero");
+        let _ = open.books().choose_hero(&key_hash, hero.id);
+        let _ = open.books().bind_persona(1, Some("hero-1"));
+        open.save(Book::Seats).await.expect("save seats");
+        open.save(Book::Heroes).await.expect("save heroes");
+    }
+
+    // Seed 3 clues (including multi-image evidence) and project one on TV.
+    crate::playground::apply_scene_changes(
+        &state,
+        vec![
+            SceneChange::Clues {
+                notes: vec![
+                    ClueNote {
+                        id: "c_seal".to_owned(),
+                        name: "Broken Seal".to_owned(),
+                        detail: "Red wax crest.".to_owned(),
+                        worked_out: true,
+                        picture: Some("ev-seal.png".to_owned()),
+                        pictures: vec!["ev-wax.png".to_owned()],
+                    },
+                    ClueNote {
+                        id: "c_ink".to_owned(),
+                        name: "Scraped Ink".to_owned(),
+                        detail: "Altered midnight cargo.".to_owned(),
+                        worked_out: true,
+                        picture: Some("ev-ink.png".to_owned()),
+                        pictures: vec!["ev-wax.png".to_owned()],
+                    },
+                    ClueNote {
+                        id: "c_rumor".to_owned(),
+                        name: "Tavern Rumor".to_owned(),
+                        detail: "A passing whisper.".to_owned(),
+                        worked_out: false,
+                        picture: None,
+                        pictures: Vec::new(),
+                    },
+                ],
+            },
+            SceneChange::ShowClue {
+                clue: "c_rumor".to_owned(),
+            },
+        ],
+    )
+    .await
+    .expect("seed clues");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let router = super::player_router(Arc::clone(&state));
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let post_json = |path: &'static str, body: String| {
+        let key = phone_key.clone();
+        async move {
+            let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+            let req = format!(
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n\
+                 {SEAT_KEY_HEADER}: {key}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(req.as_bytes()).await.expect("write");
+            let mut raw = String::new();
+            stream.read_to_string(&mut raw).await.expect("read");
+            let status = raw.lines().next().unwrap_or("").to_owned();
+            let json_body = raw.split_once("\r\n\r\n").map_or("", |(_, b)| b).to_owned();
+            (status, json_body)
+        }
+    };
+
+    // 1. Delete `c_rumor` (which was projected on TV): clears TV shown_clue & persists tombstone.
+    let (status, body) = post_json(PLAY_SEAT_CLUES_DELETE, r#"{"clue_id":"c_rumor"}"#.into()).await;
+    assert!(status.starts_with("HTTP/1.1 200"), "{status} {body}");
+    let deleted: ClueDeleteReply = serde_json::from_str(&body).expect("delete reply");
+    assert_eq!(deleted.clue_id, "c_rumor");
+    assert_eq!(deleted.remaining, 2);
+    assert_eq!(state.playground().snapshot().scene.shown_clue, Edit::Clear);
+    let saved = crate::seat::live_state::load_clues_state(&state);
+    assert!(saved.is_dismissed("c_rumor", "Tavern Rumor"));
+
+    // 2. Restore `c_rumor` via Undo route: returns cleanly to the board.
+    let (status, body) =
+        post_json(PLAY_SEAT_CLUES_RESTORE, r#"{"clue_id":"c_rumor"}"#.into()).await;
+    assert!(status.starts_with("HTTP/1.1 200"), "{status} {body}");
+    let restored: ClueRestoreReply = serde_json::from_str(&body).expect("restore reply");
+    assert_eq!(restored.clue.id, "c_rumor");
+    assert_eq!(restored.total, 3);
+
+    // 3. Combine `c_seal` + `c_ink` -> merges details, preserves worked_out=true, deduplicates all
+    //    3 unique evidence pictures (`ev-seal.png`, `ev-wax.png`, `ev-ink.png`).
+    let (status, body) = post_json(
+        PLAY_SEAT_CLUES_COMBINE,
+        r#"{"clue_ids":["c_seal","c_ink"],"name":"Smuggler Ledger"}"#.into(),
+    )
+    .await;
+    assert!(status.starts_with("HTTP/1.1 200"), "{status} {body}");
+    let combined: ClueCombineReply = serde_json::from_str(&body).expect("combine reply");
+    assert_eq!(combined.merged_count, 2);
+    assert_eq!(combined.total, 2);
+    assert_eq!(combined.clue.name, "Smuggler Ledger");
+    assert!(combined.clue.worked_out);
+    assert!(combined.clue.detail.contains("Red wax crest."));
+    assert!(combined.clue.detail.contains("Altered midnight cargo."));
+    assert_eq!(
+        combined.clue.all_pictures(),
+        vec!["ev-seal.png", "ev-wax.png", "ev-ink.png"]
+    );
+
+    // 4. Illustrate `c_rumor` through metered `ImageGenerator::start(...)` -> queues non-blocking
+    //    background job and attaches the stored media filename to `c_rumor`.
+    let (status, body) = post_json(
+        PLAY_SEAT_CLUES_ILLUSTRATE,
+        r#"{"clue_id":"c_rumor"}"#.into(),
+    )
+    .await;
+    assert!(status.starts_with("HTTP/1.1 200"), "{status} {body}");
+    let illustrated: ClueIllustrateReply = serde_json::from_str(&body).expect("illustrate reply");
+    assert_eq!(illustrated.clue_id, "c_rumor");
+    assert_eq!(illustrated.status, "generating");
+
+    let mut attached = false;
+    for _ in 0..80 {
+        if let Edit::Set(board) = state.playground().snapshot().scene.clues
+            && let Some(note) = board.note("c_rumor")
+            && !note.all_pictures().is_empty()
+        {
+            attached = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        attached,
+        "background clue illustration must attach to board"
+    );
+    assert_eq!(backend_calls.load(Ordering::SeqCst), 1);
+
+    // 5. Deleting all remaining clues emits `ClearClues` instead of failing `ClueBoard::check`.
+    let (status, _) = post_json(PLAY_SEAT_CLUES_DELETE, r#"{"clue_id":"c_seal"}"#.into()).await;
+    assert!(status.starts_with("HTTP/1.1 200"));
+    let (status, body) = post_json(PLAY_SEAT_CLUES_DELETE, r#"{"clue_id":"c_rumor"}"#.into()).await;
+    assert!(status.starts_with("HTTP/1.1 200"), "{status} {body}");
+    assert_eq!(state.playground().snapshot().scene.clues, Edit::Clear);
+
+    server.abort();
+}

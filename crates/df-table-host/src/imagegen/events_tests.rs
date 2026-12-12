@@ -274,3 +274,18 @@ fn a_picture_of_another_shape_than_asked_is_one_line_of_both_sizes() {
         )
     );
 }
+
+#[test]
+fn a_cancelled_line_carries_the_job_name_duration_and_backend() {
+    let line = ImageGenEvent::Cancelled {
+        job: 15,
+        name: "scene-plate-4".to_owned(),
+        duration: Duration::from_millis(320),
+        backend: "codex-cli",
+    }
+    .line();
+    assert_eq!(
+        line,
+        "IMAGEGEN cancelled job=15 name=scene-plate-4 duration_ms=320 backend=codex-cli"
+    );
+}

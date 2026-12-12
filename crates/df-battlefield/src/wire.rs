@@ -54,6 +54,8 @@ pub mod path {
     /// the manifest ([`super::MODELS_MANIFEST_FILE`]) and the convention table, models and clips
     /// it lists.
     pub const MODEL_FILE: &str = "/battle/models/{*file}";
+    /// GET/POST: a custom `256x384` RGBA standee cutout for one combatant (`ALPHA-153`).
+    pub const STANDEE: &str = "/battle/standee/{level}/{combatant}";
 }
 
 /// The address of dev action `route` (one of [`path::RESET`], [`path::STEP`], [`path::PAUSE`])
@@ -88,6 +90,11 @@ pub const MODELS_MANIFEST_FILE: &str = "manifest.json";
 /// The address of `file` (a path inside the models folder, such as `manifest.json`).
 pub fn model_file_address(file: &str) -> String {
     format!("/battle/models/{file}")
+}
+
+/// The address of a custom `256x384` RGBA standee PNG for `combatant` on `level`.
+pub fn standee_address(level: &str, combatant: &str) -> String {
+    format!("/battle/standee/{level}/{combatant}.png")
 }
 
 /// The address of `file` (a path inside the effect library, such as `manifest.json`).
@@ -432,6 +439,21 @@ impl GridView {
     }
 }
 
+/// Optional per-combatant presentation override supplied on launch (`ALPHA-153`).
+/// Never influences Lua rules; drives TV cutout standees, HUD portraits, and Phone Hand cards.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CombatantVisual {
+    /// Same-origin URL to a square headshot for Initiative ladder, Intro cards, and Phone Hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portrait_url: Option<String>,
+    /// Same-origin URL to a `256x384` alpha-cutout standee for the 3D battlefield billboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standee_url: Option<String>,
+    /// Optional visual condition badge or tint hint carried from tabletop narrative (`ALPHA-141`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_condition: Option<String>,
+}
+
 /// One combatant as the page draws it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -455,6 +477,9 @@ pub struct CombatantView {
     pub conditions: Vec<String>,
     /// Death-save successes and failures, while the combatant is making them.
     pub death_saves: Option<(u8, u8)>,
+    /// Optional custom portrait and standee cutout URLs supplied by the tabletop host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual: Option<CombatantVisual>,
 }
 
 /// One battle feed event as a line of text, oldest first.

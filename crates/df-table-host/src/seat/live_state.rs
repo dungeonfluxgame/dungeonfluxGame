@@ -11,8 +11,10 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use df_playground::clues::ClueNote;
 use df_playground::fixture::PlateKind;
 use df_playground::home::change::HomeEdit;
+use df_playground::limits::MAXIMUM_CLUE_NOTES;
 use df_playground::lobby::change::ScreenEdit;
 use df_playground::overlay::{Progress, StoryMark};
 use df_playground::scene::{ImageSlot, SceneChange};
@@ -28,9 +30,256 @@ use crate::state::AppState;
 
 /// Checkpoint filename inside `<players_dir>/`.
 pub(crate) const LIVE_STATE_FILE: &str = "live-state.json";
+/// Atomic sidecar filename inside `<players_dir>/` holding clue notes, evidence images, combined
+/// clues, and dismissed-clue tombstones (`ALPHA-125` / `ALPHA-126` / `ALPHA-135`).
+pub(crate) const CLUES_STATE_FILE: &str = "clues-state.json";
+/// Maximum dismissed-clue tombstones retained for anti-respam and Undo (`ALPHA-126`).
+pub(crate) const MAXIMUM_DISMISSED_CLUES: usize = 32;
+/// Maximum absorbed source clue ids tracked from combine operations (`ALPHA-135`).
+pub(crate) const MAXIMUM_ABSORBED_CLUES: usize = 128;
 
 /// Default prompt re-posted on resume when the checkpoint did not record a specific prompt.
 const DEFAULT_RESTORED_PROMPT: &str = "What do you do next?";
+
+/// Persisted dismissed-clue tombstone preventing immediate re-spam on restart and enabling
+/// instant zero-cost Undo (`ALPHA-126`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct DismissedClueRecord {
+    pub(crate) id: String,
+    pub(crate) normalized_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) snapshot: Option<ClueNote>,
+    pub(crate) dismissed_by_seat: u64,
+}
+
+/// Atomic sidecar state for live clue management: multi-image evidence attachments, consolidated
+/// clues, and dismissed-clue tombstones (`<players_dir>/clues-state.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct PersistedCluesState {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) notes: Vec<ClueNote>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) dismissed_clues: Vec<DismissedClueRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) absorbed_ids: Vec<String>,
+    #[serde(default)]
+    pub(crate) images_generated: u32,
+}
+
+/// Normalizes a clue id or title into lowercase ASCII tokens for deterministic deduplication and
+/// anti-respam matching across checkpoints and restarts.
+pub(crate) fn normalize_clue_key(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev_space = true;
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim().to_owned()
+}
+
+/// Extracts the short headline portion of a flat `story_leads` string (`"Title: detail"`).
+pub(crate) fn lead_headline(lead: &str) -> &str {
+    let trimmed = lead.trim();
+    for sep in [": ", " — ", " - "] {
+        if let Some((head, _)) = trimmed.split_once(sep) {
+            let head = head.trim();
+            if !head.is_empty() {
+                return head;
+            }
+        }
+    }
+    trimmed
+}
+
+/// Stable ASCII clue id derived from a flat `story_leads` entry (matching `turn_loop`'s scheme).
+pub(crate) fn lead_fallback_id(lead: &str) -> String {
+    let mut hash = 0x811c_9dc5_u32;
+    for byte in lead.trim().to_ascii_lowercase().as_bytes() {
+        hash = (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193);
+    }
+    format!("lead-{hash:08x}")
+}
+
+impl PersistedCluesState {
+    /// Whether a clue identified by `id` or `title` was dismissed or absorbed into a combined clue.
+    pub(crate) fn is_dismissed(&self, id: &str, title: &str) -> bool {
+        let trimmed_id = id.trim();
+        let norm_id = normalize_clue_key(trimmed_id);
+        let norm_title = normalize_clue_key(title);
+        if !trimmed_id.is_empty()
+            && self
+                .absorbed_ids
+                .iter()
+                .any(|absorbed| absorbed == trimmed_id || normalize_clue_key(absorbed) == norm_id)
+        {
+            return true;
+        }
+        self.dismissed_clues.iter().any(|entry| {
+            (!trimmed_id.is_empty() && entry.id == trimmed_id)
+                || (!norm_id.is_empty() && entry.normalized_title == norm_id)
+                || (!norm_title.is_empty()
+                    && !entry.normalized_title.is_empty()
+                    && entry.normalized_title == norm_title)
+        })
+    }
+
+    /// Whether a flat `story_leads` line matches any dismissed or absorbed clue.
+    pub(crate) fn is_lead_dismissed(&self, lead: &str) -> bool {
+        let trimmed = lead.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let headline = lead_headline(trimmed);
+        let fallback_id = lead_fallback_id(trimmed);
+        self.is_dismissed(&fallback_id, headline) || self.is_dismissed("", trimmed)
+    }
+
+    /// Records a dismissed clue tombstone (preserving its snapshot for `$0` Undo), capped FIFO.
+    pub(crate) fn record_dismissed(&mut self, note: ClueNote, seat: u64) {
+        let normalized_title = normalize_clue_key(&note.name);
+        self.dismissed_clues
+            .retain(|existing| existing.id != note.id);
+        self.dismissed_clues.push(DismissedClueRecord {
+            id: note.id.clone(),
+            normalized_title,
+            snapshot: Some(note),
+            dismissed_by_seat: seat,
+        });
+        while self.dismissed_clues.len() > MAXIMUM_DISMISSED_CLUES {
+            self.dismissed_clues.remove(0);
+        }
+    }
+
+    /// Pops and returns a dismissed clue tombstone by exact `clue_id` for Undo/Restore.
+    pub(crate) fn take_dismissed(&mut self, clue_id: &str) -> Option<DismissedClueRecord> {
+        let pos = self
+            .dismissed_clues
+            .iter()
+            .position(|entry| entry.id == clue_id)?;
+        Some(self.dismissed_clues.remove(pos))
+    }
+
+    /// Records source clue ids absorbed into a consolidated clue so restarts do not resurrect them.
+    pub(crate) fn record_absorbed(&mut self, ids: impl IntoIterator<Item = String>) {
+        for id in ids {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() && !self.absorbed_ids.iter().any(|existing| existing == trimmed)
+            {
+                self.absorbed_ids.push(trimmed.to_owned());
+            }
+        }
+        while self.absorbed_ids.len() > MAXIMUM_ABSORBED_CLUES {
+            self.absorbed_ids.remove(0);
+        }
+    }
+
+    /// Attaches `media` to `clue_id` (or its dismissed snapshot if deleted in flight),
+    /// deduplicating against existing pictures. Returns `true` if the active board changed.
+    pub(crate) fn attach_media(&mut self, clue_id: &str, media: &str) -> bool {
+        if let Some(note) = self.notes.iter_mut().find(|note| note.id == clue_id) {
+            attach_media_to_note(note, media);
+            return true;
+        }
+        if let Some(record) = self
+            .dismissed_clues
+            .iter_mut()
+            .find(|entry| entry.id == clue_id)
+            && let Some(snapshot) = record.snapshot.as_mut()
+        {
+            attach_media_to_note(snapshot, media);
+        }
+        false
+    }
+
+    /// Drops references to missing media files on disk so restarted sessions never request 404s.
+    pub(crate) fn prune_missing_media(&mut self, media_dir: &Path) {
+        let exists =
+            |name: &str| check_picture_name(name).is_ok() && media_dir.join(name).is_file();
+        for note in &mut self.notes {
+            prune_note_media(note, &exists);
+        }
+        for record in &mut self.dismissed_clues {
+            if let Some(snapshot) = record.snapshot.as_mut() {
+                prune_note_media(snapshot, &exists);
+            }
+        }
+    }
+
+    /// Reconciles live board notes against persisted evidence pictures, combined clues, and
+    /// dismissed tombstones. Returns `(reconciled_notes, changed)`.
+    pub(crate) fn reconcile_board_notes(&self, board_notes: &[ClueNote]) -> (Vec<ClueNote>, bool) {
+        if self.notes.is_empty() && self.dismissed_clues.is_empty() && self.absorbed_ids.is_empty()
+        {
+            return (board_notes.to_vec(), false);
+        }
+        let mut out: Vec<ClueNote> = Vec::with_capacity(board_notes.len().max(self.notes.len()));
+        for note in board_notes {
+            if self.is_dismissed(&note.id, &note.name) {
+                continue;
+            }
+            let mut merged = note.clone();
+            if let Some(saved) = self.notes.iter().find(|saved| saved.id == note.id) {
+                for pic in saved.all_pictures() {
+                    attach_media_to_note(&mut merged, pic);
+                }
+            }
+            out.push(merged);
+        }
+        for saved in &self.notes {
+            if self.is_dismissed(&saved.id, &saved.name) {
+                continue;
+            }
+            if !out.iter().any(|existing| existing.id == saved.id) {
+                out.push(saved.clone());
+            }
+        }
+        if out.len() > MAXIMUM_CLUE_NOTES {
+            out.truncate(MAXIMUM_CLUE_NOTES);
+        }
+        let changed = out.as_slice() != board_notes;
+        (out, changed)
+    }
+}
+
+/// Appends `media` onto `note` (`picture` when empty, else `pictures`) without duplicates.
+pub(crate) fn attach_media_to_note(note: &mut ClueNote, media: &str) {
+    let trimmed = media.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if note.all_pictures().contains(&trimmed) {
+        return;
+    }
+    if note
+        .picture
+        .as_deref()
+        .is_none_or(|pic| pic.trim().is_empty())
+    {
+        note.picture = Some(trimmed.to_owned());
+    } else if note.pictures.len() < df_playground::limits::MAXIMUM_CLUE_PICTURES {
+        note.pictures.push(trimmed.to_owned());
+    }
+}
+
+fn prune_note_media(note: &mut ClueNote, exists: &impl Fn(&str) -> bool) {
+    if let Some(pic) = &note.picture
+        && !exists(pic)
+    {
+        note.picture = None;
+    }
+    note.pictures.retain(|pic| exists(pic));
+    if note.picture.is_none() && !note.pictures.is_empty() {
+        note.picture = Some(note.pictures.remove(0));
+    }
+}
 
 fn default_voice_age() -> String {
     "adult".to_owned()
@@ -176,9 +425,69 @@ pub(crate) fn snapshot_from_state(state: &AppState, adventure_mode: &str) -> Liv
     }
 }
 
-/// Atomically saves `checkpoint` to `<players_dir>/live-state.json` (best-effort; never panics).
+/// Path to `<players_dir>/clues-state.json` for `state`.
+pub(crate) fn clues_state_path(state: &AppState) -> PathBuf {
+    state.seats().directory().join(CLUES_STATE_FILE)
+}
+
+/// Loads `<players_dir>/clues-state.json` when present and valid; defaults to empty otherwise.
+pub(crate) fn load_clues_state(state: &AppState) -> PersistedCluesState {
+    load_clues_state_from_dir(state.seats().directory())
+}
+
+fn load_clues_state_from_dir(directory: &Path) -> PersistedCluesState {
+    let path = directory.join(CLUES_STATE_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(_) => return PersistedCluesState::default(),
+    };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+/// Atomically saves `clues` to `<players_dir>/clues-state.json` (best-effort; never panics).
+pub(crate) fn save_clues_state(state: &AppState, clues: &PersistedCluesState) {
+    let dir = state.seats().directory();
+    if let Err(reason) = save_clues_state_to_dir(dir, clues) {
+        state.record_line(format!("SEAT clues_state_save_failed reason={reason}"));
+    }
+}
+
+fn save_clues_state_to_dir(
+    directory: &Path,
+    clues: &PersistedCluesState,
+) -> Result<(), &'static str> {
+    let bytes = serde_json::to_vec_pretty(clues).map_err(|_| "serialize")?;
+    crate::atomic_file::write_atomically(directory, CLUES_STATE_FILE, &bytes).map_err(|_| "io")
+}
+
+/// Deletes `<players_dir>/clues-state.json`.
+pub(crate) fn clear_clues_state(state: &AppState) {
+    let path = clues_state_path(state);
+    if let Err(error) = std::fs::remove_file(&path)
+        && error.kind() != ErrorKind::NotFound
+    {
+        state.record_line(format!(
+            "SEAT clues_state_clear_failed cause={}",
+            error.kind()
+        ));
+    }
+}
+
+/// Atomically saves `checkpoint` to `<players_dir>/live-state.json` (best-effort; never panics),
+/// pruning any `story_leads` that match dismissed or absorbed clues in `clues-state.json`.
 pub(crate) fn save_checkpoint(state: &AppState, checkpoint: &LiveSessionCheckpoint) {
     let dir = state.seats().directory();
+    let clues = load_clues_state_from_dir(dir);
+    if !clues.dismissed_clues.is_empty() || !clues.absorbed_ids.is_empty() {
+        let mut pruned = checkpoint.clone();
+        pruned
+            .story_leads
+            .retain(|lead| !clues.is_lead_dismissed(lead));
+        if let Err(reason) = save_checkpoint_to_dir(dir, &pruned) {
+            state.record_line(format!("SEAT live_state_save_failed reason={reason}"));
+        }
+        return;
+    }
     if let Err(reason) = save_checkpoint_to_dir(dir, checkpoint) {
         state.record_line(format!("SEAT live_state_save_failed reason={reason}"));
     }
@@ -208,7 +517,8 @@ fn load_checkpoint_from_dir(directory: &Path) -> Option<LiveSessionCheckpoint> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Deletes `<players_dir>/live-state.json` (called on `PauseSave` back to lobby or `EndSession`).
+/// Deletes `<players_dir>/live-state.json` and `<players_dir>/clues-state.json` (called on
+/// `PauseSave` back to lobby or `EndSession`).
 pub(crate) fn clear_checkpoint(state: &AppState) {
     let path = checkpoint_path(state);
     if let Err(error) = std::fs::remove_file(&path)
@@ -219,6 +529,7 @@ pub(crate) fn clear_checkpoint(state: &AppState) {
             error.kind()
         ));
     }
+    clear_clues_state(state);
 }
 
 /// Loads an existing SAM3 `<media>.layout.json` from `assets/layouts/` (digest-verified) or
@@ -373,6 +684,8 @@ pub(crate) async fn restore_live_session(
 
     let files = state.playground().files();
     let media_dir = media_directory(files);
+    let clues_media_dir = media_dir.clone();
+    let clues_dir = state.seats().directory().to_path_buf();
     let layouts_dir = files.assets().join(LAYOUT_DIRECTORY);
     let plate_candidate = checkpoint
         .active_plate_media
@@ -399,6 +712,50 @@ pub(crate) async fn restore_live_session(
         ),
     };
     let has_layout = backdrop_layout.is_some();
+
+    let restored_leads = checkpoint.story_leads.clone();
+    let restored_clues = tokio::task::spawn_blocking(move || {
+        let mut clues = load_clues_state_from_dir(&clues_dir);
+        clues.prune_missing_media(&clues_media_dir);
+        let mut notes = clues.notes.clone();
+        for lead in &restored_leads {
+            if clues.is_lead_dismissed(lead) {
+                continue;
+            }
+            let trimmed = lead.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let headline = lead_headline(trimmed);
+            let norm_head = normalize_clue_key(headline);
+            let already_present = notes.iter().any(|existing| {
+                let norm_name = normalize_clue_key(&existing.name);
+                !norm_head.is_empty() && norm_name == norm_head
+            });
+            if already_present {
+                continue;
+            }
+            let base_id = lead_fallback_id(trimmed);
+            let mut id = base_id.clone();
+            let mut suffix = 2_u32;
+            while notes.iter().any(|existing| existing.id == id) {
+                id = format!("{base_id}-{suffix}");
+                suffix = suffix.saturating_add(1);
+            }
+            notes.push(ClueNote {
+                id,
+                name: headline.to_owned(),
+                detail: trimmed.to_owned(),
+                worked_out: false,
+                picture: None,
+                pictures: Vec::new(),
+            });
+        }
+        notes.truncate(MAXIMUM_CLUE_NOTES);
+        notes
+    })
+    .await
+    .unwrap_or_default();
 
     let mut changes = vec![
         SceneChange::Home {
@@ -439,6 +796,15 @@ pub(crate) async fn restore_live_session(
         });
     }
     let _ = crate::playground::apply_scene_changes(state, changes).await;
+    if !restored_clues.is_empty() {
+        let _ = crate::playground::apply_scene_changes(
+            state,
+            vec![SceneChange::Clues {
+                notes: restored_clues,
+            }],
+        )
+        .await;
+    }
     state.announce_change();
     state.record_line_and_echo(format!(
         "SEAT live_session_restored turn={} location={:?} plate={} layout={} heard={} seats={}",
@@ -709,6 +1075,85 @@ mod tests {
         assert!(
             backdrop.layout.is_some(),
             "restored backdrop must attach stored SAM3 layout"
+        );
+    }
+
+    #[tokio::test]
+    async fn clues_sidecar_persists_images_prunes_dismissed_leads_and_restores_across_restarts() {
+        let (dir, state) = test_state();
+        let media_dir = dir.path().join("assets").join("media");
+        std::fs::write(media_dir.join("clue-a-1.png"), b"\x89PNG\r\n\x1a\na").unwrap();
+        std::fs::write(media_dir.join("clue-a-2.png"), b"\x89PNG\r\n\x1a\nb").unwrap();
+
+        let mut clues = PersistedCluesState::default();
+        clues.notes.push(ClueNote {
+            id: "clue_a".to_owned(),
+            name: "Wax Seal".to_owned(),
+            detail: "Found in the cellar.".to_owned(),
+            worked_out: false,
+            picture: Some("clue-a-1.png".to_owned()),
+            pictures: vec!["clue-a-2.png".to_owned(), "missing-file.png".to_owned()],
+        });
+        clues.record_dismissed(
+            ClueNote {
+                id: "clue_b".to_owned(),
+                name: "Old Rumour".to_owned(),
+                detail: "A stale tavern whisper.".to_owned(),
+                worked_out: false,
+                picture: None,
+                pictures: Vec::new(),
+            },
+            1,
+        );
+        save_clues_state(&state, &clues);
+
+        // Saving a checkpoint must prune story_leads matching dismissed_clues.
+        let checkpoint = LiveSessionCheckpoint {
+            in_play: true,
+            adventure_title: "Lantern Crossroads".to_owned(),
+            adventure_mode: "free_roam".to_owned(),
+            current_location: "Wayfarer's Rest".to_owned(),
+            turn_number: 2,
+            turns_since_last_plate: 0,
+            active_plate_media: None,
+            scene_npcs: Vec::new(),
+            recent_rolls: Vec::new(),
+            heard: Vec::new(),
+            active_ask_prompt: None,
+            active_ask_note: None,
+            active_cards: Vec::new(),
+            world_atlas: None,
+            witnessed_beats: Vec::new(),
+            story_leads: vec![
+                "Old Rumour: A stale tavern whisper.".to_owned(),
+                "Fresh Lead: Muddy boots behind the mill.".to_owned(),
+            ],
+            last_camera_shot: None,
+        };
+        save_checkpoint(&state, &checkpoint);
+        let saved_cp = load_checkpoint(&state).expect("checkpoint loads");
+        assert_eq!(
+            saved_cp.story_leads,
+            vec!["Fresh Lead: Muddy boots behind the mill.".to_owned()],
+            "dismissed clue must be pruned from story_leads on checkpoint"
+        );
+
+        // Restoring the session keeps existing media files, drops missing files, restores fresh
+        // leads, and suppresses dismissed clues.
+        assert!(restore_live_session(&state, &saved_cp).await);
+        let Edit::Set(board) = state.playground().snapshot().scene.clues else {
+            panic!("restored session must populate the clue board");
+        };
+        assert_eq!(board.notes.len(), 2);
+        let restored_a = board.note("clue_a").expect("clue_a restored");
+        assert_eq!(
+            restored_a.all_pictures(),
+            vec!["clue-a-1.png", "clue-a-2.png"],
+            "valid multi-image evidence must survive restart and missing files must be pruned"
+        );
+        assert!(
+            board.notes.iter().all(|note| note.name != "Old Rumour"),
+            "dismissed clue must not reappear on restart"
         );
     }
 }

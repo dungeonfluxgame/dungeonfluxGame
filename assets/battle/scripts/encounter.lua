@@ -166,12 +166,42 @@ local function copy_with_start(entry, square)
 end
 
 -- The game's hero sheets, from the `battle.party` resource (a list of sheet tables), or nil.
+-- Filters out any internal `__df_dynamic_encounter` envelope forwarded by the host.
 local function party_sheets()
     local party = ecs and ecs.get_resource and ecs.get_resource("battle.party")
     if type(party) ~= "table" then return nil end
-    local sheets = party.heroes or party
+    local raw = party.heroes or party
+    local sheets = {}
+    for _, entry in ipairs(raw) do
+        if type(entry) == "table" and not entry.__df_dynamic_encounter then
+            sheets[#sheets + 1] = entry
+        end
+    end
     if #sheets == 0 then return nil end
     return sheets
+end
+
+-- Dynamic scene-matched encounter spec passed by `df-battle-host` via `battle.encounter` or a
+-- `__df_dynamic_encounter` envelope inside `battle.party` (survives runtime reset deterministically).
+local function dynamic_encounter()
+    if not (ecs and ecs.get_resource) then return nil end
+    local direct = ecs.get_resource("battle.encounter")
+    if type(direct) == "table" and type(direct.enemies) == "table" and #direct.enemies > 0 then
+        return direct
+    end
+    local party = ecs.get_resource("battle.party")
+    if type(party) == "table" then
+        local raw = party.heroes or party
+        for _, entry in ipairs(raw) do
+            if type(entry) == "table" and entry.__df_dynamic_encounter and type(entry.encounter) == "table" then
+                if ecs.set_resource then
+                    ecs.set_resource("battle.encounter", entry.encounter)
+                end
+                return entry.encounter
+            end
+        end
+    end
+    return nil
 end
 
 local function hero_entries()
@@ -184,7 +214,18 @@ local function hero_entries()
     end
     local out = {}
     for index, sheet in ipairs(sheets) do
-        out[index] = { id = tostring(sheet.id or sheet.name or index), name = sheet.name, sheet = sheet }
+        local id = tostring(sheet.id or sheet.name or index)
+        if type(sheet.ability_scores) == "table" then
+            out[index] = { id = id, name = sheet.name, sheet = sheet }
+        else
+            out[index] = {
+                id = id,
+                name = sheet.name,
+                class = sheet.class or "fighter",
+                build = sheet.build,
+                level = sheet.level or 1,
+            }
+        end
     end
     return out
 end
@@ -215,28 +256,92 @@ local function monster_entries(hero_count)
     return out
 end
 
+local function dynamic_monster_entries(dynamic)
+    local monsters = require("data.monsters")
+    local out = {}
+    for index, raw in ipairs(dynamic.enemies or {}) do
+        if type(raw) == "table" then
+            local kind = tostring(raw.kind or raw.srd_statblock_id or "bandit")
+            if not monsters[kind] then kind = monsters.bandit and "bandit" or "guard" end
+            local id = tostring(raw.id or (kind .. "_" .. index))
+            local name = tostring(raw.name or monsters[kind].name or id)
+            local entry = { id = id, name = name, kind = kind }
+            if type(raw.hp) == "number" and raw.hp > 0 then entry.hp = math.floor(raw.hp) end
+            if type(raw.ac) == "number" and raw.ac > 0 then entry.ac = math.floor(raw.ac) end
+            if type(raw.starting_zone) == "string" then entry.starting_zone = raw.starting_zone end
+            out[#out + 1] = entry
+        end
+    end
+    return out
+end
+
+local function dynamic_ally_entries(dynamic)
+    local monsters = require("data.monsters")
+    local out = {}
+    for index, raw in ipairs(dynamic.allies or {}) do
+        if type(raw) == "table" then
+            local kind = tostring(raw.kind or raw.srd_statblock_id or "guard")
+            if not monsters[kind] then kind = monsters.guard and "guard" or "commoner" end
+            local id = tostring(raw.id or ("ally_" .. kind .. "_" .. index))
+            local name = tostring(raw.name or monsters[kind].name or id)
+            local entry = { id = id, name = name, kind = kind, ally = true }
+            if type(raw.hp) == "number" and raw.hp > 0 then entry.hp = math.floor(raw.hp) end
+            if type(raw.ac) == "number" and raw.ac > 0 then entry.ac = math.floor(raw.ac) end
+            if type(raw.starting_zone) == "string" then entry.starting_zone = raw.starting_zone end
+            out[#out + 1] = entry
+        end
+    end
+    return out
+end
+
 local function build()
     local cols = grid_size()
     local heroes_in = hero_entries()
-    local monsters_in = monster_entries(#heroes_in)
+    local dynamic = dynamic_encounter()
+    local allies_in = dynamic and dynamic_ally_entries(dynamic) or {}
+    local hero_side_in = {}
+    for _, entry in ipairs(heroes_in) do hero_side_in[#hero_side_in + 1] = entry end
+    for _, entry in ipairs(allies_in) do hero_side_in[#hero_side_in + 1] = entry end
+
+    local monsters_in
+    if dynamic then
+        monsters_in = dynamic_monster_entries(dynamic)
+    end
+    if not monsters_in or #monsters_in == 0 then
+        monsters_in = monster_entries(#heroes_in)
+    end
+
     local inset = math.floor(cols * SETUP.start_inset_share)
-    local hero_squares = pick_squares(#heroes_in, inset, 1)
+    local hero_squares = pick_squares(#hero_side_in, inset, 1)
     local monster_squares = pick_squares(#monsters_in, cols - 1 - inset, -1)
     local config = ecs and ecs.get_resource and ecs.get_resource("battle.config")
     local heroes, monsters = {}, {}
-    for index, entry in ipairs(heroes_in) do
+    for index, entry in ipairs(hero_side_in) do
         heroes[index] = copy_with_start(entry, hero_squares[index] or { col = 0, row = index })
     end
     for index, entry in ipairs(monsters_in) do
         monsters[index] = copy_with_start(entry, monster_squares[index] or { col = cols - 1, row = index })
     end
-    return {
+    local out = {
         level_id = (config and config.level_id) or SETUP.level_id,
         scene_id = (config and config.scene_id) or SETUP.scene_id,
         seed = SETUP.seed,
         heroes = heroes,
         monsters = monsters,
     }
+    if dynamic then
+        if type(dynamic.lighting) == "string" and dynamic.lighting ~= "" then
+            out.lighting = dynamic.lighting
+        end
+        if type(dynamic.surprised_side) == "string" and dynamic.surprised_side ~= "" then
+            out.surprised_side = dynamic.surprised_side
+        elseif dynamic.surprise == "party_surprised" then
+            out.surprised_side = "heroes"
+        elseif dynamic.surprise == "enemies_surprised" then
+            out.surprised_side = "enemies"
+        end
+    end
+    return out
 end
 
 -- The runtime hands this table to `turns.start`, which calls `rebuild` so the party and preset

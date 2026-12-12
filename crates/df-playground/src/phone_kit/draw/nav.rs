@@ -220,39 +220,64 @@ pub fn paint_live(document: &Document, screen: &Element) -> Result<(), JsValue> 
     if nav.more_open {
         append(screen, &scrim(document)?)?;
     }
+    if let Some(old_modal) = screen.query_selector(".ph-clue-gallery-modal")? {
+        old_modal.remove();
+    }
     if let Some(sample) = screen.query_selector(".ph-sample")? {
+        let preserved_combine_title = document
+            .get_element_by_id(crate::pages::screens::CLUE_COMBINE_TITLE_ID)
+            .and_then(|el| el.dyn_into::<web_sys::HtmlInputElement>().ok())
+            .map(|input| input.value());
         clear(&sample);
         if page == "other" {
-            // The live phone shows its own pages only, never the demo's sample hero.
-            let panels = match crate::app::pages::live_panels(&nav.page) {
-                Some(panels) => panels,
-                None => PhonePanels {
-                    empty: Some(EmptyState {
-                        title: "Not open yet".to_owned(),
-                        text: "This page is not built into the live phone yet.".to_owned(),
-                        glyph: None,
-                    }),
-                    ..PhonePanels::default()
-                },
-            };
-            let drawn = body(document, &panels)?;
-            while let Some(child) = drawn.first_element_child() {
-                append(&sample, &child)?;
-            }
-            // Roll places the one-tap "Roll Initiative" CTA (and any last-roll card above it)
-            // right at the top of the checks panel (`ALPHA-129`).
-            if nav.page == crate::pages::sheet::ROLL_PAGE {
-                if let Some(initiative) = crate::app::seat::roll_initiative_card() {
-                    let banner =
-                        crate::phone_kit::draw::roll::initiative_card(document, &initiative)?;
-                    sample.insert_before(&banner, sample.first_child().as_ref())?;
+            if nav.page == crate::pages::screens::CLUES_PAGE {
+                let mut view = crate::app::seat::clues_tab_view();
+                if let (Some(typed), Some(bar)) =
+                    (preserved_combine_title, view.combine_bar.as_mut())
+                    && !typed.is_empty()
+                {
+                    bar.title_draft = typed;
                 }
-                if let Some(roll) = crate::app::pages::last_roll() {
-                    let card = crate::view::roll::phone_card(document, &roll)?;
-                    sample.insert_before(&card, sample.first_child().as_ref())?;
+                let drawn = crate::phone_kit::draw::page::draw_clues_tab(document, &view)?;
+                append(&sample, &drawn)?;
+                if let Some(modal) = &view.modal {
+                    let overlay =
+                        crate::phone_kit::draw::page::draw_clue_gallery_modal(document, modal)?;
+                    append(screen, &overlay)?;
                 }
+                sample.remove_attribute("hidden")?;
+            } else {
+                // The live phone shows its own pages only, never the demo's sample hero.
+                let panels = match crate::app::pages::live_panels(&nav.page) {
+                    Some(panels) => panels,
+                    None => PhonePanels {
+                        empty: Some(EmptyState {
+                            title: "Not open yet".to_owned(),
+                            text: "This page is not built into the live phone yet.".to_owned(),
+                            glyph: None,
+                        }),
+                        ..PhonePanels::default()
+                    },
+                };
+                let drawn = body(document, &panels)?;
+                while let Some(child) = drawn.first_element_child() {
+                    append(&sample, &child)?;
+                }
+                // Roll places the one-tap "Roll Initiative" CTA (and any last-roll card above it)
+                // right at the top of the checks panel (`ALPHA-129`).
+                if nav.page == crate::pages::sheet::ROLL_PAGE {
+                    if let Some(initiative) = crate::app::seat::roll_initiative_card() {
+                        let banner =
+                            crate::phone_kit::draw::roll::initiative_card(document, &initiative)?;
+                        sample.insert_before(&banner, sample.first_child().as_ref())?;
+                    }
+                    if let Some(roll) = crate::app::pages::last_roll() {
+                        let card = crate::view::roll::phone_card(document, &roll)?;
+                        sample.insert_before(&card, sample.first_child().as_ref())?;
+                    }
+                }
+                sample.remove_attribute("hidden")?;
             }
-            sample.remove_attribute("hidden")?;
         } else {
             sample.set_attribute("hidden", "")?;
         }

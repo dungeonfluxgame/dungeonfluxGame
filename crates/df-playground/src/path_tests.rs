@@ -1,5 +1,7 @@
 use crate::limits::MEDIA_LINK_LIFETIME_S;
-use crate::path::{forget_media_links, keeps_link, media_file, remember_media_links};
+use crate::path::{
+    forget_media_links, keeps_link, mark_media_links_stale, media_file, remember_media_links,
+};
 
 fn link(expires: u64) -> String {
     format!("{expires}.abcdef")
@@ -50,6 +52,56 @@ fn a_files_address_stays_the_same_across_answers_and_a_new_host_forgets_it() {
     );
     forget_media_links();
     assert_eq!(media_file("plate.png"), "/playground/media/plate.png");
+}
+
+#[test]
+fn host_restart_keeps_signed_urls_until_fresh_media_links_replace_them_atomically() {
+    forget_media_links();
+    let old_head = "10000.oldsig";
+    let old_plate = "10000.oldplate";
+    remember_media_links(&format!("head-3.png={old_head};plate.png={old_plate}"));
+
+    // On boot change, existing signed links stay in place (never emitting unsigned /media/ URLs).
+    mark_media_links_stale();
+    assert_eq!(
+        media_file("head-3.png"),
+        format!("/playground/media/head-3.png?ml={old_head}")
+    );
+    assert_eq!(
+        media_file("plate.png"),
+        format!("/playground/media/plate.png?ml={old_plate}")
+    );
+
+    // Fresh links from the restarted host replace stale entries immediately even when the expiry
+    // is within half a lifetime of the old link (which `keeps_link` would normally hold).
+    let fresh_plate = "10005.newsig";
+    remember_media_links(&format!("plate.png={fresh_plate}"));
+    assert_eq!(
+        media_file("plate.png"),
+        format!("/playground/media/plate.png?ml={fresh_plate}")
+    );
+    // Phone portrait link still waits for `/play/seat/view`, keeping its signed URL rather than
+    // falling back to an unsigned URL.
+    assert_eq!(
+        media_file("head-3.png"),
+        format!("/playground/media/head-3.png?ml={old_head}")
+    );
+
+    // Once `/play/seat/view` returns with fresh `x-df-media-links`, `head-3.png` swaps atomically.
+    let fresh_head = "10006.newhead";
+    remember_media_links(&format!("head-3.png={fresh_head}"));
+    assert_eq!(
+        media_file("head-3.png"),
+        format!("/playground/media/head-3.png?ml={fresh_head}")
+    );
+
+    // Subsequent polls while fresh obey normal `keeps_link` caching hysteresis.
+    remember_media_links("head-3.png=10010.ignored");
+    assert_eq!(
+        media_file("head-3.png"),
+        format!("/playground/media/head-3.png?ml={fresh_head}")
+    );
+    forget_media_links();
 }
 
 #[test]

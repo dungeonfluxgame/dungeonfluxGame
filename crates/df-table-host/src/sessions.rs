@@ -263,6 +263,7 @@ impl SessionRegistry {
         };
         entry.state.narrative().stop_dm_session();
         crate::seat::live_state::clear_checkpoint(&entry.state);
+        crate::tempo::state_store::clear_in_dir(entry.state.players_dir());
         self.base
             .record_line(format!("SESSION closed id={session_id} active={remaining}"));
         true

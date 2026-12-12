@@ -111,6 +111,13 @@ pub enum ImageGenEvent {
         duration: Duration,
         backend: &'static str,
     },
+    /// A running or queued job was cancelled before it finished.
+    Cancelled {
+        job: u64,
+        name: String,
+        duration: Duration,
+        backend: &'static str,
+    },
     /// The request never became a job. `name` is the name asked for, when the body had one; it
     /// is written as a plain word, so a refused name cannot break the line's shape.
     Refused {
@@ -233,6 +240,7 @@ impl ImageGenEvent {
             Self::Stored { .. } => "stored",
             Self::Reshaped { .. } => "reshaped",
             Self::Failed { .. } => "failed",
+            Self::Cancelled { .. } => "cancelled",
             Self::Refused { .. } => "refused",
             Self::InvalidSetting { .. } => "setting",
             Self::CleanupFailed { .. } => "cleanup_failed",
@@ -384,6 +392,16 @@ impl ImageGenEvent {
             } => format!(
                 "IMAGEGEN {verb} job={job} name={name} {} duration_ms={} backend={backend}",
                 error_fields(error),
+                duration.as_millis()
+            ),
+            Self::Cancelled {
+                job,
+                name,
+                duration,
+                backend,
+            } => format!(
+                "IMAGEGEN {verb} job={job} name={} duration_ms={} backend={backend}",
+                plain_word(name),
                 duration.as_millis()
             ),
             Self::Refused {

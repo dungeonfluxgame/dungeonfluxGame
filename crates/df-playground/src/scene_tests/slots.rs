@@ -227,6 +227,7 @@ fn clue_board(id: &str) -> ClueBoard {
             detail: "What it shows.".to_owned(),
             worked_out: false,
             picture: None,
+            pictures: Vec::new(),
         }],
     }
 }

@@ -71,11 +71,17 @@ pub(super) fn decide(
         };
         return Decision { wanted, choice };
     };
+    let interrupts = table
+        .profiles
+        .get(wanted)
+        .is_some_and(|profile| profile.interrupts);
     let choice = if playing.index == wanted {
         Choice::Keep(DecisionReason::Wanted)
     } else if playing.index < wanted && holds(table, moment, playing.index) {
         Choice::Keep(DecisionReason::Margin)
-    } else if moment.now_ms < playing.since_ms.saturating_add(table.director.min_dwell_ms) {
+    } else if !interrupts
+        && moment.now_ms < playing.since_ms.saturating_add(table.director.min_dwell_ms)
+    {
         Choice::Hold {
             until_ms: playing.since_ms.saturating_add(table.director.min_dwell_ms),
         }

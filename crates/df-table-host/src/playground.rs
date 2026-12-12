@@ -577,32 +577,24 @@ pub(crate) async fn apply_scene_changes(
             }
         }
     }
-    // The changes are applied only if the fixture is still the one they were checked against.
-    state
-        .playground()
-        .change_scenes(changes.clone(), &base, generation, |reply| {
-            for change in &changes {
-                state.record_line(scene_line(change, &reply.scene, reply.revision));
-            }
+    #[cfg(feature = "dev-surfaces")]
+    let shown_backdrops: Vec<String> = changes
+        .iter()
+        .filter_map(|change| match change {
+            SceneChange::Image {
+                slot: ImageSlot::TvBackdrop,
+                media,
+                ..
+            } => Some(media.clone()),
+            _ => None,
         })
-        // The pages follow the frames only: a change wakes them at once, even one made in the
-        // middle of a long request (a check sets the roll card, reads the result and clears it).
-        .inspect(|_| {
-            state.announce_change();
-            #[cfg(feature = "dev-surfaces")]
-            for change in &changes {
-                if let SceneChange::Image {
-                    slot: ImageSlot::TvBackdrop,
-                    media,
-                    ..
-                } = change
-                {
-                    crate::fixture_host::note(
-                        crate::fixture_host::barrier::Barrier::PositionShown {
-                            place: media.clone(),
-                        },
-                    );
-                }
+        .collect();
+    // The changes are applied only if the fixture is still the one they were checked against.
+    let (reply, changed) = state
+        .playground()
+        .change_scenes_tracking(changes, &base, generation, |reply, applied| {
+            for change in applied {
+                state.record_line(scene_line(change, &reply.scene, reply.revision));
             }
         })
         .map_err(|refusal| {
@@ -614,7 +606,17 @@ pub(crate) async fn apply_scene_changes(
                 status: refusal.status(),
                 message: refusal.to_string(),
             }
-        })
+        })?;
+    if changed {
+        // The pages follow the frames only: a change wakes them at once, even one made in the
+        // middle of a long request (a check sets the roll card, reads the result and clears it).
+        state.announce_change();
+    }
+    #[cfg(feature = "dev-surfaces")]
+    for place in shown_backdrops {
+        crate::fixture_host::note(crate::fixture_host::barrier::Barrier::PositionShown { place });
+    }
+    Ok(reply)
 }
 
 #[cfg(feature = "dev-surfaces")]

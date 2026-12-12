@@ -192,6 +192,203 @@ async fn a_transcription_without_terms_is_biased_toward_nothing_when_no_scene_na
 }
 
 #[tokio::test]
+async fn a_transcription_falls_back_to_seated_heroes_room_npcs_and_place_when_layout_is_not_ready()
+{
+    let host = speech_host(FakePort::answering()).await;
+    // Show a fixture whose backdrop plate has no SAM3 `.layout.json` yet (`no_layout`).
+    crate::playground::go_fixture(&host.running.state, "one.json")
+        .await
+        .unwrap();
+    {
+        let mut open = host.running.state.seats().open().await.unwrap();
+        let key = crate::seat::key::KeyHash::of("test-seat-key-fallback");
+        open.books()
+            .seat(&key, 1, crate::seat::book::Holder::Guest, "Bramwell", 1);
+        open.save(crate::seat::book::Book::Seats).await.unwrap();
+    }
+    let mut atlas = crate::world::atlas::WorldAtlas::seed_free_roam();
+    let current_id = atlas.party_location.clone();
+    atlas
+        .set_place_npcs(
+            &current_id,
+            vec![crate::world::atlas::AtlasNpc {
+                name: "Marta Venn".to_owned(),
+                look: "Apron stained with hearth soot".to_owned(),
+                voice_gender: Some("female".to_owned()),
+                voice_age: Some("adult".to_owned()),
+                portrait_media: None,
+                visual_condition: None,
+            }],
+        )
+        .unwrap();
+    let place_name = atlas.current_node().unwrap().name.clone();
+    host.running.state.narrative().set_atlas(atlas);
+
+    let answer = host
+        .transcribe(AUDIO_CONTENT_TYPE, &vec![0; ONE_SECOND], "")
+        .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let terms = &host.fake.heard()[0].key_terms;
+    assert!(
+        terms.contains(&"Bramwell".to_owned()),
+        "expected seated hero in key terms: {terms:?}"
+    );
+    assert!(
+        terms.contains(&"Marta Venn".to_owned()),
+        "expected room NPC in key terms: {terms:?}"
+    );
+    assert!(
+        terms.contains(&place_name),
+        "expected current place name in key terms: {terms:?}"
+    );
+    assert!(
+        !host
+            .lines()
+            .iter()
+            .any(|line| line.starts_with("SPEECH key_terms_unavailable")),
+        "fallback should prevent key_terms_unavailable warning: {:?}",
+        host.lines()
+    );
+    assert!(
+        host.lines()
+            .iter()
+            .any(|line| line.starts_with("SPEECH key_terms_fallback cause=no_layout terms=")),
+        "fallback should emit observable audit line: {:?}",
+        host.lines()
+    );
+}
+
+#[tokio::test]
+async fn free_roam_shown_cast_merges_cast_and_place_without_personas() {
+    use df_scene_layout::{PictureBinding, RegionGeometry, SceneLayout, SceneRegion};
+
+    let host = speech_host(FakePort::answering()).await;
+    // Free Roam fixture using an internal fixture filename and a SAM3 layout, with zero
+    // `personas/*.json` files on disk.
+    let free_roam_fixture = concat!(
+        r#"{"name": "painters_day", "description": "Free Roam scene.", "#,
+        r#""tv": {"place": "", "status": {"kind": "ok"}, "elements": [], "#,
+        r#""backdrop": {"media": "plate.png", "caption": null}}, "#,
+        r#""phone": {"hero": "Bram Ironheart", "status": {"kind": "ok"}}}"#
+    );
+    host.running
+        .write_asset("fixtures/painters_day.json", free_roam_fixture);
+    let binding = PictureBinding {
+        name: "plate.png".to_owned(),
+        sha256: df_imagery::oneshot_segment::picture_sha256(b"plate.png"),
+        width_px: 100,
+        height_px: 50,
+    };
+    let geometry = RegionGeometry {
+        left_permille: 300,
+        top_permille: 200,
+        right_permille: 600,
+        bottom_permille: 1000,
+        head_x_permille: 450,
+        head_y_permille: 200,
+    };
+    let anchored = SceneRegion::new(df_scene_layout::region_id(b"orrin_pike"), geometry, 900)
+        .unwrap()
+        .with_label(Some("orrin_pike".to_owned()));
+    let layout = SceneLayout::new(binding, "sam-3.1", "person", vec![anchored]);
+    host.running.write_asset(
+        "layouts/plate.png.layout.json",
+        &serde_json::to_string(&layout).unwrap(),
+    );
+    crate::playground::go_fixture(&host.running.state, "painters_day.json")
+        .await
+        .unwrap();
+
+    // Seat three Free Roam heroes.
+    {
+        let mut open = host.running.state.seats().open().await.unwrap();
+        for (seat, label, name) in [
+            (1, "seat-key-1", "Bram Ironheart"),
+            (2, "seat-key-2", "Silvain"),
+            (3, "seat-key-3", "Adolferu Hiteru"),
+        ] {
+            let key = crate::seat::key::KeyHash::of(label);
+            open.books()
+                .seat(&key, seat, crate::seat::book::Holder::Guest, name, 1);
+        }
+        open.save(crate::seat::book::Book::Seats).await.unwrap();
+    }
+
+    // Populate Free Roam Atlas with NPCs (including a case-duplicate) and a real place name.
+    let mut atlas = crate::world::atlas::WorldAtlas::seed_free_roam();
+    let current_id = atlas.party_location.clone();
+    atlas
+        .set_place_npcs(
+            &current_id,
+            vec![
+                crate::world::atlas::AtlasNpc {
+                    name: "Orrin Pike".to_owned(),
+                    look: "Grey-bearded carpenter".to_owned(),
+                    voice_gender: Some("male".to_owned()),
+                    voice_age: Some("elder".to_owned()),
+                    portrait_media: None,
+                    visual_condition: None,
+                },
+                crate::world::atlas::AtlasNpc {
+                    name: "Nell Bracken".to_owned(),
+                    look: "Ink-stained mapmaker".to_owned(),
+                    voice_gender: Some("female".to_owned()),
+                    voice_age: Some("adult".to_owned()),
+                    portrait_media: None,
+                    visual_condition: None,
+                },
+                crate::world::atlas::AtlasNpc {
+                    name: "orrin pike".to_owned(),
+                    look: "Duplicate casing check".to_owned(),
+                    voice_gender: Some("male".to_owned()),
+                    voice_age: Some("elder".to_owned()),
+                    portrait_media: None,
+                    visual_condition: None,
+                },
+            ],
+        )
+        .unwrap();
+    let place_name = atlas.current_node().unwrap().name.clone();
+    host.running.state.narrative().set_atlas(atlas);
+
+    let answer = host
+        .transcribe(AUDIO_CONTENT_TYPE, &vec![0; ONE_SECOND], "")
+        .await;
+    assert_eq!(answer.status, StatusCode::OK);
+
+    let terms = &host.fake.heard()[0].key_terms;
+    assert!(
+        terms.len() >= 6,
+        "Free Roam STT must include seated heroes, active NPCs, and place name (got {terms:?})"
+    );
+    for expected in [
+        "Bram Ironheart",
+        "Silvain",
+        "Adolferu Hiteru",
+        "Orrin Pike",
+        "Nell Bracken",
+        place_name.as_str(),
+    ] {
+        assert!(
+            terms.iter().any(|term| term == expected),
+            "expected {expected:?} in key terms: {terms:?}"
+        );
+    }
+    assert!(
+        !terms.iter().any(|term| term == "painters_day"),
+        "internal fixture name must be stripped when a real Atlas place name is present: {terms:?}"
+    );
+    assert_eq!(
+        terms
+            .iter()
+            .filter(|term| term.eq_ignore_ascii_case("orrin pike"))
+            .count(),
+        1,
+        "key terms must deduplicate case-insensitively: {terms:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_recording_that_is_not_declared_or_not_sized_right_is_refused_before_the_supplier() {
     let host = speech_host(FakePort::answering()).await;
     let cases: [(&str, usize, SpeechError); 6] = [
@@ -1780,6 +1977,110 @@ async fn elder_npc_prefers_old_then_middle_aged_listed_voices() {
     assert_eq!(
         voices[1], alice_id,
         "female elder must prefer `middle_aged` voice Alice when no `old` female voice is listed"
+    );
+}
+
+#[tokio::test]
+async fn elder_npc_caches_voice_catalog_and_skips_redundant_recast_checks_across_lines() {
+    use std::collections::BTreeMap;
+
+    use df_providers::SupplierVoice;
+
+    use super::provider::VoiceListing;
+    use super::service::{VoiceAge, VoiceGender};
+
+    let make_voice = |id: &str, name: &str, gender: &str, age: &str| {
+        let labels = BTreeMap::from([
+            ("gender".to_owned(), gender.to_owned()),
+            ("age".to_owned(), age.to_owned()),
+        ]);
+        SupplierVoice::new(id, name, labels, None).unwrap()
+    };
+
+    let bill_id = "pqHfZKP75CvOlQylNhV4";
+    let george_id = "JBFqnCBsd6RMkjVDRZzb";
+    let alice_id = "Xb7hH8MSUJpSbSDYk0k2";
+    let catalog = vec![
+        make_voice(george_id, "George", "male", "middle_aged"),
+        make_voice(bill_id, "Bill", "male", "old"),
+        make_voice(alice_id, "Alice", "female", "middle_aged"),
+    ];
+
+    // 1. Fresh Elder NPCs speaking 3 consecutive lines each invoke `port.voices()` only once total.
+    let host =
+        speech_host(FakePort::answering().listing(Ok(VoiceListing::Listed(catalog.clone())))).await;
+    let speech = speech_over(&host.running.state, &host.fake);
+
+    for line in [
+        "Mind the loose boards on the jetty.",
+        "The tide turns before dusk.",
+        "Keep your lantern shaded near the reeds.",
+    ] {
+        let voiced = speech
+            .speak_as_with_profile("Orrin Pike", VoiceGender::Male, VoiceAge::Elder, line)
+            .await
+            .expect("voiced");
+        assert!(matches!(voiced, Voiced::Played { .. }));
+    }
+    assert_eq!(
+        host.fake.listings(),
+        1,
+        "elder NPC speaking 3 consecutive lines must fetch /v1/voices at most once"
+    );
+    assert_eq!(host.fake.voices(), vec![bill_id, bill_id, bill_id]);
+
+    // A second Elder NPC whose best available voice is middle-aged (Alice) reuses the cached
+    // catalog and never re-fetches /v1/voices across 3 consecutive lines either.
+    for line in [
+        "Warm your hands.",
+        "The stew is nearly done.",
+        "Stay till dawn.",
+    ] {
+        let voiced = speech
+            .speak_as_with_profile(
+                "Grandmother Vess",
+                VoiceGender::Female,
+                VoiceAge::Elder,
+                line,
+            )
+            .await
+            .expect("voiced");
+        assert!(matches!(voiced, Voiced::Played { .. }));
+    }
+    assert_eq!(
+        host.fake.listings(),
+        1,
+        "cached voice catalog and verified elder cache prevent extra /v1/voices calls"
+    );
+
+    // 2. Persisted Elder voice already in `voices.json` on a fresh `Speech` instance verifies
+    //    once against the catalog and skips catalog calls on subsequent lines.
+    let persisted_host =
+        speech_host(FakePort::answering().listing(Ok(VoiceListing::Listed(catalog)))).await;
+    persisted_host.running.write_asset(
+        "voices.json",
+        &format!(r#"{{"default": "voice-default-id", "voices": {{"orrin_pike": "{bill_id}"}}}}"#),
+    );
+    let persisted_speech = speech_over(&persisted_host.running.state, &persisted_host.fake);
+    for line in [
+        "First persisted line.",
+        "Second persisted line.",
+        "Third persisted line.",
+    ] {
+        let voiced = persisted_speech
+            .speak_as_with_profile("Orrin Pike", VoiceGender::Male, VoiceAge::Elder, line)
+            .await
+            .expect("voiced");
+        assert!(matches!(voiced, Voiced::Played { .. }));
+    }
+    assert_eq!(
+        persisted_host.fake.listings(),
+        1,
+        "persisted elder voice must be verified once and cached, not fetched on every line"
+    );
+    assert_eq!(
+        persisted_host.fake.voices(),
+        vec![bill_id, bill_id, bill_id]
     );
 }
 

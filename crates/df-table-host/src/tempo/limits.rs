@@ -47,3 +47,7 @@ pub const PAUSE_MUSIC_CREATION_DEFAULT: bool = false;
 /// Environment variable overriding [`PAUSE_MUSIC_CREATION_DEFAULT`] at startup (`true`/`1` or
 /// `false`/`0`).
 pub const PAUSE_MUSIC_CREATION_ENV: &str = "DF_TEMPO_PAUSE_CREATION";
+
+/// Minimum interval between disk snapshots for repeated signals with no profile, mood, or track
+/// change (`ALPHA-142`). Track switches and mood/profile transitions persist immediately.
+pub const PERSIST_THROTTLE_MS: u64 = 2_000;

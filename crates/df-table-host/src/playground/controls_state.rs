@@ -352,22 +352,46 @@ impl PlaygroundState {
         generation: u64,
         on_applied: impl FnOnce(&ControlsReply),
     ) -> Result<ControlsReply, SceneChangeError> {
+        let (reply, _) = self.change_scenes_tracking(changes, base, generation, |reply, _| {
+            on_applied(reply);
+        })?;
+        Ok(reply)
+    }
+
+    /// Like [`Self::change_scenes`], eliding no-op `ClearNarration` changes when no narration box
+    /// is active, passing only effective changes to `on_applied`, and returning whether the live
+    /// scene actually changed.
+    pub(super) fn change_scenes_tracking(
+        &self,
+        changes: Vec<SceneChange>,
+        base: &Fixture,
+        generation: u64,
+        on_applied: impl FnOnce(&ControlsReply, &[SceneChange]),
+    ) -> Result<(ControlsReply, bool), SceneChangeError> {
         let mut shown = self.lock();
         if shown.generation != generation {
             return Err(SceneChangeError::FixtureChanged);
         }
         let mut next = shown.reply.scene.clone();
         let now_ms = self.now_ms();
+        let mut effective = Vec::with_capacity(changes.len());
         for change in changes {
-            next.apply_at(change, base, now_ms)
+            if matches!(change, SceneChange::ClearNarration {})
+                && next.narration.drawn(base.tv.narration.as_ref()).is_none()
+            {
+                continue;
+            }
+            next.apply_at(change.clone(), base, now_ms)
                 .map_err(SceneChangeError::Invalid)?;
+            effective.push(change);
         }
-        if next != shown.reply.scene {
+        let changed = next != shown.reply.scene;
+        if changed {
             shown.reply.scene = next;
             shown.reply.revision += 1;
-            on_applied(&shown.reply);
+            on_applied(&shown.reply, &effective);
         }
-        Ok(shown.reply.at(self.now_ms()))
+        Ok((shown.reply.at(self.now_ms()), changed))
     }
 
     /// Replaces the fixture shown by the first of `names` when the chosen one is missing from
@@ -529,5 +553,171 @@ impl PlaygroundState {
             on_applied(&shown.reply);
         }
         Ok(shown.reply.at(self.now_ms()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use df_playground::fixture::Fixture;
+    use df_playground::overlay::{Edit, NarrationBox, NarrationPlacement};
+    use df_playground::scene::SceneChange;
+
+    use super::PlaygroundState;
+    use crate::playground::files::PlaygroundFiles;
+
+    fn test_state() -> (tempfile::TempDir, PlaygroundState) {
+        let directory = tempfile::TempDir::new().expect("tempdir");
+        let files = PlaygroundFiles::new(directory.path().to_path_buf(), directory.path().into());
+        let state = PlaygroundState::new(files, "boot-test".to_owned());
+        (directory, state)
+    }
+
+    fn base_fixture(with_narration: bool) -> Fixture {
+        let mut fixture = Fixture::parse(include_str!(
+            "../../../../assets/playground/fixtures/scene_ember_roads.json"
+        ))
+        .expect("fixture parses");
+        fixture.tv.narration = with_narration.then(|| NarrationBox {
+            speaker: Some("Storyteller".to_owned()),
+            text: "Opening text.".to_owned(),
+            continue_label: None,
+            badge: None,
+            voice: true,
+            progress: None,
+            placement: NarrationPlacement::default(),
+        });
+        fixture
+    }
+
+    fn narration_set(text: &str) -> SceneChange {
+        SceneChange::Narration {
+            text: Some(text.to_owned()),
+            speaker: Edit::Keep,
+            badge: Edit::Keep,
+            continue_label: Edit::Keep,
+            voice: None,
+            placement: None,
+            progress: Edit::Keep,
+        }
+    }
+
+    #[test]
+    fn clear_narration_is_a_no_op_when_no_narration_is_active() {
+        let (_dir, state) = test_state();
+        let base = base_fixture(false);
+        let generation = state.generation();
+        let mut callback_called = false;
+
+        let (reply, changed) = state
+            .change_scenes_tracking(
+                vec![SceneChange::ClearNarration {}],
+                &base,
+                generation,
+                |_, _| callback_called = true,
+            )
+            .expect("clear succeeds as no-op");
+
+        assert!(!changed);
+        assert!(!callback_called);
+        assert_eq!(reply.revision, 0);
+        assert_eq!(reply.scene.narration, Edit::Keep);
+    }
+
+    #[test]
+    fn clear_narration_clears_active_narration_once_and_elides_repeats() {
+        let (_dir, state) = test_state();
+        let base = base_fixture(false);
+        let generation = state.generation();
+
+        state
+            .change_scene(
+                narration_set("The door creaks open."),
+                &base,
+                generation,
+                |_| {},
+            )
+            .expect("sets narration");
+        assert_eq!(state.revision(), 1);
+
+        let mut logged_first = Vec::new();
+        let (first, changed_first) = state
+            .change_scenes_tracking(
+                vec![SceneChange::ClearNarration {}],
+                &base,
+                generation,
+                |_, applied| logged_first = applied.to_vec(),
+            )
+            .expect("clears active narration");
+        assert!(changed_first);
+        assert_eq!(first.revision, 2);
+        assert_eq!(first.scene.narration, Edit::Clear);
+        assert_eq!(logged_first, vec![SceneChange::ClearNarration {}]);
+
+        let mut second_called = false;
+        let (second, changed_second) = state
+            .change_scenes_tracking(
+                vec![SceneChange::ClearNarration {}],
+                &base,
+                generation,
+                |_, _| second_called = true,
+            )
+            .expect("second clear is no-op");
+        assert!(!changed_second);
+        assert!(!second_called);
+        assert_eq!(second.revision, 2);
+    }
+
+    #[test]
+    fn batch_with_redundant_clear_narration_elides_clear_from_applied_changes() {
+        let (_dir, state) = test_state();
+        let base = base_fixture(false);
+        let generation = state.generation();
+        let mut applied_changes = Vec::new();
+
+        let (reply, changed) = state
+            .change_scenes_tracking(
+                vec![
+                    SceneChange::ClearNarration {},
+                    SceneChange::Brand { on: false },
+                ],
+                &base,
+                generation,
+                |_, applied| applied_changes = applied.to_vec(),
+            )
+            .expect("batch applies brand change");
+
+        assert!(changed);
+        assert_eq!(reply.revision, 1);
+        assert_eq!(applied_changes, vec![SceneChange::Brand { on: false }]);
+    }
+
+    #[test]
+    fn clear_narration_clears_fixture_narration_once_and_elides_second_clear() {
+        let (_dir, state) = test_state();
+        let base = base_fixture(true);
+        let generation = state.generation();
+
+        let (first, changed_first) = state
+            .change_scenes_tracking(
+                vec![SceneChange::ClearNarration {}],
+                &base,
+                generation,
+                |_, _| {},
+            )
+            .expect("clears fixture narration");
+        assert!(changed_first);
+        assert_eq!(first.revision, 1);
+        assert_eq!(first.scene.narration, Edit::Clear);
+
+        let (second, changed_second) = state
+            .change_scenes_tracking(
+                vec![SceneChange::ClearNarration {}],
+                &base,
+                generation,
+                |_, _| panic!("second clear must be elided"),
+            )
+            .expect("second clear is no-op");
+        assert!(!changed_second);
+        assert_eq!(second.revision, 1);
     }
 }

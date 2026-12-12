@@ -165,6 +165,7 @@ pub fn show_message(document: &Document, text: &str) {
 /// The turn banner: the round, the main line (whose turn, or who won) and a note under it.
 struct Banner {
     root: HtmlElement,
+    portrait: HtmlElement,
     wave: HtmlElement,
     round: HtmlElement,
     main: HtmlElement,
@@ -176,7 +177,12 @@ impl Banner {
         let root = element(document, "div", "banner")?;
         let wave = text_child(document, &root, "div", "banner-wave", "")?;
         let round = text_child(document, &root, "div", "banner-round", "")?;
-        let main = text_child(document, &root, "div", "banner-main", "")?;
+        let head = element(document, "div", "banner-head")?;
+        let portrait = element(document, "div", "banner-portrait")?;
+        let _ = portrait.set_attribute("hidden", "");
+        head.append_child(&portrait).ok()?;
+        let main = text_child(document, &head, "div", "banner-main", "")?;
+        root.append_child(&head).ok()?;
         let rule = element(document, "div", "banner-rule")?;
         text_child(document, &rule, "span", "banner-diamond", "")?;
         root.append_child(&rule).ok()?;
@@ -184,6 +190,7 @@ impl Banner {
         document.body()?.append_child(&root).ok()?;
         Some(Self {
             root,
+            portrait,
             wave,
             round,
             main,
@@ -194,6 +201,24 @@ impl Banner {
     fn show(&self, battle: &BattleView, active: Option<&CombatantView>) {
         let copy = banner_text(battle, active);
         self.root.set_class_name(&format!("banner {}", copy.tone));
+        let portrait_url = active
+            .filter(|_| battle.phase == "running" && battle.winner.is_none())
+            .and_then(|combatant| combatant.visual.as_ref())
+            .and_then(|visual| visual.portrait_url.as_deref())
+            .filter(|url| url.starts_with('/'));
+        if let Some(url) = portrait_url {
+            let scoped = crate::fetch::scoped(url);
+            if self.portrait.get_attribute("data-art").as_deref() != Some(scoped.as_str()) {
+                let _ = self
+                    .portrait
+                    .style()
+                    .set_property("--art", &format!("url(\"{scoped}\")"));
+                let _ = self.portrait.set_attribute("data-art", &scoped);
+            }
+            let _ = self.portrait.remove_attribute("hidden");
+        } else {
+            let _ = self.portrait.set_attribute("hidden", "");
+        }
         self.wave.set_text_content(Some(&copy.wave));
         self.round.set_text_content(Some(&copy.round));
         if self.main.text_content().as_deref() != Some(copy.main.as_str()) {

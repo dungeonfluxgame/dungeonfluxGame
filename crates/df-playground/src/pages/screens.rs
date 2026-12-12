@@ -1685,13 +1685,14 @@ fn clues(input: &PagesInput<'_>) -> PhonePanels {
                             tone: PillTone::Good,
                         })
                     };
+                    let primary = note.primary_picture().map(str::to_owned);
                     PickCard {
                         mark,
                         action: Some(PageTap::Clue(note.id.clone()).action()),
                         ..card(
                             &note.name,
                             Some(note.detail.clone()).filter(|detail| !detail.is_empty()),
-                            note.picture.as_ref(),
+                            primary.as_ref(),
                         )
                     }
                 })
@@ -1762,7 +1763,7 @@ pub fn clue_viewer(
         id: note.id.clone(),
         viewer: LookViewer {
             item: ViewItem {
-                picture: note.picture.clone().unwrap_or_default(),
+                picture: note.primary_picture().unwrap_or_default().to_owned(),
                 label,
                 buttons,
             },
@@ -1775,6 +1776,331 @@ pub fn clue_viewer(
         text: note.detail.clone(),
         problem: problem.map(str::to_owned),
     })
+}
+
+/// Element id for the optional merged clue title field in the Phone Clues combine bar.
+pub const CLUE_COMBINE_TITLE_ID: &str = "ph-clue-combine-title";
+/// Maximum visual evidence images that can be generated per clue via the Phone button.
+pub const MAXIMUM_PHONE_CLUE_VISUALS: usize = 3;
+
+const CLUE_TAP_PREFIX: &str = "seat:clue:";
+
+/// Interactive tap actions on the Phone `Clues` tab and click-to-inspect gallery modal
+/// (`ALPHA-125` / `ALPHA-126` / `ALPHA-135`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClueTap {
+    Inspect { clue_id: String, image_index: usize },
+    CloseInspect,
+    ShowOnTv(String),
+    TakeOffTv,
+    ToggleSelect(String),
+    CombineSelected,
+    CancelCombine,
+    ConfirmDelete(String),
+    CancelDelete,
+    Delete(String),
+    Restore(String),
+    DismissUndo,
+    Illustrate(String),
+}
+
+impl ClueTap {
+    /// Serializes this clue tap into a `data-action` string handled by `app::seat`.
+    pub fn action(&self) -> String {
+        let rest = match self {
+            Self::Inspect {
+                clue_id,
+                image_index,
+            } => format!("inspect:{image_index}:{clue_id}"),
+            Self::CloseInspect => "close-inspect".to_owned(),
+            Self::ShowOnTv(id) => format!("show:{id}"),
+            Self::TakeOffTv => "take-off".to_owned(),
+            Self::ToggleSelect(id) => format!("select:{id}"),
+            Self::CombineSelected => "combine".to_owned(),
+            Self::CancelCombine => "cancel-combine".to_owned(),
+            Self::ConfirmDelete(id) => format!("confirm-delete:{id}"),
+            Self::CancelDelete => "cancel-delete".to_owned(),
+            Self::Delete(id) => format!("delete:{id}"),
+            Self::Restore(id) => format!("restore:{id}"),
+            Self::DismissUndo => "dismiss-undo".to_owned(),
+            Self::Illustrate(id) => format!("illustrate:{id}"),
+        };
+        format!("{CLUE_TAP_PREFIX}{rest}")
+    }
+
+    /// Parses a `data-action` string back into a [`ClueTap`], or `None` if unrelated.
+    pub fn from_action(action: &str) -> Option<Self> {
+        let rest = action.strip_prefix(CLUE_TAP_PREFIX)?;
+        let non_empty = |prefix: &str| {
+            rest.strip_prefix(prefix)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        match rest {
+            "close-inspect" => Some(Self::CloseInspect),
+            "take-off" => Some(Self::TakeOffTv),
+            "combine" => Some(Self::CombineSelected),
+            "cancel-combine" => Some(Self::CancelCombine),
+            "cancel-delete" => Some(Self::CancelDelete),
+            "dismiss-undo" => Some(Self::DismissUndo),
+            _ => {
+                if let Some(tail) = rest.strip_prefix("inspect:") {
+                    let (index_str, clue_id) = tail.split_once(':')?;
+                    if clue_id.is_empty() {
+                        return None;
+                    }
+                    let image_index = index_str.parse::<usize>().ok()?;
+                    return Some(Self::Inspect {
+                        clue_id: clue_id.to_owned(),
+                        image_index,
+                    });
+                }
+                non_empty("show:")
+                    .map(Self::ShowOnTv)
+                    .or_else(|| non_empty("select:").map(Self::ToggleSelect))
+                    .or_else(|| non_empty("confirm-delete:").map(Self::ConfirmDelete))
+                    .or_else(|| non_empty("delete:").map(Self::Delete))
+                    .or_else(|| non_empty("restore:").map(Self::Restore))
+                    .or_else(|| non_empty("illustrate:").map(Self::Illustrate))
+            }
+        }
+    }
+}
+
+/// Client-local interactive UI state for the live Phone `Clues` tab.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ClueTabUi {
+    pub selected: Vec<String>,
+    pub combine_title: String,
+    pub confirm_delete: Option<String>,
+    pub last_deleted: Option<(String, String)>,
+    pub illustrating: Vec<String>,
+    pub inspecting: Option<(String, usize)>,
+    pub busy: bool,
+    pub notice: Option<String>,
+    pub problem: Option<String>,
+}
+
+/// One clue card rendered on the Phone `Clues` tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClueCardView {
+    pub id: String,
+    pub name: String,
+    pub detail: String,
+    pub pictures: Vec<String>,
+    pub worked_out: bool,
+    pub on_table: bool,
+    pub selected: bool,
+    pub confirming_delete: bool,
+    pub illustrating: bool,
+    pub can_illustrate: bool,
+    pub inspect_action: String,
+    pub show_action: String,
+    pub select_action: String,
+    pub illustrate_action: String,
+    pub delete_action: String,
+    pub cancel_delete_action: String,
+}
+
+/// Multi-select consolidation bar shown once 2+ clues are selected (`ALPHA-135`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClueCombineBar {
+    pub count: usize,
+    pub title_draft: String,
+    pub default_title: String,
+    pub combine_action: String,
+    pub cancel_action: String,
+    pub busy: bool,
+}
+
+/// Click-to-inspect visual evidence gallery modal for a clue (`ALPHA-125`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClueGalleryModal {
+    pub clue_id: String,
+    pub title: String,
+    pub detail: String,
+    pub worked_out: bool,
+    pub on_table: bool,
+    pub pictures: Vec<String>,
+    pub active_index: usize,
+    pub previous_action: Option<String>,
+    pub next_action: Option<String>,
+    pub thumb_actions: Vec<String>,
+    pub show_action: String,
+    pub illustrate_action: Option<String>,
+    pub close_action: String,
+}
+
+/// Complete pure presentation view of the interactive Phone `Clues` tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CluesTabView {
+    pub cards: Vec<ClueCardView>,
+    pub shown_on_table: Option<String>,
+    pub take_off_action: Option<String>,
+    pub undo_banner: Option<(String, String, String)>,
+    pub combine_bar: Option<ClueCombineBar>,
+    pub notice: Option<String>,
+    pub problem: Option<String>,
+    pub modal: Option<ClueGalleryModal>,
+}
+
+/// Builds the complete Phone `Clues` tab view from the live `ClueBoard`, projected `on_table`
+/// clue id, and client-local [`ClueTabUi`] state.
+pub fn build_clues_tab(
+    board: Option<&ClueBoard>,
+    on_table: Option<&str>,
+    ui: &ClueTabUi,
+) -> CluesTabView {
+    let shown_on_table = board
+        .zip(on_table)
+        .and_then(|(board, id)| board.note(id))
+        .map(|note| note.name.clone());
+    let take_off_action = shown_on_table.as_ref().map(|_| ClueTap::TakeOffTv.action());
+
+    let cards: Vec<ClueCardView> = board
+        .map(|board| {
+            board
+                .placed()
+                .into_iter()
+                .map(|placed| {
+                    let note = placed.note;
+                    let pictures: Vec<String> =
+                        note.all_pictures().into_iter().map(str::to_owned).collect();
+                    let on_tv = on_table == Some(note.id.as_str());
+                    let selected = ui.selected.iter().any(|id| id == &note.id);
+                    let confirming_delete = ui.confirm_delete.as_deref() == Some(note.id.as_str());
+                    let illustrating = ui.illustrating.iter().any(|id| id == &note.id);
+                    let can_illustrate =
+                        pictures.len() < MAXIMUM_PHONE_CLUE_VISUALS && !illustrating;
+                    ClueCardView {
+                        id: note.id.clone(),
+                        name: note.name.clone(),
+                        detail: note.detail.clone(),
+                        pictures,
+                        worked_out: note.worked_out,
+                        on_table: on_tv,
+                        selected,
+                        confirming_delete,
+                        illustrating,
+                        can_illustrate,
+                        inspect_action: ClueTap::Inspect {
+                            clue_id: note.id.clone(),
+                            image_index: 0,
+                        }
+                        .action(),
+                        show_action: if on_tv {
+                            ClueTap::TakeOffTv.action()
+                        } else {
+                            ClueTap::ShowOnTv(note.id.clone()).action()
+                        },
+                        select_action: ClueTap::ToggleSelect(note.id.clone()).action(),
+                        illustrate_action: ClueTap::Illustrate(note.id.clone()).action(),
+                        delete_action: if confirming_delete {
+                            ClueTap::Delete(note.id.clone()).action()
+                        } else {
+                            ClueTap::ConfirmDelete(note.id.clone()).action()
+                        },
+                        cancel_delete_action: ClueTap::CancelDelete.action(),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let selected_cards: Vec<&ClueCardView> = cards.iter().filter(|card| card.selected).collect();
+    let combine_bar = if selected_cards.len() >= 2 {
+        let default_title = selected_cards
+            .iter()
+            .take(2)
+            .map(|card| card.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" + ");
+        Some(ClueCombineBar {
+            count: selected_cards.len(),
+            title_draft: ui.combine_title.clone(),
+            default_title,
+            combine_action: ClueTap::CombineSelected.action(),
+            cancel_action: ClueTap::CancelCombine.action(),
+            busy: ui.busy,
+        })
+    } else {
+        None
+    };
+
+    let undo_banner = ui.last_deleted.as_ref().map(|(id, title)| {
+        (
+            title.clone(),
+            ClueTap::Restore(id.clone()).action(),
+            ClueTap::DismissUndo.action(),
+        )
+    });
+
+    let modal = ui.inspecting.as_ref().and_then(|(clue_id, requested_idx)| {
+        let note = board?.note(clue_id)?;
+        let pictures: Vec<String> = note.all_pictures().into_iter().map(str::to_owned).collect();
+        let active_index = if pictures.is_empty() {
+            0
+        } else {
+            (*requested_idx).min(pictures.len().saturating_sub(1))
+        };
+        let previous_action = active_index.checked_sub(1).map(|prev| {
+            ClueTap::Inspect {
+                clue_id: note.id.clone(),
+                image_index: prev,
+            }
+            .action()
+        });
+        let next_action = (active_index + 1 < pictures.len()).then(|| {
+            ClueTap::Inspect {
+                clue_id: note.id.clone(),
+                image_index: active_index + 1,
+            }
+            .action()
+        });
+        let thumb_actions = (0..pictures.len())
+            .map(|idx| {
+                ClueTap::Inspect {
+                    clue_id: note.id.clone(),
+                    image_index: idx,
+                }
+                .action()
+            })
+            .collect();
+        let on_tv = on_table == Some(note.id.as_str());
+        let illustrating = ui.illustrating.iter().any(|id| id == &note.id);
+        let illustrate_action = (pictures.len() < MAXIMUM_PHONE_CLUE_VISUALS && !illustrating)
+            .then(|| ClueTap::Illustrate(note.id.clone()).action());
+        Some(ClueGalleryModal {
+            clue_id: note.id.clone(),
+            title: note.name.clone(),
+            detail: note.detail.clone(),
+            worked_out: note.worked_out,
+            on_table: on_tv,
+            pictures,
+            active_index,
+            previous_action,
+            next_action,
+            thumb_actions,
+            show_action: if on_tv {
+                ClueTap::TakeOffTv.action()
+            } else {
+                ClueTap::ShowOnTv(note.id.clone()).action()
+            },
+            illustrate_action,
+            close_action: ClueTap::CloseInspect.action(),
+        })
+    });
+
+    CluesTabView {
+        cards,
+        shown_on_table,
+        take_off_action,
+        undo_banner,
+        combine_bar,
+        notice: ui.notice.clone(),
+        problem: ui.problem.clone(),
+        modal,
+    }
 }
 
 fn look(input: &PagesInput<'_>) -> PhonePanels {

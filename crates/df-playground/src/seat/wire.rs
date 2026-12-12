@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::clues::ClueNote;
 use crate::dev_reply::{ErrorTag, HostReply};
 use crate::fixture::{RollMode, RollOutcome, RollTarget};
 use crate::look::wire::HeroPack;
@@ -1741,4 +1742,75 @@ pub struct PendingRoll {
     /// The difficulty or Armor Class the total is set against, when the roll has one.
     #[serde(default)]
     pub target: Option<RollTarget>,
+}
+
+/// Seat route path to dismiss/delete a clue from the live clue board (`ALPHA-126`).
+pub const PLAY_SEAT_CLUES_DELETE: &str = "/play/seat/clues/delete";
+/// Seat route path to undo/restore a previously dismissed clue (`ALPHA-126`).
+pub const PLAY_SEAT_CLUES_RESTORE: &str = "/play/seat/clues/restore";
+/// Seat route path to combine 2+ clues into one consolidated clue (`ALPHA-135`).
+pub const PLAY_SEAT_CLUES_COMBINE: &str = "/play/seat/clues/combine";
+/// Seat route path to queue a metered visual evidence illustration for a clue (`ALPHA-125`).
+pub const PLAY_SEAT_CLUES_ILLUSTRATE: &str = "/play/seat/clues/illustrate";
+
+/// Request body for `POST PLAY_SEAT_CLUES_DELETE`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClueDeleteRequest {
+    pub clue_id: String,
+}
+
+/// Reply for `POST PLAY_SEAT_CLUES_DELETE`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClueDeleteReply {
+    pub clue_id: String,
+    pub remaining: usize,
+}
+
+/// Request body for `POST PLAY_SEAT_CLUES_RESTORE`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClueRestoreRequest {
+    pub clue_id: String,
+}
+
+/// Reply for `POST PLAY_SEAT_CLUES_RESTORE`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClueRestoreReply {
+    pub clue: ClueNote,
+    pub total: usize,
+}
+
+/// Request body for `POST PLAY_SEAT_CLUES_COMBINE`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClueCombineRequest {
+    pub clue_ids: Vec<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// Reply for `POST PLAY_SEAT_CLUES_COMBINE`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClueCombineReply {
+    pub clue: ClueNote,
+    pub merged_count: usize,
+    pub total: usize,
+}
+
+/// Request body for `POST PLAY_SEAT_CLUES_ILLUSTRATE`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClueIllustrateRequest {
+    pub clue_id: String,
+}
+
+/// Reply for `POST PLAY_SEAT_CLUES_ILLUSTRATE`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClueIllustrateReply {
+    pub clue_id: String,
+    pub media: String,
+    pub status: String,
 }

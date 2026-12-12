@@ -137,6 +137,7 @@ fn fighter(id: &str, side: Side, (col, row): (u16, u16), hit_points: i64) -> Com
         temporary: 0,
         conditions: Vec::new(),
         death_saves: None,
+        visual: None,
     }
 }
 

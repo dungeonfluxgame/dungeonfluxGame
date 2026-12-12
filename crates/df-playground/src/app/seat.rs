@@ -43,6 +43,9 @@ use crate::draw_plan::Part;
 use crate::limits::{SEAT_POLL_MS, WORK_REQUEST_TIMEOUT_MS};
 use crate::lobby::model::room_code;
 use crate::net::{Call, CallError, NetError, call};
+use crate::pages::screens::{
+    CLUE_COMBINE_TITLE_ID, ClueTabUi, ClueTap, CluesTabView, build_clues_tab,
+};
 use crate::pages::wire::PagesErrorKind;
 use crate::path::{
     PLAY_HELLO, PLAY_HERO_ACCOUNT, PLAY_HERO_CHRONICLE, PLAY_HERO_DELETE, PLAY_HERO_EXPORT,
@@ -58,10 +61,13 @@ use crate::seat::screen::{
     JoinScreen, LobbyTap, SeatTap, code_screen, hero_header, lobby_viewer, screen_of,
 };
 use crate::seat::wire::{
-    CodeCheck, CodeTaken, HelloReply, HeroesReply, HostChoice, HostClaimReply, HostClaimRequest,
-    JoinRequest, JoinStatus, LobbyStep, RoomPrivacyReply, RoomPrivacyRequest, RoomReply,
-    SAID_TIME_SHIFT, SEAT_TROUBLE_WORDS, SayKind, SeatAction, SeatActionErrorKind, SeatErrorKind,
-    SeatOutcome, SeatView, hex_digits, is_seat_key,
+    ClueCombineReply, ClueCombineRequest, ClueDeleteReply, ClueDeleteRequest, ClueIllustrateReply,
+    ClueIllustrateRequest, ClueRestoreReply, ClueRestoreRequest, CodeCheck, CodeTaken, HelloReply,
+    HeroesReply, HostChoice, HostClaimReply, HostClaimRequest, JoinRequest, JoinStatus, LobbyStep,
+    PLAY_SEAT_CLUES_COMBINE, PLAY_SEAT_CLUES_DELETE, PLAY_SEAT_CLUES_ILLUSTRATE,
+    PLAY_SEAT_CLUES_RESTORE, RoomPrivacyReply, RoomPrivacyRequest, RoomReply, SAID_TIME_SHIFT,
+    SEAT_TROUBLE_WORDS, SayKind, SeatAction, SeatActionErrorKind, SeatErrorKind, SeatOutcome,
+    SeatView, hex_digits, is_seat_key,
 };
 use crate::seat::{HeroPickerPanel, SeatEvent, SeatMachine, SeatPoll, SeatState, Unsettled};
 use crate::timeline::ErrorSource;
@@ -115,6 +121,10 @@ struct SeatPage {
     initiative_error: Option<String>,
     /// Last observed `active_battle.is_some()` state so Roll tab refreshes when combat toggles.
     last_battle_active: bool,
+    /// Interactive Phone `Clues` tab state (selection, delete confirm, undo, visual gallery).
+    clue_ui: ClueTabUi,
+    /// Last observed `tv.clues` board identity so live visual completions refresh the Clues tab.
+    last_clue_board_id: Option<String>,
     /// The layer's listeners (and window `popstate`), kept as long as the page.
     _listeners: [Closure<dyn FnMut(Event)>; 8],
 }
@@ -152,7 +162,7 @@ fn current_can_go_back() -> bool {
     let lobby_state = SEAT.with(|cell| {
         let borrowed = cell.borrow();
         let page = borrowed.as_ref()?;
-        if page.viewing.is_some() {
+        if page.viewing.is_some() || page.clue_ui.inspecting.is_some() {
             return Some((true, false));
         }
         let in_live = page.machine.view().is_some_and(|view| view.story.is_some());
@@ -187,6 +197,18 @@ fn handle_in_app_back() -> bool {
     }) == Some(true);
     if closed_viewer {
         draw();
+        return true;
+    }
+    let closed_clue_modal = with_seat(|page| {
+        if page.clue_ui.inspecting.is_some() {
+            page.clue_ui.inspecting = None;
+            true
+        } else {
+            false
+        }
+    }) == Some(true);
+    if closed_clue_modal {
+        crate::phone_kit::draw::nav::refresh();
         return true;
     }
     if in_game() {
@@ -286,6 +308,23 @@ pub(crate) fn roll_initiative_card() -> Option<crate::phone_kit::roll::Initiativ
         };
         InitiativeCard::for_live_play(live, &state)
     })
+}
+
+/// Builds the live Phone `Clues` tab presentation view from the shared TV clue board and
+/// client-local interactive clue UI state (`ALPHA-125` / `ALPHA-126` / `ALPHA-135`).
+pub(crate) fn clues_tab_view() -> CluesTabView {
+    let (board, on_table) = super::state::try_with_app(|app| match app.shown.as_deref() {
+        Some(Ok(fixture)) => (fixture.tv.clues.clone(), fixture.tv.shown_clue.clone()),
+        _ => (None, None),
+    })
+    .unwrap_or_default();
+    let ui = SEAT.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|page| page.clue_ui.clone())
+            .unwrap_or_default()
+    });
+    build_clues_tab(board.as_ref(), on_table.as_deref(), &ui)
 }
 
 /// Current session pool balance in micro-USD, if reported by the host.
@@ -446,11 +485,15 @@ fn on_change(event: &Event) {
     }
 }
 
-/// Takes a tap's action when it is a seat's (a join screen's, Roll Initiative, or a suggested
-/// line of the play screen's Act page). Returns whether it was.
+/// Takes a tap's action when it is a seat's (a join screen's, Roll Initiative, Clues tab, or a
+/// suggested line of the play screen's Act page). Returns whether it was.
 pub fn on_action(action: &str) -> bool {
     if action == crate::phone_kit::roll::ROLL_INITIATIVE_ACTION {
         trigger_roll_initiative();
+        return true;
+    }
+    if let Some(clue_tap) = ClueTap::from_action(action) {
+        handle_clue_tap(clue_tap);
         return true;
     }
     let Some(tap) = SeatTap::from_action(action) else {
@@ -458,6 +501,295 @@ pub fn on_action(action: &str) -> bool {
     };
     spawn_local(on_tap(tap));
     true
+}
+
+fn handle_clue_tap(tap: ClueTap) {
+    match tap {
+        ClueTap::Inspect {
+            clue_id,
+            image_index,
+        } => {
+            with_seat(|page| {
+                page.clue_ui.inspecting = Some((clue_id, image_index));
+                page.clue_ui.problem = None;
+            });
+            sync_browser_history_guard(true);
+            crate::phone_kit::draw::nav::refresh();
+        }
+        ClueTap::CloseInspect => {
+            with_seat(|page| {
+                page.clue_ui.inspecting = None;
+            });
+            crate::phone_kit::draw::nav::refresh();
+        }
+        ClueTap::ShowOnTv(clue) => {
+            spawn_local(send_show_clue(Some(clue)));
+        }
+        ClueTap::TakeOffTv => {
+            spawn_local(send_show_clue(None));
+        }
+        ClueTap::ToggleSelect(clue_id) => {
+            let typed_title = field_value_by_id(CLUE_COMBINE_TITLE_ID);
+            with_seat(|page| {
+                if let Some(title) = typed_title {
+                    page.clue_ui.combine_title = title;
+                }
+                if let Some(pos) = page.clue_ui.selected.iter().position(|id| id == &clue_id) {
+                    page.clue_ui.selected.remove(pos);
+                } else {
+                    page.clue_ui.selected.push(clue_id);
+                }
+                page.clue_ui.confirm_delete = None;
+                page.clue_ui.problem = None;
+                page.clue_ui.notice = None;
+            });
+            crate::phone_kit::draw::nav::refresh();
+        }
+        ClueTap::CancelCombine => {
+            with_seat(|page| {
+                page.clue_ui.selected.clear();
+                page.clue_ui.combine_title.clear();
+                page.clue_ui.problem = None;
+            });
+            crate::phone_kit::draw::nav::refresh();
+        }
+        ClueTap::CombineSelected => {
+            let typed_title = field_value_by_id(CLUE_COMBINE_TITLE_ID);
+            let req = with_seat(|page| {
+                if page.clue_ui.busy || page.clue_ui.selected.len() < 2 {
+                    return None;
+                }
+                if let Some(title) = typed_title {
+                    page.clue_ui.combine_title = title;
+                }
+                page.clue_ui.busy = true;
+                page.clue_ui.problem = None;
+                page.clue_ui.notice = None;
+                let trimmed = page.clue_ui.combine_title.trim();
+                Some(ClueCombineRequest {
+                    clue_ids: page.clue_ui.selected.clone(),
+                    name: (!trimmed.is_empty()).then(|| trimmed.to_owned()),
+                    detail: None,
+                })
+            })
+            .flatten();
+            if let Some(request) = req {
+                crate::phone_kit::draw::nav::refresh();
+                spawn_local(send_combine_clues(request));
+            }
+        }
+        ClueTap::ConfirmDelete(clue_id) => {
+            with_seat(|page| {
+                page.clue_ui.confirm_delete = Some(clue_id);
+                page.clue_ui.problem = None;
+            });
+            crate::phone_kit::draw::nav::refresh();
+        }
+        ClueTap::CancelDelete => {
+            with_seat(|page| {
+                page.clue_ui.confirm_delete = None;
+            });
+            crate::phone_kit::draw::nav::refresh();
+        }
+        ClueTap::Delete(clue_id) => {
+            let title = super::state::try_with_app(|app| match app.shown.as_deref() {
+                Some(Ok(fixture)) => fixture
+                    .tv
+                    .clues
+                    .as_ref()
+                    .and_then(|board| board.note(&clue_id))
+                    .map(|note| note.name.clone()),
+                _ => None,
+            })
+            .flatten()
+            .unwrap_or_else(|| clue_id.clone());
+            with_seat(|page| {
+                page.clue_ui.confirm_delete = None;
+                page.clue_ui.problem = None;
+                page.clue_ui.notice = None;
+            });
+            spawn_local(send_delete_clue(clue_id, title));
+        }
+        ClueTap::Restore(clue_id) => {
+            with_seat(|page| {
+                page.clue_ui.problem = None;
+                page.clue_ui.notice = None;
+            });
+            spawn_local(send_restore_clue(clue_id));
+        }
+        ClueTap::DismissUndo => {
+            with_seat(|page| {
+                page.clue_ui.last_deleted = None;
+            });
+            crate::phone_kit::draw::nav::refresh();
+        }
+        ClueTap::Illustrate(clue_id) => {
+            let started = with_seat(|page| {
+                if page.clue_ui.illustrating.iter().any(|id| id == &clue_id) {
+                    return false;
+                }
+                page.clue_ui.illustrating.push(clue_id.clone());
+                page.clue_ui.problem = None;
+                page.clue_ui.notice = None;
+                true
+            });
+            if started == Some(true) {
+                crate::phone_kit::draw::nav::refresh();
+                spawn_local(send_illustrate_clue(clue_id));
+            }
+        }
+    }
+}
+
+async fn send_show_clue(clue: Option<String>) {
+    let action = match clue {
+        Some(clue) => SeatAction::ShowClue { said: 0, clue },
+        None => SeatAction::CloseClue { said: 0 },
+    };
+    let problem = match act(action, None).await {
+        Ok(_) => None,
+        Err(CallError::Refused(rejection)) => Some(if rejection.message.is_empty() {
+            SEAT_TROUBLE_WORDS.to_owned()
+        } else {
+            rejection.message
+        }),
+        Err(_) => Some("The table could not be reached. Try again.".to_owned()),
+    };
+    with_seat(|page| page.clue_ui.problem = problem);
+    super::frames::wake();
+    crate::phone_kit::draw::nav::refresh();
+}
+
+async fn post_clue_json<B: Serialize, R: DeserializeOwned>(
+    path: &str,
+    body: &B,
+) -> Result<R, String> {
+    let Some(key) = seat_key() else {
+        return Err(SEAT_TROUBLE_WORDS.to_owned());
+    };
+    let request = Call::post(path, body)
+        .with_seat_key(&key)
+        .within(WORK_REQUEST_TIMEOUT_MS);
+    match crate::net::text(request).await {
+        Ok(raw) => {
+            seat_link_back();
+            serde_json::from_str::<R>(&raw)
+                .map_err(|_| "Unexpected response from table.".to_owned())
+        }
+        Err(error) => Err(battle_error_detail(&error)),
+    }
+}
+
+async fn send_delete_clue(clue_id: String, title: String) {
+    let answer = post_clue_json::<_, ClueDeleteReply>(
+        PLAY_SEAT_CLUES_DELETE,
+        &ClueDeleteRequest {
+            clue_id: clue_id.clone(),
+        },
+    )
+    .await;
+    match answer {
+        Ok(_) => {
+            with_seat(|page| {
+                page.clue_ui.selected.retain(|id| id != &clue_id);
+                page.clue_ui.illustrating.retain(|id| id != &clue_id);
+                if page
+                    .clue_ui
+                    .inspecting
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &clue_id)
+                {
+                    page.clue_ui.inspecting = None;
+                }
+                page.clue_ui.last_deleted = Some((clue_id, title));
+                page.clue_ui.problem = None;
+            });
+            super::frames::wake();
+            poll_once().await;
+        }
+        Err(message) => {
+            with_seat(|page| page.clue_ui.problem = Some(message));
+        }
+    }
+    crate::phone_kit::draw::nav::refresh();
+}
+
+async fn send_restore_clue(clue_id: String) {
+    let answer = post_clue_json::<_, ClueRestoreReply>(
+        PLAY_SEAT_CLUES_RESTORE,
+        &ClueRestoreRequest { clue_id },
+    )
+    .await;
+    match answer {
+        Ok(reply) => {
+            with_seat(|page| {
+                page.clue_ui.last_deleted = None;
+                page.clue_ui.problem = None;
+                page.clue_ui.notice = Some(format!("Restored \"{}\".", reply.clue.name));
+            });
+            super::frames::wake();
+            poll_once().await;
+        }
+        Err(message) => {
+            with_seat(|page| page.clue_ui.problem = Some(message));
+        }
+    }
+    crate::phone_kit::draw::nav::refresh();
+}
+
+async fn send_combine_clues(request: ClueCombineRequest) {
+    let answer = post_clue_json::<_, ClueCombineReply>(PLAY_SEAT_CLUES_COMBINE, &request).await;
+    match answer {
+        Ok(reply) => {
+            with_seat(|page| {
+                page.clue_ui.busy = false;
+                page.clue_ui.selected.clear();
+                page.clue_ui.combine_title.clear();
+                page.clue_ui.confirm_delete = None;
+                page.clue_ui.problem = None;
+                page.clue_ui.notice = Some(format!(
+                    "Combined {} clues into \"{}\".",
+                    reply.merged_count, reply.clue.name
+                ));
+            });
+            super::frames::wake();
+            poll_once().await;
+        }
+        Err(message) => {
+            with_seat(|page| {
+                page.clue_ui.busy = false;
+                page.clue_ui.problem = Some(message);
+            });
+        }
+    }
+    crate::phone_kit::draw::nav::refresh();
+}
+
+async fn send_illustrate_clue(clue_id: String) {
+    let answer = post_clue_json::<_, ClueIllustrateReply>(
+        PLAY_SEAT_CLUES_ILLUSTRATE,
+        &ClueIllustrateRequest {
+            clue_id: clue_id.clone(),
+        },
+    )
+    .await;
+    match answer {
+        Ok(_) => {
+            with_seat(|page| {
+                page.clue_ui.problem = None;
+                page.clue_ui.notice =
+                    Some("Developing visual evidence photograph — it will appear shortly.".into());
+            });
+            super::frames::wake();
+        }
+        Err(message) => {
+            with_seat(|page| {
+                page.clue_ui.illustrating.retain(|id| id != &clue_id);
+                page.clue_ui.problem = Some(message);
+            });
+        }
+    }
+    crate::phone_kit::draw::nav::refresh();
 }
 
 fn trigger_roll_initiative() {
@@ -671,6 +1003,8 @@ pub fn start(document: &Document, window: &Window) -> Result<(), JsValue> {
             initiative_rolling: false,
             initiative_error: None,
             last_battle_active: false,
+            clue_ui: ClueTabUi::default(),
+            last_clue_board_id: None,
             _listeners: [
                 click, key_down, changed, typed, zoom, pressed, released, popstate,
             ],
@@ -1082,7 +1416,17 @@ fn follow_play() {
     }
     sync_phone_battle_overlay();
     sync_host_table_bar();
-    let battle_toggled = with_seat(|page| {
+    let clue_board_id = super::state::try_with_app(|app| match app.shown.as_deref() {
+        Some(Ok(fixture)) => fixture
+            .tv
+            .clues
+            .as_ref()
+            .map(crate::clues::ClueBoard::board_identity),
+        _ => None,
+    })
+    .flatten();
+    let battle_or_clues_changed = with_seat(|page| {
+        let mut needs_refresh = false;
         let active = page
             .machine
             .view()
@@ -1093,12 +1437,16 @@ fn follow_play() {
                 page.initiative_rolling = false;
                 page.initiative_error = None;
             }
-            true
-        } else {
-            false
+            needs_refresh = true;
         }
+        if page.last_clue_board_id != clue_board_id {
+            page.last_clue_board_id = clue_board_id;
+            page.clue_ui.illustrating.clear();
+            needs_refresh = true;
+        }
+        needs_refresh
     });
-    if battle_toggled == Some(true) {
+    if battle_or_clues_changed == Some(true) {
         crate::phone_kit::draw::nav::refresh();
     }
 }

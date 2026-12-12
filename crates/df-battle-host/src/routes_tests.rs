@@ -1939,3 +1939,340 @@ return turns"#;
         "pre-claimed hero phone receives turn offer without manual claim"
     );
 }
+
+async fn post_raw_with_grant(
+    address: std::net::SocketAddr,
+    path: &str,
+    body: &[u8],
+    content_type: &str,
+    grant: Option<&str>,
+) -> (u16, Vec<u8>) {
+    let mut stream = TcpStream::connect(address).await.expect("connected");
+    let grant_line = grant.map_or_else(String::new, |token| {
+        format!("{BATTLE_SEAT_GRANT_HEADER}: {token}\r\n")
+    });
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: {content_type}\r\n\
+         {grant_line}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.expect("head sent");
+    stream.write_all(body).await.expect("body sent");
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.expect("read");
+    let split = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("a header end");
+    let status = String::from_utf8_lossy(&response[9..12])
+        .parse()
+        .expect("status");
+    (status, response[split + 4..].to_vec())
+}
+
+fn synthetic_turnaround_png() -> Vec<u8> {
+    let mut img = image::RgbaImage::from_pixel(300, 200, image::Rgba([238, 232, 222, 255]));
+    // Draw a clear adventurer figure inside the left-third turnaround panel (x: 28..72, y: 30..185)
+    for y in 30..185 {
+        for x in 28..72 {
+            img.put_pixel(x, y, image::Rgba([38, 92, 134, 255]));
+        }
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .expect("encode synthetic png");
+    out.into_inner()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn studio_backdrop_keyer_produces_transparent_256x384_standee_and_serves_via_route() {
+    use crate::standee::{STANDEE_HEIGHT_PX, STANDEE_WIDTH_PX};
+
+    const SECRET: &str = "0123456789abcdef-standee-route-secret";
+    let seats: Arc<dyn HeroSeats> = Arc::new(SignedBattleSeats::new(Some(SECRET)));
+    let (host, _folders) = host_with_seats(Duration::from_secs(3600), TURNS, seats);
+    let host = Arc::new(host);
+    let address = listen(play_router(Arc::clone(&host))).await;
+
+    let future_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .saturating_add(60_000);
+    let host_grant = crate::hand::seats::sign_battle_seat_grant_for_level(
+        SECRET,
+        1,
+        BATTLE_ROLE_HOST,
+        LEVEL,
+        future_ms,
+    )
+    .unwrap();
+    let raw_png = synthetic_turnaround_png();
+
+    // Unauthenticated upload must be rejected (403).
+    let (unauth_status, _) = post_raw_with_grant(
+        address,
+        "/battle/standee/aaaaaaaa/hero-3?mode=turnaround_front",
+        &raw_png,
+        "application/octet-stream",
+        None,
+    )
+    .await;
+    assert_eq!(unauth_status, 403);
+
+    // Host-authorized upload keys out the studio backdrop and stores a 256x384 RGBA PNG.
+    let (upload_status, upload_body) = post_raw_with_grant(
+        address,
+        "/battle/standee/aaaaaaaa/hero-3?mode=turnaround_front",
+        &raw_png,
+        "application/octet-stream",
+        Some(&host_grant),
+    )
+    .await;
+    assert_eq!(
+        upload_status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&upload_body)
+    );
+    let upload_json: serde_json::Value = serde_json::from_slice(&upload_body).expect("upload json");
+    assert_eq!(
+        upload_json["standee_url"],
+        "/battle/standee/aaaaaaaa/hero-3.png"
+    );
+
+    let (get_status, content_type, png_bytes) =
+        get(address, "/battle/standee/aaaaaaaa/hero-3.png").await;
+    assert_eq!(get_status, 200);
+    assert_eq!(content_type, "image/png");
+    let decoded = image::load_from_memory(&png_bytes)
+        .expect("valid png")
+        .to_rgba8();
+    assert_eq!(decoded.dimensions(), (STANDEE_WIDTH_PX, STANDEE_HEIGHT_PX));
+    assert_eq!(
+        decoded.get_pixel(0, 0).0[3],
+        0,
+        "studio backdrop corners must be transparent"
+    );
+    assert_eq!(
+        decoded
+            .get_pixel(STANDEE_WIDTH_PX / 2, STANDEE_HEIGHT_PX - 30)
+            .0[3],
+        255,
+        "centered foreground figure must remain opaque"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dynamic_encounter_spawns_named_srd_monsters_allies_and_attaches_visuals() {
+    use df_battle_hand::wire::HandView;
+
+    const SECRET: &str = "0123456789abcdef-dynamic-encounter-secret";
+    let real_assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/battle")
+        .canonicalize()
+        .expect("real assets/battle directory");
+    let levels = catalog_directory();
+    let package = tempfile::tempdir().expect("temporary folder");
+    write(package.path(), "index.html", "<!doctype html>page");
+    let catalog = LevelCatalog::load(levels.path()).expect("a catalog");
+    let settings = BattleSettings {
+        assets_directory: real_assets,
+        seed: 7,
+        tick: Duration::from_secs(3600),
+        preset: None,
+        party: None,
+        replays_directory: package.path().join("replays"),
+    };
+    let seats: Arc<dyn HeroSeats> = Arc::new(SignedBattleSeats::new(Some(SECRET)));
+    let host = Arc::new(BattleHost::new(
+        catalog,
+        settings,
+        package.path().to_owned(),
+        Vec::new(),
+        seats,
+    ));
+    let address = listen(play_router(Arc::clone(&host))).await;
+
+    let future_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .saturating_add(60_000);
+    let host_grant = crate::hand::seats::sign_battle_seat_grant_for_level(
+        SECRET,
+        1,
+        BATTLE_ROLE_HOST,
+        LEVEL,
+        future_ms,
+    )
+    .unwrap();
+    let display_grant = crate::hand::seats::sign_battle_seat_grant_for_level(
+        SECRET,
+        0,
+        BATTLE_ROLE_DISPLAY,
+        LEVEL,
+        future_ms,
+    )
+    .unwrap();
+    let hero_grant =
+        crate::hand::seats::sign_battle_seat_grant_for_level(SECRET, 1, "hero-3", LEVEL, future_ms)
+            .unwrap();
+
+    let payload = serde_json::json!({
+        "party": [
+            {
+                "id": "hero-3",
+                "name": "Bram Ironheart",
+                "class": "fighter",
+                "level": 3
+            }
+        ],
+        "claimed_heroes": ["hero-3"],
+        "encounter": {
+            "title": "Skirmish at the Lantern Inn",
+            "lighting": "dim",
+            "surprise": "enemies_surprised",
+            "enemies": [
+                {
+                    "id": "orrin_pike",
+                    "name": "Orrin Pike",
+                    "srd_statblock_id": "bandit_captain",
+                    "count": 1
+                },
+                {
+                    "id": "pikes_bruiser",
+                    "name": "Pike's Bruiser",
+                    "srd_statblock_id": "tough",
+                    "count": 1
+                },
+                {
+                    "id": "mystery_foe",
+                    "name": "Mystery Foe",
+                    "srd_statblock_id": "nonexistent_monster_xyz",
+                    "count": 1
+                }
+            ],
+            "allies": [
+                {
+                    "id": "nell_bracken",
+                    "name": "Nell Bracken",
+                    "srd_statblock_id": "commoner"
+                }
+            ]
+        },
+        "visuals": {
+            "hero-3": {
+                "portrait_url": "/playground/media/head-3.png?ml=abc",
+                "standee_url": "/battle/standee/aaaaaaaa/hero-3.png"
+            },
+            "orrin_pike": {
+                "portrait_url": "/playground/media/npc-portrait-orrin.png?ml=def",
+                "standee_url": "/battle/standee/aaaaaaaa/orrin_pike.png",
+                "visual_condition": "scarred cheek"
+            }
+        }
+    })
+    .to_string();
+
+    let (status, body) = request_with_grant_body(
+        address,
+        "POST",
+        "/battle/launch/aaaaaaaa",
+        &payload,
+        Some(&host_grant),
+    )
+    .await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let reply: DevReply = serde_json::from_slice(&body).expect("dev reply");
+    assert!(reply.errors.is_empty(), "{:?}", reply.errors);
+
+    let (state_status, state_body) = request_with_grant_body(
+        address,
+        "GET",
+        "/battle/state/aaaaaaaa",
+        "",
+        Some(&display_grant),
+    )
+    .await;
+    assert_eq!(state_status, 200);
+    let view: BattleView = serde_json::from_slice(&state_body).expect("battle view");
+
+    let bram = view
+        .combatants
+        .iter()
+        .find(|c| c.id == "hero-3")
+        .expect("Bram spawned");
+    assert_eq!(bram.name, "Bram Ironheart");
+    assert_eq!(bram.side, df_battlefield::wire::Side::Heroes);
+    let bram_vis = bram.visual.as_ref().expect("Bram visual attached");
+    assert_eq!(
+        bram_vis.portrait_url.as_deref(),
+        Some("/playground/media/head-3.png?ml=abc")
+    );
+    assert_eq!(
+        bram_vis.standee_url.as_deref(),
+        Some("/battle/standee/aaaaaaaa/hero-3.png")
+    );
+
+    let orrin = view
+        .combatants
+        .iter()
+        .find(|c| c.id == "orrin_pike")
+        .expect("Orrin Pike spawned");
+    assert_eq!(orrin.name, "Orrin Pike");
+    assert_eq!(orrin.side, df_battlefield::wire::Side::Enemies);
+    assert_eq!(orrin.kind, "bandit_captain");
+    let orrin_vis = orrin.visual.as_ref().expect("Orrin visual attached");
+    assert_eq!(
+        orrin_vis.portrait_url.as_deref(),
+        Some("/playground/media/npc-portrait-orrin.png?ml=def")
+    );
+    assert_eq!(orrin_vis.visual_condition.as_deref(), Some("scarred cheek"));
+
+    let bruiser = view
+        .combatants
+        .iter()
+        .find(|c| c.id == "pikes_bruiser")
+        .expect("Pike's Bruiser spawned");
+    assert_eq!(bruiser.kind, "tough");
+    assert_eq!(bruiser.side, df_battlefield::wire::Side::Enemies);
+
+    let mystery = view
+        .combatants
+        .iter()
+        .find(|c| c.id == "mystery_foe")
+        .expect("unknown statblock safely fell back");
+    assert_eq!(mystery.kind, "bandit");
+    assert_eq!(mystery.side, df_battlefield::wire::Side::Enemies);
+
+    let nell = view
+        .combatants
+        .iter()
+        .find(|c| c.id == "nell_bracken")
+        .expect("allied NPC Nell Bracken spawned");
+    assert_eq!(nell.name, "Nell Bracken");
+    assert_eq!(nell.side, df_battlefield::wire::Side::Heroes);
+    assert_eq!(nell.kind, "commoner");
+
+    let (hand_status, hand_body) = request_with_grant_body(
+        address,
+        "GET",
+        "/battle/hand/aaaaaaaa?hero=hero-3",
+        "",
+        Some(&hero_grant),
+    )
+    .await;
+    assert_eq!(hand_status, 200);
+    let hand_view: HandView = serde_json::from_slice(&hand_body).expect("hand view");
+    assert_eq!(
+        hand_view
+            .visual
+            .as_ref()
+            .and_then(|v| v.portrait_url.as_deref()),
+        Some("/playground/media/head-3.png?ml=abc")
+    );
+    assert!(
+        !hand_view.heroes.iter().any(|h| h.id == "nell_bracken"),
+        "allied NPC must not appear as a claimable human hero"
+    );
+}

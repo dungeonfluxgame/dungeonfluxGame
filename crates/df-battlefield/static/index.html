@@ -58,6 +58,14 @@
     text-shadow: 0 1px 4px #000c;
   }
   .banner-round:empty { display: none; }
+  .banner-head { display: inline-flex; align-items: center; justify-content: center; gap: .65vw; max-width: 100%; }
+  .banner-portrait {
+    flex: 0 0 auto; width: clamp(32px, 2.7vw, 54px); height: clamp(32px, 2.7vw, 54px); border-radius: 50%;
+    background-image: var(--art, none), radial-gradient(circle at 50% 35%, #1c2b52, #070d1a 80%);
+    background-size: cover, cover; background-position: 50% 18%, center; background-repeat: no-repeat;
+    box-shadow: 0 0 0 2px var(--bf-tone), 0 0 12px color-mix(in srgb, var(--bf-tone) 55%, transparent), 0 2px 8px #000c;
+  }
+  .banner-portrait[hidden] { display: none; }
   .banner-main {
     font: 600 clamp(24px, 2.2vw, 46px)/1.12 var(--ui-display); color: var(--ui-text-strong);
     letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -517,6 +525,7 @@
     background-size: 150% auto, cover; background-position: 50% 12%, center; background-repeat: no-repeat;
     box-shadow: 0 0 0 .2vw #e8c987, 0 0 0 .45vw #0b1226, 0 0 0 .55vw color-mix(in srgb, var(--card-tone) 70%, transparent), 0 1vw 2.4vw #000b;
   }
+  [data-custom-portrait] { background-size: cover, cover !important; background-position: 50% 18%, center !important; }
   .intro-card-body {
     padding: 1.1vw 1.8vw 1.2vw; margin-bottom: 1vw; min-width: 22vw;
     background: linear-gradient(180deg, color-mix(in srgb, var(--card-deep) 55%, #0f1a34f2), #0b1226f2);

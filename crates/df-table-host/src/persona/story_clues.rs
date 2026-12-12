@@ -556,6 +556,7 @@ pub(crate) fn board(story: &Story, found: &CluesFound) -> Vec<ClueNote> {
             },
             worked_out,
             picture: sheet.and_then(|sheet| sheet.picture.clone()),
+            pictures: Vec::new(),
         });
     }
     // What this line found comes last: the board opens on its newest note (dungeon run 6: a clue

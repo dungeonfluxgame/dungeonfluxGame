@@ -1117,3 +1117,205 @@ async fn imagegen_bills_post_generation_validation_failure_timeout_tokens_and_bl
         "provider must never be called when pool is drained"
     );
 }
+
+struct DropFlag {
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.dropped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+struct BlockingDropBackend {
+    entered: Arc<tokio::sync::Notify>,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl super::backend::ImageBackend for BlockingDropBackend {
+    fn name(&self) -> &'static str {
+        "blocking-drop"
+    }
+
+    fn check(&self) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    fn generate<'a>(
+        &'a self,
+        _request: &'a super::model::BackendRequest,
+        _deadline: Duration,
+    ) -> futures_util::future::BoxFuture<'a, Result<GeneratedImage, BackendError>> {
+        let entered = Arc::clone(&self.entered);
+        let dropped = Arc::clone(&self.dropped);
+        Box::pin(async move {
+            let _guard = DropFlag { dropped };
+            entered.notify_one();
+            std::future::pending::<()>().await;
+            unreachable!("pending future only completes by drop")
+        })
+    }
+}
+
+#[tokio::test]
+async fn cancelling_an_in_flight_job_aborts_backend_releases_spend_skips_storage_and_logs() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let rig = Rig::new().await;
+    let spend = rig.running.state.spend();
+    spend.set_enforced(true);
+    spend.set_profit_margin_bps(2_500).unwrap();
+    spend.set_account_balance("seat-1", 10_000_000);
+    spend.contribute("seat-1", 100).unwrap();
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let dropped = Arc::new(AtomicBool::new(false));
+    let backend = Arc::new(BlockingDropBackend {
+        entered: Arc::clone(&entered),
+        dropped: Arc::clone(&dropped),
+    });
+    let generator = Arc::new(
+        ImageGenerator::new(backend).with_provenance_directory(rig.provenance.path().to_path_buf()),
+    );
+
+    let started = generator
+        .start(&rig.running.state, request("scene-plate-1"))
+        .await
+        .expect("starts");
+    entered.notified().await;
+
+    assert_eq!(generator.running(), 1);
+    assert!(generator.is_job_running("scene-plate-1"));
+    assert!(!dropped.load(Ordering::SeqCst));
+
+    assert!(generator.cancel(started.view.job));
+    assert_eq!(generator.running(), 0);
+    assert!(!generator.is_job_running("scene-plate-1"));
+
+    // Idempotent: cancelling the same job a second time returns false and emits no duplicate log.
+    assert!(!generator.cancel(started.view.job));
+
+    // Waiter observes immediate termination when the aborted worker task drops its sender.
+    assert!(started.finished.await.is_err());
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "in-flight backend future must be dropped on cancel"
+    );
+    assert!(
+        rig.stored_files().is_empty(),
+        "cancelled job stores nothing"
+    );
+    assert_eq!(
+        spend.pool_balance_micro_usd(),
+        1_000_000,
+        "cancelled job must not commit spend"
+    );
+
+    // Pool reservation was released on drop, so the full balance can still be reserved.
+    let full_hold = spend
+        .reserve_pool(800_000)
+        .expect("full pool balance must be free after cancel");
+    full_hold.release();
+
+    let all_lines: Vec<String> = rig
+        .running
+        .state
+        .log()
+        .newest(100)
+        .into_iter()
+        .map(|line| line.text)
+        .collect();
+    assert!(
+        !all_lines.iter().any(|line| line.starts_with("SPEND ")),
+        "cancelled job must not log a SPEND line: {all_lines:?}"
+    );
+    let cancelled_lines: Vec<&String> = all_lines
+        .iter()
+        .filter(|line| line.starts_with("IMAGEGEN cancelled "))
+        .collect();
+    assert_eq!(cancelled_lines.len(), 1, "{all_lines:?}");
+    assert!(
+        cancelled_lines[0].starts_with("IMAGEGEN cancelled job=1 name=scene-plate-1 duration_ms="),
+        "{}",
+        cancelled_lines[0]
+    );
+    assert!(
+        cancelled_lines[0].ends_with(" backend=blocking-drop"),
+        "{}",
+        cancelled_lines[0]
+    );
+
+    let views = generator.views();
+    assert_eq!(views.len(), 1);
+    assert!(
+        matches!(
+            &views[0].state,
+            JobState::Failed {
+                error: GenerateError::Stopped { job: Some(1) },
+                ..
+            }
+        ),
+        "{views:?}"
+    );
+
+    // The same media name is immediately reusable after cancellation without NameBusy.
+    let retry_entered = Arc::new(tokio::sync::Notify::new());
+    let retry_dropped = Arc::new(AtomicBool::new(false));
+    generator
+        .switch_backend(
+            &rig.running.state,
+            Arc::new(BlockingDropBackend {
+                entered: Arc::clone(&retry_entered),
+                dropped: Arc::clone(&retry_dropped),
+            }),
+        )
+        .await
+        .expect("switches");
+    let second = generator
+        .start(&rig.running.state, request("scene-plate-1"))
+        .await
+        .expect("reuses name after cancel");
+    retry_entered.notified().await;
+    assert!(generator.cancel(second.view.job));
+    assert!(second.finished.await.is_err());
+    assert!(retry_dropped.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn cancelling_a_finished_or_unknown_job_returns_false_without_side_effects() {
+    let rig = Rig::new().await;
+    let generator = rig.generator(FakeBackend::new(Script::Picture(picture())));
+
+    assert!(!generator.cancel(0));
+    assert!(!generator.cancel(42));
+
+    let stored_view = rig
+        .run_to_end(&generator, request("already-done"))
+        .await
+        .expect("stored");
+    assert!(!generator.cancel(stored_view.job));
+    assert_eq!(rig.stored_files(), vec!["already-done.png".to_owned()]);
+    assert!(
+        matches!(generator.views()[0].state, JobState::Stored { .. }),
+        "{:?}",
+        generator.views()
+    );
+
+    let failing = rig.generator(FakeBackend::new(Script::Fail(BackendError::Interrupted)));
+    let err = rig
+        .run_to_end(&failing, request("already-failed"))
+        .await
+        .expect_err("failed");
+    assert_eq!(err.job(), Some(1));
+    assert!(!failing.cancel(1));
+
+    let lines = rig.lines();
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.starts_with("IMAGEGEN cancelled")),
+        "{lines:?}"
+    );
+}

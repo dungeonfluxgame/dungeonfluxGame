@@ -22,8 +22,9 @@
 //! Only text the host itself produced or the operator typed is voiced; a transcript is a draft
 //! for the player to edit and is never an action.
 
-use std::sync::Arc;
-use std::time::Instant;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +61,32 @@ use crate::shown_scene::shown_cast;
 use crate::state::AppState;
 use crate::text::TextRuntime;
 
+/// How long a non-empty supplier voice catalog is cached before re-querying `GET /v1/voices`.
+const VOICE_CATALOG_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+/// Brief cache window when a supplier reports it keeps no voice list (`VoiceListing::Unlisted`).
+const UNLISTED_VOICE_CATALOG_CACHE_TTL: Duration = Duration::from_secs(60);
+/// Upper bound on verified NPC voice entries retained per [`Speech`] instance.
+const MAXIMUM_VERIFIED_NPC_VOICES: usize = 4_096;
+
+#[derive(Clone)]
+struct CachedVoiceListing {
+    fetched_at: Instant,
+    ttl: Duration,
+    listing: VoiceListing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VerifiedNpcVoice {
+    voice_id: String,
+    gender: VoiceGender,
+    age: VoiceAge,
+}
+
+struct FallbackSceneTerms {
+    terms: Vec<String>,
+    has_atlas_place: bool,
+}
+
 /// The host, the supplier its speech is asked of, and the text surface a character's voice is
 /// cast through.
 #[derive(Clone)]
@@ -74,6 +101,10 @@ pub struct Speech {
     casting: Arc<tokio::sync::Mutex<()>>,
     /// Monotonic stop generation; bumped by [`Speech::stop_tts`] to cancel in-flight synthesis.
     tts_stop: tokio::sync::watch::Sender<u64>,
+    /// Cached supplier voice catalog, shared across clones and bounded by TTL.
+    voice_catalog: Arc<Mutex<Option<CachedVoiceListing>>>,
+    /// Persisted NPC voices already verified for `(voice_id, gender, age)` in this process.
+    verified_npc_voices: Arc<Mutex<HashMap<String, VerifiedNpcVoice>>>,
 }
 
 /// Closed voice gender preference for casting an NPC or player hero voice.
@@ -415,6 +446,8 @@ impl Speech {
             text: None,
             casting: Arc::new(tokio::sync::Mutex::new(())),
             tts_stop,
+            voice_catalog: Arc::new(Mutex::new(None)),
+            verified_npc_voices: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -550,13 +583,24 @@ impl Speech {
         })
     }
 
-    /// The names the shown scene gives to bias recognition: the display names of its cast that
-    /// have a persona, and the scene's own name. Recognition is biased toward them; nothing is
-    /// matched against them.
+    /// The names the shown scene gives to bias recognition: persona display names from the shown
+    /// layout merged with in-memory seated hero names, active room NPCs, and current place name.
+    /// When the SAM3 layout is not ready yet (`no_layout`), falls back to those in-memory names
+    /// directly. Recognition is biased toward them; nothing is matched against them.
     async fn scene_terms(&self) -> Vec<String> {
+        let fallback = self.collect_fallback_scene_terms().await;
         let cast = match shown_cast(&self.app).await {
             Ok(cast) => cast,
             Err(error) => {
+                let terms = dedup_valid_key_terms(fallback.terms);
+                if !terms.is_empty() {
+                    self.app.record_line(format!(
+                        "SPEECH key_terms_fallback cause={} terms={}",
+                        error.key(),
+                        terms.len()
+                    ));
+                    return terms;
+                }
                 self.app.record_line(format!(
                     "SPEECH key_terms_unavailable error={}",
                     error.key()
@@ -570,15 +614,90 @@ impl Speech {
             .into_iter()
             .map(|summary| summary.display_name)
             .collect();
-        terms.push(cast.fixture.name);
-        let mut kept: Vec<String> = Vec::new();
-        for term in terms {
-            if key_term_problem(&term).is_none() && !kept.contains(&term) {
-                kept.push(term);
+        terms.extend(fallback.terms);
+        if !(fallback.has_atlas_place && is_internal_fixture_name(&cast.fixture.name)) {
+            terms.push(cast.fixture.name);
+        }
+        dedup_valid_key_terms(terms)
+    }
+
+    /// Collects seated hero names, active room NPCs, and the current place name from in-memory
+    /// session state (`Book`, `WorldAtlas`, `live-state`, and scene story progress).
+    async fn collect_fallback_scene_terms(&self) -> FallbackSceneTerms {
+        let mut terms = Vec::new();
+        let mut has_atlas_place = false;
+        if let Ok(mut open) = self.app.seats().open().await {
+            let books = open.books();
+            let mut records = books.records().to_vec();
+            records.sort_by_key(|record| record.seat);
+            for record in &records {
+                let hero_name = record
+                    .hero
+                    .and_then(|hero_id| books.hero(hero_id))
+                    .map(|hero| hero.name.as_str())
+                    .unwrap_or(record.name.as_str());
+                let trimmed = hero_name.trim();
+                if !trimmed.is_empty() {
+                    terms.push(trimmed.to_owned());
+                }
             }
         }
-        kept.truncate(MAXIMUM_KEY_TERMS);
-        kept
+        if let Some(atlas) = self.app.narrative().atlas_snapshot()
+            && let Some(node) = atlas.current_node()
+        {
+            for npc in &node.npcs {
+                let trimmed = npc.name.trim();
+                if !trimmed.is_empty() {
+                    terms.push(trimmed.to_owned());
+                }
+            }
+            if let Some(room) = &node.room_state {
+                for occupant in &room.occupants {
+                    let trimmed = occupant.name.trim();
+                    if !trimmed.is_empty() {
+                        terms.push(trimmed.to_owned());
+                    }
+                }
+            }
+            let place = node.name.trim();
+            if !place.is_empty() {
+                has_atlas_place = true;
+                terms.push(place.to_owned());
+            }
+        }
+        let app_for_checkpoint = Arc::clone(&self.app);
+        if let Ok(Some(checkpoint)) = tokio::task::spawn_blocking(move || {
+            crate::seat::live_state::load_checkpoint(&app_for_checkpoint)
+        })
+        .await
+        {
+            for npc in &checkpoint.scene_npcs {
+                let trimmed = npc.name.trim();
+                if !trimmed.is_empty() {
+                    terms.push(trimmed.to_owned());
+                }
+            }
+            let place = checkpoint.current_location.trim();
+            if !place.is_empty() {
+                if !is_internal_fixture_name(place) {
+                    has_atlas_place = true;
+                }
+                terms.push(place.to_owned());
+            }
+        }
+        if let df_playground::overlay::Edit::Set(mark) =
+            self.app.playground().snapshot().scene.story
+            && let Some(place) = mark.progress.and_then(|progress| progress.title)
+        {
+            let trimmed = place.trim();
+            if !trimmed.is_empty() {
+                terms.push(trimmed.to_owned());
+            }
+        }
+        FallbackSceneTerms {
+            terms,
+            has_atlas_place,
+        }
     }
 
     /// Whether a speech supplier is set up to write speech down.
@@ -991,7 +1110,7 @@ impl Speech {
     ) -> Result<VoiceCast, VoiceCastError> {
         let started = Instant::now();
         let route = judge_route::<CastAnswerCause>(text, model)?;
-        let voices = match self.port.voices().await? {
+        let voices = match self.fetch_voice_listing().await? {
             VoiceListing::Listed(voices) => voices,
             VoiceListing::Unlisted => return Err(VoiceCastError::Unlisted),
         };
@@ -1164,11 +1283,89 @@ impl Speech {
         )
     }
 
-    async fn listed_voices(&self) -> Vec<SupplierVoice> {
-        match self.port.voices().await {
-            Ok(VoiceListing::Listed(voices)) => voices,
-            _ => Vec::new(),
+    /// Returns the supplier's voice catalog, reusing an in-memory TTL cache so repeated voice
+    /// checks do not fire redundant `GET /v1/voices` requests.
+    async fn fetch_voice_listing(&self) -> Result<VoiceListing, SpeechError> {
+        {
+            let cache = self
+                .voice_catalog
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(entry) = cache.as_ref()
+                && entry.fetched_at.elapsed() < entry.ttl
+            {
+                return Ok(entry.listing.clone());
+            }
         }
+        let listing = self.port.voices().await?;
+        let ttl = match &listing {
+            VoiceListing::Listed(voices) if !voices.is_empty() => Some(VOICE_CATALOG_CACHE_TTL),
+            VoiceListing::Unlisted => Some(UNLISTED_VOICE_CATALOG_CACHE_TTL),
+            VoiceListing::Listed(_) => None,
+        };
+        if let Some(ttl) = ttl {
+            let mut cache = self
+                .voice_catalog
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *cache = Some(CachedVoiceListing {
+                fetched_at: Instant::now(),
+                ttl,
+                listing: listing.clone(),
+            });
+        }
+        Ok(listing)
+    }
+
+    async fn listed_voices(&self) -> (Vec<SupplierVoice>, bool) {
+        match self.fetch_voice_listing().await {
+            Ok(VoiceListing::Listed(voices)) => {
+                let checked = !voices.is_empty();
+                (voices, checked)
+            }
+            Ok(VoiceListing::Unlisted) => (Vec::new(), true),
+            Err(_) => (Vec::new(), false),
+        }
+    }
+
+    fn is_verified_npc_voice(
+        &self,
+        npc_id: &str,
+        voice_id: &str,
+        gender: VoiceGender,
+        age: VoiceAge,
+    ) -> bool {
+        let verified = self
+            .verified_npc_voices
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        verified.get(npc_id).is_some_and(|entry| {
+            entry.voice_id == voice_id && entry.gender == gender && entry.age == age
+        })
+    }
+
+    fn mark_verified_npc_voice(
+        &self,
+        npc_id: &str,
+        voice_id: &str,
+        gender: VoiceGender,
+        age: VoiceAge,
+    ) {
+        let mut verified = self
+            .verified_npc_voices
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if verified.len() >= MAXIMUM_VERIFIED_NPC_VOICES && !verified.contains_key(npc_id) {
+            verified.clear();
+        }
+        verified.insert(
+            npc_id.to_owned(),
+            VerifiedNpcVoice {
+                voice_id: voice_id.to_owned(),
+                gender,
+                age,
+            },
+        );
     }
 
     /// Ensures `npc_id` has a dedicated non-narrator voice persisted in `voices.json` matching
@@ -1180,7 +1377,9 @@ impl Speech {
         };
         let child_overrides = ChildVoiceOverrides::from_environment();
         if let Some(existing) = book.voice_of(npc_id) {
-            if matches_profile_without_catalog(existing, gender, age, &child_overrides) {
+            if self.is_verified_npc_voice(npc_id, existing, gender, age)
+                || matches_profile_without_catalog(existing, gender, age, &child_overrides)
+            {
                 return;
             }
             self.recast_mismatched_npc_voice(npc_id, existing, gender, age, &child_overrides)
@@ -1203,7 +1402,7 @@ impl Speech {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let listed = self.listed_voices().await;
+        let (listed, catalog_checked) = self.listed_voices().await;
         let ctx = VoicePickContext {
             narrator_voice: narrator_voice.as_deref(),
             in_use: &in_use,
@@ -1223,6 +1422,9 @@ impl Speech {
         )
         .await
         {
+            if claimed.given && catalog_checked {
+                self.mark_verified_npc_voice(npc_id, &claimed.voice, gender, age);
+            }
             self.app.record_line(format!(
                 "SPEECH npc_voice_assigned character={npc_id} gender={} voice_id={} age={} \
                  given={}",
@@ -1242,7 +1444,7 @@ impl Speech {
         age: VoiceAge,
         child_overrides: &ChildVoiceOverrides,
     ) {
-        let listed = self.listed_voices().await;
+        let (listed, catalog_checked) = self.listed_voices().await;
         let gender_mismatches = |voice: &str| {
             gender != VoiceGender::Neutral
                 && known_voice_gender(voice, &listed).is_some_and(|actual| actual != gender)
@@ -1250,6 +1452,9 @@ impl Speech {
         let target_fit = target_age_fit(gender, age, child_overrides);
         let existing_fit = voice_age_fit(existing, gender, age, &listed, child_overrides);
         if !gender_mismatches(existing) && existing_fit >= target_fit {
+            if catalog_checked {
+                self.mark_verified_npc_voice(npc_id, existing, gender, age);
+            }
             return;
         }
         let _casting = self.casting.lock().await;
@@ -1262,6 +1467,9 @@ impl Speech {
         let current_gender_mismatch = gender_mismatches(&current);
         let current_fit = voice_age_fit(&current, gender, age, &listed, child_overrides);
         if !current_gender_mismatch && current_fit >= target_fit {
+            if catalog_checked {
+                self.mark_verified_npc_voice(npc_id, &current, gender, age);
+            }
             return;
         }
         let narrator_voice = book.voice_of("narrator").map(str::to_owned);
@@ -1278,10 +1486,16 @@ impl Speech {
             child_overrides,
         };
         let Some(chosen) = pick_distinct_npc_voice(npc_id, gender, age, &ctx) else {
+            if catalog_checked && !current_gender_mismatch {
+                self.mark_verified_npc_voice(npc_id, &current, gender, age);
+            }
             return;
         };
         let chosen_fit = voice_age_fit(&chosen, gender, age, &listed, child_overrides);
         if chosen == current || (!current_gender_mismatch && chosen_fit <= current_fit) {
+            if catalog_checked {
+                self.mark_verified_npc_voice(npc_id, &current, gender, age);
+            }
             return;
         }
         let path = voices_path(&self.app);
@@ -1293,6 +1507,9 @@ impl Speech {
         )
         .await
         {
+            if claimed.given && catalog_checked {
+                self.mark_verified_npc_voice(npc_id, &claimed.voice, gender, age);
+            }
             self.app.record_line(format!(
                 "SPEECH npc_voice_assigned character={npc_id} gender={} voice_id={} age={} \
                  given={}",
@@ -1970,6 +2187,34 @@ fn fnv1a_32(bytes: &[u8]) -> u32 {
     bytes.iter().fold(OFFSET, |hash, byte| {
         (hash ^ u32::from(*byte)).wrapping_mul(PRIME)
     })
+}
+
+fn is_internal_fixture_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.contains('_')
+        || trimmed.ends_with(".json")
+        || trimmed.eq_ignore_ascii_case(crate::seat::lobby::LOBBY_FIXTURE)
+        || trimmed.eq_ignore_ascii_case("The painter's day")
+}
+
+/// Keeps valid supplier key terms in first-seen order, deduplicated case-insensitively and capped
+/// at [`MAXIMUM_KEY_TERMS`].
+fn dedup_valid_key_terms(terms: Vec<String>) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    let mut seen_lower: Vec<String> = Vec::new();
+    for term in terms {
+        let trimmed = term.trim();
+        if key_term_problem(trimmed).is_some() {
+            continue;
+        }
+        let lowered = trimmed.to_lowercase();
+        if !seen_lower.iter().any(|existing| existing == &lowered) {
+            seen_lower.push(lowered);
+            kept.push(trimmed.to_owned());
+        }
+    }
+    kept.truncate(MAXIMUM_KEY_TERMS);
+    kept
 }
 
 /// What is wrong with `term` as a key term, or `None` when it is one the supplier takes.

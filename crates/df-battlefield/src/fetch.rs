@@ -31,13 +31,14 @@ fn session_prefix_from_pathname(pathname: &str) -> String {
     }
 }
 
-/// Prefixes `/battle`, `/battle/...`, and `/dev/battle/...` addresses with `/s/<session_id>`
-/// extracted from `pathname`, unless `address` is already session-scoped.
+/// Prefixes `/battle`, `/battle/...`, `/dev/battle/...`, and `/playground/media/...` addresses
+/// with `/s/<session_id>` extracted from `pathname`, unless `address` is already session-scoped.
 pub(crate) fn scope_with_pathname(pathname: &str, address: &str) -> String {
     if !address.starts_with("/s/")
         && (address.starts_with("/battle/")
             || address == "/battle"
-            || address.starts_with("/dev/battle/"))
+            || address.starts_with("/dev/battle/")
+            || address.starts_with("/playground/media/"))
     {
         let prefix = session_prefix_from_pathname(pathname);
         if !prefix.is_empty() {

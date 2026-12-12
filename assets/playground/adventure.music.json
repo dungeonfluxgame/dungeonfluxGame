@@ -12,7 +12,7 @@
     "momentum_deadband_permille": 35
   },
   "director": {
-    "min_dwell_ms": 15000,
+    "min_dwell_ms": 50000,
     "tick_ms": 15000,
     "hold_margin_permille": 45,
     "track_prefix": "adventure",
@@ -40,7 +40,8 @@
       "length_seconds": 60,
       "volume_percent": 34,
       "loop": true,
-      "crossfade_ms": 2500
+      "crossfade_ms": 2500,
+      "interrupts": true
     },
     {
       "id": "tension",

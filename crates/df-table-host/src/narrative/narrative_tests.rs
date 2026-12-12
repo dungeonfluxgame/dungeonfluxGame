@@ -1331,12 +1331,14 @@ fn sample_layout(media: &str, entries: &[(&str, &str, &str)]) -> df_scene_layout
 async fn free_roam_scene_npcs_populate_identify_candidates_and_match_speaker_region() {
     let (_dir, app) = build_test_app();
     let heroes = vec![scene_plate::SeatedHeroVisual {
+        seat: Some(1),
         persona_id: "hero-1".to_owned(),
         display_name: "Aria".to_owned(),
         species: "elf".to_owned(),
         class: "ranger".to_owned(),
         description: "slender elf ranger in mossy leather cloak".to_owned(),
         reference_picture: None,
+        visual_condition: None,
     }];
     let scene_npcs = vec![
         SceneNpc {
@@ -1890,12 +1892,14 @@ fn build_room_plate_prompt_is_deterministic_and_preserves_house_closing() {
         state_changes: vec!["Chalk notice tacked beside the bar".to_owned()],
     };
     let heroes = vec![scene_plate::SeatedHeroVisual {
+        seat: Some(1),
         persona_id: "hero-1".to_owned(),
         display_name: "Aria".to_owned(),
         species: "elf".to_owned(),
         class: "ranger".to_owned(),
         description: "slender elf ranger in a mossy green cloak".to_owned(),
         reference_picture: None,
+        visual_condition: None,
     }];
 
     let first = scene_plate::build_room_plate_prompt(
@@ -2289,6 +2293,7 @@ fn npc_epistemic_facts_strictly_exclude_other_places_and_private_hero_details() 
             .to_owned(),
         presentation: Some("man".to_owned()),
         pronouns: "he/him".to_owned(),
+        magic: None,
     }];
     let mut witnessed_beats = vec![
         WitnessedBeat {
@@ -2527,6 +2532,7 @@ fn room_plate_prompt_enforces_photorealism_and_preserves_heroes_on_verbose_bluep
     };
     let heroes = vec![
         scene_plate::SeatedHeroVisual {
+            seat: Some(1),
             persona_id: "hero-1".to_owned(),
             display_name: "Kaelen".to_owned(),
             species: "Human".to_owned(),
@@ -2534,8 +2540,10 @@ fn room_plate_prompt_enforces_photorealism_and_preserves_heroes_on_verbose_bluep
             description: "lean human scout in weathered charcoal wool cloak and scuffed leather"
                 .to_owned(),
             reference_picture: None,
+            visual_condition: None,
         },
         scene_plate::SeatedHeroVisual {
+            seat: Some(2),
             persona_id: "hero-2".to_owned(),
             display_name: "Bram".to_owned(),
             species: "Dwarf".to_owned(),
@@ -2543,6 +2551,7 @@ fn room_plate_prompt_enforces_photorealism_and_preserves_heroes_on_verbose_bluep
             description: "stocky bearded dwarf in dull mail hauberk and soot-stained surcoat"
                 .to_owned(),
             reference_picture: None,
+            visual_condition: None,
         },
     ];
 
@@ -3729,6 +3738,7 @@ fn npc_epistemic_facts_include_legitimate_knowledge_and_leads_while_blocking_sec
         backstory: "Carries a stolen cipher hidden in a false boot heel.".to_owned(),
         presentation: Some("woman".to_owned()),
         pronouns: "she/her".to_owned(),
+        magic: None,
     }];
     let witnessed_beats = vec![WitnessedBeat {
         place_id: "lantern_crossroads".to_owned(),
@@ -3783,15 +3793,15 @@ fn npc_epistemic_facts_include_legitimate_knowledge_and_leads_while_blocking_sec
         "earlier-location pocketed secrets and private backstory must STAY blocked: {serialized}"
     );
 
-    // Persistent story leads deduplicate case-insensitively and cap at 8.
+    // Persistent story leads deduplicate case-insensitively and cap at 64 (`ALPHA-135`).
     let mut leads = Vec::new();
-    for idx in 1..=10 {
+    for idx in 1..=66 {
         record_story_lead(&mut leads, Some(&format!("Lead number {idx}")));
     }
-    record_story_lead(&mut leads, Some("lead number 10"));
-    assert_eq!(leads.len(), 8);
+    record_story_lead(&mut leads, Some("lead number 66"));
+    assert_eq!(leads.len(), 64);
     assert_eq!(leads[0], "Lead number 3");
-    assert_eq!(leads[7], "Lead number 10");
+    assert_eq!(leads[63], "Lead number 66");
 
     // Clue Board sync maps leads into validated ClueNotes and populates the shared TV ClueBoard
     // (`ALPHA-097`).
@@ -3940,6 +3950,7 @@ fn npc_dialogue_schema_and_exchange_target_validation_for_alpha_114() {
         backstory: String::new(),
         presentation: Some("woman".to_owned()),
         pronouns: "she/her".to_owned(),
+        magic: None,
     }];
     let corin_speech = NpcSpeech {
         speaker: "Corin".to_owned(),
@@ -4402,6 +4413,12 @@ async fn post_roll_reaction_beat_suppresses_recursive_rolls_and_voices_npc_react
         }),
         "post-roll reaction must emit structured audit log with npc_voiced=true: {logs:?}"
     );
+    assert!(
+        logs.iter().any(|line| {
+            line.contains("NARRATIVE turn_done turn=1") && line.contains("npc_voiced=true")
+        }),
+        "ALPHA-170: turn_done must report npc_voiced=true when post-roll NPC reacted: {logs:?}"
+    );
 
     // Opening narrator + Turn 1 setup narrator + Elira Venn distinct voice = 3 TTS calls.
     let voices = port.voices_called();
@@ -4429,20 +4446,24 @@ fn scene_plate_prompts_and_storyteller_instruction_enforce_gaze_and_focal_point_
 
     let heroes = vec![
         scene_plate::SeatedHeroVisual {
+            seat: Some(1),
             persona_id: "hero-1".to_owned(),
             display_name: "Kaelen".to_owned(),
             species: "Human".to_owned(),
             class: "Rogue".to_owned(),
             description: "lean human scout in weathered charcoal wool cloak".to_owned(),
             reference_picture: None,
+            visual_condition: None,
         },
         scene_plate::SeatedHeroVisual {
+            seat: Some(2),
             persona_id: "hero-2".to_owned(),
             display_name: "Bram".to_owned(),
             species: "Dwarf".to_owned(),
             class: "Cleric".to_owned(),
             description: "stocky bearded dwarf in dull mail hauberk".to_owned(),
             reference_picture: None,
+            visual_condition: None,
         },
     ];
 
@@ -4762,12 +4783,14 @@ fn room_plate_preserves_staging_and_occupants_with_verbose_blueprint_and_heroes_
             "test fixture hero description must exceed 800 chars"
         );
         scene_plate::SeatedHeroVisual {
+            seat: None,
             persona_id: id.to_owned(),
             display_name: name.to_owned(),
             species: "Human".to_owned(),
             class: "Ranger".to_owned(),
             description,
             reference_picture: None,
+            visual_condition: None,
         }
     };
     let heroes = vec![
@@ -5084,28 +5107,34 @@ async fn alpha_127_three_seated_heroes_plus_continuity_base_attach_all_three_her
 
     let heroes = vec![
         scene_plate::SeatedHeroVisual {
+            seat: Some(1),
             persona_id: "hero-1".to_owned(),
             display_name: "Kaelen".to_owned(),
             species: "Human".to_owned(),
             class: "Ranger".to_owned(),
             description: "lean scout in dark wool cloak".to_owned(),
             reference_picture: Some("ref-1.png".to_owned()),
+            visual_condition: None,
         },
         scene_plate::SeatedHeroVisual {
+            seat: Some(2),
             persona_id: "hero-2".to_owned(),
             display_name: "Bram".to_owned(),
             species: "Dwarf".to_owned(),
             class: "Fighter".to_owned(),
             description: "bearded dwarf in mail hauberk".to_owned(),
             reference_picture: Some("ref-2.png".to_owned()),
+            visual_condition: None,
         },
         scene_plate::SeatedHeroVisual {
+            seat: Some(3),
             persona_id: "hero-3".to_owned(),
             display_name: "Rihanna".to_owned(),
             species: "Human".to_owned(),
             class: "Rogue".to_owned(),
             description: "human rogue in weathered leather coat".to_owned(),
             reference_picture: Some("ref-3.png".to_owned()),
+            visual_condition: None,
         },
     ];
 
@@ -5240,6 +5269,10 @@ async fn alpha_133_female_hero_emits_she_her_in_turn_and_npc_epistemic_facts() {
         last_npc_speaker: None,
         last_activity_at: std::time::Instant::now(),
         last_clock_refresh_at: None,
+        active_tv_speech_until: None,
+        hero_visual_conditions: std::collections::BTreeMap::new(),
+        npc_visual_conditions: std::collections::BTreeMap::new(),
+        npc_voice_aliases: std::collections::BTreeMap::new(),
     };
     let constraints = SessionZeroConstraints::default();
     let action = IncomingAction {
@@ -5987,5 +6020,1079 @@ fn alpha_139_npc_delivery_schema_and_parsing() {
     assert_eq!(
         whisper_reply.line,
         "Keep your voice down — the watch is listening."
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn alpha_136_fifo_speech_queue_waits_for_clip_duration_caps_at_12s_and_aborts_on_cancel() {
+    assert_eq!(
+        turn_loop::voice_clip_duration_ms(None),
+        turn_loop::MINIMUM_PLAYER_BUBBLE_DWELL_MS
+    );
+    assert_eq!(turn_loop::voice_clip_duration_ms(Some(0)), 2_400);
+    assert_eq!(turn_loop::voice_clip_duration_ms(Some(36_000)), 9_000);
+    assert_eq!(
+        turn_loop::voice_clip_duration_ms(Some(100_000)),
+        turn_loop::MAXIMUM_SPEECH_QUEUE_WAIT_MS
+    );
+
+    // Waiting on a 9s active voice clip holds the FIFO queue until the full 9s elapses.
+    let (_cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
+    let started = tokio::time::Instant::now();
+    let until = started + Duration::from_millis(turn_loop::voice_clip_duration_ms(Some(36_000)));
+    assert!(turn_loop::wait_for_active_tv_speech(Some(until), &mut cancel_rx).await);
+    assert_eq!(started.elapsed(), Duration::from_secs(9));
+
+    // Any deadline beyond 12s is strictly capped at MAXIMUM_SPEECH_QUEUE_WAIT_MS (12s).
+    let cap_start = tokio::time::Instant::now();
+    let far_until = cap_start + Duration::from_secs(30);
+    assert!(turn_loop::wait_for_active_tv_speech(Some(far_until), &mut cancel_rx).await);
+    assert_eq!(cap_start.elapsed(), Duration::from_secs(12));
+
+    // Session cancellation aborts an active FIFO speech wait immediately without waiting 9s.
+    let (abort_tx, mut abort_rx) = tokio::sync::watch::channel(false);
+    let abort_start = tokio::time::Instant::now();
+    let abort_until = abort_start + Duration::from_secs(9);
+    let cancel_task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let _ = abort_tx.send(true);
+    });
+    assert!(!turn_loop::wait_for_active_tv_speech(Some(abort_until), &mut abort_rx).await);
+    cancel_task.await.expect("cancel task");
+    assert!(abort_start.elapsed() < Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn alpha_144_and_145_npc_rename_reconciles_state_atlas_voice_alias_and_sam3_region() {
+    use crate::world::atlas::{
+        PartyStaging, RoomBlueprint, RoomOccupant, RoomState, RoomZone, ScreenPosition, WorldAtlas,
+    };
+
+    let schema = storyteller_turn_schema();
+    let npc_item = &schema["properties"]["scene_npcs"]["items"];
+    let npc_required = npc_item["required"]
+        .as_array()
+        .expect("scene_npcs required");
+    assert!(npc_required.iter().any(|field| field == "replaces_name"));
+    assert!(STORYTELLER_TURN_INSTRUCTION.contains("replaces_name"));
+
+    let turn_json = json!({
+        "narration": "The shaking courier wipes grime from her brow and gives her real name.",
+        "speaker": "Nell Bracken",
+        "speaker_kind": "npc",
+        "npc_speech": {
+            "speaker": "Nell Bracken",
+            "line": "Call me Nell Bracken. I hid under that stall when the grate blew.",
+            "voice_gender": "female",
+            "voice_age": "adult",
+            "delivery": "urgent",
+            "npc_knows": ["She escaped the floodgate drain"],
+            "addressed_npc": null
+        },
+        "scene_npcs": [
+            {
+                "name": "Nell Bracken",
+                "look": "wiry courier woman in a drenched wool shawl",
+                "voice_gender": "female",
+                "voice_age": "adult",
+                "replaces_name": "Woman Beneath the Stall",
+                "visual_condition": "drenched in sewer muck and shivering"
+            }
+        ],
+        "visual_condition_updates": [],
+        "location": "Market Lane",
+        "prompt_for_party": "What do you ask Nell Bracken?",
+        "suggested_actions": [],
+        "story_lead_update": null,
+        "music_mood": "mystery",
+        "camera_shot": "two_shot",
+        "render_scene_plate": false,
+        "scene_visual_prompt": "",
+        "roll_request": null,
+        "combat_trigger": null,
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+    let parsed = parse_turn_response(&turn_json, &[1]).expect("rename turn parses");
+    assert_eq!(
+        parsed.scene_npcs[0].replaces_name.as_deref(),
+        Some("Woman Beneath the Stall")
+    );
+
+    let (_dir, app) = build_test_app();
+    let mut atlas = WorldAtlas::seed_free_roam();
+    atlas
+        .install_room_blueprint(
+            "market_lane",
+            RoomBlueprint {
+                architecture: "Canopied stone merchant alley.".to_owned(),
+                lighting: "Dusk copper lamps.".to_owned(),
+                palette: "Slate and wet timber.".to_owned(),
+                entry_threshold: "North arch.".to_owned(),
+                zones: vec![RoomZone {
+                    id: "blue_stall".to_owned(),
+                    name: "Blue Shutter Stall".to_owned(),
+                    screen_position: ScreenPosition::Left,
+                    description: "Canvas stall over a sewer grate.".to_owned(),
+                }],
+            },
+            RoomState {
+                party_staging: PartyStaging::Threshold {
+                    entrance: "North arch.".to_owned(),
+                },
+                occupants: vec![RoomOccupant {
+                    name: "Woman Beneath the Stall".to_owned(),
+                    look: "shaking woman under the stall".to_owned(),
+                    voice_gender: Some("female".to_owned()),
+                    voice_age: Some("adult".to_owned()),
+                    portrait_media: None,
+                    zone_id: "blue_stall".to_owned(),
+                    activity: "crouching by the grate".to_owned(),
+                }],
+                state_changes: Vec::new(),
+            },
+        )
+        .expect("install blueprint");
+    atlas.set_npc_portrait(
+        "Woman Beneath the Stall",
+        "npc-portrait-demo-woman-beneath-the-stall.png".to_owned(),
+    );
+    app.narrative().set_atlas(atlas);
+
+    // Seed an active SAM3 layout that only knows the old placeholder box `woman_beneath_the_stall`.
+    let slot = scene_plate::PlateSlot::new();
+    let layout = sample_layout(
+        "plate-turn-market_lane-1700000000-1.png",
+        &[(
+            "r00000001",
+            "woman_beneath_the_stall",
+            "Woman Beneath the Stall",
+        )],
+    );
+    slot.seed_restored(
+        "Market Lane".to_owned(),
+        "plate-turn-market_lane-1700000000-1.png".to_owned(),
+        Some(layout),
+    );
+    assert!(
+        slot.find_speaker_region("Nell Bracken").is_none(),
+        "before rename reconciliation, Nell Bracken misses the old SAM3 region"
+    );
+
+    let mut state = DmLoopState {
+        adventure_title: "Free Roam".to_owned(),
+        adventure_mode: AdventureMode::FreeRoam,
+        current_location: "Market Lane".to_owned(),
+        total_scenes: 1,
+        scene_index: 1,
+        turn_number: 5,
+        turns_since_last_plate: 0,
+        recent_rolls: Vec::new(),
+        scene_npcs: vec![SceneNpc {
+            name: "Woman Beneath the Stall".to_owned(),
+            look: "shaking woman under the stall".to_owned(),
+            voice_gender: VoiceGender::Female,
+            voice_age: VoiceAge::Adult,
+        }],
+        witnessed_beats: Vec::new(),
+        story_leads: Vec::new(),
+        last_camera_shot: None,
+        last_npc_speaker: Some("Woman Beneath the Stall".to_owned()),
+        last_activity_at: std::time::Instant::now(),
+        last_clock_refresh_at: None,
+        active_tv_speech_until: None,
+        hero_visual_conditions: std::collections::BTreeMap::new(),
+        npc_visual_conditions: std::collections::BTreeMap::new(),
+        npc_voice_aliases: std::collections::BTreeMap::new(),
+    };
+
+    turn_loop::reconcile_npc_renames(&app, &mut state, &slot, &parsed.scene_npcs);
+
+    assert_eq!(state.scene_npcs.len(), 1);
+    assert_eq!(state.scene_npcs[0].name, "Nell Bracken");
+    assert_eq!(state.last_npc_speaker.as_deref(), Some("Nell Bracken"));
+    assert_eq!(
+        turn_loop::voice_speaker_for(&state.npc_voice_aliases, "Nell Bracken"),
+        "woman_beneath_the_stall",
+        "renamed NPC must reuse original placeholder voice slug"
+    );
+    let (matched_region, _, _) = slot
+        .find_speaker_region("Nell Bracken")
+        .expect("Nell Bracken must immediately anchor to woman_beneath_the_stall SAM3 box");
+    assert_eq!(matched_region, "woman_beneath_the_stall");
+
+    let updated_atlas = app.narrative().atlas_snapshot().expect("atlas present");
+    assert_eq!(
+        updated_atlas.npc_portrait("Nell Bracken"),
+        Some("npc-portrait-demo-woman-beneath-the-stall.png")
+    );
+    let occupants = &updated_atlas
+        .node("market_lane")
+        .unwrap()
+        .room_state
+        .as_ref()
+        .unwrap()
+        .occupants;
+    assert_eq!(occupants.len(), 1);
+    assert_eq!(occupants[0].name, "Nell Bracken");
+}
+
+#[test]
+fn alpha_141_persistent_visual_conditions_update_clear_and_inject_into_plate_prompts() {
+    use crate::world::atlas::{
+        PartyStaging, RoomBlueprint, RoomOccupant, RoomState, RoomZone, ScreenPosition, WorldAtlas,
+    };
+
+    let schema = storyteller_turn_schema();
+    let required = schema["required"].as_array().expect("required array");
+    assert!(
+        required
+            .iter()
+            .any(|field| field == "visual_condition_updates")
+    );
+    assert!(STORYTELLER_TURN_INSTRUCTION.contains("visual_condition_updates"));
+
+    let (_dir, app) = build_test_app();
+    app.narrative().set_atlas(WorldAtlas::seed_free_roam());
+
+    let turn_json = json!({
+        "narration": "You haul Nell out of the grate, both of you slick with black sewer muck.",
+        "speaker": "Storyteller",
+        "speaker_kind": "storyteller",
+        "npc_speech": null,
+        "scene_npcs": [
+            {
+                "name": "Nell Bracken",
+                "look": "wiry courier woman in a wool shawl",
+                "voice_gender": "female",
+                "voice_age": "adult",
+                "replaces_name": null,
+                "visual_condition": "drenched head-to-toe in dark sewer muck and wet grime"
+            }
+        ],
+        "visual_condition_updates": [
+            {
+                "target_type": "hero",
+                "seat": 1,
+                "name": "Aria",
+                "condition": "splattered with sewer mud up to the elbows and rain-soaked cloak"
+            }
+        ],
+        "location": "Market Lane",
+        "prompt_for_party": "How do you steady Nell?",
+        "suggested_actions": [],
+        "story_lead_update": null,
+        "music_mood": "tension",
+        "camera_shot": "medium_ensemble",
+        "render_scene_plate": true,
+        "scene_visual_prompt": "Hauling the drenched courier clear of the iron sewer grate.",
+        "roll_request": null,
+        "combat_trigger": null,
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+    let parsed = parse_turn_response(&turn_json, &[1]).expect("condition turn parses");
+    let party = vec![PartyHeroSnapshot {
+        seat: 1,
+        name: "Aria".to_owned(),
+        species: "Elf".to_owned(),
+        class: "Ranger".to_owned(),
+        level: 1,
+        hp: Some(10),
+        max_hp: Some(10),
+        armor_class: Some(14),
+        backstory: String::new(),
+        presentation: Some("woman".to_owned()),
+        pronouns: "she/her".to_owned(),
+        magic: None,
+    }];
+    let mut state = DmLoopState {
+        adventure_title: "Free Roam".to_owned(),
+        adventure_mode: AdventureMode::FreeRoam,
+        current_location: "Market Lane".to_owned(),
+        total_scenes: 1,
+        scene_index: 1,
+        turn_number: 6,
+        turns_since_last_plate: 0,
+        recent_rolls: Vec::new(),
+        scene_npcs: vec![parsed.scene_npcs[0].as_scene_npc()],
+        witnessed_beats: Vec::new(),
+        story_leads: Vec::new(),
+        last_camera_shot: None,
+        last_npc_speaker: None,
+        last_activity_at: std::time::Instant::now(),
+        last_clock_refresh_at: None,
+        active_tv_speech_until: None,
+        hero_visual_conditions: std::collections::BTreeMap::new(),
+        npc_visual_conditions: std::collections::BTreeMap::new(),
+        npc_voice_aliases: std::collections::BTreeMap::new(),
+    };
+
+    turn_loop::apply_visual_condition_updates(
+        &app,
+        &mut state,
+        &party,
+        &parsed.visual_condition_updates,
+        &parsed.scene_npcs,
+    );
+
+    assert_eq!(
+        state.hero_visual_conditions.get(&1).map(String::as_str),
+        Some("splattered with sewer mud up to the elbows and rain-soaked cloak")
+    );
+    assert_eq!(
+        state
+            .npc_visual_conditions
+            .get("nell_bracken")
+            .map(String::as_str),
+        Some("drenched head-to-toe in dark sewer muck and wet grime")
+    );
+
+    let mut heroes = vec![scene_plate::SeatedHeroVisual {
+        seat: Some(1),
+        persona_id: "hero-1".to_owned(),
+        display_name: "Aria".to_owned(),
+        species: "Elf".to_owned(),
+        class: "Ranger".to_owned(),
+        description: "slender elf ranger in a mossy green cloak".to_owned(),
+        reference_picture: None,
+        visual_condition: None,
+    }];
+    scene_plate::attach_hero_visual_conditions(&mut heroes, &state.hero_visual_conditions);
+
+    let blueprint = RoomBlueprint {
+        architecture: "Cobblestone lane beneath canvas awnings.".to_owned(),
+        lighting: "Wet amber street lanterns.".to_owned(),
+        palette: "Slate grey and ochre.".to_owned(),
+        entry_threshold: "South stone arch.".to_owned(),
+        zones: vec![RoomZone {
+            id: "grate".to_owned(),
+            name: "Iron Drain Grate".to_owned(),
+            screen_position: ScreenPosition::Center,
+            description: "Heavy iron grate beside the blue stall.".to_owned(),
+        }],
+    };
+    let room_state = RoomState {
+        party_staging: PartyStaging::InZone {
+            zone_id: "grate".to_owned(),
+            posture: "standing beside the open grate".to_owned(),
+        },
+        occupants: vec![RoomOccupant {
+            name: "Nell Bracken".to_owned(),
+            look: "wiry courier woman in a wool shawl".to_owned(),
+            voice_gender: Some("female".to_owned()),
+            voice_age: Some("adult".to_owned()),
+            portrait_media: None,
+            zone_id: "grate".to_owned(),
+            activity: "catching her breath beside the stall".to_owned(),
+        }],
+        state_changes: vec!["Iron grate pried open".to_owned()],
+    };
+
+    let room_prompt =
+        scene_plate::build_room_plate_prompt_with_conditions(scene_plate::RoomPlatePromptInput {
+            place_name: "Market Lane",
+            blueprint: &blueprint,
+            room_state: &room_state,
+            visual_beat: "Helping the courier steady herself beside the grate.",
+            heroes: &heroes,
+            npc_conditions: &state.npc_visual_conditions,
+            editing_base: false,
+            camera_shot: scene_plate::CameraShot::MediumEnsemble,
+        });
+    assert!(
+        room_prompt.contains("drenched head-to-toe in dark sewer muck and wet grime"),
+        "room plate prompt must include NPC visual_condition: {room_prompt}"
+    );
+    assert!(
+        room_prompt.contains("splattered with sewer mud up to the elbows and rain-soaked cloak"),
+        "room plate prompt must include hero visual_condition: {room_prompt}"
+    );
+
+    let turn_prompt = scene_plate::build_turn_plate_prompt_with_conditions(
+        "Market Lane",
+        "Steadying the drenched courier.",
+        &heroes,
+        &state.scene_npcs,
+        &state.npc_visual_conditions,
+        false,
+        scene_plate::CameraShot::TwoShot,
+    );
+    assert!(
+        turn_prompt.contains("drenched head-to-toe in dark sewer muck and wet grime"),
+        "turn plate prompt must include NPC visual_condition: {turn_prompt}"
+    );
+    assert!(
+        turn_prompt.contains("splattered with sewer mud up to the elbows and rain-soaked cloak"),
+        "turn plate prompt must include hero visual_condition: {turn_prompt}"
+    );
+
+    // Clearing via null removes both hero and NPC conditions.
+    let clear_updates = vec![
+        turn_loop::VisualConditionUpdate {
+            target_type: turn_loop::VisualConditionTarget::Hero,
+            seat: Some(1),
+            name: "Aria".to_owned(),
+            condition: None,
+        },
+        turn_loop::VisualConditionUpdate {
+            target_type: turn_loop::VisualConditionTarget::Npc,
+            seat: None,
+            name: "Nell Bracken".to_owned(),
+            condition: None,
+        },
+    ];
+    turn_loop::apply_visual_condition_updates(&app, &mut state, &party, &clear_updates, &[]);
+    assert!(state.hero_visual_conditions.is_empty());
+    assert!(state.npc_visual_conditions.is_empty());
+    assert_eq!(
+        app.narrative()
+            .atlas_snapshot()
+            .unwrap()
+            .npc_visual_condition("Nell Bracken"),
+        None
+    );
+}
+
+#[test]
+fn alpha_147_clock_refresh_uses_prefer_latest_when_room_has_occupants_or_state_changes() {
+    use crate::world::atlas::{CachedPlate, PartyStaging, RoomOccupant, RoomState};
+
+    let empty_room = RoomState {
+        party_staging: PartyStaging::Threshold {
+            entrance: "Door.".to_owned(),
+        },
+        occupants: Vec::new(),
+        state_changes: Vec::new(),
+    };
+    assert_eq!(
+        scene_plate::clock_refresh_continuity_mode(Some(&empty_room), false, false),
+        scene_plate::ContinuityMode::PreferAnchor
+    );
+
+    let room_with_changes = RoomState {
+        state_changes: vec!["Chandelier shattered on the floorboards".to_owned()],
+        ..empty_room.clone()
+    };
+    assert_eq!(
+        scene_plate::clock_refresh_continuity_mode(Some(&room_with_changes), false, false),
+        scene_plate::ContinuityMode::PreferLatest
+    );
+
+    let room_with_occupant = RoomState {
+        occupants: vec![RoomOccupant {
+            name: "Nell Bracken".to_owned(),
+            look: "courier in a soaked shawl".to_owned(),
+            voice_gender: Some("female".to_owned()),
+            voice_age: Some("adult".to_owned()),
+            portrait_media: None,
+            zone_id: "hearth".to_owned(),
+            activity: "warming her hands".to_owned(),
+        }],
+        ..empty_room
+    };
+    assert_eq!(
+        scene_plate::clock_refresh_continuity_mode(Some(&room_with_occupant), true, false),
+        scene_plate::ContinuityMode::PreferLatest
+    );
+
+    // Verify choose_continuity_base resolves latest_media instead of rewinding to anchor_media.
+    let (_dir, app) = build_test_app();
+    let media_dir = crate::media_library::media_directory(app.playground().files());
+    std::fs::create_dir_all(&media_dir).unwrap();
+    let anchor_file = "plate-turn-market_lane-1700000001-1.png";
+    let latest_file = "plate-turn-market_lane-1700000099-9.png";
+    std::fs::write(media_dir.join(anchor_file), b"anchor").unwrap();
+    std::fs::write(media_dir.join(latest_file), b"latest").unwrap();
+
+    let slot = scene_plate::PlateSlot::new();
+    slot.seed_restored("Market Lane".to_owned(), latest_file.to_owned(), None);
+    let cached = CachedPlate {
+        media: latest_file.to_owned(),
+        anchor_media: Some(anchor_file.to_owned()),
+        has_layout: true,
+        captured_turn: 9,
+        dirty: false,
+    };
+    let mode = scene_plate::clock_refresh_continuity_mode(Some(&room_with_occupant), true, false);
+    let chosen = scene_plate::choose_continuity_base(
+        &app,
+        &slot,
+        "market_lane",
+        "Market Lane",
+        Some(&cached),
+        false,
+        mode,
+    );
+    assert_eq!(chosen.as_deref(), Some(latest_file));
+}
+
+#[tokio::test]
+async fn alpha_155_moving_to_location_transition_pill_shows_destination_and_clears() {
+    assert_eq!(
+        scene_plate::moving_to_scene_title("The Wayfarer's Rest."),
+        "Moving to The Wayfarer's Rest"
+    );
+    assert_eq!(
+        scene_plate::moving_to_scene_title("   "),
+        "Moving to new location"
+    );
+
+    let (_dir, app) = build_test_app();
+    let backend = RecordingImageBackend::with_delay(Duration::from_millis(160));
+    app.set_image_generator(Arc::new(ImageGenerator::new(
+        Arc::clone(&backend) as Arc<dyn ImageBackend>
+    )));
+    let slot = scene_plate::PlateSlot::new();
+
+    let title = scene_plate::moving_to_scene_title("The Wayfarer's Rest");
+    scene_plate::spawn_scene_plate_render_with_title(
+        Arc::clone(&app),
+        Arc::clone(&slot),
+        scene_plate::PlateRenderSpec {
+            kind: "turn",
+            title_indicator: scene_plate::UPDATING_SCENE_TITLE,
+            place_id: "wayfarers_rest".to_owned(),
+            turn_number: 2,
+            location: "The Wayfarer's Rest".to_owned(),
+            prompt: "Stepping into the timber tavern.".to_owned(),
+            heroes: Vec::new(),
+            scene_npcs: Vec::new(),
+            continuity_base: None,
+        },
+        Some(title.clone()),
+    );
+
+    assert_eq!(
+        slot.active_indicator_text().as_deref(),
+        Some(title.as_str())
+    );
+    wait_until(Duration::from_secs(2), || {
+        matches!(
+            app.playground().snapshot().scene.roleplay,
+            df_playground::overlay::Edit::Set(ref card)
+                if card
+                    .title
+                    .as_ref()
+                    .is_some_and(|banner| banner.text == "Moving to The Wayfarer's Rest")
+        )
+    })
+    .await;
+
+    wait_until(Duration::from_secs(2), || {
+        slot.active_indicator_text().is_none()
+    })
+    .await;
+    assert!(matches!(
+        app.playground().snapshot().scene.roleplay,
+        df_playground::overlay::Edit::Set(ref card) if card.title.is_none()
+    ));
+}
+
+#[test]
+fn alpha_135_story_leads_cap_lifted_to_64_and_respects_playground_clue_limit() {
+    assert_eq!(turn_loop::MAXIMUM_STORY_LEADS, 64);
+    let mut leads = Vec::new();
+    for idx in 1..=64 {
+        assert!(record_story_lead(
+            &mut leads,
+            Some(&format!("Clue {idx}: Discovered detail #{idx}"))
+        ));
+    }
+    assert_eq!(leads.len(), 64);
+    let notes = turn_loop::clue_notes_from_leads(&leads);
+    let expected = 64_usize.min(df_playground::limits::MAXIMUM_CLUE_NOTES);
+    assert_eq!(notes.len(), expected);
+    assert!(
+        df_playground::clues::ClueBoard { notes }.check().is_ok(),
+        "64 derived clues must pass playground ClueBoard validation"
+    );
+}
+
+#[tokio::test]
+async fn alpha_162_plate_slot_supersede_and_stop_cancel_in_flight_image_generator_job() {
+    let (_dir, app) = build_test_app();
+    let backend = RecordingImageBackend::with_delay(Duration::from_secs(30));
+    app.set_image_generator(Arc::new(ImageGenerator::new(
+        Arc::clone(&backend) as Arc<dyn ImageBackend>
+    )));
+    let slot = scene_plate::PlateSlot::new();
+
+    scene_plate::spawn_scene_plate_render(
+        Arc::clone(&app),
+        Arc::clone(&slot),
+        scene_plate::PlateRenderSpec {
+            kind: "turn",
+            title_indicator: scene_plate::UPDATING_SCENE_TITLE,
+            place_id: "wayfarers_rest".to_owned(),
+            turn_number: 1,
+            location: "Wayfarer's Rest".to_owned(),
+            prompt: "Lantern-lit timber tavern common room.".to_owned(),
+            heroes: Vec::new(),
+            scene_npcs: Vec::new(),
+            continuity_base: None,
+        },
+    );
+    wait_until(Duration::from_secs(2), || {
+        app.image_generator().running() == 1
+    })
+    .await;
+
+    // Superseding plate 1 must immediately call `ImageGenerator::cancel(1)` and log
+    // `IMAGEGEN cancelled`.
+    scene_plate::spawn_scene_plate_render(
+        Arc::clone(&app),
+        Arc::clone(&slot),
+        scene_plate::PlateRenderSpec {
+            kind: "turn",
+            title_indicator: scene_plate::UPDATING_SCENE_TITLE,
+            place_id: "cinder_alley".to_owned(),
+            turn_number: 2,
+            location: "Cinder Alley".to_owned(),
+            prompt: "Rain-slicked stone alley behind the tavern.".to_owned(),
+            heroes: Vec::new(),
+            scene_npcs: Vec::new(),
+            continuity_base: None,
+        },
+    );
+    wait_until(Duration::from_secs(2), || {
+        app.log()
+            .after_sequence(0, usize::MAX)
+            .into_iter()
+            .any(|entry| entry.text.contains("IMAGEGEN cancelled") && entry.text.contains("job=1"))
+    })
+    .await;
+    wait_until(Duration::from_secs(2), || {
+        app.image_generator().running() == 1
+    })
+    .await;
+
+    // Stopping the slot must cancel job 2 as well so zero background jobs remain running.
+    slot.stop();
+    wait_until(Duration::from_secs(2), || {
+        app.image_generator().running() == 0
+            && app
+                .log()
+                .after_sequence(0, usize::MAX)
+                .into_iter()
+                .any(|entry| {
+                    entry.text.contains("IMAGEGEN cancelled") && entry.text.contains("job=2")
+                })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn alpha_163_active_battle_suppresses_turn_and_clock_scene_plate_renders() {
+    let (_dir, app) = build_test_app();
+    app.narrative().set_atlas(WorldAtlas::seed_free_roam());
+    let backend = RecordingImageBackend::new();
+    app.set_image_generator(Arc::new(ImageGenerator::new(
+        Arc::clone(&backend) as Arc<dyn ImageBackend>
+    )));
+    app.battle_session()
+        .set_test_active(std::collections::BTreeMap::from([(1, "hero-1".to_owned())]));
+
+    let slot = scene_plate::PlateSlot::new();
+    let npc_followup = Arc::new(Mutex::new(None));
+    let (_cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
+    let mut state = DmLoopState {
+        adventure_title: "Free Roam".to_owned(),
+        adventure_mode: AdventureMode::FreeRoam,
+        current_location: "Wayfarer's Rest".to_owned(),
+        total_scenes: 1,
+        scene_index: 1,
+        turn_number: 2,
+        turns_since_last_plate: 5,
+        recent_rolls: Vec::new(),
+        scene_npcs: Vec::new(),
+        witnessed_beats: Vec::new(),
+        story_leads: Vec::new(),
+        last_camera_shot: None,
+        last_npc_speaker: None,
+        last_activity_at: std::time::Instant::now(),
+        last_clock_refresh_at: None,
+        active_tv_speech_until: None,
+        hero_visual_conditions: std::collections::BTreeMap::new(),
+        npc_visual_conditions: std::collections::BTreeMap::new(),
+        npc_voice_aliases: std::collections::BTreeMap::new(),
+    };
+    let turn_json = json!({
+        "narration": "Steel clashes beneath the nave arches.",
+        "speaker": "Storyteller",
+        "speaker_kind": "storyteller",
+        "npc_speech": null,
+        "scene_npcs": [],
+        "visual_condition_updates": [],
+        "location": "Wayfarer's Rest",
+        "prompt_for_party": "What is your next tactical move?",
+        "suggested_actions": [],
+        "story_lead_update": null,
+        "music_mood": "combat_start",
+        "camera_shot": "low_angle_heroic",
+        "render_scene_plate": true,
+        "scene_visual_prompt": "Heroes facing bandits in the chapel.",
+        "roll_request": null,
+        "magic_action": null,
+        "combat_trigger": null,
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+    let parsed = parse_turn_response(&turn_json, &[1]).expect("battle turn parses");
+    let party = vec![PartyHeroSnapshot {
+        seat: 1,
+        name: "Aria".to_owned(),
+        species: "Elf".to_owned(),
+        class: "Ranger".to_owned(),
+        level: 1,
+        hp: Some(10),
+        max_hp: Some(10),
+        armor_class: Some(14),
+        backstory: String::new(),
+        presentation: Some("woman".to_owned()),
+        pronouns: "she/her".to_owned(),
+        magic: None,
+    }];
+
+    turn_loop::apply_storyteller_turn(
+        &app,
+        &mut state,
+        parsed,
+        turn_loop::TurnDelivery {
+            seat_ids: &[1],
+            party: &party,
+            action_seat: 1,
+            actor_name: "Aria",
+            action_kind: "answer",
+            action_text: "I draw my bow.",
+            action_target: None,
+            thinking_region: None,
+            player_speaking_region: None,
+            plate_slot: &slot,
+            npc_followup: &npc_followup,
+            cancel_rx: &mut cancel_rx,
+        },
+    )
+    .await;
+
+    turn_loop::trigger_clock_plate_refresh(&app, &mut state, &slot).await;
+
+    assert!(
+        backend.calls().is_empty(),
+        "active 3D battle must suppress both turn and clock scene plates"
+    );
+    assert!(!slot.is_render_in_flight());
+    let skip_logs = app
+        .log()
+        .after_sequence(0, usize::MAX)
+        .into_iter()
+        .filter(|entry| {
+            entry
+                .text
+                .contains("NARRATIVE plate_skipped reason=battle_active")
+        })
+        .count();
+    assert_eq!(
+        skip_logs, 2,
+        "expected both turn and clock plate skips to log reason=battle_active"
+    );
+}
+
+#[tokio::test]
+async fn alpha_166_plate_swap_preserves_active_speaking_npc_and_clears_stale() {
+    let (_dir, app) = build_test_app();
+    let backend = RecordingImageBackend::new();
+    app.set_image_generator(Arc::new(ImageGenerator::new(
+        Arc::clone(&backend) as Arc<dyn ImageBackend>
+    )));
+
+    let slot = scene_plate::PlateSlot::new();
+    let layout = sample_layout(
+        "tv-lobby-hall.png",
+        &[
+            ("r00000001", "sela_rook", "Sela Rook"),
+            ("r00000002", "bren", "Bren"),
+        ],
+    );
+    slot.seed_restored(
+        "Wayfarer's Rest".to_owned(),
+        "tv-lobby-hall.png".to_owned(),
+        Some(layout.clone()),
+    );
+    crate::playground::apply_scene_change(
+        &app,
+        SceneChange::Image {
+            slot: ImageSlot::TvBackdrop,
+            media: "tv-lobby-hall.png".to_owned(),
+            caption: None,
+            rotation_degrees: 0,
+            slide: None,
+            layout: Some(layout),
+            plate: PlateKind::Room,
+        },
+    )
+    .await
+    .expect("seed backdrop");
+
+    // Sela Rook is actively speaking while Bren only has a thinking cue.
+    let npc = NpcSpeech {
+        speaker: "Sela Rook".to_owned(),
+        line: "Keep your voice down — the watch checks the cellar at midnight.".to_owned(),
+        voice_gender: VoiceGender::Female,
+        voice_age: VoiceAge::Adult,
+        delivery: VoiceDelivery::Hushed,
+        npc_knows: Vec::new(),
+        addressed_npc: None,
+    };
+    let npc_match = slot.find_speaker_region(&npc.speaker);
+    present_npc_speech(&app, &npc, None, None, npc_match).await;
+    crate::playground::apply_scene_change(
+        &app,
+        SceneChange::Screen {
+            edit: df_playground::lobby::change::ScreenEdit::Cue {
+                cue: df_scene_layout::CharacterCue {
+                    character: "bren".to_owned(),
+                    display_name: Some("Bren".to_owned()),
+                    kind: df_scene_layout::CueKind::Thinking,
+                },
+            },
+        },
+    )
+    .await
+    .expect("inject thinking cue");
+    slot.set_active_speech_until(Some(tokio::time::Instant::now() + Duration::from_secs(10)));
+
+    // 1. Background plate swap during an active speech window keeps Sela Rook's speaking bubble
+    //    alive (for SpeakerCard display) while clearing Bren's Thinking bubble.
+    scene_plate::spawn_scene_plate_render(
+        Arc::clone(&app),
+        Arc::clone(&slot),
+        scene_plate::PlateRenderSpec {
+            kind: "clock",
+            title_indicator: scene_plate::UPDATING_SCENE_TITLE,
+            place_id: "wayfarers_rest".to_owned(),
+            turn_number: 3,
+            location: "Wayfarer's Rest".to_owned(),
+            prompt: "Two-shot across the lantern-lit bar.".to_owned(),
+            heroes: Vec::new(),
+            scene_npcs: Vec::new(),
+            continuity_base: None,
+        },
+    );
+    let first_plate = wait_for_backdrop(&app, "plate-clock-").await;
+    assert!(first_plate.starts_with("plate-clock-"));
+    let Edit::Set(card) = app.playground().snapshot().scene.roleplay else {
+        panic!("expected roleplay overlay after active-speech plate swap");
+    };
+    assert_eq!(
+        card.bubbles.len(),
+        1,
+        "expected only active speaker bubble: {:?}",
+        card.bubbles
+    );
+    assert_eq!(card.bubbles[0].speaker, "Sela Rook");
+    assert_eq!(card.bubbles[0].line, npc.line);
+    assert_ne!(
+        card.bubbles[0].tone,
+        df_playground::lobby::model::BubbleTone::Thought
+    );
+
+    // 2. Once the speech window expires, a subsequent plate swap clears the stale bubble.
+    slot.set_active_speech_until(Some(
+        tokio::time::Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(tokio::time::Instant::now),
+    ));
+    scene_plate::spawn_scene_plate_render(
+        Arc::clone(&app),
+        Arc::clone(&slot),
+        scene_plate::PlateRenderSpec {
+            kind: "turn",
+            title_indicator: scene_plate::UPDATING_SCENE_TITLE,
+            place_id: "wayfarers_rest".to_owned(),
+            turn_number: 4,
+            location: "Wayfarer's Rest".to_owned(),
+            prompt: "Wide shot of the tavern after the speech ends.".to_owned(),
+            heroes: Vec::new(),
+            scene_npcs: Vec::new(),
+            continuity_base: None,
+        },
+    );
+    let second_plate = wait_for_backdrop(&app, "plate-turn-").await;
+    assert!(second_plate.starts_with("plate-turn-"));
+    if let Edit::Set(after_expired) = app.playground().snapshot().scene.roleplay {
+        assert!(
+            after_expired.bubbles.iter().all(|b| b.anchor.is_none()),
+            "expired speaking bubble must be cleared on plate swap: {:?}",
+            after_expired.bubbles
+        );
+    }
+}
+
+#[test]
+fn alpha_158_turn_schema_has_magic_action_and_facts_surface_hero_magic() {
+    let schema = storyteller_turn_schema();
+    let required = schema["required"].as_array().expect("required array");
+    assert!(required.iter().any(|field| field == "magic_action"));
+    let magic_any_of = schema["properties"]["magic_action"]["anyOf"]
+        .as_array()
+        .expect("magic_action anyOf");
+    assert_eq!(magic_any_of[0], json!({ "type": "null" }));
+    assert!(STORYTELLER_TURN_INSTRUCTION.contains("magic_action"));
+
+    let turn_json = json!({
+        "narration": "Sera presses a glowing palm against her bruised shoulder.",
+        "speaker": "Storyteller",
+        "speaker_kind": "storyteller",
+        "npc_speech": null,
+        "scene_npcs": [],
+        "visual_condition_updates": [],
+        "location": "Wayfarer's Rest",
+        "prompt_for_party": "What do you do next?",
+        "suggested_actions": [],
+        "story_lead_update": null,
+        "music_mood": "calm",
+        "camera_shot": "medium_ensemble",
+        "render_scene_plate": false,
+        "scene_visual_prompt": "",
+        "roll_request": null,
+        "magic_action": {
+            "kind": "cast_spell",
+            "caster_seat": 1,
+            "target_seat": 1,
+            "spell_id": "cure-wounds",
+            "slot_level": 1,
+            "as_ritual": false,
+            "healing_dice": null
+        },
+        "combat_trigger": null,
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+    let parsed = parse_turn_response(&turn_json, &[1]).expect("magic_action turn parses");
+    assert!(matches!(
+        parsed.magic_action,
+        Some(crate::creation::NarrativeMagicAction::CastSpell {
+            caster_seat: 1,
+            target_seat: Some(1),
+            ref spell_id,
+            slot_level: 1,
+            as_ritual: false,
+            healing_dice: None,
+        }) if spell_id == "cure-wounds"
+    ));
+
+    let magic = crate::creation::HeroMagicSnapshot {
+        current_hp: 7,
+        max_hp: 12,
+        temp_hp: 0,
+        hit_dice_left: 1,
+        hit_dice_max: 1,
+        spell_slots: vec![crate::creation::HeroSpellSlotSnapshot {
+            level: 1,
+            left: 2,
+            maximum: 2,
+        }],
+        features: vec![crate::creation::HeroFeatureSnapshot {
+            feature: crate::creation::LAY_ON_HANDS.to_owned(),
+            left: 5,
+            maximum: 5,
+        }],
+        spellcasting_ability: Some("wisdom".to_owned()),
+        spellcasting_mod: Some(3),
+        spell_save_dc: Some(13),
+        spell_attack_bonus: Some(5),
+        cantrips: vec!["sacred-flame".to_owned()],
+        prepared_spells: vec![crate::creation::HeroPreparedSpellSnapshot {
+            id: "cure-wounds".to_owned(),
+            name: "Cure Wounds".to_owned(),
+            level: 1,
+            ritual: false,
+            concentration: false,
+        }],
+    };
+    let party = vec![PartyHeroSnapshot {
+        seat: 1,
+        name: "Sera".to_owned(),
+        species: "Human".to_owned(),
+        class: "Cleric".to_owned(),
+        level: 1,
+        hp: Some(7),
+        max_hp: Some(12),
+        armor_class: Some(16),
+        backstory: String::new(),
+        presentation: Some("woman".to_owned()),
+        pronouns: "she/her".to_owned(),
+        magic: Some(magic),
+    }];
+    let state = DmLoopState {
+        adventure_title: "Lantern Crossroads".to_owned(),
+        adventure_mode: AdventureMode::FreeRoam,
+        current_location: "Wayfarer's Rest".to_owned(),
+        total_scenes: 1,
+        scene_index: 1,
+        turn_number: 1,
+        turns_since_last_plate: 0,
+        recent_rolls: Vec::new(),
+        scene_npcs: Vec::new(),
+        witnessed_beats: Vec::new(),
+        story_leads: Vec::new(),
+        last_camera_shot: None,
+        last_npc_speaker: None,
+        last_activity_at: std::time::Instant::now(),
+        last_clock_refresh_at: None,
+        active_tv_speech_until: None,
+        hero_visual_conditions: std::collections::BTreeMap::new(),
+        npc_visual_conditions: std::collections::BTreeMap::new(),
+        npc_voice_aliases: std::collections::BTreeMap::new(),
+    };
+    let constraints = SessionZeroConstraints::default();
+    let action = IncomingAction {
+        seat: 1,
+        kind: "answer",
+        text: "I cast Cure Wounds on myself.".to_owned(),
+        target: None,
+    };
+    let facts = build_turn_facts(
+        &state,
+        TurnFactsContext {
+            constraints: &constraints,
+            party: &party,
+            transcript: &[],
+            action: &action,
+            actor_name: "Sera",
+            atlas_context: "",
+            current_room: serde_json::Value::Null,
+        },
+    );
+    assert_eq!(facts["party"][0]["hp"], json!(7));
+    assert_eq!(facts["party"][0]["max_hp"], json!(12));
+    assert_eq!(facts["party"][0]["spellcasting_mod"], json!(3));
+    assert_eq!(facts["party"][0]["spell_slots"][0]["level"], json!(1));
+    assert_eq!(facts["party"][0]["spell_slots"][0]["left"], json!(2));
+    assert_eq!(
+        facts["party"][0]["features"][0]["feature"],
+        json!("lay_on_hands")
+    );
+    assert_eq!(facts["party"][0]["cantrips"][0], json!("sacred-flame"));
+    assert_eq!(
+        facts["party"][0]["prepared_spells"][0]["id"],
+        json!("cure-wounds")
     );
 }

@@ -36,7 +36,7 @@ use df_types::saturating_millis;
 use super::limits::{MAXIMUM_LINE_AREA_CHARS, MAXIMUM_RETAINED_BYTES, UNQUERIED_HISTORY_RECORDS};
 use super::memory::{HistoryFilter, HistoryPage, MemoryOutlet};
 use super::outlet::{DegradedNotice, LossCause, OutletStatus, RecordOutlet};
-use super::record::{ObservedRecord, RecordClass, RecordDraft, RecordSeverity};
+use super::record::{AttributeValue, ObservedRecord, RecordClass, RecordDraft, RecordSeverity};
 use super::shared_path::{SHARED_PATH_OUTLET, SharedPathHealth};
 use super::spool::{FileSpool, SpoolError};
 use crate::event_log::EventLog;
@@ -270,28 +270,18 @@ impl HostEventSink {
         if !self.admits(RecordClass::Always) {
             return;
         }
-        let area: String = line
-            .split_whitespace()
-            .next()
-            .unwrap_or("")
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .take(MAXIMUM_LINE_AREA_CHARS)
-            .collect::<String>()
-            .to_ascii_lowercase();
-        let kind = if area.is_empty() {
-            "other"
-        } else {
-            area.as_str()
-        };
-        let draft = RecordDraft::new(
+        let parsed = parse_audit_line(line);
+        let mut draft = RecordDraft::new(
             RecordClass::Always,
-            RecordSeverity::Info,
+            parsed.severity,
             "host",
             "host.audit_line",
-            kind,
+            &parsed.kind,
             line.to_owned(),
         );
+        if let Some(session) = parsed.session {
+            draft = draft.with_field("df.session", AttributeValue::Text(session));
+        }
         let audit_id = self.next_audit_id.fetch_add(1, Ordering::Relaxed);
         self.deliver(&ObservedRecord::stamp(draft, audit_id, self.clock.now_ms()));
     }
@@ -350,5 +340,93 @@ impl EventSink for HostEventSink {
                 self.unrenderable.fetch_add(1, Ordering::Relaxed);
             }
         }
+    }
+}
+
+struct ParsedAuditLine {
+    session: Option<String>,
+    kind: String,
+    severity: RecordSeverity,
+}
+
+fn clean_token(raw: &str) -> String {
+    raw.chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .take(MAXIMUM_LINE_AREA_CHARS)
+        .collect()
+}
+
+fn token_severity(token: &str) -> Option<RecordSeverity> {
+    let lower = token.to_ascii_lowercase();
+    if lower.contains("refused")
+        || lower.contains("rejected")
+        || lower.contains("warn")
+        || lower.contains("unavailable")
+        || lower.contains("cancelled")
+    {
+        Some(RecordSeverity::Warn)
+    } else if lower.contains("error") || lower.contains("panic") || lower.contains("failed") {
+        Some(RecordSeverity::Error)
+    } else {
+        None
+    }
+}
+
+fn field_severity(token: &str) -> Option<RecordSeverity> {
+    let Some((key, value)) = token.split_once('=') else {
+        return token_severity(token);
+    };
+    let key_lower = key.to_ascii_lowercase();
+    let val_lower = value.to_ascii_lowercase();
+    if key_lower == "failed" {
+        return (!val_lower.is_empty() && val_lower != "0").then_some(RecordSeverity::Error);
+    }
+    if key_lower == "error" {
+        return (!val_lower.is_empty() && val_lower != "none" && val_lower != "0")
+            .then_some(RecordSeverity::Error);
+    }
+    token_severity(&val_lower)
+}
+
+fn parse_audit_line(line: &str) -> ParsedAuditLine {
+    let mut tokens = line.split_whitespace().peekable();
+    let session = tokens
+        .peek()
+        .and_then(|first| first.strip_prefix("session="))
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    if session.is_some() {
+        tokens.next();
+    }
+    let subsystem = tokens.next().map(clean_token).unwrap_or_default();
+    let verb = tokens
+        .peek()
+        .copied()
+        .filter(|token| !token.contains('='))
+        .map(|token| {
+            tokens.next();
+            clean_token(token)
+        })
+        .filter(|token| !token.is_empty());
+    let kind = match (subsystem.is_empty(), verb.as_deref()) {
+        (true, _) => "other".to_owned(),
+        (false, Some(verb)) => format!("{subsystem}.{verb}"),
+        (false, None) => subsystem,
+    };
+    let severity = verb.as_deref().and_then(token_severity).unwrap_or_else(|| {
+        let mut found = RecordSeverity::Info;
+        for token in tokens {
+            match field_severity(token) {
+                Some(RecordSeverity::Error) => return RecordSeverity::Error,
+                Some(RecordSeverity::Warn) => found = RecordSeverity::Warn,
+                _ => {}
+            }
+        }
+        found
+    });
+    ParsedAuditLine {
+        session,
+        kind,
+        severity,
     }
 }

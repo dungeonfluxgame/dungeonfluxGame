@@ -337,6 +337,7 @@ pub(crate) fn combatant_view(combatant: &CombatantSnapshot) -> Result<CombatantV
         temporary: number(health, "temp").unwrap_or(0),
         conditions,
         death_saves,
+        visual: None,
     })
 }
 
