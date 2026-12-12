@@ -530,7 +530,7 @@ fn a_story_mark_outside_its_run_or_without_a_title_is_refused() {
 fn clue_board_allows_64_or_more_clues_and_deduplicates_all_pictures() {
     use crate::limits::MAXIMUM_CLUE_PICTURES;
 
-    assert!(MAXIMUM_CLUE_NOTES >= 64);
+    const { assert!(MAXIMUM_CLUE_NOTES >= 64) };
     let large = ClueBoard { notes: notes(64) };
     assert!(large.check().is_ok());
 

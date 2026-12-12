@@ -556,7 +556,6 @@ async fn fifty_turn_stress_zero_amnesia_isolation_gate_and_sub_2ms_latency() {
         "tide_bell_spire",
         "sunken_ribs_cistern",
     ];
-    let mut turn_seq: u64 = 0;
 
     let harvest_answer = json!({
         "facts": [{
@@ -586,7 +585,7 @@ async fn fifty_turn_stress_zero_amnesia_isolation_gate_and_sub_2ms_latency() {
     let private_secret_phrase = "crimson-wax vault key hidden under the hearthstone";
 
     for turn in 1..=50_u32 {
-        turn_seq += 1;
+        let turn_seq = u64::from(turn);
         let place_id = place_ids[((turn - 1) as usize) % place_ids.len()];
         atlas.party_location = place_id.to_owned();
         v2.runtime.current_place_id = place_id.to_owned();

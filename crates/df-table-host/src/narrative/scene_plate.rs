@@ -3881,7 +3881,8 @@ mod scene_plate_p0_tests {
             ..Default::default()
         };
         save_checkpoint(&app, &free_roam_cp);
-        let free_roam_candidates = build_identify_candidates(&app, &[], &[free_roam_npc.clone()]);
+        let free_roam_candidates =
+            build_identify_candidates(&app, &[], std::slice::from_ref(&free_roam_npc));
         assert!(
             free_roam_candidates
                 .iter()
