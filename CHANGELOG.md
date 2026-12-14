@@ -14,6 +14,282 @@ commit into the next block: keep the recorded ending revision as the next
 baseline and capture baseline..HEAD, which includes the bookkeeping commit.
 Do not invent a self-hash or silently discard metadata commits.
 
+## 2026-12-14T09:20:42-05:00 to 2026-12-14T09:56:59-05:00
+
+Range: ae1dbcd7..04e42398
+
+- 01435027 - Keep local battle data out of builds and streamline the hygiene scan
+- 04e42398 - Bring runtime animation, battle presentation and character creation to v0.8.0
+
+## 2026-12-12T12:39:30-05:00 to 2026-12-12T12:58:11-05:00
+
+Range: 18b332b4..ae1dbcd7
+
+- 97558c9b - Narrative Engine v2: unified bi-temporal memory, living worlds, emotional arcs, expressive ElevenLabs v3 TTS, and runtime env defaults (v0.7.0)
+- ae1dbcd7 - Fix 3 Rust 1.98 test-target clippy lints in df-table-host and df-playground (v0.7.1)
+
+## 2026-12-11T21:50:15-05:00 to 2026-12-11T22:48:52-05:00
+
+Range: 738c5b85..18b332b4
+
+- c261a190 - v0.6.6: async Tripo H3.5 3D hero pipeline, 29 class/race/style animations, WASM Brotli pre-compression, Campaign Spine, battle blockers & df-rig weapon sockets
+- 18b332b4 - v0.6.7: 3D battle weapon rigging & 20 SRD weapons, WebP/caching/bridge network optimization & optional Living Storyboard Collage mode
+
+## 2026-12-11T15:15:39-05:00 to 2026-12-11T20:02:18-05:00
+
+Range: d7642a87..738c5b85
+
+- ff87d78c - v0.5.9: tempo cooling/crossfade/ducking, fast NPC, live clues/talk-to, journal, hard move plate check & +3s dice hold
+- d76171c4 - v0.6.0: wire live 3D battle engine sidecar, session routing, autonomous combat & Host controls
+- 27cfca7b - chore: sync Cargo.lock workspace version to 0.6.0 and add AI companions blueprint
+- 76daad5f - v0.6.1: direct NPC-to-NPC loops, post-roll reactions, mobile Talk layout, dice fade & Chrome halo fix
+- b5a6cb23 - v0.6.2: SAM3 fal.ai metering, persistent bags, editable input, gaze/staging & room-scoped plates
+- b06e3935 - v0.6.3: Roll Initiative button, Hero-3 & ref-3 fix, child voices, stinger lead & clue-flavored Act
+- 65c68266 - v0.6.4: battle human pre-claim & UI/UX, ElevenLabs v3 acting, plate/clue/music fixes & NPC portraits
+- 738c5b85 - v0.6.5: dynamic SRD 5.2.1 battle roster & standees, narrative spellcasting/healing, unlimited visual clues, FIFO speech queue, cooperative plate cancel & polish
+
+## 2026-12-11T08:37:03-05:00 to 2026-12-11T14:02:51-05:00
+
+Range: ff61c52f..d7642a87
+
+- 4b827312 - fix(alpha): v0.5.4 round-3 playtest fixes, prod parity & Codex backend
+- 7d10bd33 - v0.5.5: Codex image speed, SAM3 NPC bubbles, TTS 1.2x + gender voices, live resume, cover crop & atlas core (ALPHA-049..061)
+- edc47993 - v0.5.6: Room Blueprints, Living Atlas 1B map/travel, 60s clock plate, banner restore, music auto-prepare & mobile hero picker (ALPHA-062..067)
+- 80e5ba65 - fix: isolate NPC epistemic knowledge, lock 35mm photorealism, add cinema lenses & fix Story speaker names (v0.5.7)
+- d7642a87 - fix: Look Studio UX & trait translation, creation button/background polish, lobby hero inspector, player speech bubbles & NPC gender alignment (v0.5.8)
+
+## 2026-12-11T01:01:40-05:00 to 2026-12-11T01:01:40-05:00
+
+Range: 4b0c9608..ff61c52f
+
+- ff61c52f - fix(table-host): fix session host check, HTTPS cookie helper, and remove unused bounded_requests (v0.5.3)
+
+## 2026-12-10T18:53:54-05:00 to 2026-12-11T00:40:09-05:00
+
+Range: de6ef243..4b0c9608
+
+- 9ffea554 - feat: wire alpha dev login, live df-table Docker deploy, and SRD/perf fixes (v0.4.1)
+- 1a8fc859 - fix: extract playground WASM packager script out of Dockerfile (v0.4.2)
+- 7dc32b25 - fix: install cmake in demo Dockerfile for joltc-sys build (v0.4.3)
+- cf8a300b - fix: install clang and libclang-dev in demo Dockerfile for joltc-sys bindgen (v0.4.4)
+- e438ea85 - fix: link libstdc++ for df-table joltc-sys binary in demo Dockerfile (v0.4.5)
+- 94f96f82 - feat: session-scoped TV/player URLs, 3-tier video finisher ladder, full model pool billing, and TV media signing (v0.5.0)
+- dd0512b4 - fix(alpha): resolve playtest issues ALPHA-001 through ALPHA-011 (v0.5.1)
+- 4b0c9608 - fix(alpha): autonomous DM loop, live scene plates, STT, rolls, spells, QR scan & session fixes (v0.5.2)
+
+## 2026-12-10T12:32:26-05:00 to 2026-12-10T17:45:41-05:00
+
+Range: 435164d5..de6ef243
+
+- 7ad46e7a - security: Round 4 hardening (v0.3.5) - remediate all 41 audit findings (1 Critical, 16 High, 17 Medium, 7 Low)
+- d8d6298b - security: remediate Round 5 adversarial audit findings and CI fixes (v0.3.6)
+- 19f61c59 - security: remediate Round 6 adversarial audit findings (v0.3.7)
+- f66db7b1 - security: remediate Round 7 adversarial audit findings (v0.3.8)
+- de17a56c - security: remediate Round 8 adversarial audit findings (v0.3.9)
+- 5d06e963 - feat: SRD 5.2.1 5-layer Reality Gate, full hot-path performance optimizations, and R9 hygiene (v0.4.0)
+- de6ef243 - ci: add CI-test-gated Docker Compose auto-deploy for alpha host
+
+## 2026-12-10T06:25:27-05:00 to 2026-12-10T11:08:52-05:00
+
+Range: 72e93b96..435164d5
+
+- 2511b3c1 - Add hero chronicle choice, cross-campaign carry-over, portable passports, and hero management
+- 1505122b - Enforce SemVer pre-commit/CI guard and wire GHCR versioned Docker CI/CD and rollback (v0.1.0)
+- 3d15d3d8 - Include runtime system libs and ldd verification in demo and portal Docker images (v0.1.1)
+- 164cd12c - Wire signed account sign-in for hosts and players with persisted characters, gear, and fears (v0.2.0)
+- 20d1ca6f - feat: add model spend ledger, Stripe/PayPal wiring, and legal/FinTech compliance (v0.3.0)
+- 9859d9a7 - fix: production-readiness hardening across FinCEN caps, security headers, DB readiness, and CI/CD (v0.3.1)
+- 48a12e95 - security: Round 1 hardening (v0.3.2) - auth, battle proxy, Lua sandbox, spend reservation, CSWSH/CSP, nginx
+- cef37824 - security: Round 2 hardening (v0.3.3) - remediate all 31 audit findings (13 High, 12 Medium, 6 Low) + CI fix
+- 435164d5 - security: Round 3 hardening (v0.3.4) - Lua ReDoS/heap/xpcall sandbox, standalone battle-host auth, docker-proxy hardening
+
+## 2026-12-09T23:08:40-05:00 to 2026-12-10T00:52:18-05:00
+
+Range: dd6a9a21..72e93b96
+
+- 852102dd - Enable 1-6 player LAN/HTTPS playtesting with same-origin 3D battle proxy and host controls
+- 72e93b96 - Harden production builds, security guards, rate limits, and health probes
+
+## 2026-12-09T13:12:55-05:00 to 2026-12-09T13:31:45-05:00
+
+Range: a452ad15..dd6a9a21
+
+- f7c86738 - Fix live gameplay loop, 3D battle handoff, gRPC WS upgrade, and CI gates
+- 05902ec0 - Fix Windows CI: suppress SDK C4865 for joltc-sys and canonicalize temp_dir in build_set test
+- dd6a9a21 - Fix Windows CI: use -wd4865 in CL to avoid MSYS2 path conversion
+
+## 2026-12-09T07:00:35-05:00 to 2026-12-09T07:00:35-05:00
+
+Range: 2fd11878..a452ad15
+
+- a452ad15 - feat(gameplay): live tabletop-to-3D-battle handoff, gRPC-over-WS playground streaming, pacing & test fixes
+
+## 2026-12-08T22:24:12-05:00 to 2026-12-09T01:31:23-05:00
+
+Range: 60533695..2fd11878
+
+- 77ac2789 - docs: add Rust style guide, subsystem status matrix, and update AGENTS.md & README.md
+- c6df234f - chore: prune 13 unused/superseded crates and legacy plan artifacts
+- e8048a78 - feat(workflow): implement df-workflow SQLite queue, devlog, and safe cleanup crate
+- 4d90944c - feat(server): wire df-server production composition and df-runner binary
+- bce566c2 - feat(narrative): wire df-world, df-experience, and combat gauntlet bridge into df-table-host
+- d0cff31c - feat(battle): add gRPC-over-WebSocket streaming, 5-wave gauntlet, and TV/phone UX
+- ab050855 - feat(mcp): wire structured df-observe logging and JSON-RPC 2.0 MCP toggle CRUD
+- f0071a18 - style: enforce planning/rust-style-guide.md across all 53 workspace crates
+- f5cad682 - chore: commit remaining playground, planning, and countersplat updates
+- 1ccdacb0 - feat(battle): add df-rig crate and battle host models, narration facts, and feed words
+- fae53bef - feat(table): add audio cost tracking, music cache, and seat saves
+- d6a7369f - chore(assets): commit playground media, layouts, personas, saves, and settings
+- 35ae1069 - docs: update README build commands and directory table for current workspace
+- 08f64538 - Add Bell Before Dusk climax battle tech demo and fix narration, handset sync, and music toggle
+- cda6871b - feat: require hero portrait & reference pack before start, 3D Jolt tabletop dice, and gpt-image-2.6-flare default
+- ec89b1db - perf: hot-path optimizations across battle render/script, table engine/rules, RPC bridge, providers/imagery, plus idle-plate cap & 3D dice zoom
+- 85923a4d - perf+ux: Wave 2 hot-path optimizations across battle/narrative/world/tempo/observe/table-host + hide 0-ware shops and seed Turn-1 map place
+- 08903b73 - perf: Wave 3 hot-path optimizations across battle-hand/rig, encounter/interaction/content, playground DOM/audio, and layout/model/types/session
+- 2fd11878 - perf+ux: Wave 4 hot-path optimizations across persistence/server/hosted/runner/auth/campaign/customer/commerce/finance/portal/account + Story Map Turn-1 fallback
+
+## 2026-12-08T11:12:31-05:00 to 2026-12-08T14:52:28-05:00
+
+Range: 331ee561..60533695
+
+- 65b843aa - Battlefield: Bloodied and bleeding show red blood drops
+- acc062b8 - Battlefield: stand-in figures are near-black with a rim light in their side's colour
+- 5708076a - Battle models: Maren's Tripo mesh, a fal generator, a turn-to-+Z tool and the rig-reuse design
+- d374d137 - Battle models: Maren rigged by Meshy (mixamo skeleton) with walk, run and a spell cast; the battle animation set
+- 65859e33 - Battle models: Kaelen, Wren, Vex, Lyra and Bram meshed by Tripo and rigged by Meshy (mixamo); the ledger writes under a lock
+- 60533695 - Battle models: six Meshy battle clips (stance, attack, heavy chop, archery, hit reaction, dying) and the generator's --clip-only
+
+## 2026-12-08T05:10:53-05:00 to 2026-12-08T10:59:59-05:00
+
+Range: fa76ddea..331ee561
+
+- 65132f53 - Battle UI: house look for the battlefield, phone battle page with server-checked legal actions
+- baa1dae3 - Battlefield: Vex, Lyra and Bram figures cut from their reference sheets
+- b5b7d378 - Battle host: 4x faster ticks, play/dev routers, HeroSeats port, integration plan
+- 9b4e82c7 - Battle: physics dice, camera feel, condition shaders, church demo, audio, music, opening, finisher
+- bedfeb6b - Battle: the battle waits for its dice moments; panels clear the dice surround
+- c2ca9e63 - Battle feed: climbing moves, falls and cancelled moves have words
+- 9093b2b8 - Battlefield: golden glowing grid with waves, ripple reveal and fades; turn order stays up
+- 331ee561 - Battle: Bloodied status, a poisoners preset with --preset, designed stand-in figures
+
+## 2026-12-07T20:28:34-05:00 to 2026-12-08T01:23:00-05:00
+
+Range: 09620c3f..fa76ddea
+
+- 8306750f - Story play round 8: finds, repeats, refusals, companions, dangers, endings
+- 67fc7c38 - Story play follow-up: run 7 results and the round-9 items
+- 63faac26 - Dev fight command: run a seeded tactical fight and print it or write an HTML replay
+- 50336346 - Battle in Lua: owner decision and the four-agent contract
+- 4497891d - Battle dev server on 7890 with CounterSplat's splat engine and the Lua runtime
+- 8b0f4c50 - Battle contract: what the Lua runtime settled
+- d284a469 - Battle in Lua: first rules, stat data, gameplay scripts and scenes
+- e3a4dbdd - Battle contract: floor heights, walls and pathing split
+- 51548298 - Battle dev server plays the Lua battle on the splat battlefield
+- f5b67c84 - Battle grid: floor heights and walls from the scan's voxels
+- 7617cf6c - Battlefield: 3D avatar stand-ins, grid at floor heights, wall and climb marks
+- 96a0cc27 - df-battle --party: the game's hero sheets join the battle
+- 46670100 - Battle in Lua: hero sheets, Cleric casting, pathing, presets, smarter tactics
+- a3dbc6ad - Battlefield camera follows the active combatant
+- acf698b3 - Battle: tilt-shift pass, caster tactics fixes, every-rule plan
+- 9856fbe3 - Battle contract: line of fire and areas of effect
+- 7865e103 - Battle grid: 3D sight and cover queries (cover3d, sight3d)
+- f342856f - Battle: Haiku worker slices and a cargo-free Lua test script
+- 571b56c9 - Battle: 3D sight and cover from the voxels; worded feed lines
+- a14613b9 - Battle: feature hook layer, use records, recursive Lua test runner
+- 867ec2ec - Battle Lua: Rogue, Fighter, Wizard features; class data; spell and monster slices; play-style tests
+- c45f88e7 - Battle Lua: Cleric and Life Domain features with tests
+- 8427aa6c - Battle Lua: Paladin and Oath of Devotion features with tests
+- bcc94c29 - Battle Lua: Bard and College of Lore features with tests
+- 6d3a9ccd - Battle Lua: Ranger and Hunter features with tests
+- 502e8444 - Battle Lua: Sorcerer and Draconic Sorcery features with tests
+- cc7f38e2 - Battle Lua: Druid and Circle of the Land features with tests
+- 5acd2995 - Battle Lua: SRD feats and epic boons with tests
+- e54c245b - Battle Lua: Barbarian, Monk, Warlock and species traits with tests
+- 54585af1 - Battle Lua: melee weapon tests (every weapon, properties, reach, thrown)
+- 00952a2c - Battlefield: line of fire, area templates, inspect; class play-style tactics
+- 0c9b47bc - Built interfaces: df-battle-host, df-battlefield and the Lua test runner
+- 7636f823 - Battle Lua: area-of-effect engine and 3D line of fire
+- d0ddbfde - Battle Lua: ranged weapon tests (every weapon, range, ammunition, cover)
+- b0a74b5a - Battle Lua: area placement, Evasion and Pack Tactics play-style scenarios
+- 6653e8f5 - Battle Lua: 1st-level spells M-Z with tests
+- 63881a95 - Battle Lua: 6th-level spells with tests
+- b9a1bd25 - Battle Lua: 9th-level spells; weapon mastery, unarmed and improvised tests
+- 6b459cf6 - Battle Lua: 5th- and 7th-level spells with tests
+- c5f1e1d6 - Battle Lua: 3rd-level spells A-L with tests (Fireball, Counterspell, Haste...)
+- 77c71dda - Battlefield: attack lunge before the move when the attack came first; line lengths
+- d9ef4f98 - Battle Lua: 8th-level spells with tests
+- c355a434 - Battle Lua: 2nd-level spells M-Z with tests
+- 0ecf1875 - Battle Lua: CR 1/4 monsters (32 stat blocks) with tests
+- df104f18 - Battle Lua: 1st-level spells A-L with tests
+- 772c0abf - Battle Lua: 4th-level spells with tests
+- 4d1305b6 - Battle Lua: 3rd-level spells M-Z with tests (Spirit Guardians, Revivify, Slow...)
+- afbbbcc2 - Battle Lua: CR 1 monsters (27 stat blocks) with tests
+- 866acdd5 - Battle Lua: 2nd-level spells A-L with tests
+- 58886b94 - Battle Lua: weapon proficiency, Two-Handed and shield, Loading, sight rules
+- 231b7140 - Battle Lua: CR 1/2 monsters (27 stat blocks) with tests
+- cb98dc2e - Battle Lua: hero builds for all 12 classes at levels 1, 5, 11 and 20
+- c4772667 - Battle Lua: tactics use 3D cover; Spirit Guardians and cover-seeking scenarios
+- c85aac0b - Battle Lua: CR 1/8 monsters; Cleave-on-a-kill and Pact Magic tests
+- 8f2d8cb4 - Battle Lua: CR 9+ monsters (61 stat blocks incl. dragons and legendaries) with tests
+- 1d0d8b9c - Battle Lua: heroes get every class, subclass, species and feat feature, levels 1-20
+- 66be65ee - Battle Lua: broken data slices are skipped and reported; shared monster traits; CR 5-8 band
+- 1334c044 - Battle Lua: Goblin Warrior AC already includes its shield
+- ea764320 - Battle Lua: Erinyes and Marilith use the shared Parry trait
+- a85664dd - Battle Lua: CR 2 monsters (42 stat blocks) with tests
+- 1ee2b42c - Battle: a fixed data file reloads its dependents live; CR 1/2 on shared traits
+- 056a8773 - Battle Lua: monster actions, recharge 4-6/5-6/6, attack riders
+- 3100cd9a - Battle Lua: tactics use monster actions; dragon breath scenarios
+- 9efb07c0 - Battlefield: a data file that fails to load shows in the feed and as a badge
+- 0063f49c - Battle Lua: tactics score fear, charm and other condition actions
+- ba9cc96d - Battle Lua: spell engines (zones, summons, forms, Counterspell), legendary actions
+- 0a188e44 - Battle Lua: weapon choice scenarios; attack riders and Cleave in tactics
+- 0fc00ba1 - Battle Lua: cantrips live (range refusals, dice at 11/17); level 1 M-Z pendings named
+- 4d055abd - Battle Lua: level 2 M-Z pending reasons name their real blocker
+- 1bb5fa3b - Battle Lua: Greater Restoration, Telekinesis, Divine Word live
+- b92c4894 - Battle Lua: Animal Shapes, Mind Blank, Power Word Stun, Acid Arrow and level 2 A-L live
+- 406321e9 - Battle Lua: level 3 A-L tests live (Hypnotic Pattern cube, upcasts, Dispel Magic checks)
+- ed14234e - Battle Lua: Chain Lightning, Harm, Blade Barrier and Wall of Thorns live
+- 365820b4 - Battle Lua: Shapechange, True Polymorph, Wish (duplicate a spell) live
+- 86f61485 - Battle Lua: level 4 live (Black Tentacles, Wall of Fire, Guardian of Faith, Polymorph, Stoneskin, Fire Shield...)
+- 700f8192 - Battle Lua: level 3 M-Z live (Slow, Sleet Storm, Stinking Cloud, Wind Wall, Revivify, Protection from Energy, Plant Growth)
+- ff50439d - Battle Lua: level 1 A-L live (Entangle, Grease, Faerie Fire, Ice Knife, Chromatic Orb, Hex, Guiding Bolt...)
+- 4bc2dcca - Battle Lua: mastery scenarios (Nick, Slow, Graze, Vex, Push) and hit-chance Graze scoring
+- 8cc22feb - Battle Lua: core hooks wired, monster spellcasting, walls, banishing, Time Stop
+- 484a1790 - Battle Lua: cantrip tests run unguarded; spell kit status-hook probe marks itself a status
+- b5c42d92 - Battle Lua: CR 1/8 band complete (crab grapple DC, Flyby, Noble Parry from data)
+- 8855f6a8 - Battle Lua: level 4 spells that wait on summons/hooks are refused instead of resolving as plain damage
+- 45070a2e - Battle Lua: Searing Smite, Mage Armor, Protection from Evil and Good live
+- 392c60b3 - Battle Lua: Wall of Ice panels live; Gate and Prismatic Wall refused until supported
+- 8c17f47e - Battle Lua: cleric and rogue negative scenarios also assert the turn did something
+- 0bb47858 - Battle Lua: Haste AC, Fear repeat save, Gaseous Form, Bestow Curse, Barkskin, Blur, Flaming Sphere live; CR 1/2 mephit spellcasting and charges
+- b6b6225c - Battle Lua: Maze banishes, Antimagic Field zone; CR 1 breaths, Dryad spells, Goblin Boss Redirect Attack, Life Drain, Web
+- 54aa7357 - Battle Lua: Wall of Force, Wall of Stone panels, Dispel Evil and Good, Mislead live
+- 1346313f - Battle Lua: Divine Smite, Ensnaring Strike, Feather Fall, Hellish Rebuke live
+- 03e25a24 - Battle Lua: CR 1/4 band (charges add damage, condition durations, Steam Mephit, Giant Owl/Priest spellcasting)
+- 6d4ee77a - Battle Lua: CR 3-4 band (wyrmling breaths, visages, hag/couatl/incubus spells, grapple riders)
+- 763c25dc - Battle Lua: Magic Weapon, Mirror Image (a die per duplicate), Warding Bond, Protection from Poison, Ray of Enfeeblement, Shining Smite live
+- 7676411e - Battle Lua: CR 2 band (dragon breaths, charges, Ghast paralysis, grapple DCs, Cultist/Druid/Priest spells)
+- 29bd19b2 - Battle Lua: class and weapon placeholder tests become real tests or printed PENDINGs
+- 28ad9235 - Battle Lua: Finger of Death zombies, Divine Word banishing, Fire Storm, Delayed Blast Fireball live
+- e9886f63 - Battle Lua: core hooks wave 2, class features on hooks, monster bands complete
+- a576fcea - Battle Lua test runner: a test with no check fails; PENDING tests are counted apart
+- 377661e6 - Battle Lua: tactics choose Metamagic (Quickened, Twinned, Heightened, Careful) and Sculpt Spells
+- b8cbd45e - Battle Lua: tactics counter big spells and let cantrips through; Repelling Blast off a ledge
+- ace77a2e - Battle Lua: spell tokens, per-beam Repelling Blast, Extended Spell everywhere, Font of Inspiration
+- 61d2aed1 - Battle Lua: token spells, monster riders wave 3, class follow-ups, dragging and swimming, style coverage
+- c1af03e9 - Battle Lua: token commands for the AI, Arcane Hand options, Conjure Elemental trigger, Roper Reel
+- eaf81fc1 - Battle Lua: cr_9_plus actions run from the SRD; replace-one-attack save actions; suite green
+- c28353e0 - Battlefield: colour grade, film-shutter motion blur, replay with seek and divergence, spell VFX
+- fa76ddea - Battlefield: panels draw above figure labels, perf panel width cap, feed words for saves and class actions
+
+## 2026-12-07T05:16:17-05:00 to 2026-12-07T08:40:08-05:00
+
+Range: 1d587602..09620c3f
+
+- 4fd659f2 - CHANGELOG: record the commits from 2026-11-30 to 2026-12-07
+- 1e33a896 - Story play follow-up list from the 2026-12-07 phone playthrough
+- 09620c3f - Story play follow-up: add the unbuilt and never-exercised mechanics
+
 ## 2026-12-07T05:16:03-05:00 to 2026-12-07T05:16:03-05:00
 
 Range: 50090fc6..1d587602 (one commit; shorter final block)
