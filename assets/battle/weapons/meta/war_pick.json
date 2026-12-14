@@ -1,0 +1,32 @@
+{
+  "id": "war_pick",
+  "class": "one_handed_hafted",
+  "length_m": 0.74,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.022737019,
+    0.018701663
+  ],
+  "handle_run_m": [
+    0.12161938,
+    0.28377855
+  ],
+  "tip_offset_m": [
+    -0.0015351181,
+    0.5036625,
+    0.014810331
+  ],
+  "blade_base_m": [
+    0.0,
+    0.3147891,
+    0.0
+  ],
+  "grip_cant_deg": 0.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "left_hip"
+}

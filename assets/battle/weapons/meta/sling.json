@@ -1,0 +1,32 @@
+{
+  "id": "sling",
+  "class": "thrown",
+  "length_m": 0.32,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.0074583534,
+    0.010102959
+  ],
+  "handle_run_m": [
+    0.077470034,
+    0.052479703
+  ],
+  "tip_offset_m": [
+    -0.0019366158,
+    0.24250002,
+    -0.0017065324
+  ],
+  "blade_base_m": [
+    0.0,
+    0.16975002,
+    0.0
+  ],
+  "grip_cant_deg": 8.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "left_hip"
+}

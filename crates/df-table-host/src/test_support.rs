@@ -152,6 +152,23 @@ pub async fn start(files: &[(&str, &str)]) -> Running {
         directory.path().to_path_buf(),
         playground_files,
     ));
+    // Install offline services before routing starts. The studio and text runtime are
+    // write-once, so replacing them after the listener starts races with the real providers.
+    let text = Arc::new(crate::text::TextRuntime::new(
+        crate::text::BackendChoice::Scripted(
+            Arc::new(df_ai::text_fixture::ScriptedBackend::new(
+                Vec::<df_ai::text::TextOutcome>::new(),
+                Arc::default(),
+            )),
+            None,
+        ),
+        Arc::new(|_| {}),
+    ));
+    let images = Arc::new(crate::imagegen::ImageGenerator::new(Arc::new(
+        crate::imagegen::backend::SwitchedOff,
+    )));
+    state.set_text(Arc::clone(&text));
+    state.set_look(Arc::new(crate::look::LookStudio::new(images, text)));
     let listener = server::bind(0).await.expect("binds an ephemeral port");
     let port = listener.local_addr().expect("has an address").port();
     let (stop, stopped) = oneshot::channel();

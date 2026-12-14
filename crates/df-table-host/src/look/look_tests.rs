@@ -274,7 +274,8 @@ async fn a_lock_in_whose_sheet_fails_still_locks_the_hero_with_its_portrait_ref_
     let ask = LookLockAsk {
         draft: LookDraft::default(),
     };
-    // No three-view template is chosen, so the sheet fails before any picture is asked for.
+    // With no template the studio falls back to the portrait. The test image provider
+    // refuses the sheet, and the original portrait must still be locked in.
     let view = studio.lock(state, 1, ask, true).await.unwrap();
     let lock = view.lock.unwrap();
     assert_eq!(lock.hero, hero);
@@ -292,7 +293,7 @@ async fn a_lock_in_whose_sheet_fails_still_locks_the_hero_with_its_portrait_ref_
     assert_eq!(
         record.pack.sheet,
         PackStatus::Failed {
-            cause: PictureFailure::NoTemplate
+            cause: PictureFailure::Backend
         }
     );
 }

@@ -12,6 +12,65 @@ use serde::{Deserialize, Serialize};
 use crate::figures::heights;
 use crate::wire::{CombatantVisual, CreatureSize};
 
+/// Select the built-in rig consistently for both the rendered cast and the
+/// host's motion clock. Explicit custom visuals are handled by the caller.
+pub fn battle_art<'a>(id: &str, kind: &'a str, sprite: Option<&'a str>) -> Option<&'a str> {
+    // The shared paper standee predates the captain's dedicated rig.
+    if kind == "bandit_captain" && sprite == Some("bandit") {
+        return Some(kind);
+    }
+    if matches!(
+        sprite,
+        Some(
+            "maren"
+                | "kaelen"
+                | "wren"
+                | "vex"
+                | "lyra"
+                | "bram"
+                | "goblin"
+                | "bandit"
+                | "skeleton"
+                | "zombie"
+                | "ogre"
+                | "cultist"
+                | "bandit_captain"
+                | "assassin"
+                | "berserker"
+                | "knight"
+        )
+    ) {
+        return sprite;
+    }
+    match id {
+        // The stock opening fighter's portrait and sheet describe a dwarf.
+        // Keep the generic fighter fallback for unassigned human avatars.
+        "hero_fighter" if kind != "paladin" && sprite == Some("hero-1") => return Some("wren"),
+        "hero_fighter" => return Some("kaelen"),
+        "hero_archer" | "high_priestess_lyra" => return Some("lyra"),
+        "hero_wizard" => return Some("maren"),
+        "hero_cleric" => return Some("wren"),
+        _ => {}
+    }
+    Some(match kind {
+        "fighter_melee" | "fighter" | "guard" | "guard_captain" | "warrior_infantry"
+        | "warrior_veteran" | "paladin" => "kaelen",
+        "fighter_longbow" | "archer" | "scout" | "ranger" | "spy" | "rogue" => "lyra",
+        "barbed_devil" | "wizard" | "mage" | "sorcerer" | "warlock" | "archmage" | "witch"
+        | "cult_fanatic" => "maren",
+        "monk" | "priest" | "cleric" | "pirate" | "acolyte" => "wren",
+        "goblin" | "goblin_boss" | "goblin_warrior" | "goblin_minion" | "goblin_archer" => "goblin",
+        "bandit" => "bandit",
+        "cultist" | "bandit_captain" | "berserker" | "assassin" | "knight" => kind,
+        "skeleton" => "skeleton",
+        "zombie" => "zombie",
+        "ogre" => "ogre",
+        "tough" | "tough_boss" | "gladiator" | "orc" | "orc_warrior" | "pirate_captain"
+        | "barbarian" => "bram",
+        _ => return sprite,
+    })
+}
+
 /// What a figure is doing, as the page reads it from the feed. Closed: the animator has a
 /// trigger for each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
@@ -448,9 +507,11 @@ pub struct Resolved {
 pub struct CharacterEntry {
     /// Its rigged model (skinned GLB) in the models folder.
     pub model: String,
-    /// The species (`assets/battle/data/heights.json`) and size its hero sheet gives: it stands
-    /// as tall as that species at that size ([`CharacterEntry::height_m`]).
-    pub species: String,
+    /// Optional playable species (`assets/battle/data/heights.json`): when set, the figure stands
+    /// as tall as that species at `size`; when omitted (monsters with no playable species), it
+    /// stands at `size`'s height from `heights.json` ([`CharacterEntry::height_m`]).
+    #[serde(default)]
+    pub species: Option<String>,
     pub size: CreatureSize,
     /// The bone naming convention of its rig (`skeletons.json`).
     pub convention: String,
@@ -459,11 +520,14 @@ pub struct CharacterEntry {
 }
 
 impl CharacterEntry {
-    /// How tall it stands on the battlefield, in metres: its species' height at its size
-    /// (`figures::heights`), the one rule every figure kind stands by; `None` when the table
-    /// lacks that species at that size (`ModelManifest::validate` refuses it).
+    /// How tall it stands on the battlefield, in metres: its species' height at its size when a
+    /// species is named (`figures::heights`), or its size's height when omitted (monsters);
+    /// `None` when a named species is missing at that size (`ModelManifest::validate` refuses it).
     pub fn height_m(&self) -> Option<f32> {
-        heights().species_m(&self.species, self.size)
+        match self.species.as_deref() {
+            Some(species) => heights().species_m(species, self.size),
+            None => Some(heights().size_m(self.size)),
+        }
     }
 }
 
@@ -505,6 +569,56 @@ fn as_imported() -> f32 {
     1.0
 }
 
+/// The shortest and tallest crown-to-sole height, in metres, an uploaded rig may be authored at
+/// and still be read as metres (a centimetre or inch export falls outside).
+const AUTHORED_METRIC_M: std::ops::RangeInclusive<f32> = 0.3..=12.0;
+/// A Large or bigger creature whose upload is authored shorter than this share of its size's
+/// height is scaled up to its size (a monster exported at human height).
+const LARGE_AUTHORED_SHARE: f32 = 0.75;
+
+/// How tall an uploaded custom rig stands, in metres, crown to sole: its species' height when
+/// the sheet names one, else the height it was authored at (an uploaded hero is modelled at its
+/// own height, as a built-in character's species height is), else its size's height
+/// (`size_m`) when the upload is not in metres or is a Large or bigger creature authored at
+/// human height. A size alone never shrinks an authored Medium-scale hero to a Small one: the
+/// battle reports heroes' sizes coarsely, and the built-ins ignore size the same way.
+pub fn custom_model_height_m(
+    species_m: Option<f32>,
+    size: CreatureSize,
+    size_m: f32,
+    authored_m: f32,
+) -> f32 {
+    if let Some(species_m) = species_m {
+        return species_m;
+    }
+    let large = matches!(
+        size,
+        CreatureSize::Large | CreatureSize::Huge | CreatureSize::Gargantuan
+    );
+    let metric = authored_m.is_finite() && AUTHORED_METRIC_M.contains(&authored_m);
+    if !metric || (large && authored_m < size_m * LARGE_AUTHORED_SHARE) {
+        size_m
+    } else {
+        authored_m
+    }
+}
+
+/// A step or roll can offset the standing model from its route. Once it
+/// falls, only its own route and physical reaction may move it. A neighbour
+/// crossing the same square cannot push the ragdoll's world anchor.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn ground_base(
+    pose: crate::figures::Pose,
+    route: [f32; 3],
+    posed: [f32; 3],
+) -> [f32; 3] {
+    if pose == crate::figures::Pose::Standing {
+        posed
+    } else {
+        route
+    }
+}
+
 impl ClipEntry {
     /// The part of a clip `duration_s` long that plays, `(from, to)` in seconds as imported.
     pub fn window(&self, duration_s: f32) -> (f32, f32) {
@@ -537,12 +651,50 @@ pub struct Locomotion {
     pub square_ms: [f64; 2],
 }
 
+/// What plays a rigged figure's motion (`motions.driver`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MotionDriver {
+    /// df-anim's motion machine over the motion database, for a figure whose rig and database
+    /// clips are in; any other figure keeps the manifest's clips.
+    #[default]
+    Engine,
+    /// The manifest's clips and procedural motions only.
+    Clips,
+}
+
+impl MotionDriver {
+    /// Its key in the manifest and in the page's log.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Engine => "engine",
+            Self::Clips => "clips",
+        }
+    }
+}
+
+/// The motion engine's database and driver (`motions`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MotionsEntry {
+    /// The motion database's index file (`df_anim::MOTION_DATABASE_FORMAT`), in the models
+    /// folder; its clips are the files it names, beside it.
+    pub index: String,
+    #[serde(default)]
+    pub driver: MotionDriver,
+}
+
 /// The models manifest (see the module).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelManifest {
     /// The bone naming convention table, in the models folder.
     pub skeletons: String,
+    /// The motion database the battle's motion cues are answered from and played by; without
+    /// it the battle has no cues and every figure plays the manifest's clips.
+    #[serde(default)]
+    pub motions: Option<MotionsEntry>,
     pub characters: BTreeMap<String, CharacterEntry>,
     pub clips: BTreeMap<String, ClipEntry>,
     pub states: BTreeMap<AnimState, StateEntry>,
@@ -789,6 +941,14 @@ impl ModelManifest {
                 path: self.skeletons.clone(),
             });
         }
+        if let Some(motions) = &self.motions
+            && !is_safe_manifest_path(&motions.index)
+        {
+            return Err(ModelManifestError::BadPath {
+                field: "motions.index".to_owned(),
+                path: motions.index.clone(),
+            });
+        }
         for (&state, entry) in &self.states {
             self.validate_state_entry(state, entry)?;
         }
@@ -872,7 +1032,7 @@ impl ModelManifest {
             if entry.height_m().is_none() {
                 return Err(ModelManifestError::UnknownSpecies {
                     character: character.clone(),
-                    species: entry.species.clone(),
+                    species: entry.species.clone().unwrap_or_default(),
                 });
             }
         }
@@ -892,10 +1052,13 @@ impl ModelManifest {
         self.art.get(art).map(String::as_str)
     }
 
-    /// Every file of the models folder the manifest lists: the convention table, each model and
-    /// each clip (the manifest itself is [`crate::wire::MODELS_MANIFEST_FILE`]).
+    /// Every file of the models folder the manifest lists: the convention table, the motion
+    /// database's index, each model and each clip (the manifest itself is
+    /// [`crate::wire::MODELS_MANIFEST_FILE`]; the motion database's clips are the index's to
+    /// list).
     pub fn files(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.skeletons.as_str())
+            .chain(self.motions.iter().map(|motions| motions.index.as_str()))
             .chain(self.characters.values().map(|entry| entry.model.as_str()))
             .chain(self.clips.values().map(|entry| entry.file.as_str()))
     }

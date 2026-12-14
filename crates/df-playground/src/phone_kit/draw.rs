@@ -18,6 +18,7 @@ use crate::phone_kit::glyph::PhoneGlyph;
 use crate::phone_kit::shell::{PhoneHeader, Pill, TabKey};
 
 pub mod act;
+pub mod creator;
 #[cfg(debug_assertions)]
 pub mod gallery;
 pub mod nav;
@@ -194,8 +195,76 @@ pub fn body(document: &Document, panels: &PhonePanels) -> Result<Element, JsValu
     if let Some(roll) = &panels.roll {
         append(&body, &roll::panel(document, roll)?)?;
     }
-    for item in &panels.blocks {
-        append(&body, &page::block(document, item)?)?;
+    if panels.talk.is_some() {
+        let mut talk_field = None;
+        let mut talk_buttons = None;
+        for item in &panels.blocks {
+            match item {
+                crate::phone_kit::page::Block::Field {
+                    id: Some(id),
+                    value,
+                    placeholder,
+                    ..
+                } if id == crate::pages::screens::TALK_FIELD_ID => {
+                    talk_field = Some((id.as_str(), value.as_str(), placeholder.as_str()));
+                }
+                crate::phone_kit::page::Block::Buttons { buttons } => {
+                    talk_buttons = Some(buttons.as_slice());
+                }
+                other => append(&body, &page::block(document, other)?)?,
+            }
+        }
+        if let Some((id, value, placeholder)) = talk_field {
+            let bar = element(document, "div", "composer composer-talk")?;
+            let row = element(document, "div", "composer-row")?;
+            let mut send_spec = None;
+            if let Some(specs) = talk_buttons {
+                for spec in specs {
+                    if spec.kind == crate::phone_kit::shell::ButtonKind::Primary {
+                        send_spec = Some(spec);
+                        continue;
+                    }
+                    let btn =
+                        crate::dom::text_element(document, "button", "composer-mic", &spec.label)?;
+                    btn.set_attribute("type", "button")?;
+                    if !spec.enabled {
+                        btn.set_attribute("disabled", "")?;
+                    }
+                    if let Some(action) = &spec.action {
+                        crate::dom::set_action(&btn, action)?;
+                    }
+                    append(&row, &btn)?;
+                }
+            }
+            let wrap = element(document, "div", "composer-field-wrap")?;
+            let input = element(document, "input", "composer-field")?;
+            input.set_attribute("type", "text")?;
+            input.set_attribute("id", id)?;
+            input.set_attribute("value", value)?;
+            input.set_attribute("placeholder", placeholder)?;
+            input.set_attribute("aria-label", "Message")?;
+            input.set_attribute("enterkeyhint", "send")?;
+            append(&wrap, &input)?;
+            append(&row, &wrap)?;
+            if let Some(spec) = send_spec {
+                let btn =
+                    crate::dom::text_element(document, "button", "composer-send", &spec.label)?;
+                btn.set_attribute("type", "button")?;
+                if !spec.enabled {
+                    btn.set_attribute("disabled", "")?;
+                }
+                if let Some(action) = &spec.action {
+                    crate::dom::set_action(&btn, action)?;
+                }
+                append(&row, &btn)?;
+            }
+            append(&bar, &row)?;
+            append(&body, &bar)?;
+        }
+    } else {
+        for item in &panels.blocks {
+            append(&body, &page::block(document, item)?)?;
+        }
     }
     if let Some(empty) = &panels.empty {
         append(&body, &shell::empty(document, empty)?)?;

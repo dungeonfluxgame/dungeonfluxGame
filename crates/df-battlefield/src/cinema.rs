@@ -22,12 +22,12 @@ use crate::wire::{BattleView, CombatantView, FeedLine, GradeSettings};
 /// How long a two-shot holds after its blow lands, in milliseconds.
 const TWO_SHOT_AFTER_MS: f64 = 700.0;
 /// How long the camera settles on a fallen combatant, in seconds.
-const DEATH_BEAT_S: f32 = 1.8;
+const DEATH_BEAT_S: f32 = crate::beats::FALL_INSERT_MS as f32 * 0.001;
 /// A number with nothing landing to place it starts this high up its combatant, as a share of
 /// its height.
 const CHEST_SHARE: f32 = 0.6;
-/// How much a death beat darkens the picture at its height, in stops.
-const DEATH_DARKEN_EV: f32 = 0.25;
+/// Keep dark cloth and stone readable during the desaturated fall insert.
+const DEATH_LIFT_EV: f32 = 0.12;
 /// How long a two-shot glides out of the way of a dice moment, an opening or a finisher (and
 /// back), in seconds: a layout change, never a cut.
 const SHOT_GATE_GLIDE_S: f32 = 0.6;
@@ -74,6 +74,7 @@ impl FeelControls {
 
 pub struct Cinema {
     feel: CameraFeel,
+    reactions: crate::beats::ReactionMatte,
     controls: Option<FeelControls>,
     floaters: Option<Floaters>,
     /// The page's clock on the last advance.
@@ -96,6 +97,7 @@ impl Cinema {
     pub fn new(document: &Document, panel: &mut ControlPanel, settings: FeelSettings) -> Self {
         Self {
             feel: CameraFeel::new(settings),
+            reactions: Default::default(),
             controls: FeelControls::new(panel, &settings),
             floaters: Floaters::new(document),
             page_ms: 0.0,
@@ -134,10 +136,16 @@ impl Cinema {
         let newest = |battle: &BattleView| battle.feed.last().map_or(0, |line| line.seq);
         if newest(after) < newest(before) {
             self.feel.clear();
+            self.reactions = Default::default();
             if let Some(floaters) = &mut self.floaters {
                 floaters.clear();
             }
             return;
+        }
+        if before.active != after.active
+            && let Some(numbers) = &mut self.floaters
+        {
+            numbers.finish_group();
         }
         let grid = &after.grid;
         let chest_of = |id: &str| {
@@ -176,14 +184,46 @@ impl Cinema {
             if let Some(kick) = beat.kick {
                 // A fall waits for the last roll leading to it (the damage); a hit for its own.
                 let after_ms = match kick {
-                    Kick::Death { .. } => landed.last_ms,
+                    // Let the physical damage die finish its reveal before the
+                    // camera cuts to the casualty. The fall itself starts on time.
+                    // Area damage reveals together. A single casualty gets
+                    // its insert before the camera starts following the next
+                    // actor, while melee keeps its full die reveal.
+                    Kick::Death { ref id } if crate::beats::group_target(fresh, id) => {
+                        landed.last_ms + crate::beats::AREA_FALL_MS
+                    }
+                    // Cut on movement while the defender is still falling.
+                    // The result remains visible in the lower matte.
+                    Kick::Death { .. } => landed.last_ms + 460.,
                     _ => landed.first_ms,
                 };
-                self.feel.add(beat.at_ms.max(after_ms), kick);
+                let at = beat.at_ms.max(after_ms);
+                match kick {
+                    Kick::Hit { .. } => {
+                        self.reactions
+                            .schedule(at, landed.first_ms, crate::beats::NUMBER_MS)
+                    }
+                    Kick::Death { .. } => {
+                        // Bridge the damage reveal, the physical collapse and
+                        // the delayed close-up, even for the final casualty.
+                        let start = landed.last_ms.max(now_ms).min(at);
+                        self.reactions.schedule(
+                            start,
+                            landed.last_ms,
+                            at - start + crate::beats::FALL_INSERT_MS,
+                        );
+                    }
+                    _ => {}
+                }
+                self.feel.add(at, kick);
+            }
+            if beat.number.as_ref().is_some_and(|n| n.kind.is_damage()) {
+                self.reactions
+                    .schedule(beat.at_ms, landed.last_ms, crate::beats::NUMBER_MS);
             }
             if let (Some(number), Some(floaters)) = (beat.number, &mut self.floaters) {
                 let colour = number.family.and_then(|family| stage.family_colour(family));
-                floaters.add(beat.at_ms.max(landed.last_ms), number, colour);
+                floaters.add(beat.at_ms, landed.last_ms, number, colour);
             }
         }
     }
@@ -196,6 +236,8 @@ impl Cinema {
         let stage_ms = self.feel.advance(page_ms);
         for id in self.feel.take_fallen() {
             director.beat(&id, stage_ms, DEATH_BEAT_S);
+            self.reactions
+                .schedule(stage_ms, page_ms, crate::beats::FALL_INSERT_MS);
         }
         let events = self.feel.take_log();
         for event in &events {
@@ -207,6 +249,10 @@ impl Cinema {
         }
         stage.record_feel(events, LogClock::Play);
         stage_ms
+    }
+
+    pub fn reacting(&mut self) -> bool {
+        self.reactions.active(self.feel.stage_ms(), self.page_ms)
     }
 
     /// A blow or spell by or against a modelled figure, from chest point `from` to `to`: unless
@@ -232,7 +278,7 @@ impl Cinema {
     /// `frame` moved by the camera's feel; `clear` when nothing holds the screen (the opening or a
     /// finisher; a dice moment's tray sits in a corner, clear of a two-shot), else a two-shot
     /// glides out of their way.
-    pub fn film(&mut self, frame: CameraFrame, clear: bool) -> CameraFrame {
+    pub fn film(&mut self, frame: CameraFrame, clear: bool, directed: bool) -> CameraFrame {
         let elapsed_s = self
             .gate_ms
             .replace(self.page_ms)
@@ -243,11 +289,7 @@ impl Cinema {
             .shot_gate
             .step(open, SHOT_GATE_GLIDE_S, elapsed_s)
             .clamp(0.0, 1.0);
-        let mut feel = self.feel.feel(self.page_ms);
-        if let Some(shot) = &mut feel.shot {
-            shot.weight *= gate;
-        }
-        frame.felt(&feel)
+        frame.felt(&self.feel.feel(self.page_ms).for_camera(directed, gate))
     }
 
     /// `grade` with the death beat's colour taken out.
@@ -256,16 +298,23 @@ impl Cinema {
         GradeSettings {
             saturation: grade.saturation * (1.0 - grey),
             vibrance: grade.vibrance * (1.0 - grey),
-            exposure_ev: grade.exposure_ev - DEATH_DARKEN_EV * grey,
+            exposure_ev: grade.exposure_ev + DEATH_LIFT_EV * grey,
             ..*grade
         }
     }
 
     /// Places the floating numbers as `camera` sees them on a page `css` wide and high, at the
     /// stage's clock `stage_ms`.
-    pub fn place(&mut self, camera: &CameraFrame, css: (f32, f32), stage_ms: f64) {
+    pub fn place(
+        &mut self,
+        camera: &CameraFrame,
+        css: (f32, f32),
+        stage_ms: f64,
+        occupied: &[[f32; 4]],
+        reaction: impl Fn(&str) -> Option<([f32; 3], bool)>,
+    ) {
         if let Some(floaters) = &mut self.floaters {
-            floaters.place(camera, css, stage_ms);
+            floaters.place(camera, css, stage_ms, self.page_ms, occupied, reaction);
         }
     }
 }

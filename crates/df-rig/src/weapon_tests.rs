@@ -1,4 +1,7 @@
-use serde_json::json;
+use std::fs;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
 
 use crate::error::{GlbCause, RigError, WeaponCause};
 use crate::glb::pack_glb_chunks;
@@ -6,8 +9,14 @@ use crate::math::{Quat, Transform, Vec3};
 use crate::rig::{Picture, PictureKind, RigidMesh};
 use crate::socket::WeaponSocket;
 use crate::weapon::{
-    WEAPON_CLASS_COUNT, WeaponClass, WeaponMeta, normalize_weapon_glb, pack_rigid_mesh_glb,
+    WEAPON_CLASS_COUNT, WeaponClass, WeaponMeta, measure_weapon_handle, normalize_weapon_glb,
+    pack_rigid_mesh_glb, regrip_weapon_glb,
 };
+
+/// The baked weapon library the battle draws, found through its `manifest.json`.
+fn baked_weapons_directory() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/battle/weapons")
+}
 
 struct MeshBuilder {
     positions: Vec<[f32; 3]>,
@@ -68,6 +77,43 @@ impl MeshBuilder {
         }
     }
 
+    /// Appends a closed cylinder about the `Y` axis from `y0` to `y1`, a corner on `+X`.
+    fn add_cylinder(&mut self, radius: f32, y0: f32, y1: f32, sides: u32) {
+        let rim = |side: u32, y: f32| {
+            let angle = std::f32::consts::TAU * side as f32 / sides as f32;
+            [radius * angle.cos(), y, radius * angle.sin()]
+        };
+        for side in 0..sides {
+            let base = self.positions.len() as u32;
+            for corner in [
+                rim(side, y0),
+                rim(side + 1, y0),
+                rim(side + 1, y1),
+                rim(side, y1),
+                [0.0, y0, 0.0],
+                [0.0, y1, 0.0],
+            ] {
+                self.positions.push(corner);
+                self.normals.push([0.0, 1.0, 0.0]);
+                self.uvs.push([0.5, 0.5]);
+            }
+            self.indices.extend_from_slice(&[
+                base,
+                base + 2,
+                base + 1,
+                base,
+                base + 3,
+                base + 2,
+                base + 4,
+                base,
+                base + 1,
+                base + 5,
+                base + 2,
+                base + 3,
+            ]);
+        }
+    }
+
     fn transform_all(&mut self, transform: Transform) {
         let matrix = transform.matrix();
         for pos in &mut self.positions {
@@ -95,6 +141,13 @@ impl MeshBuilder {
             base_colour_factor: [1.0, 0.9, 0.8, 1.0],
             normal_map: None,
             metallic_roughness: None,
+            metallic_factor: 1.0,
+            roughness_factor: 1.0,
+            normal_scale: 1.0,
+            occlusion_map: None,
+            occlusion_strength: 1.0,
+            emissive_map: None,
+            emissive_factor: [0.0; 3],
         }
     }
 }
@@ -450,4 +503,276 @@ fn weapon_normalizer_rejects_invalid_target_length_and_malformed_glb() {
             cause: GlbCause::NotGlb,
         })
     );
+}
+
+/// Asserts two `[across X, across Z]` pairs agree within `tolerance_m`.
+fn assert_pair_near(measured: Option<[f32; 2]>, expected: [f32; 2], tolerance_m: f32, what: &str) {
+    let measured = measured.unwrap_or_else(|| panic!("{what} is not measured"));
+    for axis in 0..2 {
+        assert!(
+            (measured[axis] - expected[axis]).abs() <= tolerance_m,
+            "{what}: measured {measured:?}, expected {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn hand_built_axe_is_gripped_on_its_haft_clear_of_a_head_that_hangs_around_it() {
+    let mut b = MeshBuilder::new();
+    // A thin haft, and a wide double-bitted head over the upper half whose horns hang down
+    // beside the haft to y = 0.66 (inside the class's grip band, 0.58 to 0.91 m).
+    b.add_box([-0.02, 0.0, -0.02], [0.02, 1.38, 0.02]);
+    b.add_box([-0.015, 0.75, -0.30], [0.015, 1.25, 0.30]);
+    b.add_box([-0.015, 0.66, 0.22], [0.015, 0.75, 0.30]);
+    b.add_box([-0.015, 0.66, -0.30], [0.015, 0.75, -0.22]);
+    b.transform_all(Transform {
+        translation: Vec3::new(2.0, -1.0, 0.5),
+        rotation: Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), std::f32::consts::PI),
+        scale: Vec3::splat(3.0),
+    });
+    let raw_glb = pack_rigid_mesh_glb(&b.into_rigid_mesh(None)).unwrap();
+
+    let (baked_glb, meta) =
+        normalize_weapon_glb(&raw_glb, WeaponClass::TwoHandedHafted, 1.38).expect("normalizes");
+    let baked = RigidMesh::from_glb(&baked_glb).unwrap();
+    let (min, _) = bounds(&baked);
+    let grip_height = -min[1];
+    // The whole hand (5 cm either side of its centre) is on the haft below the horns.
+    assert!(
+        grip_height + 0.05 <= 0.66 && grip_height >= 0.42 * 1.38 - 0.03,
+        "grip {grip_height} m above the butt"
+    );
+    assert_pair_near(meta.primary_handle_half_m, [0.02, 0.02], 0.001, "haft");
+
+    let secondary = meta.secondary_grip_m.expect("off-hand grip");
+    assert!(
+        secondary <= -0.10 && grip_height + secondary >= 0.05,
+        "off hand at {secondary} m from a grip {grip_height} m above the butt"
+    );
+    assert_pair_near(meta.secondary_handle_half_m, [0.02, 0.02], 0.001, "haft");
+    let [below, above] = meta.handle_run_m.expect("handle run");
+    assert!((below - grip_height).abs() < 0.001, "run below {below}");
+    assert!(
+        grip_height + above <= 0.67 && above >= 0.05,
+        "run above {above}"
+    );
+
+    let fit = measure_weapon_handle(&baked_glb, &meta).expect("measures");
+    assert!(fit.primary_on_handle);
+    assert_eq!(fit.secondary_on_handle, Some(true));
+}
+
+#[test]
+fn hand_built_sword_is_gripped_on_its_handle_under_the_guard_inside_a_knuckle_bow() {
+    let mut b = MeshBuilder::new();
+    // Pommel [0.00..0.05], handle [0.05..0.22] 3 cm thick, crossguard [0.22..0.25], blade above,
+    // and a knuckle bow standing 4.5 cm off the handle along its whole length.
+    b.add_box([-0.025, 0.00, -0.025], [0.025, 0.05, 0.025]);
+    b.add_box([-0.015, 0.05, -0.015], [0.015, 0.22, 0.015]);
+    b.add_box([-0.018, 0.22, -0.11], [0.018, 0.25, 0.11]);
+    b.add_box([-0.006, 0.25, -0.03], [0.006, 1.00, 0.03]);
+    b.add_box([-0.005, 0.02, 0.06], [0.005, 0.22, 0.07]);
+    b.transform_all(Transform {
+        translation: Vec3::new(-1.0, 4.0, 2.0),
+        rotation: Quat::from_axis_angle(Vec3::new(0.3, 0.1, 0.9), 0.8),
+        scale: Vec3::splat(0.4),
+    });
+    let raw_glb = pack_rigid_mesh_glb(&b.into_rigid_mesh(None)).unwrap();
+
+    let (baked_glb, meta) =
+        normalize_weapon_glb(&raw_glb, WeaponClass::OneHandedBlade, 1.0).expect("normalizes");
+    let baked = RigidMesh::from_glb(&baked_glb).unwrap();
+    let (min, _) = bounds(&baked);
+    let grip_height = -min[1];
+    // The whole hand is between the pommel and the guard, up against the guard.
+    assert!(
+        grip_height - 0.05 >= 0.05 - 0.005 && grip_height + 0.05 <= 0.22 + 0.005,
+        "grip {grip_height} m above the pommel's end"
+    );
+    assert!(
+        grip_height >= 0.14,
+        "grip {grip_height} m is not under the guard"
+    );
+    // The handle's own thickness, not the bow's reach.
+    assert_pair_near(meta.primary_handle_half_m, [0.015, 0.015], 0.001, "handle");
+    let [below, above] = meta.handle_run_m.expect("handle run");
+    assert!(
+        (0.05..=0.07).contains(&(grip_height - below)),
+        "handle run ends {below} m below a grip {grip_height} m up"
+    );
+    assert!(
+        (0.20..=0.225).contains(&(grip_height + above)),
+        "handle run ends {above} m above a grip {grip_height} m up"
+    );
+    assert_eq!(meta.secondary_grip_m, None);
+    assert_eq!(meta.secondary_handle_half_m, None);
+    assert!(
+        measure_weapon_handle(&baked_glb, &meta)
+            .expect("measures")
+            .primary_on_handle
+    );
+}
+
+#[test]
+fn hand_built_cylinder_measures_its_handle_within_a_millimetre() {
+    let radius = 0.017_f32;
+    let mut b = MeshBuilder::new();
+    b.add_cylinder(radius, 0.0, 1.75, 24);
+    let raw_glb = pack_rigid_mesh_glb(&b.into_rigid_mesh(None)).unwrap();
+
+    let (baked_glb, meta) =
+        normalize_weapon_glb(&raw_glb, WeaponClass::Staff, 1.75).expect("normalizes");
+    assert_pair_near(meta.primary_handle_half_m, [radius; 2], 0.001, "primary");
+    assert_pair_near(
+        meta.secondary_handle_half_m,
+        [radius; 2],
+        0.001,
+        "secondary",
+    );
+    let baked = RigidMesh::from_glb(&baked_glb).unwrap();
+    let (min, max) = bounds(&baked);
+    // The whole staff is handle: it runs to both ends from the grip.
+    assert_pair_near(meta.handle_run_m, [-min[1], max[1]], 0.001, "handle run");
+    let secondary = meta.secondary_grip_m.expect("off-hand grip");
+    let slice_m = 1.75 / 64.0;
+    assert!(
+        (secondary - -0.42).abs() <= 0.5 * slice_m + 1e-4,
+        "off hand at {secondary}"
+    );
+
+    let fit = measure_weapon_handle(&baked_glb, &meta).expect("measures");
+    assert!(fit.primary_on_handle);
+    assert_eq!(fit.secondary_on_handle, Some(true));
+    assert_eq!(fit.primary_handle_half_m, meta.primary_handle_half_m);
+    assert_eq!(fit.secondary_handle_half_m, meta.secondary_handle_half_m);
+    assert_eq!(fit.handle_run_m, meta.handle_run_m);
+}
+
+#[test]
+fn regrip_puts_a_moved_weapon_back_on_its_handle() {
+    let mut b = MeshBuilder::new();
+    b.add_box([-0.02, 0.0, -0.02], [0.02, 0.60, 0.02]);
+    b.add_box([-0.03, 0.60, -0.10], [0.03, 0.80, 0.14]);
+    let raw_glb = pack_rigid_mesh_glb(&b.into_rigid_mesh(None)).unwrap();
+    let (baked_glb, meta) =
+        normalize_weapon_glb(&raw_glb, WeaponClass::OneHandedHafted, 0.80).expect("normalizes");
+
+    // The same weapon with its origin pushed up into the head.
+    let mut moved = RigidMesh::from_glb(&baked_glb).unwrap();
+    for position in &mut moved.positions {
+        position[1] -= 0.45;
+        position[0] += 0.03;
+    }
+    let moved_glb = pack_rigid_mesh_glb(&moved).unwrap();
+    let mut stale = meta.clone();
+    stale.id = "moved".to_owned();
+    assert!(
+        !measure_weapon_handle(&moved_glb, &stale)
+            .expect("measures")
+            .primary_on_handle
+    );
+
+    let (regripped_glb, regripped) =
+        regrip_weapon_glb(&moved_glb, WeaponClass::OneHandedHafted).expect("regrips");
+    let (before, _) = bounds(&RigidMesh::from_glb(&baked_glb).unwrap());
+    let (after, _) = bounds(&RigidMesh::from_glb(&regripped_glb).unwrap());
+    for axis in 0..3 {
+        assert!(
+            (before[axis] - after[axis]).abs() < 1e-4,
+            "axis {axis}: {before:?} against {after:?}"
+        );
+    }
+    assert!((regripped.length_m - 0.80).abs() < 1e-4);
+    assert_pair_near(
+        regripped.primary_handle_half_m,
+        meta.primary_handle_half_m.expect("measured"),
+        1e-4,
+        "handle",
+    );
+}
+
+#[test]
+fn weapon_meta_reads_a_manifest_written_before_handles_were_measured() {
+    let older = json!({
+        "id": "club",
+        "class": "one_handed_hafted",
+        "length_m": 0.5,
+        "primary_grip_m": [0.0, 0.0, 0.0],
+        "tip_offset_m": [0.0, 0.375, 0.125],
+        "grip_cant_deg": 0.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "left_hip"
+    });
+    let meta: WeaponMeta = serde_json::from_value(older.clone()).expect("older meta parses");
+    assert_eq!(meta.primary_handle_half_m, None);
+    assert_eq!(meta.secondary_handle_half_m, None);
+    assert_eq!(meta.handle_run_m, None);
+    // Unmeasured handles are not written back.
+    assert_eq!(serde_json::to_value(&meta).expect("serializes"), older);
+}
+
+#[test]
+fn every_baked_weapon_is_gripped_on_its_handle_and_matches_its_manifest() {
+    let directory = baked_weapons_directory();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(directory.join("manifest.json")).expect("manifest"))
+            .expect("manifest is JSON");
+    let meshes = manifest["meshes"].as_object().expect("manifest meshes");
+    assert!(!meshes.is_empty());
+    for (id, entry) in meshes {
+        let meta: WeaponMeta = serde_json::from_value(entry["meta"].clone()).expect("meta parses");
+        let low = entry["file"].as_str().expect("mesh file");
+        let high = entry["high_poly_file"].as_str();
+        // The manifest carries the handle of the mesh the battle draws; the high-poly one is the
+        // same weapon before decimation, which can take a centimetre of fittings off a haft.
+        for (file, tolerance_m) in [(Some(low), 1e-5), (high, 0.012)] {
+            let Some(file) = file else { continue };
+            let bytes = fs::read(directory.join(file)).expect("baked GLB");
+            let fit = measure_weapon_handle(&bytes, &meta).expect("measures");
+            if meta.class.grip_search_band().is_none() {
+                assert_eq!(meta.primary_handle_half_m, None, "{id}");
+                continue;
+            }
+            assert!(
+                fit.primary_on_handle,
+                "{id} ({file}): main hand off the handle"
+            );
+            // A crossbow's off hand cradles the fore-end under the prod, which is no handle.
+            if meta.class != WeaponClass::Crossbow {
+                assert_ne!(
+                    fit.secondary_on_handle,
+                    Some(false),
+                    "{id} ({file}): off hand off the handle"
+                );
+            }
+            assert_eq!(
+                meta.secondary_grip_m.is_some(),
+                meta.class.default_secondary_grip_m().is_some(),
+                "{id}"
+            );
+            assert_pair_near(
+                fit.primary_handle_half_m,
+                meta.primary_handle_half_m.expect("manifest handle"),
+                tolerance_m,
+                &format!("{id} ({file}) handle"),
+            );
+            if let Some(expected) = meta.secondary_handle_half_m {
+                assert_pair_near(
+                    fit.secondary_handle_half_m,
+                    expected,
+                    tolerance_m,
+                    &format!("{id} ({file}) off-hand handle"),
+                );
+            }
+            if tolerance_m < 1e-3 {
+                assert_pair_near(
+                    fit.handle_run_m,
+                    meta.handle_run_m.expect("manifest handle run"),
+                    tolerance_m,
+                    &format!("{id} ({file}) handle run"),
+                );
+            }
+        }
+    }
 }

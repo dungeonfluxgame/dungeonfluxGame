@@ -1,8 +1,5 @@
-//! The dice tray on the TV page: the queue of dice moments (`crate::dice_moment`), the words
-//! around the tray (`crate::dice_surround`) and the tray itself, drawn with WebGPU over the
-//! finished picture: a veil dims the battle, the tray slides up into the lower third, and the
-//! server's thrown dice tumble along their tracks, their printed numbers from a numeral atlas.
-//! The look is `dice.wgsl`; the triangles are `crate::dice_mesh`.
+//! Authoritative throws run on the battle clock. Battle dice share the scene camera, depth,
+//! motion vectors and grade. The creator's standalone preview keeps the tabletop backdrop.
 use std::collections::BTreeMap;
 
 use wasm_bindgen::JsCast;
@@ -16,9 +13,12 @@ use df_battle_dice::playback::pose_at;
 use df_battle_dice::wire::{TRAY_HALF_LENGTH_MM, TRAY_HALF_WIDTH_MM};
 
 use crate::animator::TURN_EVENT;
+use crate::app::Gpu;
+use crate::camera::CameraFrame;
+use crate::dice_floor::{FloorView, Landing, Point};
 use crate::dice_mesh::{
-    ATLAS_COLUMNS, ATLAS_ROWS, DiceVertex, GLYPHS, RIM_HEIGHT_M, RIM_THICKNESS_M, die_triangles,
-    kept_on_screen, tray_triangles,
+    ATLAS_COLUMNS, ATLAS_ROWS, DiceVertex, GLYPHS, Material, RIM_HEIGHT_M, RIM_THICKNESS_M,
+    die_triangles, kept_on_screen, tray_triangles,
 };
 use crate::dice_moment::{DiceCue, DicePace, DiceQueue, DiceSettled, Playing};
 use crate::dice_roll::{NaturalRoll, RollKind};
@@ -26,14 +26,16 @@ use crate::dice_surround::{
     DiceSurround, TRAY_HEIGHT_SHARE, TRAY_LEFT_SHARE, TRAY_TOP_SHARE, TRAY_WIDTH_SHARE,
 };
 use crate::fetch;
-use crate::vfx_stage::{sprite_array, write_layer};
-use crate::wire::{BattleView, Side, VfxLogEntry, VfxLogReport, vfx_log_address};
+use crate::focus::FigureBox;
+use crate::motion_blur::VELOCITY_FORMAT;
+use crate::vfx_stage::{DrawTargets, sprite_array, write_layer};
+use crate::wire::{BattleView, GridView, Side, VfxLogEntry, VfxLogReport, vfx_log_address};
 
 const SHADER: &str = include_str!("dice.wgsl");
-/// The shader's globals: a matrix and two vectors.
-const GLOBALS_BYTES: u64 = 96;
-/// One die's uniform: a matrix and three vectors; the shader holds this many.
-const DIE_FLOATS: usize = 28;
+/// The shader's globals: a matrix and four vectors.
+const GLOBALS_BYTES: u64 = 128;
+/// One die's uniform: two matrices and three vectors; the shader holds this many.
+const DIE_FLOATS: usize = 44;
 const MOST_DICE: usize = 12;
 /// One numeral cell of the atlas, in pixels.
 const CELL_PIXELS: u32 = 128;
@@ -50,14 +52,15 @@ const LEAVE_PULL_MS: f32 = 250.0;
 /// The tray rises from this far below its place (in shares of the page's height) as it arrives
 /// and sinks there as it leaves.
 const SLIDE_SHARE: f32 = 0.9;
-/// The veil's darkness over the battle while the tray is up.
-const VEIL_DARKNESS: f32 = 0.62;
+/// The veil's darkness over the battle while the tray is up (kept subtle so the 3D scene stays
+/// legible at >= 75% luminance outside the tray).
+const VEIL_DARKNESS: f32 = 0.22;
 /// A thrown die fades in over this long; a set-aside die fades out over this long after the
 /// reveal, to this presence; a kept die's glow rises over this long.
 const APPEAR_MS: f32 = 90.0;
 const SET_ASIDE_MS: f32 = 420.0;
 const SET_ASIDE_PRESENCE: f32 = 0.28;
-const GLOW_MS: f32 = 320.0;
+const GLOW_MS: f32 = 120.0;
 
 /// A hero's die: ivory with navy numbers; a foe's: obsidian with brass numbers.
 const HERO_BODY: [f32; 3] = [0.84, 0.79, 0.68];
@@ -76,18 +79,47 @@ pub struct TrayTarget<'a> {
     pub css: [f32; 2],
 }
 
+pub struct BattleThrow<'a> {
+    pub targets: &'a DrawTargets<'a>,
+    pub camera: &'a CameraFrame,
+    pub grid: Option<&'a GridView>,
+    pub feet: &'a dyn Fn() -> Vec<crate::follow::Figure>,
+    pub take: Option<crate::follow::Take>,
+    pub fall_insert: bool,
+    pub contact_view: &'a dyn Fn(RollKind) -> Option<CameraFrame>,
+    pub css: [f32; 2],
+    pub sun: Point,
+}
+
+struct RollFrame {
+    key: MomentKey,
+    landing: Landing,
+    at_ms: f64,
+    previous: [Mat4; MOST_DICE],
+    contact_frame: usize,
+    last_contact_ms: f64,
+}
+
+struct Mesh {
+    buffer: wgpu::Buffer,
+    count: u32,
+    shadows: u32,
+}
+
 pub struct DiceStage {
+    field: Option<RollFrame>,
+    focus: Option<FigureBox>,
+    preview: bool,
     queue: DiceQueue,
     surround: Option<DiceSurround>,
     scene: wgpu::RenderPipeline,
-    veil: wgpu::RenderPipeline,
+    underlay: wgpu::RenderPipeline,
     bind_group: wgpu::BindGroup,
     globals: wgpu::Buffer,
     dice: wgpu::Buffer,
-    tray: wgpu::Buffer,
-    tray_count: u32,
+    tray: Option<(wgpu::Buffer, u32)>,
     /// The playing moment's dice triangles, built for its key (sequence number, start).
-    dice_mesh: Option<(MomentKey, Option<(wgpu::Buffer, u32)>)>,
+    dice_mesh: Option<(MomentKey, Option<Mesh>)>,
     depth: Option<(wgpu::TextureView, [u32; 2])>,
     /// Each combatant's name and side, by id, from the newest battle.
     names: BTreeMap<String, String>,
@@ -109,6 +141,26 @@ impl DiceStage {
         document: &Document,
         format: wgpu::TextureFormat,
         level: &str,
+    ) -> Self {
+        Self::create(device, queue, document, format, level, false)
+    }
+
+    pub fn preview(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        document: &Document,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        Self::create(device, queue, document, format, "", true)
+    }
+
+    fn create(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        document: &Document,
+        format: wgpu::TextureFormat,
+        level: &str,
+        preview: bool,
     ) -> Self {
         let uniform = |label, size| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -210,6 +262,22 @@ impl DiceStage {
             attributes: &attributes,
         })];
         let pipeline = |label, entries: (&str, &str), buffers, depth_write, compare| {
+            let targets = [
+                Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+                Some(wgpu::ColorTargetState {
+                    format: VELOCITY_FORMAT,
+                    blend: None,
+                    write_mask: if depth_write {
+                        wgpu::ColorWrites::ALL
+                    } else {
+                        wgpu::ColorWrites::empty()
+                    },
+                }),
+            ];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
@@ -223,11 +291,7 @@ impl DiceStage {
                     module: &shader,
                     entry_point: Some(entries.1),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
+                    targets: if preview { &targets[..1] } else { &targets },
                 }),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: Some(wgpu::DepthStencilState {
@@ -243,35 +307,61 @@ impl DiceStage {
             })
         };
         let scene = pipeline(
-            "dice tray",
-            ("vertex_main", "fragment_main"),
+            "dice bodies",
+            (
+                "vertex_main",
+                if preview {
+                    "fragment_main"
+                } else {
+                    "fragment_field"
+                },
+            ),
             &buffers,
             true,
             wgpu::CompareFunction::LessEqual,
         );
-        let veil = pipeline(
-            "dice tray veil",
-            ("veil_vertex", "veil_fragment"),
-            &[],
-            false,
-            wgpu::CompareFunction::Always,
-        );
-        let tray_vertices = tray_triangles();
-        let tray = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("dice tray"),
-            contents: &vertex_bytes(&tray_vertices),
-            usage: wgpu::BufferUsages::VERTEX,
+        let underlay = if preview {
+            pipeline(
+                "dice preview veil",
+                ("veil_vertex", "veil_fragment"),
+                &[],
+                false,
+                wgpu::CompareFunction::Always,
+            )
+        } else {
+            pipeline(
+                "dice floor contact",
+                ("vertex_main", "fragment_field"),
+                &buffers,
+                false,
+                wgpu::CompareFunction::LessEqual,
+            )
+        };
+        let tray = preview.then(|| {
+            let vertices = tray_triangles();
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("dice preview tray"),
+                contents: &vertex_bytes(&vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            (buffer, vertices.len() as u32)
         });
         Self {
+            preview,
             queue: DiceQueue::default(),
-            surround: DiceSurround::new(document),
+            surround: if preview {
+                None
+            } else {
+                DiceSurround::new(document)
+            },
             scene,
-            veil,
+            underlay,
+            field: None,
+            focus: None,
             bind_group,
             globals,
             dice,
             tray,
-            tray_count: tray_vertices.len() as u32,
             dice_mesh: None,
             depth: None,
             names: BTreeMap::new(),
@@ -315,8 +405,96 @@ impl DiceStage {
         self.queue.take_cues()
     }
 
-    /// Queues the rolls of `battle` not taken yet and learns its combatants' names and sides.
+    /// One spatial tap for the strongest new floor contact. Scan the crossed
+    /// simulation samples even if the display is running at 24 or 30 Hz.
+    pub fn bounce(&mut self, now_ms: f64, width: f32) -> Option<(u64, f32, f32)> {
+        let state = self.field.as_mut()?;
+        let playing = self.queue.playing()?;
+        let tracks = &playing.roll.throw.as_ref()?.dice;
+        let ms = playing.times.track_ms(playing.elapsed_ms(now_ms));
+        let frame = (ms / df_battle_dice::wire::TRACK_FRAME_MS) as usize;
+        let first = (state.contact_frame + 1).max(frame.saturating_sub(5));
+        state.contact_frame = frame;
+        if frame < first
+            || state.last_contact_ms.is_finite()
+            || playing.elapsed_ms(now_ms) < playing.times.throw_ms + 165.
+        {
+            return None;
+        }
+        let mut strongest = 0.;
+        let mut pan = 0.;
+        for (index, die) in playing.roll.dice.iter().enumerate() {
+            for &track in &die.tracks {
+                let Some(poses) = tracks.get(track).map(|t| &t.frames) else {
+                    continue;
+                };
+                for at in first..=frame.min(poses.len().saturating_sub(2)) {
+                    if let Some(hit) = crate::audio_cues::die_contact([
+                        poses[at - 1][1],
+                        poses[at][1],
+                        poses[at + 1][1],
+                    ]) && hit > strongest
+                    {
+                        strongest = hit;
+                        pan = self
+                            .points_scratch
+                            .get(index)
+                            .copied()
+                            .flatten()
+                            .map_or(0., |p| (2. * p[0] / width.max(1.) - 1.).clamp(-1., 1.));
+                    }
+                }
+            }
+        }
+        if strongest < 0.25 {
+            return None;
+        }
+        state.last_contact_ms = now_ms;
+        Some((playing.roll.seq, pan, strongest))
+    }
+
+    pub fn record_contacts(
+        &mut self,
+        strikes: &[crate::vfx_play::Landing],
+        now_ms: f64,
+        melee: Option<u64>,
+    ) {
+        use crate::vfx_play::LandingKind;
+        for (index, strike) in strikes.iter().enumerate() {
+            if strike.kind == LandingKind::Strike
+                && strike.hit.is_none()
+                && let Some(target) = strike.target.as_deref()
+                && !strikes[..index].iter().any(|s| s.seq == strike.seq)
+            {
+                self.queue.land_volley(
+                    strike.seq,
+                    target,
+                    strikes[index..]
+                        .iter()
+                        .take_while(|s| s.seq == strike.seq)
+                        .map(|s| s.at_ms),
+                );
+            }
+            let area = matches!(strike.kind, LandingKind::Release { .. });
+            if area || strike.kind == LandingKind::Strike {
+                self.queue.land_damage(strike.seq, area, strike.at_ms);
+                if !area && melee == Some(strike.seq) {
+                    self.queue.align_melee(strike.seq, strike.at_ms);
+                }
+            }
+        }
+        if let Some(surround) = &mut self.surround {
+            surround.record_contacts(strikes, now_ms);
+        }
+    }
+
+    /// Queues the rolls of `battle` not taken yet and learns its combatants' names and sides, and
+    /// whose turn it is (a passed turn's settled roll leaves the tray).
     pub fn offer(&mut self, battle: &BattleView, now_ms: f64) {
+        if let Some(surround) = &mut self.surround {
+            surround.set_turn(battle.active.as_deref());
+            surround.track_melee(battle);
+        }
         self.names = battle
             .combatants
             .iter()
@@ -331,6 +509,10 @@ impl DiceStage {
         if behind {
             // The battle began again or a replay moved back: nothing queued plays, and no
             // earlier roll plays again.
+            self.field = None;
+            if let Some(surround) = &mut self.surround {
+                surround.reset_contacts();
+            }
             self.queue.restart(now_ms);
         }
         if let Some(turn_seq) = battle
@@ -358,8 +540,102 @@ impl DiceStage {
         }
     }
 
-    /// Moves the moments to `now_ms` (the play clock) and draws the playing one over `target`,
-    /// then sends the tray's log lines, on the page's clock (`page_ms` now).
+    /// A local shader preview has no battle, server result or feed.
+    pub fn preview_roll(&mut self, roll: crate::dice_roll::RollView, now_ms: f64) {
+        if self.preview && self.queue.playing().is_none() && self.queue.waiting() == 0 {
+            self.queue.enqueue(roll, DicePace::Full, now_ms);
+        }
+    }
+
+    /// The attack whose card owns the screen, including its windup.
+    pub fn attack_sequence(&self) -> Option<u64> {
+        let playing = self.queue.playing()?;
+        (playing.roll.kind == RollKind::Attack).then_some(playing.roll.seq)
+    }
+
+    /// The damage card can take over a frame before the camera's
+    /// independent clock reaches the planned attack reveal.
+    pub fn damage_source(&self) -> Option<u64> {
+        match self.queue.playing()?.pace {
+            DicePace::DamageAfterHit { seq, .. } => Some(seq),
+            _ => None,
+        }
+    }
+
+    pub fn focus(&self) -> Option<FigureBox> {
+        self.focus
+    }
+
+    /// Log the actual throw samples even if the camera has left the dice
+    /// behind. Projection alone cannot establish depth-buffer visibility.
+    pub fn review_projection(
+        &self,
+        review: &mut crate::review::Review,
+        css: [f32; 2],
+        play_ms: f64,
+    ) {
+        let Some(p) = self.queue.playing() else {
+            return;
+        };
+        let elapsed = p.elapsed_ms(play_ms);
+        let phase = if elapsed < p.times.throw_ms {
+            "queued"
+        } else if elapsed < p.times.reveal_ms {
+            "rolling"
+        } else if elapsed < p.times.leave_ms {
+            "result"
+        } else {
+            "leaving"
+        };
+        let mut inside = 0;
+        let mut samples = String::new();
+        use std::fmt::Write;
+        for point in &self.points_scratch {
+            if let Some([x, y]) = point {
+                let x = x / css[0].max(1.);
+                let y = y / css[1].max(1.);
+                if (0.0..=1.).contains(&x) && (0.0..=1.).contains(&y) {
+                    inside += 1;
+                }
+                let _ = write!(samples, "/{x:.3}_{y:.3}");
+            } else {
+                samples.push_str("/behind");
+            }
+        }
+        review.note(
+            p.roll.seq,
+            "dice_screen",
+            format!(
+                "phase:{phase}/inside:{inside}/count:{}{samples}",
+                p.roll.dice.len()
+            ),
+        );
+    }
+
+    pub fn draw_battle(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        shot: BattleThrow<'_>,
+        now_ms: f64,
+        page_ms: f64,
+    ) {
+        let target = TrayTarget {
+            view: shot.targets.colour,
+            size: [shot.camera.width, shot.camera.height],
+            css: shot.css,
+        };
+        self.render(
+            &gpu.device,
+            &gpu.queue,
+            encoder,
+            &target,
+            Some(&shot),
+            (now_ms, page_ms),
+        );
+    }
+
+    /// Standalone tabletop for the creator.
     pub fn draw(
         &mut self,
         device: &wgpu::Device,
@@ -369,58 +645,86 @@ impl DiceStage {
         now_ms: f64,
         page_ms: f64,
     ) {
-        let TrayTarget {
-            view: target,
-            size,
-            css,
-        } = *target;
-        let before_key = self
-            .queue
-            .playing()
-            .map(|playing| (playing.roll.seq, playing.started_ms.to_bits()));
-        fill_die_points(
-            self.queue.playing(),
-            size,
-            css,
-            now_ms,
-            &mut self.points_scratch,
-        );
+        self.render(device, queue, encoder, target, None, (now_ms, page_ms));
+    }
+
+    fn render(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &TrayTarget<'_>,
+        shot: Option<&BattleThrow<'_>>,
+        (now_ms, page_ms): (f64, f64),
+    ) {
+        self.focus = None;
+        let size = target.size;
+        let before_key = self.queue.playing().map(moment_key);
+        let mut camera = self.queue.playing().map(|playing| {
+            place(
+                playing,
+                target,
+                shot,
+                now_ms,
+                &mut self.field,
+                &mut self.points_scratch,
+            )
+        });
         self.queue.advance(now_ms, &|index| {
             self.points_scratch.get(index).copied().flatten()
         });
-        let after_key = self
-            .queue
-            .playing()
-            .map(|playing| (playing.roll.seq, playing.started_ms.to_bits()));
-        if after_key != before_key {
-            fill_die_points(
-                self.queue.playing(),
-                size,
-                css,
-                now_ms,
-                &mut self.points_scratch,
-            );
+        if self.queue.playing().map(moment_key) != before_key {
+            camera = self.queue.playing().map(|playing| {
+                place(
+                    playing,
+                    target,
+                    shot,
+                    now_ms,
+                    &mut self.field,
+                    &mut self.points_scratch,
+                )
+            });
         }
+        // Finish a resolved lethal roll in the caption. The next lens
+        // must not inherit translucent dice or their projected labels.
+        let resolved_fall = shot.is_some_and(|s| s.fall_insert)
+            && self.queue.playing().is_some_and(|playing| {
+                playing.elapsed_ms(now_ms) >= playing.times.reveal_ms
+                    && playing.roll.health.as_ref().is_some_and(|h| h.after == 0)
+            });
         if let Some(surround) = &mut self.surround {
             surround.update(
                 self.queue.playing(),
                 now_ms,
-                &self.points_scratch,
+                if resolved_fall {
+                    &[]
+                } else {
+                    &self.points_scratch
+                },
                 &self.names,
             );
         }
         // The tray runs on the play clock; the log keeps the page's.
         let mut logged = self.queue.take_log();
-        VfxLogEntry::onto_page_clock(&mut logged, page_ms, now_ms);
-        self.log.entries.extend(logged);
-        self.flush_log(now_ms);
-        let Some(playing) = self.queue.playing() else {
+        if self.preview {
+            self.queue.take_cues();
+            self.queue.take_settled();
+        } else {
+            VfxLogEntry::onto_page_clock(&mut logged, page_ms, now_ms);
+            self.log.entries.extend(logged);
+            self.flush_log(now_ms);
+        }
+        if resolved_fall {
+            return;
+        }
+        let (Some(playing), Some(camera)) = (self.queue.playing(), camera) else {
+            self.field = None;
             self.dice_mesh = None;
             return;
         };
         let key = (playing.roll.seq, playing.started_ms.to_bits());
         if self.dice_mesh.as_ref().map(|(shown, _)| *shown) != Some(key) {
-            let vertices: Vec<DiceVertex> = playing
+            let mut vertices: Vec<DiceVertex> = playing
                 .roll
                 .throw
                 .iter()
@@ -428,19 +732,61 @@ impl DiceStage {
                 .flat_map(|(index, track)| die_triangles(track.kind, &track.labels, index))
                 .collect();
             let buffer = (!vertices.is_empty()).then(|| {
+                // Shadows blend into the scene without occluding bodies or writing motion.
+                let mut shadows = 0;
+                if shot.is_some() {
+                    let shadow = |v: &DiceVertex| v[9] == Material::Shadow as u32 as f32;
+                    vertices.sort_by_key(|v| !shadow(v));
+                    shadows = vertices.partition_point(shadow) as u32;
+                }
                 let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("dice tray dice"),
                     contents: &vertex_bytes(&vertices),
                     usage: wgpu::BufferUsages::VERTEX,
                 });
-                (buffer, vertices.len() as u32)
+                Mesh {
+                    buffer,
+                    count: vertices.len() as u32,
+                    shadows,
+                }
             });
             self.dice_mesh = Some((key, buffer));
         }
-        let camera = tray_camera(playing, size, now_ms);
-        queue.write_buffer(&self.globals, 0, &globals_bytes(&camera, playing, now_ms));
-        queue.write_buffer(&self.dice, 0, &dice_bytes(playing, &self.sides, now_ms));
-        if self.depth.as_ref().map(|(_, shown)| *shown) != Some(size) {
+        if shot.is_some() && self.field.is_none() {
+            return;
+        }
+        if shot.is_some() {
+            let css = target.css;
+            let points: Vec<_> = self
+                .points_scratch
+                .iter()
+                .flatten()
+                .map(|p| [p[0] / css[0].max(1.), p[1] / css[1].max(1.)])
+                .collect();
+            let aspect = css[0] / css[1].max(1.);
+            self.focus = FigureBox::around(&points, aspect).map(|mut rect| {
+                for (i, pad) in [0.075 / aspect.max(0.1), 0.075].into_iter().enumerate() {
+                    rect.min[i] -= pad;
+                    rect.max[i] += pad;
+                }
+                rect
+            });
+        }
+        queue.write_buffer(
+            &self.globals,
+            0,
+            &globals_bytes(&camera, playing, now_ms, shot),
+        );
+        let bytes = dice_bytes(
+            playing,
+            &self.sides,
+            now_ms,
+            &camera,
+            self.field.as_mut(),
+            shot.and_then(|s| s.grid),
+        );
+        queue.write_buffer(&self.dice, 0, &bytes);
+        if shot.is_none() && self.depth.as_ref().map(|(_, shown)| *shown) != Some(size) {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("dice tray depth"),
                 size: wgpu::Extent3d {
@@ -457,25 +803,45 @@ impl DiceStage {
             });
             self.depth = Some((texture.create_view(&Default::default()), size));
         }
-        let Some((depth, _)) = &self.depth else {
+        let Some(depth) = shot
+            .map(|s| s.targets.depth)
+            .or_else(|| self.depth.as_ref().map(|(v, _)| v))
+        else {
             return;
         };
+        let attachment = |view| wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+        };
+        let colours = [
+            Some(attachment(target.view)),
+            shot.map(|s| attachment(s.targets.velocity)),
+        ];
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("dice tray"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
+            label: Some("dice"),
+            color_attachments: if shot.is_some() {
+                &colours
+            } else {
+                &colours[..1]
+            },
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Discard,
+                    load: if self.preview {
+                        wgpu::LoadOp::Clear(1.0)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: if self.preview {
+                        wgpu::StoreOp::Discard
+                    } else {
+                        wgpu::StoreOp::Store
+                    },
                 }),
                 stencil_ops: None,
             }),
@@ -484,14 +850,21 @@ impl DiceStage {
             multiview_mask: None,
         });
         pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_pipeline(&self.veil);
-        pass.draw(0..3, 0..1);
-        pass.set_pipeline(&self.scene);
-        pass.set_vertex_buffer(0, self.tray.slice(..));
-        pass.draw(0..self.tray_count, 0..1);
-        if let Some((_, Some((buffer, count)))) = &self.dice_mesh {
-            pass.set_vertex_buffer(0, buffer.slice(..));
+        if let Some((tray, count)) = &self.tray {
+            pass.set_pipeline(&self.underlay);
+            pass.draw(0..3, 0..1);
+            pass.set_pipeline(&self.scene);
+            pass.set_vertex_buffer(0, tray.slice(..));
             pass.draw(0..*count, 0..1);
+        }
+        if let Some((_, Some(mesh))) = &self.dice_mesh {
+            pass.set_vertex_buffer(0, mesh.buffer.slice(..));
+            if mesh.shadows > 0 {
+                pass.set_pipeline(&self.underlay);
+                pass.draw(0..mesh.shadows, 0..1);
+            }
+            pass.set_pipeline(&self.scene);
+            pass.draw(mesh.shadows..mesh.count, 0..1);
         }
     }
 
@@ -514,20 +887,95 @@ impl DiceStage {
     }
 }
 
-/// Where each die of the playing roll is on the page, in CSS pixels, written into `out`.
-fn fill_die_points(
-    playing: Option<&Playing>,
-    size: [u32; 2],
-    css: [f32; 2],
+fn moment_key(playing: &Playing) -> MomentKey {
+    (playing.roll.seq, playing.started_ms.to_bits())
+}
+
+/// Latch the landing on the release frame. Earlier, the establishing camera may still
+/// be moving. After release, even a pan out of view cannot move a die on the floor.
+fn place(
+    playing: &Playing,
+    target: &TrayTarget<'_>,
+    shot: Option<&BattleThrow<'_>>,
     now_ms: f64,
+    field: &mut Option<RollFrame>,
     out: &mut Vec<Option<[f32; 2]>>,
-) {
-    out.clear();
-    let Some(playing) = playing else {
-        return;
+) -> TrayCamera {
+    let camera = if let Some(shot) = shot {
+        let frame = shot.camera;
+        let key = moment_key(playing);
+        if playing.elapsed_ms(now_ms) < playing.times.throw_ms {
+            out.clear();
+            *field = None;
+            return TrayCamera {
+                view_projection: frame.view_projection(),
+                eye: frame.eye,
+            };
+        }
+        if field.as_ref().is_none_or(|state| state.key != key) {
+            // The reply pushes from a wide to a waist shot before
+            // the d20 settles. Choose the ground once against that lens.
+            use crate::dice_floor::Framing;
+            let (framing, predict) = Framing::for_roll(shot.take, playing.roll.kind);
+            let contact = if predict {
+                (shot.contact_view)(playing.roll.kind)
+            } else {
+                None
+            };
+            let frame = contact.as_ref().unwrap_or(frame);
+            let feet = (shot.feet)();
+            let nearest = feet.iter().min_by(|a, b| {
+                let distance = |p: &&crate::follow::Figure| {
+                    (p.feet[0] - frame.target[0]).hypot(p.feet[2] - frame.target[2])
+                };
+                distance(a).total_cmp(&distance(b))
+            });
+            let view = FloorView {
+                eye: frame.eye,
+                view: frame.view,
+                lens: [frame.projection[0], frame.projection[5]],
+                grid: shot.grid,
+                feet: &feet,
+                framing,
+                floor_m: nearest.map_or_else(
+                    || shot.grid.map_or(frame.target[1] - 0.9, |g| g.origin_m[1]),
+                    |p| p.feet[1],
+                ),
+            };
+            // A landing clear in the close lens can sit on the defender's
+            // feet at release. Probe both cameras before committing the track.
+            let roll = playing.roll.throw.as_ref();
+            let landing = if view.framing == Framing::FollowUp && contact.is_some() {
+                let release = shot.camera;
+                let opening = FloorView {
+                    eye: release.eye,
+                    view: release.view,
+                    lens: [release.projection[0], release.projection[5]],
+                    ..view
+                };
+                view.place_across_cut(roll, Some(&opening))
+            } else {
+                view.place(roll)
+            };
+            *field = Some(RollFrame {
+                key,
+                landing,
+                previous: [[0.; 16]; MOST_DICE],
+                contact_frame: 0,
+                last_contact_ms: f64::NEG_INFINITY,
+                at_ms: f64::NEG_INFINITY,
+            });
+        }
+        TrayCamera {
+            view_projection: frame.view_projection(),
+            eye: frame.eye,
+        }
+    } else {
+        tray_camera(playing, target.size, now_ms)
     };
-    let camera = tray_camera(playing, size, now_ms);
+    out.clear();
     let track_ms = playing.times.track_ms(playing.elapsed_ms(now_ms));
+    let css = target.css;
     out.extend(playing.roll.dice.iter().map(|die| {
         let track = playing
             .roll
@@ -536,9 +984,13 @@ fn fill_die_points(
             .dice
             .get(*die.tracks.first()?)?;
         let pose = pose_at(track, track_ms)?;
-        let [x, y] = project(&camera.view_projection, pose.position_m)?;
+        let point = field.as_ref().map_or(pose.position_m, |f| {
+            f.landing.world(pose.position_m, shot.and_then(|s| s.grid))
+        });
+        let [x, y] = project(&camera.view_projection, point)?;
         Some([(x + 1.0) * 0.5 * css[0], (1.0 - y) * 0.5 * css[1]])
     }));
+    camera
 }
 
 struct TrayCamera {
@@ -721,6 +1173,7 @@ fn globals_bytes(
     camera: &TrayCamera,
     playing: &Playing,
     now_ms: f64,
+    shot: Option<&BattleThrow<'_>>,
 ) -> [u8; GLOBALS_BYTES as usize] {
     let elapsed_ms = playing.elapsed_ms(now_ms);
     let times = &playing.times;
@@ -735,6 +1188,7 @@ fn globals_bytes(
         0.0
     };
     let seconds = ((now_ms / 1000.0) % 3600.0) as f32;
+    let sun = shot.map_or([-0.45, 0.85, 0.35], |s| s.sun);
     let tail = [
         camera.eye[0],
         camera.eye[1],
@@ -744,6 +1198,14 @@ fn globals_bytes(
         times.breath_share(elapsed_ms) * (1.0 - gone),
         flash,
         0.0,
+        sun[0],
+        sun[1],
+        sun[2],
+        if shot.is_some() { 1. } else { 0. },
+        shot.map_or(0., |s| s.camera.width as f32),
+        shot.map_or(0., |s| s.camera.height as f32),
+        0.,
+        0.,
     ];
     let mut bytes = [0_u8; GLOBALS_BYTES as usize];
     for (index, value) in camera.view_projection.iter().chain(&tail).enumerate() {
@@ -758,6 +1220,9 @@ fn dice_bytes(
     playing: &Playing,
     sides: &BTreeMap<String, Side>,
     now_ms: f64,
+    camera: &TrayCamera,
+    mut field: Option<&mut RollFrame>,
+    grid: Option<&GridView>,
 ) -> [u8; DIE_FLOATS * 4 * MOST_DICE] {
     let roll = &playing.roll;
     let times = &playing.times;
@@ -776,17 +1241,39 @@ fn dice_bytes(
         } else {
             (HERO_BODY, HERO_INK)
         };
-        let shown = since(times.throw_ms, APPEAR_MS);
+        let leaving = if field.is_some() {
+            let leaving = since(times.leave_ms, times.end_ms - times.leave_ms);
+            if roll.health.as_ref().is_some_and(|bar| bar.after == 0) {
+                leaving.max(since(times.reveal_ms + 455., 170.))
+            } else {
+                leaving
+            }
+        } else {
+            0.
+        };
+        // An immediate damage roll can finish in five TV frames.
+        // Show its first physics sample at full opacity on the handoff.
+        let arrival =
+            if field.is_some() && roll.kind == RollKind::Damage && elapsed_ms >= times.throw_ms {
+                1.
+            } else {
+                since(times.throw_ms, APPEAR_MS)
+            };
+        let shown = arrival * (1. - leaving);
         let revealed = since(times.reveal_ms, SET_ASIDE_MS);
         let presence = if die.kept {
             shown
         } else {
             shown * (1.0 - revealed * (1.0 - SET_ASIDE_PRESENCE))
         };
-        let lit = if die.kept {
-            since(times.reveal_ms, GLOW_MS)
+        // The in-world result and the damage tag share one reveal frame.
+        // A tetrahedron is read at a corner and has no upward numeral.
+        let lit = if !die.kept {
+            0.
+        } else if field.is_some() && elapsed_ms >= times.reveal_ms {
+            if die.sides == 4 { 0.16 } else { 1. }
         } else {
-            0.0
+            since(times.reveal_ms, GLOW_MS)
         };
         let natural = roll.natural.filter(|_| die.kept && die.sides == 20);
         let gold = if natural == Some(NaturalRoll::Twenty) {
@@ -818,17 +1305,41 @@ fn dice_bytes(
             else {
                 continue;
             };
-            let model = mul(&translate(pose.position_m), &quat_to_mat4(pose.rotation));
+            let rotation = quat_to_mat4(pose.rotation);
+            let (model, previous, floor, scale) = if let Some(state) = field.as_deref_mut() {
+                let landing = state.landing;
+                let centre = landing.world(pose.position_m, grid);
+                let model = mul(&translate(centre), &mul(&landing.rotation(), &rotation));
+                let clip = mul(&camera.view_projection, &model);
+                let last = std::mem::replace(&mut state.previous[track_index], clip);
+                let previous = if (0.0..=120.).contains(&(now_ms - state.at_ms)) {
+                    last
+                } else {
+                    clip
+                };
+                (
+                    model,
+                    previous,
+                    centre[1] - pose.position_m[1] * landing.scale,
+                    landing.scale,
+                )
+            } else {
+                let model = mul(&translate(pose.position_m), &rotation);
+                (model, mul(&camera.view_projection, &model), 0., 1.)
+            };
             let base = track_index * DIE_FLOATS * 4;
             let extras = [
                 body[0], body[1], body[2], presence, ink[0], ink[1], ink[2], glow, gold, cracks,
-                0.0, 0.0,
+                floor, scale,
             ];
-            for (index, value) in model.iter().chain(&extras).enumerate() {
+            for (index, value) in model.iter().chain(&extras).chain(&previous).enumerate() {
                 let at = base + index * 4;
                 bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
             }
         }
+    }
+    if let Some(state) = field {
+        state.at_ms = now_ms;
     }
     bytes
 }
@@ -874,9 +1385,9 @@ fn numeral_atlas(document: &Document, size: [u32; 2]) -> Option<Vec<u8>> {
         if underlined {
             context.fill_rect(
                 middle_x - cell * 0.2,
-                middle_y + font_pixels * 0.42,
+                middle_y + font_pixels * 0.415,
                 cell * 0.4,
-                cell * 0.06,
+                cell * 0.082,
             );
         }
     }

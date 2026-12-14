@@ -403,6 +403,10 @@ pub enum Block {
     Rows {
         rows: Vec<Row>,
     },
+    /// Portrait-attributed story/dialogue lines (shared renderer with Talk).
+    Feed {
+        lines: Vec<crate::phone_kit::talk::ThreadLine>,
+    },
     /// A label over a wrapping row of chips.
     Chips {
         label: String,
@@ -499,6 +503,8 @@ pub enum Block {
         successes: u8,
         failures: u8,
     },
+    /// Bespoke mobile Character Creator blocks (`pages::build::CreatorBlock`).
+    Creator(crate::pages::build::CreatorBlock),
 }
 
 /// How many marks of a death-save tally are drawn: the rules' three.

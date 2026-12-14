@@ -1,0 +1,32 @@
+{
+  "id": "javelin",
+  "class": "thrown",
+  "length_m": 1.2,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.017991208,
+    0.018119376
+  ],
+  "handle_run_m": [
+    0.3092621,
+    0.32800525
+  ],
+  "tip_offset_m": [
+    0.003601259,
+    0.89062494,
+    -0.0007581231
+  ],
+  "blade_base_m": [
+    0.0,
+    0.62343746,
+    0.0
+  ],
+  "grip_cant_deg": 8.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "left_hip"
+}

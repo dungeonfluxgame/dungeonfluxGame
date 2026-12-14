@@ -502,6 +502,7 @@ return {
         },
     },
     wolf = {
+        body = "quadruped",
         name = "Wolf", page = 364, size = "medium", creature_type = "beast", alignment = "unaligned",
         ac = 12, hp = 11, hit_dice = "2d8+2", speed = 40, initiative = 2,
         abilities = abilities(14, 15, 12, 3, 12, 6),

@@ -1693,6 +1693,11 @@ return turns"#;
     assert!(empty_reply.errors.is_empty(), "{:?}", empty_reply.errors);
     let reset_arena = host.running(LEVEL).await.expect("arena reset");
     assert_ne!(reset_arena.id(), arena.id(), "launch starts a fresh arena");
+    assert_ne!(
+        reset_arena.seed(),
+        arena.seed(),
+        "player launches reused a seed"
+    );
     assert_eq!(reset_arena.party().len(), 1);
 }
 

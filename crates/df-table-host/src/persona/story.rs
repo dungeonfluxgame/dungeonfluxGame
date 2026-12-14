@@ -2099,6 +2099,64 @@ async fn plot_two_pass(
 /// The role of a player's hero in a story written in the scenario.
 const PLAYER_ROLE: &str = "a hero of the party, played from a seat at the table";
 
+/// Resolve the supplied cast against known personas before validating all authored scenes,
+/// including the way stages that carry extra authoring fields absent from a saved story.
+fn parse_authored(mut answer: Value, taken: &[String]) -> Result<Story, StoryError> {
+    if let Some(characters) = answer.get_mut("characters").and_then(Value::as_array_mut) {
+        for character in characters {
+            let character = character
+                .as_object_mut()
+                .ok_or_else(|| malformed("a character is not an object"))?;
+            let new = character
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !taken.iter().any(|kept| kept == id));
+            character.insert("new".to_owned(), json!(new));
+        }
+    }
+    let scenes: Vec<String> = answer
+        .get("scenes")
+        .and_then(Value::as_array)
+        .map(|scenes| {
+            scenes
+                .iter()
+                .filter_map(|scene| scene.get("id").and_then(Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let distinct = scenes
+        .iter()
+        .enumerate()
+        .all(|(at, id)| plain_id(id) && !scenes[..at].contains(id));
+    if scenes.is_empty() || !distinct {
+        return Err(StoryError::BadScenes);
+    }
+    parse_story(&answer, (&[], taken), &scenes)
+}
+
+#[cfg(test)]
+pub(crate) const SHIPPED_SAMPLER: &str =
+    include_str!("../../../../assets/playground/stories/the-bell-before-dusk.json");
+
+/// Load the sampler the same way the chooser does for a table with no existing personas.
+#[cfg(test)]
+pub(crate) fn shipped_sampler() -> Story {
+    let authored = serde_json::from_str(SHIPPED_SAMPLER).expect("the sampler is JSON");
+    parse_authored(authored, &[]).expect("the shipped adventure passes story validation")
+}
+
+#[test]
+fn authored_characters_must_be_objects_before_the_host_marks_them_new() {
+    for invalid in [json!(42), json!([]), Value::Null] {
+        let result = parse_authored(json!({ "characters": [invalid] }), &[]);
+        assert!(matches!(
+            result,
+            Err(StoryError::MalformedAnswer { reason }) if reason == "a character is not an object"
+        ));
+    }
+}
+
 /// Keeps a story written in the scenario (`request.story`), checked as a plotted one is
 /// (`parse_story`: every id, part, scene, piece of evidence and way), with each player's hero
 /// added in the `player` part. Its characters are new unless a persona is stored for them; the
@@ -2139,35 +2197,7 @@ async fn author(routes: &StoryRoutes, request: &AuthorRequest) -> Result<Story, 
         .map(|persona| persona.id().to_string())
         .filter(|id| !request.players.contains(id))
         .collect();
-    let mut answer = request.story.clone();
-    if let Some(characters) = answer.get_mut("characters").and_then(Value::as_array_mut) {
-        for character in characters {
-            let new = character
-                .get("id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| !taken.iter().any(|kept| kept == id));
-            character["new"] = json!(new);
-        }
-    }
-    let scenes: Vec<String> = answer
-        .get("scenes")
-        .and_then(Value::as_array)
-        .map(|scenes| {
-            scenes
-                .iter()
-                .filter_map(|scene| scene.get("id").and_then(Value::as_str))
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    let distinct = scenes
-        .iter()
-        .enumerate()
-        .all(|(at, id)| plain_id(id) && !scenes[..at].contains(id));
-    if scenes.is_empty() || !distinct {
-        return Err(bad(StoryError::BadScenes));
-    }
-    let mut story = parse_story(&answer, (&[], &taken), &scenes).map_err(bad)?;
+    let mut story = parse_authored(request.story.clone(), &taken).map_err(bad)?;
     if let Some(twice) = players
         .iter()
         .find(|player| story.characters.iter().any(|seen| seen.id == player.id))

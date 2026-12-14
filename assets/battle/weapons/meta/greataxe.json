@@ -1,0 +1,37 @@
+{
+  "id": "greataxe",
+  "class": "two_handed_hafted",
+  "length_m": 1.38,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "secondary_grip_m": -0.36656255,
+  "primary_handle_half_m": [
+    0.027556825,
+    0.029091442
+  ],
+  "secondary_handle_half_m": [
+    0.04029022,
+    0.04067395
+  ],
+  "handle_run_m": [
+    0.5711217,
+    0.053879403
+  ],
+  "tip_offset_m": [
+    0.0025878237,
+    0.6736126,
+    0.3050962
+  ],
+  "blade_base_m": [
+    0.0,
+    0.42100787,
+    0.0
+  ],
+  "grip_cant_deg": 0.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "back_diagonal"
+}

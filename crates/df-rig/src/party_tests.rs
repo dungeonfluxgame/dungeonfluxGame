@@ -1,7 +1,9 @@
 //! The shared clips on every real rig of the party that is on disk (owner, 2026-12-08: "make
 //! sure to get it tested with multiple characters"); a rig not yet generated is skipped.
 use crate::clip::StandardClip;
-use crate::fixtures::{PARTY, clip, conventions, direction, pointed_nodes, present, read};
+use crate::fixtures::{
+    BATTLE_MOBS, PARTY, clip, conventions, direction, pointed_nodes, present, read,
+};
 use crate::math::{Mat4, Transform};
 use crate::profile::RigProfile;
 use crate::rig::{Rig, RiggedModel};
@@ -20,6 +22,13 @@ const LIMBS: [StandardBone; 8] = [
     StandardBone::RightLowerArm,
 ];
 
+fn is_shoulder(bone: StandardBone) -> bool {
+    matches!(
+        bone,
+        StandardBone::LeftShoulder | StandardBone::RightShoulder
+    )
+}
+
 fn mixamo(rig: &Rig) -> RigProfile {
     RigProfile::new(rig, conventions().get("mixamo").expect("mixamo")).expect("the rig matches")
 }
@@ -30,10 +39,11 @@ fn worlds(rig: &Rig, locals: &[Transform]) -> Vec<Mat4> {
     worlds
 }
 
-/// The party rigs on disk, with their heights.
+/// The party and battle mob rigs on disk, with their heights.
 fn rigs() -> Vec<(&'static str, f32, RiggedModel)> {
     PARTY
         .iter()
+        .chain(BATTLE_MOBS.iter())
         .filter(|(id, _)| present(&format!("{id}/{id}-rigged.glb")))
         .map(|(id, height)| {
             let model = RiggedModel::from_glb(&read(&format!("{id}/{id}-rigged.glb")))
@@ -75,8 +85,10 @@ fn every_party_rig_plays_marens_walk_and_cast_with_her_bone_directions_and_feet_
         let target_bones = pointed_nodes(&model.rig, &table, "mixamo");
         let mut locals = Vec::new();
         let mut source_locals = Vec::new();
+        let target_bind = worlds(&model.rig, &model.rig.rest);
         for (source, standard) in [&walk, &cast] {
             let source_bones = pointed_nodes(source.rig(), &table, "mixamo");
+            let source_bind = worlds(source.rig(), &source.rig().rest);
             let frames = (standard.duration_s() / FRAME_S).round() as usize;
             for frame in (0..=frames).step_by(4) {
                 let time_s = frame as f32 * FRAME_S;
@@ -92,9 +104,17 @@ fn every_party_rig_plays_marens_walk_and_cast_with_her_bone_directions_and_feet_
                     else {
                         panic!("{id} {bone:?} points somewhere");
                     };
-                    let cosine = direction(&from, a).dot(direction(&to, b));
+                    // A collarbone keeps its own rig's build and turns from it as Maren's does.
+                    let (expected, tolerance_deg) = if is_shoulder(bone) {
+                        let turn =
+                            from[a.0].rotation_quat() * source_bind[a.0].rotation_quat().inverse();
+                        (turn.rotate(direction(&target_bind, b)), 2.0_f32)
+                    } else {
+                        (direction(&from, a), 0.5)
+                    };
+                    let cosine = expected.dot(direction(&to, b));
                     assert!(
-                        cosine > 0.5_f32.to_radians().cos(),
+                        cosine > tolerance_deg.to_radians().cos(),
                         "{id} {bone:?} {time_s}"
                     );
                 }

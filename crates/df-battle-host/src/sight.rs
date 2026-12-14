@@ -272,6 +272,152 @@ impl FloorGrid {
                 .all(|&col| rows.iter().all(|&row| self.blocks(col, row, from, to)))
         })
     }
+}
+
+/// Default tactical sight radius in grid squares (16 squares = 80 ft) before distance fog cuts off
+/// vision. Solid voxels also block sight inside the radius.
+pub const DEFAULT_VISION_SQUARES: u16 = 16;
+
+/// One living friendly character contributing line-of-sight to the party's shared fog-of-war.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SightObserver {
+    pub col: u16,
+    pub row: u16,
+    pub eye_m: f32,
+    pub radius_squares: u16,
+}
+
+impl FloorGrid {
+    /// Computes the party's shared 3D line-of-sight grid (`0` unexplored, `128` explored out of
+    /// LoS, `255` currently visible), updating `explored` persistently across turns.
+    ///
+    /// Adjacent blocked/wall border squares touching any currently visible open square are also
+    /// illuminated so the near face of pillars and doorways remains crisply readable instead of
+    /// turning black right in front of a character.
+    pub fn party_visibility(
+        &self,
+        observers: &[SightObserver],
+        explored: &mut Vec<u8>,
+    ) -> df_battlefield::wire::VisibilityView {
+        use df_battlefield::wire::{VIS_EXPLORED, VIS_UNEXPLORED, VIS_VISIBLE, VisibilityView};
+
+        let (cols, rows) = self.dimensions();
+        let len = usize::from(cols) * usize::from(rows);
+        if explored.len() != len {
+            explored.clear();
+            explored.resize(len, VIS_UNEXPLORED);
+        }
+        let mut live = vec![false; len];
+
+        for &obs in observers {
+            let r = i32::from(obs.radius_squares);
+            let r2 = r * r;
+            let min_c = i32::from(obs.col).saturating_sub(r).max(0) as u16;
+            let max_c = (i32::from(obs.col) + r).min(i32::from(cols) - 1) as u16;
+            let min_r = i32::from(obs.row).saturating_sub(r).max(0) as u16;
+            let max_r = (i32::from(obs.row) + r).min(i32::from(rows) - 1) as u16;
+            for row in min_r..=max_r {
+                for col in min_c..=max_c {
+                    let idx = usize::from(row) * usize::from(cols) + usize::from(col);
+                    if live[idx] || !self.is_open(col, row) {
+                        continue;
+                    }
+                    let dc = i32::from(col) - i32::from(obs.col);
+                    let dr = i32::from(row) - i32::from(obs.row);
+                    if dc * dc + dr * dr > r2 {
+                        continue;
+                    }
+                    let seen = (col == obs.col && row == obs.row)
+                        || if self.solids().is_some() {
+                            self.sight3d((obs.col, obs.row), obs.eye_m, (col, row), STANDING_EYE_M)
+                        } else {
+                            self.line_of_sight((obs.col, obs.row), (col, row))
+                        };
+                    if seen {
+                        live[idx] = true;
+                    }
+                }
+            }
+        }
+
+        // Reveal the immediate faces bordering open squares.
+        let mut cells = vec![VIS_UNEXPLORED; len];
+        for row in 0..rows {
+            for col in 0..cols {
+                let idx = usize::from(row) * usize::from(cols) + usize::from(col);
+                let visible = if live[idx] {
+                    true
+                } else if !self.is_open(col, row) {
+                    let mut borders_visible = false;
+                    for dr in -1_i32..=1 {
+                        for dc in -1_i32..=1 {
+                            if dr == 0 && dc == 0 {
+                                continue;
+                            }
+                            let nc = i32::from(col) + dc;
+                            let nr = i32::from(row) + dr;
+                            if nc >= 0 && nc < i32::from(cols) && nr >= 0 && nr < i32::from(rows) {
+                                let nidx = (nr as usize) * usize::from(cols) + (nc as usize);
+                                if live[nidx] {
+                                    borders_visible = true;
+                                }
+                            }
+                        }
+                    }
+                    borders_visible
+                } else {
+                    false
+                };
+                if visible {
+                    explored[idx] = VIS_EXPLORED;
+                    cells[idx] = VIS_VISIBLE;
+                } else {
+                    cells[idx] = explored[idx];
+                }
+            }
+        }
+
+        VisibilityView { cols, rows, cells }
+    }
+
+    /// Whether any living friendly observer can see the target at eye height.
+    /// Its square footprint starts at `(target_col, target_row)`.
+    #[must_use]
+    pub fn combatant_visible_to_party(
+        &self,
+        observers: &[SightObserver],
+        target_col: u16,
+        target_row: u16,
+        target_squares: u16,
+        target_eye_m: f32,
+    ) -> bool {
+        let span = target_squares.max(1);
+        for &obs in observers {
+            let r = i32::from(obs.radius_squares);
+            let r2 = r * r;
+            for dr_t in 0..span {
+                for dc_t in 0..span {
+                    let col = target_col.saturating_add(dc_t);
+                    let row = target_row.saturating_add(dr_t);
+                    let dc = i32::from(col) - i32::from(obs.col);
+                    let dr = i32::from(row) - i32::from(obs.row);
+                    if dc * dc + dr * dr > r2 {
+                        continue;
+                    }
+                    let seen = (col == obs.col && row == obs.row)
+                        || if self.solids().is_some() {
+                            self.sight3d((obs.col, obs.row), obs.eye_m, (col, row), target_eye_m)
+                        } else {
+                            self.line_of_sight((obs.col, obs.row), (col, row))
+                        };
+                    if seen {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
 
     /// Whether square (`col`, `row`) blocks a trace between `from` and `to`: it is not open floor
     /// (outside the grid neither) and is neither end's square.

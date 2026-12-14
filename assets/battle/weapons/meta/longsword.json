@@ -1,0 +1,32 @@
+{
+  "id": "longsword",
+  "class": "one_handed_blade",
+  "length_m": 1.04,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.026175503,
+    0.026819192
+  ],
+  "handle_run_m": [
+    0.15426919,
+    0.05683602
+  ],
+  "tip_offset_m": [
+    0.00622351,
+    0.82062495,
+    0.00092201354
+  ],
+  "blade_base_m": [
+    0.0,
+    0.113749996,
+    0.0
+  ],
+  "grip_cant_deg": 14.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "left_hip"
+}

@@ -75,6 +75,15 @@ function t.grid(spec)
     registered.grid = spec
 end
 
+-- The motion database for every test of this file, at the file's top level: the shipped one
+-- (assets/battle/models), with the weapon class of each weapon id the tests' combatants hold:
+-- t.motions{ longsword = "one_handed_blade", longbow = "bow" }
+-- Without it `host.motion.play` answers nil, "no_database". Loading it takes a few seconds.
+function t.motions(weapons)
+    if type(weapons) ~= "table" then error("t.motions needs a table of weapon classes", 2) end
+    registered.motions = weapons
+end
+
 function t.test(name, body)
     if type(name) ~= "string" or name == "" then error("t.test needs a name", 2) end
     if type(body) ~= "function" then error("t.test needs a function", 2) end

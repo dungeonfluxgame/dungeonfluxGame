@@ -1,0 +1,32 @@
+{
+  "id": "pistol",
+  "class": "crossbow",
+  "length_m": 0.34,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "secondary_grip_m": 0.19656251,
+  "primary_handle_half_m": [
+    0.01722842,
+    0.02263593
+  ],
+  "secondary_handle_half_m": [
+    0.009886356,
+    0.014886401
+  ],
+  "handle_run_m": [
+    0.09275162,
+    0.2464543
+  ],
+  "tip_offset_m": [
+    0.0,
+    -0.021128776,
+    0.24703129
+  ],
+  "grip_cant_deg": 0.0,
+  "clamp_offhand_ik": true,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "back_diagonal"
+}

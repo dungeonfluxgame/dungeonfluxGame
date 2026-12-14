@@ -43,7 +43,11 @@ fn the_button_names_the_mode_and_only_a_ready_roll_can_be_pressed() {
     assert!(!panel(RollMode::Normal, RollState::Rolling).can_roll());
     let done = panel(
         RollMode::Normal,
-        RollState::Done(view(r#"[{"sides":20,"face":10,"role":"test"}]"#, "[]", 10)),
+        RollState::Done(Box::new(view(
+            r#"[{"sides":20,"face":10,"role":"test"}]"#,
+            "[]",
+            10,
+        ))),
     );
     assert!(!done.can_roll());
     assert_eq!(done.button_label(), "Rolled");

@@ -480,9 +480,28 @@ mod screens {
                 screen
                     .buttons
                     .iter()
-                    .any(|b| b.tap == SeatTap::ContributePool(500)),
-                "every player (is_host={is_host}) must have the Add $5 to session pool button"
+                    .any(|b| b.tap == SeatTap::AskContributePool),
+                "every player (is_host={is_host}) must open the Shared Session Compute \
+                 Authorization confirmation sheet"
             );
+            assert!(
+                screen
+                    .buttons
+                    .iter()
+                    .all(|b| !b.label.to_ascii_lowercase().contains("session pool")),
+                "lobby buttons must use Shared Session Compute Authorization framing, never \
+                 'session pool'"
+            );
+            assert_eq!(screen.session_pool_micro_usd, Some(12_500_000));
+            assert!(machine.apply(SeatEvent::AskConfirm(
+                crate::phone_kit::nav::MoreConfirm::ComputeAuth
+            )));
+            assert_eq!(
+                screen_of(&machine).expect("confirm screen").confirm,
+                Some(crate::phone_kit::nav::MoreConfirm::ComputeAuth)
+            );
+            assert!(machine.apply(SeatEvent::CancelConfirm));
+            assert_eq!(screen_of(&machine).expect("cleared confirm").confirm, None);
         }
     }
 
@@ -529,7 +548,11 @@ mod screens {
         let mut machine = seated();
         machine.apply(SeatEvent::ViewLoaded(Box::new(lobby_view(false))));
         let public_screen = screen_of(&machine).expect("a lobby screen");
-        let public_toggle = public_screen.buttons.last().expect("privacy toggle button");
+        let public_toggle = public_screen
+            .buttons
+            .iter()
+            .find(|btn| matches!(btn.tap, SeatTap::RoomPrivacy(_)))
+            .expect("privacy toggle button");
         assert_eq!(public_toggle.label, "Hide join code (streaming)");
         assert_eq!(public_toggle.tap, SeatTap::RoomPrivacy(true));
 
@@ -539,7 +562,8 @@ mod screens {
         let private_screen = screen_of(&machine).expect("a lobby screen");
         let private_toggle = private_screen
             .buttons
-            .last()
+            .iter()
+            .find(|btn| matches!(btn.tap, SeatTap::RoomPrivacy(_)))
             .expect("privacy toggle button");
         assert_eq!(private_toggle.label, "Show join code & QR");
         assert_eq!(private_toggle.tap, SeatTap::RoomPrivacy(false));
@@ -611,11 +635,22 @@ mod screens {
             ["Danny", "Vix"],
             "the others at the table; Mara is this phone"
         );
-        assert_eq!(screen.buttons[0].tap, SeatTap::Act(LobbyStep::Ready));
-        assert_eq!(screen.buttons[1].kind, ButtonKind::Danger);
+        assert_eq!(
+            screen.buttons.last().map(|btn| btn.tap),
+            Some(SeatTap::Act(LobbyStep::Ready))
+        );
+        assert!(
+            screen
+                .buttons
+                .iter()
+                .any(|btn| btn.tap == SeatTap::AskLeave && btn.kind == ButtonKind::Danger)
+        );
         machine.apply(SeatEvent::ViewLoaded(Box::new(lobby_view(true))));
         let ready = screen_of(&machine).expect("the lobby screen");
-        assert_eq!(ready.buttons[0].tap, SeatTap::Act(LobbyStep::Unready));
+        assert_eq!(
+            ready.buttons.last().map(|btn| btn.tap),
+            Some(SeatTap::Act(LobbyStep::Unready))
+        );
         assert!(
             ready
                 .buttons
@@ -667,8 +702,14 @@ mod screens {
         machine.apply(SeatEvent::ViewLoaded(Box::new(view)));
         let screen = screen_of(&machine).expect("the lobby screen");
         assert_eq!(screen.lead.as_deref(), Some("Everyone is ready."));
-        assert_eq!(screen.buttons[0].label, "Start the game");
-        assert_eq!(screen.buttons[0].tap, SeatTap::Act(LobbyStep::Start));
+        assert_eq!(
+            screen.buttons.last().map(|btn| btn.label.as_str()),
+            Some("Start the game")
+        );
+        assert_eq!(
+            screen.buttons.last().map(|btn| btn.tap),
+            Some(SeatTap::Act(LobbyStep::Start))
+        );
     }
 
     #[test]
@@ -957,8 +998,8 @@ mod screens {
             lobby
                 .buttons
                 .iter()
-                .any(|button| button.tap == SeatTap::Act(LobbyStep::Leave)),
-            "Leave the table remains separate"
+                .any(|button| button.tap == SeatTap::AskLeave),
+            "Leave the table remains separate and gated by confirmation"
         );
 
         assert!(machine.apply(SeatEvent::SwitchHero));
@@ -1910,32 +1951,44 @@ mod mobile_journal_and_navigation {
         assert_eq!(beats.len(), 3, "only narrator lines are Storyteller beats");
         assert!(beats.iter().all(|line| line.speaker.is_none() && !line.you));
 
-        let journal = story_journal_panels(&StoryJournalInput {
+        let input = StoryJournalInput {
             view: &view,
             pages: Some(&pages),
-        });
-        let rendered_journal = format!("{journal:?}");
-        assert!(rendered_journal.contains("Lantern Crossroads"));
-        assert!(rendered_journal.contains("The bell tower groans overhead. What do you do?"));
-        assert!(rendered_journal.contains("Inspect the torn toll charter"));
-        assert!(rendered_journal.contains("Footsteps echo from the sunken culvert below."));
-        assert!(
-            rendered_journal.contains("A brass lantern swings loose above the tollhouse gate.")
+        };
+        let now_segment = story_journal_panels(&input);
+        let rendered_now = format!("{now_segment:?}");
+        assert!(rendered_now.contains("Lantern Crossroads"));
+        assert!(rendered_now.contains("Footsteps echo from the sunken culvert below."));
+        assert!(rendered_now.contains("A brass lantern swings loose above the tollhouse gate."));
+        assert!(rendered_now.contains("Open conversation in Talk"));
+        // Story no longer duplicates the turn wait strip as an "Unfolding now" card.
+        assert!(!rendered_now.contains("Unfolding now"));
+        // Player chatter and NPC dialogue must NOT duplicate into the Story Adventure Journal.
+        assert!(!rendered_now.contains("I pull my hood up and check the charter."));
+        assert!(!rendered_now.contains("Keep your voice down near the bridge."));
+        assert!(!rendered_now.contains("I ready my shield."));
+
+        let journal_segment = crate::pages::screens::story_journal_panels_for(
+            &input,
+            crate::pages::screens::StorySegment::Journal,
         );
-        assert!(rendered_journal.contains("View full chat in Talk"));
+        let rendered_journal = format!("{journal_segment:?}");
         assert!(rendered_journal.contains("People here"));
         assert!(rendered_journal.contains("Discovered places"));
         assert!(rendered_journal.contains(&PageTap::TalkWith("bram".to_owned()).action()));
         assert!(
             rendered_journal.contains(&PageTap::OpenPlace("wayfarers_rest".to_owned()).action())
         );
-        // Player chatter and NPC dialogue must NOT duplicate into the Story Adventure Journal.
-        assert!(!rendered_journal.contains("I pull my hood up and check the charter."));
-        assert!(!rendered_journal.contains("Keep your voice down near the bridge."));
-        assert!(!rendered_journal.contains("I ready my shield."));
 
-        // Quick link to Talk is wired cleanly.
-        let has_talk_button = journal.blocks.iter().any(|block| match block {
+        let leads_segment = crate::pages::screens::story_journal_panels_for(
+            &input,
+            crate::pages::screens::StorySegment::Leads,
+        );
+        let rendered_leads = format!("{leads_segment:?}");
+        assert!(rendered_leads.contains("Inspect the torn toll charter"));
+
+        // Quick link to Talk is wired cleanly on the default Now segment.
+        let has_talk_button = now_segment.blocks.iter().any(|block| match block {
             Block::Buttons { buttons } => buttons
                 .iter()
                 .any(|btn| btn.action == Some(page_action(TALK_PAGE))),

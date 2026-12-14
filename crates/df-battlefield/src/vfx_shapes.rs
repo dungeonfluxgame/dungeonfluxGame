@@ -20,6 +20,8 @@ pub enum Expand {
     AboutAxis = 2,
     /// Its corner offset along the camera's level right and the world's up.
     Upright = 3,
+    /// Facing, with a world-space shutter-open displacement in the axis.
+    Exposed = 4,
 }
 
 /// The shape a piece's fragments are cut to; the numbers are `vfx.wgsl`'s.
@@ -117,6 +119,28 @@ pub enum Mask {
     /// A puff of dust thrown up where something struck, swelling and settling as its life runs:
     /// v up it.
     Puff = 51,
+    Mandala = 52,
+    Star = 53,
+    Corona = 54,
+    Combustion = 55,
+    Facet = 56,
+    Torrent = 57,
+    Shockfront = 58,
+    FireStream = 59,
+    Discharge = 60,
+    Cinder = 61,
+    Soot = 62,
+    Radiance = 63,
+    Char = 64,
+    Wisp = 65,
+    GroundFlash = 66,
+    FireCore = 67,
+    /// Low-angle firelight across the ground, with a broken leading edge.
+    FireSpill = 68,
+    /// Turbulent sheet expanding with an area blast, below the lifted plumes.
+    FireWave = 69,
+    /// Incandescent contact with a posed weapon edge.
+    Contact = 70,
 }
 
 /// How a piece is painted.
@@ -168,12 +192,30 @@ fn quad(out: &mut Vec<VfxVertex>, corners: [VfxVertex; 4]) {
 
 /// A glow `half` metres each way round `centre`, turned to the camera.
 pub fn billboard(out: &mut Vec<VfxVertex>, centre: [f32; 3], half: f32, paint: &Paint) {
+    exposed_billboard(out, centre, centre, half, paint);
+}
+
+/// The same six vertices as a normal glow. The axis is unused by facing
+/// billboards, so it can carry the displacement back to shutter open.
+pub fn exposed_billboard(
+    out: &mut Vec<VfxVertex>,
+    centre: [f32; 3],
+    opened: [f32; 3],
+    half: f32,
+    paint: &Paint,
+) {
+    let delta = std::array::from_fn(|i| opened[i] - centre[i]);
+    let expand = if delta == [0.0; 3] {
+        Expand::Facing
+    } else {
+        Expand::Exposed
+    };
     let corner = |x: f32, y: f32| {
         vertex(
             centre,
             [x * half, y * half],
-            [0.0; 3],
-            Expand::Facing,
+            delta,
+            expand,
             [(x + 1.0) * 0.5, (1.0 - y) * 0.5],
             paint,
         )
@@ -189,8 +231,8 @@ pub fn billboard(out: &mut Vec<VfxVertex>, centre: [f32; 3], half: f32, paint: &
     );
 }
 
-/// An upright picture `half_width` each side of `bottom` and `height` tall, turned to the camera
-/// about the vertical.
+/// Carry the full height on both triangles so the GPU can bound a vertical
+/// volume from above as well as from the side. The corner alone is zero at the ground.
 pub fn upright(
     out: &mut Vec<VfxVertex>,
     bottom: [f32; 3],
@@ -202,7 +244,7 @@ pub fn upright(
         vertex(
             bottom,
             [x * half_width, y * height],
-            [0.0, 1.0, 0.0],
+            [0.0, height, 0.0],
             Expand::Upright,
             [(x + 1.0) * 0.5, y],
             paint,
@@ -454,4 +496,400 @@ pub fn ring(out: &mut Vec<VfxVertex>, centre: [f32; 3], radius: f32, paint: &Pai
         ],
         paint,
     );
+}
+
+/// A sustained spell on one figure. Use the same pieces as Mark, Rise, Chain
+/// and projectile impacts, including their depth tests and family shader.
+#[derive(Clone, Copy)]
+pub struct SpellAura {
+    pub family: u32,
+    pub shader: crate::vfx::Shader,
+    pub base: [f32; 3],
+    pub height: f32,
+    pub intensity: f32,
+}
+
+impl SpellAura {
+    pub fn emit(&self, out: &mut Vec<VfxVertex>, seconds: f32) {
+        use crate::vfx::Shader;
+        use std::f32::consts::{PI, TAU};
+
+        if self.intensity <= 0.0 {
+            return;
+        }
+        let [x, y, z] = self.base;
+        let h = self.height;
+        let ground = y + 0.035;
+        let paint = |mask, seed, life, gain| Paint {
+            family: self.family,
+            mask,
+            seed,
+            life,
+            strength: self.intensity * gain,
+        };
+        ring(
+            out,
+            [x, ground, z],
+            h * 0.415,
+            &paint(Mask::Mark, 0.31, 0.0, 0.60),
+        );
+
+        // Independent lifetimes and a continuous orbit. Each mote fades out
+        // before it wraps from the shoulders back to the ground.
+        let (rate, orbit, width, rise) = match self.shader {
+            Shader::Fire => (0.77, 0.27, 0.142, 0.49),
+            Shader::Frost => (0.29, 0.0, 0.105, 0.36),
+            Shader::Lightning => (1.14, 0.74, 0.13, 0.47),
+            Shader::Healing | Shader::Radiant => (0.36, 0.43, 0.110, 0.56),
+            Shader::Necrotic | Shader::Poison => (0.34, -0.31, 0.159, 0.53),
+            _ => (0.46, 0.56, 0.108, 0.45),
+        };
+        let strands = if self.shader == Shader::Lightning {
+            4
+        } else {
+            7
+        };
+        for i in 0..strands {
+            let seed = (0.19 + i as f32 * 0.618034).fract();
+            let life = (seconds * rate * (0.85 + 0.3 * seed) + seed).fract();
+            let angle = TAU * i as f32 / strands as f32 + seconds * orbit + seed * 0.39;
+            let radius = h * (0.238 + 0.078 * seed);
+            let at =
+                |a: f32, up: f32| [x + radius * a.cos(), ground + h * up, z + radius * a.sin()];
+            let foot = at(angle, 0.0);
+            let tall = rise * (0.64 + 0.48 * seed);
+            let fade = (PI * life).sin();
+            if self.shader == Shader::Lightning {
+                // The root and tip of every bolt stay on real world points.
+                // The visible contact travels with the glowing tip.
+                let tip = at(angle + 0.77, tall * (0.5 + 0.5 * life));
+                beam(
+                    out,
+                    foot,
+                    tip,
+                    width * h,
+                    &paint(Mask::Chain, seed, life, 0.64 * fade),
+                );
+                billboard(
+                    out,
+                    tip,
+                    0.069 * h,
+                    &paint(Mask::Disc, seed, life, 0.64 * fade),
+                );
+            } else {
+                upright(
+                    out,
+                    foot,
+                    width * h,
+                    tall,
+                    &paint(Mask::Motes, seed, life, 0.49),
+                );
+                let up = if self.shader == Shader::Frost {
+                    1.0 - life
+                } else {
+                    life
+                };
+                let tip = at(angle + life * 0.85, 0.08 + up * (tall + 0.045).min(0.62));
+                billboard(
+                    out,
+                    tip,
+                    (0.032 + 0.025 * seed) * h,
+                    &paint(Mask::Disc, seed, life, 0.61 * fade),
+                );
+            }
+        }
+
+        // Two fine helices lift the warmer lights through the rising particles.
+        if matches!(
+            self.shader,
+            Shader::Arcane | Shader::Healing | Shader::Radiant
+        ) {
+            for side in [0.0, PI] {
+                let points: [[f32; 3]; 12] = std::array::from_fn(|i| {
+                    let t = i as f32 / 11.0;
+                    let a = side + seconds * orbit * 1.5 - 3.4 * t;
+                    let r = h * (0.32 - 0.085 * t);
+                    [
+                        x + r * a.cos(),
+                        ground + h * (0.065 + 0.38 * t),
+                        z + r * a.sin(),
+                    ]
+                });
+                ribbon(
+                    out,
+                    &points,
+                    h * 0.022,
+                    &paint(Mask::Trail, side, 0.0, 0.42),
+                );
+            }
+        }
+    }
+}
+
+/// A single charge, arcing release and impact in the creator. The horizontal
+/// axis is fixed at release, so orbiting does not drag the landing point.
+#[derive(Clone, Copy)]
+pub struct SpellCast {
+    pub spell: SpellAura,
+    pub toward_eye: [f32; 2],
+    pub elapsed: f32,
+}
+
+impl SpellCast {
+    pub const DURATION: f32 = 2.45;
+
+    pub fn emit(&self, out: &mut Vec<VfxVertex>, seconds: f32) {
+        self.emit_exposed(out, seconds, 0.0);
+    }
+
+    pub fn emit_exposed(&self, out: &mut Vec<VfxVertex>, seconds: f32, shutter_seconds: f32) {
+        use crate::vfx::Shader;
+        use std::f32::consts::TAU;
+
+        let t = self.elapsed;
+        let spell = self.spell;
+        if !(0.0..Self::DURATION).contains(&t) || spell.intensity <= 0.0 {
+            return;
+        }
+        let [x, y, z] = spell.base;
+        let [fx, fz] = self.toward_eye;
+        let h = spell.height;
+        let point = |left: f32, up: f32, forward: f32| {
+            [
+                x + h * (fx * forward - fz * left),
+                y + h * up,
+                z + h * (fz * forward + fx * left),
+            ]
+        };
+        let paint = |mask, seed, life, gain| Paint {
+            family: spell.family,
+            mask,
+            seed,
+            life,
+            strength: spell.intensity * gain,
+        };
+        let travel = |u: f32| {
+            point(
+                0.18 + 0.34 * u,
+                0.52 + u * (0.6 - 0.99 * u),
+                0.19 - 0.11 * u,
+            )
+        };
+        let launch = 0.46;
+        let impact = 0.94;
+        let flight = ((t - launch) / (impact - launch)).clamp(0.0, 1.0);
+        let lightning = spell.shader == Shader::Lightning;
+        if t < impact {
+            let charge = (t / launch).min(1.0);
+            let gain = (0.36 + 0.32 * charge) * (1.0 - flight);
+            ring(
+                out,
+                point(0.0, 0.025, 0.0),
+                h * (0.28 + charge * 0.17),
+                &paint(Mask::Mark, 0.37, charge, gain),
+            );
+            for i in 0..5 {
+                let a = i as f32 * TAU / 5.0 + 5.0 * t;
+                let radius = 0.16 - 0.12 * charge;
+                billboard(
+                    out,
+                    point(0.18 + radius * a.cos(), 0.52 + radius * a.sin(), 0.19),
+                    0.043 * h,
+                    &paint(Mask::Disc, i as f32 * 0.19, charge, gain),
+                );
+            }
+            let open = (flight - shutter_seconds.clamp(0.0, 0.06) / (impact - launch)).max(0.0);
+            exposed_billboard(
+                out,
+                travel(flight),
+                travel(open),
+                h * (0.105 + 0.088 * charge),
+                &paint(Mask::Disc, 0.12, flight, 0.77),
+            );
+        }
+        if t > launch && t < impact + 0.23 {
+            let tail = ((t - impact) / 0.23).clamp(0.0, 1.0);
+            let points: [[f32; 3]; 12] =
+                std::array::from_fn(|i| travel(tail + (flight - tail) * i as f32 / 11.0));
+            let (mask, width) = if lightning {
+                (Mask::Chain, 0.115)
+            } else {
+                (Mask::Trail, 0.082)
+            };
+            ribbon(
+                out,
+                &points,
+                h * width,
+                &paint(mask, 0.84, flight, 0.77 * (1.0 - tail)),
+            );
+        }
+        if t < impact {
+            return;
+        }
+        let life = (t - impact) / (Self::DURATION - impact);
+        let fade = (1.0 - life) * (1.0 - life);
+        let hit = point(0.52, 0.0, 0.08);
+        let ground = [hit[0], hit[1] + 0.037, hit[2]];
+        let landing = SpellAura {
+            base: hit,
+            height: h * (0.73 + 0.28 * life),
+            intensity: spell.intensity * (1.0 - life * life),
+            ..spell
+        };
+        landing.emit(out, seconds);
+        let spread = (life * 1.85).min(1.0);
+        ring(
+            out,
+            ground,
+            h * (0.14 + 0.57 * spread),
+            &paint(Mask::Ring, 0.84, life, 0.66 * fade),
+        );
+        billboard(
+            out,
+            travel(1.0),
+            h * (0.25 + 0.38 * life),
+            &paint(Mask::Disc, 0.27, life, 0.89 * fade),
+        );
+        // Arc fragments rise, fan out and extinguish individually. The same
+        // streaks, glints and branching strokes appear on combat impacts.
+        for i in 0..12 {
+            let seed = (i as f32 * 0.618034 + 0.21).fract();
+            let a = TAU * (i as f32 / 12.0 + 0.05 * seed);
+            let phase = (life - seed * 0.105) * (1.26 + seed * 0.52);
+            if !(0.0..1.0).contains(&phase) {
+                continue;
+            }
+            let fly = |u: f32| {
+                let r = u * (0.26 + seed * 0.36);
+                let up = 0.13 + u * (0.95 + 0.91 * seed - 0.99 * u);
+                point(0.52 + r * a.cos(), up, 0.08 + r * a.sin())
+            };
+            let gain = 0.48 * (1.0 - phase * phase) * (phase * 7.0).min(1.0);
+            let head = fly(phase);
+            let tail = fly((phase - if lightning { 0.4 } else { 0.12 }).max(0.0));
+            let (mask, width) = if lightning {
+                (Mask::Chain, 0.057)
+            } else {
+                (Mask::Spark, 0.016)
+            };
+            beam(out, tail, head, h * width, &paint(mask, seed, phase, gain));
+            billboard(out, head, 0.052 * h, &paint(Mask::Disc, seed, phase, gain));
+        }
+    }
+}
+
+#[cfg(test)]
+mod aura_tests {
+    use super::*;
+    use crate::vfx::Shader;
+
+    #[test]
+    fn cast_motion_uses_the_curve_without_new_vertices() {
+        assert_eq!(std::mem::size_of::<VfxVertex>(), 64);
+        let cast = SpellCast {
+            spell: SpellAura {
+                family: 2,
+                shader: Shader::Arcane,
+                base: [0.0; 3],
+                height: 1.8,
+                intensity: 1.0,
+            },
+            toward_eye: [0.0, 1.0],
+            elapsed: 0.73,
+        };
+        let mut lit = Vec::new();
+        let mut sharp = Vec::new();
+        cast.emit_exposed(&mut lit, 3.0, 0.025);
+        cast.emit(&mut sharp, 3.0);
+        assert_eq!(lit.len(), sharp.len());
+        let mut old = Vec::new();
+        SpellCast {
+            elapsed: cast.elapsed - 0.025,
+            ..cast
+        }
+        .emit(&mut old, 3.0);
+        let mut count = 0;
+        for (idx, v) in lit.iter().enumerate() {
+            if v[8] == Expand::Exposed as u32 as f32 {
+                count += 1;
+                for k in 0..3 {
+                    assert!((v[k] + v[k + 5] - old[idx][k]).abs() < 1e-5);
+                }
+            }
+        }
+        assert_eq!(count, 6);
+    }
+
+    #[test]
+    fn cast_arrives_then_expires() {
+        let mut cast = SpellCast {
+            spell: SpellAura {
+                family: 2,
+                shader: Shader::Fire,
+                base: [0.0; 3],
+                height: 1.8,
+                intensity: 1.0,
+            },
+            toward_eye: [0.0, 1.0],
+            elapsed: 0.0,
+        };
+        let mut vertices = Vec::new();
+        for (elapsed, expected) in [
+            (0.1, Mask::Mark),
+            (0.65, Mask::Trail),
+            (1.1, Mask::Ring),
+            (2.1, Mask::Motes),
+        ] {
+            vertices.clear();
+            cast.elapsed = elapsed;
+            cast.emit(&mut vertices, elapsed);
+            assert!(vertices.iter().any(|v| v[12] == expected as u32 as f32));
+            assert!(vertices.iter().flatten().all(|v| v.is_finite()));
+        }
+        vertices.clear();
+        cast.elapsed = SpellCast::DURATION;
+        cast.emit(&mut vertices, cast.elapsed);
+        assert!(vertices.is_empty());
+    }
+
+    #[test]
+    fn auras_use_gameplay_pieces_and_fade_to_zero() {
+        for shader in [
+            Shader::Fire,
+            Shader::Frost,
+            Shader::Lightning,
+            Shader::Healing,
+            Shader::Arcane,
+            Shader::Necrotic,
+        ] {
+            let mut aura = SpellAura {
+                family: 3,
+                shader,
+                base: [2.0, 1.0, -1.0],
+                height: 1.8,
+                intensity: 0.0,
+            };
+            let mut vertices = Vec::new();
+            aura.emit(&mut vertices, 0.0);
+            assert!(vertices.is_empty());
+            aura.intensity = 1.0;
+            aura.emit(&mut vertices, 0.0);
+            assert_eq!(vertices[0][12], Mask::Mark as u32 as f32);
+            let strand = if shader == Shader::Lightning {
+                Mask::Chain
+            } else {
+                Mask::Motes
+            };
+            assert!(vertices.iter().any(|v| v[12] == strand as u32 as f32));
+            let mut next = Vec::new();
+            aura.emit(&mut next, 0.1);
+            assert_ne!(vertices, next);
+            for v in vertices.iter().chain(&next) {
+                assert!(v.iter().all(|x| x.is_finite()));
+                assert_eq!(v[11], 3.0);
+                assert!((0.0..=1.0).contains(&v[15]));
+                assert!(v[1] + v[4] < aura.base[1] + 0.81 * aura.height);
+            }
+        }
+    }
 }

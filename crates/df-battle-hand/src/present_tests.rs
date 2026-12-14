@@ -415,7 +415,18 @@ fn offer_banner_and_jump_bar_and_move_words_are_clear() {
             .as_deref()
             .is_some_and(|n| n.contains("End Turn"))
     );
-    assert_eq!(jump_destinations(&offer).len(), 2);
+    // Move alone does not need a jump bar (End Turn stays permanently pinned in the bottom dock).
+    assert!(jump_destinations(&offer).is_empty());
+
+    let mut with_attacks = offer.clone();
+    with_attacks.groups.push(OptionGroup {
+        kind: OptionGroupKind::Attack,
+        options: vec![option(2, "Longsword", None)],
+    });
+    let jumps = jump_destinations(&with_attacks);
+    assert_eq!(jumps.len(), 2);
+    assert_eq!(jumps[0].label, "Move");
+    assert_eq!(jumps[1].label, "Attacks");
 
     let end_only = Offer {
         kind: OfferKind::Turn,
@@ -446,15 +457,25 @@ fn offer_banner_and_jump_bar_and_move_words_are_clear() {
     );
     assert_eq!(move_idle_hint(false, 0), "No movement left this turn.");
     assert_eq!(group_title(OptionGroupKind::Action), "Utility & defense");
+    let end_all = end_turn_copy(&Economy {
+        action: 1,
+        bonus_action: 1,
+        reaction: 1,
+        movement_ft: 30,
+    });
+    assert_eq!(end_all.title, "End Turn");
+    assert!(end_all.subtitle.contains("Action"));
+    assert!(end_all.subtitle.contains("Bonus Action"));
+    assert!(end_all.subtitle.contains("Reaction"));
+    let dodge_repeat = present_option(
+        OptionGroupKind::Action,
+        &option(9, "Dodge", Some("Action, Foes attack with Disadvantage")),
+        Some(30),
+    );
     assert_eq!(
-        end_turn_copy(&Economy {
-            action: 1,
-            bonus_action: 0,
-            reaction: 1,
-            movement_ft: 0,
-        })
-        .title,
-        "End Turn"
+        dodge_repeat.tags.len(),
+        1,
+        "prose tag duplicating Dodge subtitle must be removed"
     );
     let hero_copy = hero_card_copy(&HeroEntry {
         id: "h1".to_owned(),

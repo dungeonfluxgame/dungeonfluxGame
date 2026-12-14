@@ -1,5 +1,9 @@
 {
   "skeletons": "skeletons.json",
+  "motions": {
+    "index": "motions.json",
+    "driver": "engine"
+  },
   "characters": {
     "maren": {
       "model": "maren/maren-rigged.glb",
@@ -42,6 +46,66 @@
       "size": "medium",
       "convention": "mixamo",
       "source": "Tripo h3.5 mesh, rigged by Meshy (skeleton_template mixamo), models.json"
+    },
+    "goblin": {
+      "model": "goblin/goblin-rigged.glb",
+      "size": "small",
+      "convention": "mixamo",
+      "source": "Tripo h3.5 mesh, rigged by Meshy (skeleton_template mixamo), models.json"
+    },
+    "bandit": {
+      "model": "bandit/bandit-rigged.glb",
+      "size": "medium",
+      "convention": "mixamo",
+      "source": "Tripo h3.5 mesh, rigged by Meshy (skeleton_template mixamo), models.json"
+    },
+    "skeleton": {
+      "model": "skeleton/skeleton-rigged.glb",
+      "size": "medium",
+      "convention": "mixamo",
+      "source": "Tripo h3.5 mesh, rigged by Meshy (skeleton_template mixamo), models.json"
+    },
+    "zombie": {
+      "model": "zombie/zombie-rigged.glb",
+      "size": "medium",
+      "convention": "mixamo",
+      "source": "Tripo h3.5 mesh, rigged by Meshy (skeleton_template mixamo), models.json"
+    },
+    "ogre": {
+      "model": "ogre/ogre-rigged.glb",
+      "size": "large",
+      "convention": "mixamo",
+      "source": "Tripo h3.5 mesh, rigged by Meshy (skeleton_template mixamo), models.json"
+    },
+    "cultist": {
+      "model": "cultist/cultist-rigged.glb",
+      "size": "medium",
+      "convention": "mixamo",
+      "source": "Tripo h3.5 mesh, rigged by Meshy (skeleton_template mixamo), models.json"
+    },
+    "bandit_captain": {
+      "model": "bandit_captain/bandit_captain-rigged.glb",
+      "size": "medium",
+      "convention": "mixamo",
+      "source": "Tripo h3.5 mesh, rigged by Meshy (skeleton_template mixamo), models.json"
+    },
+    "assassin": {
+      "model": "assassin/assassin-rigged.glb",
+      "size": "medium",
+      "convention": "mixamo",
+      "source": "Tripo h3.5 mesh, rigged by Meshy (skeleton_template mixamo), models.json"
+    },
+    "berserker": {
+      "model": "berserker/berserker-rigged.glb",
+      "size": "medium",
+      "convention": "mixamo",
+      "source": "Tripo h3.5 mesh, rigged by Meshy (skeleton_template mixamo), models.json"
+    },
+    "knight": {
+      "model": "knight/knight-rigged.glb",
+      "size": "medium",
+      "convention": "mixamo",
+      "source": "Tripo h3.5 mesh, rigged by Meshy (skeleton_template mixamo), models.json"
     }
   },
   "clips": {
@@ -66,39 +130,30 @@
     "attack": {
       "file": "clips/attack.clip.json",
       "source": "maren/maren-action-4.glb (Meshy library 4 Attack), mixamo, df-rig import_clip at 30 frames a second",
-      "from_s": 0.35,
-      "to_s": 2.4,
       "speed": 1.3,
-      "release_s": 1.08
+      "release_s": 0.713
     },
     "axe_chop": {
       "file": "clips/axe_chop.clip.json",
       "source": "maren/maren-action-237.glb (Meshy library 237 Charged_Axe_Chop), mixamo, df-rig import_clip at 30 frames a second",
-      "from_s": 3.3,
-      "to_s": 4.9,
       "speed": 1.1,
-      "release_s": 4.42
+      "release_s": 1.12
     },
     "archery_shot": {
       "file": "clips/archery_shot.clip.json",
       "source": "maren/maren-action-224.glb (Meshy library 224 Archery_Shot), mixamo, df-rig import_clip at 30 frames a second",
-      "from_s": 2.0,
-      "to_s": 4.6,
       "speed": 1.4,
-      "release_s": 3.4,
+      "release_s": 1.4,
       "turn_deg": -90
     },
     "hit_reaction": {
       "file": "clips/hit_reaction.clip.json",
       "source": "maren/maren-action-178.glb (Meshy library 178 Hit_Reaction), mixamo, df-rig import_clip at 30 frames a second",
-      "from_s": 0.1,
-      "to_s": 1.6,
       "speed": 1.85
     },
     "dying_backwards": {
       "file": "clips/dying_backwards.clip.json",
       "source": "maren/maren-action-189.glb (Meshy library 189 dying_backwards), mixamo, df-rig import_clip at 30 frames a second",
-      "from_s": 0.35,
       "hold": true
     },
     "axe_stance": {
@@ -112,109 +167,81 @@
     "sword_thrust": {
       "file": "clips/sword_thrust.clip.json",
       "source": "Meshy library 240 Sword_Thrust (+Z Mixamo rig), df-rig import_clip at 30 frames a second",
-      "from_s": 0.25,
-      "to_s": 2.35,
       "speed": 1.5,
-      "release_s": 1.25
+      "release_s": 0.983
     },
     "charged_slash": {
       "file": "clips/charged_slash.clip.json",
       "source": "Meshy library 242 Charged_Slash (+Z Mixamo rig), df-rig import_clip at 30 frames a second",
-      "from_s": 0.15,
-      "to_s": 2.05,
       "speed": 1.35,
-      "release_s": 1.1
+      "release_s": 0.933
     },
     "hammer_swing": {
       "file": "clips/hammer_swing.clip.json",
       "source": "Meshy library 128 Hammer_Swing (+Z Mixamo rig), df-rig import_clip at 30 frames a second",
-      "from_s": 0.1,
-      "to_s": 1.75,
       "speed": 1.2,
-      "release_s": 0.95
+      "release_s": 0.85
     },
     "dual_blade_spin": {
       "file": "clips/dual_blade_spin.clip.json",
       "source": "Meshy library 91 Dual_Blade_Spin (+Z Mixamo rig), df-rig import_clip at 30 frames a second",
-      "from_s": 1.0,
-      "to_s": 3.4,
       "speed": 1.6,
-      "release_s": 2.2
+      "release_s": 1.2
     },
     "martial_combo": {
       "file": "clips/martial_combo.clip.json",
       "source": "Meshy library 198 Martial_Combo (+Z Mixamo rig), df-rig import_clip at 30 frames a second",
-      "from_s": 0.15,
-      "to_s": 2.3,
       "speed": 1.55,
-      "release_s": 1.2
+      "release_s": 1.033
     },
     "roundhouse_kick": {
       "file": "clips/roundhouse_kick.clip.json",
       "source": "Meshy library 207 Roundhouse_Kick (+Z Mixamo rig), df-rig import_clip at 30 frames a second",
-      "from_s": 0.2,
-      "to_s": 2.4,
       "speed": 1.55,
-      "release_s": 1.25
+      "release_s": 1.05
     },
     "arcane_bolt": {
       "file": "clips/arcane_bolt.clip.json",
       "source": "Meshy library 129 Arcane_Bolt (+Z Mixamo rig), df-rig import_clip at 30 frames a second",
-      "from_s": 0.15,
-      "to_s": 2.15,
       "speed": 1.35,
-      "release_s": 1.15
+      "release_s": 0.983
     },
     "divine_slam": {
       "file": "clips/divine_slam.clip.json",
       "source": "Meshy library 127 Divine_Slam (+Z Mixamo rig), df-rig import_clip at 30 frames a second",
-      "from_s": 0.3,
-      "to_s": 2.65,
       "speed": 1.5,
-      "release_s": 1.5
+      "release_s": 1.2
     },
     "sword_parry": {
       "file": "clips/sword_parry.clip.json",
       "source": "Meshy library 147 Sword_Parry (+Z Mixamo rig), df-rig import_clip at 30 frames a second",
-      "from_s": 0.1,
-      "to_s": 1.55,
       "speed": 1.5
     },
     "two_hand_parry": {
       "file": "clips/two_hand_parry.clip.json",
       "source": "Meshy library 149 Two_Hand_Parry (+Z Mixamo rig), df-rig import_clip at 30 frames a second",
-      "from_s": 0.05,
-      "to_s": 1.25,
       "speed": 1.35
     },
     "shield_block": {
       "file": "clips/shield_block.clip.json",
       "source": "Meshy library 138 Shield_Block (+Z Mixamo rig), df-rig import_clip at 30 frames a second",
-      "from_s": 0.25,
-      "to_s": 2.1,
       "speed": 1.7
     },
     "stand_dodge": {
       "file": "clips/stand_dodge.clip.json",
       "source": "Meshy library 156 Stand_Dodge (+Z Mixamo rig), df-rig import_clip at 30 frames a second",
-      "from_s": 0.05,
-      "to_s": 1.3,
       "speed": 1.4
     },
     "roll_dodge": {
       "file": "clips/roll_dodge.clip.json",
       "source": "Meshy library 158 Roll_Dodge (+Z Mixamo rig), df-rig import_clip at 30 frames a second",
-      "from_s": 0.1,
-      "to_s": 1.7,
       "speed": 1.5
     },
     "throw_weapon": {
       "file": "clips/throw_weapon.clip.json",
       "source": "Meshy library 239 Throw_Weapon (+Z Mixamo rig), df-rig import_clip at 30 frames a second",
-      "from_s": 1.4,
-      "to_s": 3.6,
       "speed": 1.5,
-      "release_s": 2.45
+      "release_s": 1.05
     },
     "heavy_walk": {
       "file": "clips/heavy_walk.clip.json",
@@ -253,7 +280,7 @@
   "styles": {
     "heavy_knight": {
       "idle": { "clip": "axe_stance" },
-      "walk": { "clip": "heavy_walk" },
+      "walk": { "clip": "walk" },
       "melee": { "clips": ["attack", "sword_thrust", "charged_slash"] },
       "melee_heavy": { "clips": ["hammer_swing", "axe_chop"] },
       "critical": { "clips": ["charged_slash", "hammer_swing"] },
@@ -262,7 +289,7 @@
     },
     "berserker": {
       "idle": { "clip": "axe_stance" },
-      "walk": { "clip": "heavy_walk" },
+      "walk": { "clip": "walk" },
       "melee": { "clips": ["axe_chop", "hammer_swing", "charged_slash"] },
       "melee_heavy": { "clips": ["axe_chop", "hammer_swing"] },
       "critical": { "clips": ["axe_chop", "charged_slash"] },
@@ -271,7 +298,7 @@
     },
     "duelist": {
       "idle": { "clip": "combat_idle" },
-      "walk": { "clip": "noble_walk" },
+      "walk": { "clip": "walk" },
       "run": { "clip": "agile_sprint" },
       "melee": { "clips": ["sword_thrust", "attack", "charged_slash"] },
       "melee_heavy": { "clip": "charged_slash" },
@@ -281,7 +308,7 @@
     },
     "dual_wield": {
       "idle": { "clip": "combat_idle" },
-      "walk": { "clip": "sneaky_walk" },
+      "walk": { "clip": "walk" },
       "run": { "clip": "agile_sprint" },
       "melee": { "clips": ["dual_blade_spin", "sword_thrust", "attack"] },
       "melee_heavy": { "clip": "dual_blade_spin" },
@@ -290,8 +317,8 @@
       "dodge": { "clip": "roll_dodge" }
     },
     "archer": {
-      "idle": { "clip": "stealth_idle" },
-      "walk": { "clip": "sneaky_walk" },
+      "idle": { "clip": "combat_idle" },
+      "walk": { "clip": "walk" },
       "run": { "clip": "agile_sprint" },
       "melee": { "clips": ["sword_thrust", "attack"] },
       "ranged": { "clip": "archery_shot" },
@@ -301,7 +328,7 @@
     },
     "monk": {
       "idle": { "clip": "combat_idle" },
-      "walk": { "clip": "noble_walk" },
+      "walk": { "clip": "walk" },
       "run": { "clip": "agile_sprint" },
       "melee": { "clips": ["martial_combo", "roundhouse_kick"] },
       "melee_heavy": { "clip": "roundhouse_kick" },
@@ -311,7 +338,7 @@
     },
     "arcane_caster": {
       "idle": { "clip": "combat_idle" },
-      "walk": { "clip": "noble_walk" },
+      "walk": { "clip": "walk" },
       "cast": { "clips": ["arcane_bolt", "cast"] },
       "melee": { "clips": ["sword_thrust", "attack"] },
       "critical": { "clips": ["arcane_bolt", "cast"] },
@@ -320,7 +347,7 @@
     },
     "divine_caster": {
       "idle": { "clip": "combat_idle" },
-      "walk": { "clip": "heavy_walk" },
+      "walk": { "clip": "walk" },
       "cast": { "clips": ["divine_slam", "cast"] },
       "melee": { "clips": ["hammer_swing", "attack"] },
       "melee_heavy": { "clip": "divine_slam" },
@@ -329,8 +356,8 @@
       "dodge": { "clip": "stand_dodge" }
     },
     "rogue_prowl": {
-      "idle": { "clip": "stealth_idle" },
-      "walk": { "clip": "sneaky_walk" },
+      "idle": { "clip": "combat_idle" },
+      "walk": { "clip": "walk" },
       "run": { "clip": "agile_sprint" },
       "melee": { "clips": ["sword_thrust", "dual_blade_spin", "attack"] },
       "melee_heavy": { "clip": "dual_blade_spin" },
@@ -340,7 +367,7 @@
     },
     "bard_flair": {
       "idle": { "clip": "combat_idle" },
-      "walk": { "clip": "noble_walk" },
+      "walk": { "clip": "walk" },
       "run": { "clip": "agile_sprint" },
       "cast": { "clips": ["arcane_bolt", "cast"] },
       "melee": { "clips": ["sword_thrust", "charged_slash", "attack"] },
@@ -368,45 +395,45 @@
       "pace_scale": 1.0
     },
     "elf": {
-      "walk": "noble_walk",
+      "walk": "walk",
       "run": "agile_sprint",
       "pace_scale": 1.08
     },
     "dwarf": {
-      "walk": "heavy_walk",
+      "walk": "walk",
       "pace_scale": 0.9
     },
     "halfling": {
-      "walk": "sneaky_walk",
+      "walk": "walk",
       "run": "agile_sprint",
       "pace_scale": 1.08
     },
     "gnome": {
-      "walk": "sneaky_walk",
+      "walk": "walk",
       "run": "agile_sprint",
       "pace_scale": 1.08
     },
     "dragonborn": {
-      "walk": "heavy_walk",
+      "walk": "walk",
       "pace_scale": 0.95
     },
     "goliath": {
-      "walk": "heavy_walk",
+      "walk": "walk",
       "pace_scale": 0.9
     },
     "orc": {
-      "walk": "heavy_walk",
+      "walk": "walk",
       "pace_scale": 0.9
     },
     "tiefling": {
-      "walk": "noble_walk",
+      "walk": "walk",
       "run": "agile_sprint",
       "pace_scale": 1.08
     }
   },
   "locomotion": {
     "run_from_squares": 3,
-    "square_ms": [450, 900]
+    "square_ms": [360, 1200]
   },
   "art": {
     "maren": "maren",
@@ -414,6 +441,16 @@
     "wren": "wren",
     "vex": "vex",
     "lyra": "lyra",
-    "bram": "bram"
+    "bram": "bram",
+    "goblin": "goblin",
+    "bandit": "bandit",
+    "skeleton": "skeleton",
+    "zombie": "zombie",
+    "cultist": "cultist",
+    "bandit_captain": "bandit_captain",
+    "assassin": "assassin",
+    "berserker": "berserker",
+    "knight": "knight",
+    "ogre": "ogre"
   }
 }

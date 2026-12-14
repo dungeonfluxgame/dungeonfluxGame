@@ -304,6 +304,12 @@ impl ToggleRegistry {
                 "Enable battle music and audio cue playback",
             ),
             (
+                "fog_of_war",
+                true,
+                "battle",
+                "Enforce server-authoritative 3D line-of-sight fog of war and enemy hiding",
+            ),
+            (
                 "gauntlet_auto_advance",
                 false,
                 "gauntlet",

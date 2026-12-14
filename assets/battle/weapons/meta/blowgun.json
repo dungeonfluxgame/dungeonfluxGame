@@ -1,0 +1,27 @@
+{
+  "id": "blowgun",
+  "class": "wand",
+  "length_m": 0.7,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.028510228,
+    0.029425481
+  ],
+  "handle_run_m": [
+    0.09291357,
+    0.6066709
+  ],
+  "tip_offset_m": [
+    -0.0005226996,
+    0.6070313,
+    -0.0018711687
+  ],
+  "grip_cant_deg": 22.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "right_hip"
+}

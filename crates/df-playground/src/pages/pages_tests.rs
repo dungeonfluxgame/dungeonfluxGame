@@ -209,10 +209,10 @@ fn the_talk_page_shows_the_voice_switch_and_microphone_as_the_seat_can_use_them(
     let unavailable = drawn(TalkMic::Unavailable);
     assert!(!unavailable.contains("pages:mic") && !unavailable.contains("pages:speaking"));
     let off = drawn(TalkMic::Off);
-    assert!(off.contains("Turn voice on") && off.contains("pages:speaking-on"));
+    assert!(off.contains("Voice off") && off.contains("pages:speaking-on"));
     assert!(!off.contains("pages:mic"));
     let ready = drawn(TalkMic::Ready);
-    assert!(ready.contains("\"Speak\"") && ready.contains("pages:speaking-off"));
+    assert!(ready.contains("\"Mic\"") && ready.contains("pages:mic"));
     let recording = drawn(TalkMic::Recording);
     assert!(recording.contains("\"Stop\"") && recording.contains("Listening."));
     assert!(drawn(TalkMic::Busy).contains("enabled: false"));
@@ -492,7 +492,7 @@ fn a_waiting_question_marks_act_and_a_called_roll_marks_roll_on_the_other_pages(
         .collect();
     assert_eq!(marked, vec![TabKey::Act, TabKey::Roll]);
     let banner = waits.banner("story").expect("Story names the question");
-    assert_eq!(banner.text, "The table asks: Which road? — tap to answer");
+    assert_eq!(banner.text, "Your turn — Which road");
     assert_eq!(
         banner.action,
         crate::phone_kit::nav::page_action(TabKey::Act.page_key())
@@ -505,7 +505,7 @@ fn a_waiting_question_marks_act_and_a_called_roll_marks_roll_on_the_other_pages(
     assert!(roll_only.banner("roll").is_none());
     assert_eq!(
         roll_only.banner("talk").map(|banner| banner.text),
-        Some("The table calls for Perception check — tap to roll".to_owned())
+        Some("Roll called: Perception check".to_owned())
     );
     assert!(TableWaits::default().badges().is_empty());
     assert!(TableWaits::default().banner("story").is_none());
@@ -596,8 +596,9 @@ fn credits_page_contains_verbatim_srd_5_2_1_attribution_under_more() {
 #[test]
 fn in_game_more_links_include_pool_topup_mute_and_leave_table() {
     use super::screens::{LiveMoreInputs, live_more_links};
+    use crate::phone_kit::nav::{CONFIRM_COMPUTE_ACTION, CONFIRM_LEAVE_ACTION};
     use crate::seat::screen::SeatTap;
-    use crate::seat::wire::{HostChoice, LobbyStep};
+    use crate::seat::wire::HostChoice;
     use crate::sound_plan::MUTE_TOGGLE_ACTION;
 
     let links = live_more_links(LiveMoreInputs {
@@ -605,17 +606,29 @@ fn in_game_more_links_include_pool_topup_mute_and_leave_table() {
         sound_on: true,
         is_host: true,
         in_game: true,
+        battle_active: false,
         session_pool_micro_usd: Some(5_550_000),
     });
+    use crate::phone_kit::shell::MoreState;
+    assert!(links.iter().any(|link| {
+        link.label == "Sound"
+            && link.state == Some(MoreState::On)
+            && link.action == MUTE_TOGGLE_ACTION
+    }));
+    assert!(links.iter().any(|link| {
+        link.label == "Add session compute"
+            && link.state == Some(MoreState::Text("Balance $5.55".to_owned()))
+            && link.action == CONFIRM_COMPUTE_ACTION
+    }));
+    assert!(links.iter().any(|link| {
+        link.label == "Launch 3D battle" && link.action == SeatTap::HostBattleLaunch.action()
+    }));
     assert!(
         links
             .iter()
-            .any(|link| link.label == "Mute sound" && link.action == MUTE_TOGGLE_ACTION)
+            .all(|link| !link.label.to_ascii_lowercase().contains("session pool")),
+        "More sheet must use Shared Session Compute Authorization framing, never 'session pool'"
     );
-    assert!(links.iter().any(|link| {
-        link.label == "Add $5 to session pool (Session pool: $5.55)"
-            && link.action == SeatTap::ContributePool(500).action()
-    }));
     assert!(links.iter().any(|link| {
         link.label == HostChoice::PauseSave.label()
             && link.action == SeatTap::Host(HostChoice::PauseSave).action()
@@ -623,11 +636,8 @@ fn in_game_more_links_include_pool_topup_mute_and_leave_table() {
     assert_eq!(
         links
             .last()
-            .map(|link| (link.label.as_str(), link.action.as_str())),
-        Some((
-            "Leave the table",
-            SeatTap::Act(LobbyStep::Leave).action().as_str()
-        ))
+            .map(|link| (link.label.as_str(), link.action.as_str(), link.danger)),
+        Some(("Leave the table", CONFIRM_LEAVE_ACTION, true))
     );
 
     let muted_out_of_game = live_more_links(LiveMoreInputs {
@@ -635,22 +645,23 @@ fn in_game_more_links_include_pool_topup_mute_and_leave_table() {
         sound_on: false,
         is_host: false,
         in_game: false,
+        battle_active: false,
         session_pool_micro_usd: Some(5_550_000),
     });
+    assert!(muted_out_of_game.iter().any(|link| {
+        link.label == "Sound"
+            && link.state == Some(MoreState::Off)
+            && link.action == MUTE_TOGGLE_ACTION
+    }));
     assert!(
-        muted_out_of_game
+        !muted_out_of_game
             .iter()
-            .any(|link| link.label == "Unmute sound" && link.action == MUTE_TOGGLE_ACTION)
+            .any(|link| link.action == CONFIRM_COMPUTE_ACTION)
     );
     assert!(
         !muted_out_of_game
             .iter()
-            .any(|link| link.action == SeatTap::ContributePool(500).action())
-    );
-    assert!(
-        !muted_out_of_game
-            .iter()
-            .any(|link| link.action == SeatTap::Act(LobbyStep::Leave).action())
+            .any(|link| link.action == CONFIRM_LEAVE_ACTION)
     );
 }
 
@@ -1270,4 +1281,60 @@ fn more_host_controls_exposes_three_pill_visual_mode_selector_only_for_host() {
         SeatTap::VisualMode(VisualDisplayMode::CollageStrip).action()
     );
     assert!(!group.options[2].active);
+}
+
+#[test]
+fn table_waits_banner_preserves_asker_name_and_skips_active_page() {
+    use super::screens::TableWaits;
+
+    let waits = TableWaits {
+        ask: Some("How does Rihanna answer Derren Pike?".to_owned()),
+        roll: None,
+    };
+    assert!(waits.banner("act").is_none());
+    let banner = waits.banner("talk").expect("wait strip on non-Act page");
+    assert_eq!(banner.text, "Your turn — answer Derren Pike");
+    assert!(banner.text.contains("Derren Pike"));
+
+    let roll_waits = TableWaits {
+        ask: None,
+        roll: Some("Persuasion check".to_owned()),
+    };
+    let roll_banner = roll_waits.banner("talk").expect("roll banner on Talk");
+    assert_eq!(roll_banner.text, "Roll called: Persuasion check");
+    assert!(roll_waits.banner("roll").is_none());
+}
+
+#[test]
+fn compute_confirm_model_enforces_pilot_cap_and_explains_overflow() {
+    use super::screens::{
+        SESSION_COMPUTE_AUTH_CENTS, SESSION_COMPUTE_CAP_MICRO_USD, compute_confirm_model,
+    };
+
+    let ok = compute_confirm_model(
+        SESSION_COMPUTE_AUTH_CENTS,
+        12_500_000,
+        SESSION_COMPUTE_CAP_MICRO_USD,
+    );
+    assert!(ok.can_authorize);
+    assert_eq!(ok.amount_text, "$5.00");
+    assert_eq!(ok.balance_text, "$12.50");
+    assert_eq!(ok.cap_text, "$500.00");
+    assert_eq!(ok.authorize_label, "Authorize $5.00");
+    assert!(ok.disabled_reason.is_none());
+
+    let over = compute_confirm_model(
+        SESSION_COMPUTE_AUTH_CENTS,
+        498_000_000,
+        SESSION_COMPUTE_CAP_MICRO_USD,
+    );
+    assert!(!over.can_authorize);
+    assert_eq!(over.balance_text, "$498.00");
+    assert!(
+        over.disabled_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("$500.00") && r.contains("cap")),
+        "over-cap confirmation must disable Authorize and explain why: {:?}",
+        over.disabled_reason
+    );
 }

@@ -125,6 +125,28 @@ fn the_composite_rectangle_is_clamped_dropped_off_screen_and_whole_behind_the_ey
 }
 
 #[test]
+fn off_axis_and_rear_casters_do_not_expand_the_visible_layer() {
+    let view = looking_down_minus_z();
+    let size = [1280, 720];
+    let front = ([0., 0., -8.], 1.);
+    for missed in [
+        ([0., 0., 6.], 1.),
+        ([5., 0., 0.2], 1.),
+        ([0., -6., -0.2], 1.),
+        ([6.8, 0., -5.], 1.),
+    ] {
+        assert_eq!(screen_rect(&view, [missed], size), None);
+        assert_eq!(
+            screen_rect(&view, [missed, front], size),
+            screen_rect(&view, [front], size)
+        );
+    }
+    // Centre is offscreen, but the near tangent and resolve fringe are visible.
+    assert!(screen_rect(&view, [([6.41, 0., -5.], 1.)], size).is_some());
+    assert!(screen_rect(&view, [([5.01, 0., -5.], 0.001)], size).is_some());
+}
+
+#[test]
 fn a_flat_surface_keeps_its_highlight_and_a_turning_one_widens_it_within_bounds() {
     let glossy = 0.25_f32.powi(4);
     assert_eq!(widened_alpha2(glossy, 0.0), glossy);

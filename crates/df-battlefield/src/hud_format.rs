@@ -4,6 +4,11 @@
 use crate::turn_order::RowMark;
 use crate::wire::{BattleView, CombatantView, FeedLine};
 
+/// A bar at or under this share of its hit points reads as wounded, and at or under the second
+/// as critical.
+pub(crate) const WOUNDED_SHARE: f64 = 0.5;
+pub(crate) const CRITICAL_SHARE: f64 = 0.25;
+
 /// Top-center turn banner words and tone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BannerText {

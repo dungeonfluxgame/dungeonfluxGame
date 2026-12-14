@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use df_battle_dice::JoltTumbler;
 use df_battle_hand::wire::{HandError, HandView};
 use df_battle_script::{BattleConfig, BattleError, BattleRuntime, BattleSnapshot, HeroBattleState};
 use df_battlefield::dice_roll::RollView;
@@ -138,6 +137,8 @@ pub struct Arena {
     wake_ticks: Arc<tokio::sync::Notify>,
     /// Last observed composed-music track count so newly finished background tracks notify once.
     last_composed_count: AtomicUsize,
+    /// Persistent explored fog-of-war memory (`0` unexplored, `128` explored) for this arena.
+    explored: Mutex<Vec<u8>>,
 }
 
 impl Drop for Arena {
@@ -150,6 +151,8 @@ impl Drop for Arena {
 /// combatant visuals applied atomically before step 0.
 #[derive(Default)]
 pub(crate) struct LaunchInit {
+    /// Live player launches get a new recorded seed. Dev resets use the configured seed.
+    pub(crate) fresh_seed: bool,
     pub(crate) hero_states: Vec<HeroBattleState>,
     pub(crate) claimed_heroes: Vec<String>,
     pub(crate) encounter: Option<serde_json::Value>,
@@ -351,7 +354,11 @@ impl Arena {
             tokio::task::spawn_blocking(move || {
                 let music_table = read_table(&config.assets_root);
                 let model_timing = ModelTiming::read(&config.assets_root);
-                let runtime = BattleRuntime::new(config).map_err(ArenaError::Runtime)?;
+                let runtime = match crate::motions::battle_motions(&config.assets_root) {
+                    Some(motions) => BattleRuntime::with_motions(config, motions),
+                    None => BattleRuntime::new(config),
+                }
+                .map_err(ArenaError::Runtime)?;
                 if let Some(encounter) = encounter_for_ecs {
                     runtime
                         .set_resource("battle.encounter", encounter)
@@ -387,7 +394,7 @@ impl Arena {
             music: Mutex::new(music),
             music_clock: Instant::now(),
             opening: Arc::new(Mutex::new(OpeningClock::default())),
-            dice: Arc::new(DiceThrows::new(Arc::new(JoltTumbler::new()))),
+            dice: Arc::new(DiceThrows::new()),
             dice_hold: Mutex::new(DiceHold::default()),
             caption_hold: Mutex::new(CaptionHold::default()),
             model_timing: Mutex::new(model_timing),
@@ -406,6 +413,7 @@ impl Arena {
             last_composed_count: AtomicUsize::new(
                 compose::installed().map_or(0, |composer| composer.composed().len()),
             ),
+            explored: Mutex::new(Vec::new()),
         });
         arena.show_opening().await;
         arena.notify();
@@ -456,6 +464,11 @@ impl Arena {
 
     pub fn level(&self) -> &str {
         &self.level
+    }
+
+    /// The seed shared by the simulation, presentation cues and recording.
+    pub(crate) fn seed(&self) -> u64 {
+        self.source.seed
     }
 
     /// The hero sheets the battle started with.
@@ -599,11 +612,28 @@ impl Arena {
         .map_err(|_| ArenaError::Interrupted)?
     }
 
+    async fn advance_holds_to_snapshot(&self) {
+        // What the battle was moved to has been played: only what plays from there holds the
+        // ticks, for its own movers and rolls.
+        let seen = self
+            .snapshot()
+            .await
+            .ok()
+            .and_then(|snapshot| snapshot.feed.iter().map(|event| event.seq).max())
+            .unwrap_or(0);
+        self.dice_hold
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear_to(seen);
+        self.move_hold_now().clear_to(seen);
+    }
+
     /// Plays one whole turn now: live, recorded; while reviewing, to the next recorded turn.
     pub async fn step(&self) -> Result<(), ArenaError> {
         self.end_opening(HoldEnd::Step);
         self.with_timeline(|runtime, timeline| timeline.step_turn(runtime))
             .await?;
+        self.advance_holds_to_snapshot().await;
         self.mark_active_for_ticks();
         self.notify();
         Ok(())
@@ -642,6 +672,10 @@ impl Arena {
             .slice_failures
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = SliceFailures::default();
+        self.explored
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
         let mut fields = serde_json::Map::new();
         fields.insert("level".to_owned(), serde_json::json!(self.level));
         self.log_sink.record(
@@ -654,6 +688,16 @@ impl Arena {
         self.mark_active_for_ticks();
         self.notify();
         Ok(())
+    }
+
+    /// Computes party line-of-sight against `floor`, updates this arena's explored fog memory,
+    /// and strips unseen enemies from `view` before it is serialized to clients.
+    pub fn apply_visibility(&self, floor: &FloorGrid, view: &mut BattleView) {
+        let mut explored = self
+            .explored
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::view::apply_party_visibility(floor, &mut explored, view);
     }
 
     /// Moves the battle to `target` of its recording; a divergence found on the way pauses it.
@@ -675,19 +719,7 @@ impl Arena {
                 Ok(timeline.diverged())
             })
             .await?;
-        // What the battle was moved to has been played: only what plays from there holds the
-        // ticks, for its own movers and rolls.
-        let seen = self
-            .snapshot()
-            .await
-            .ok()
-            .and_then(|snapshot| snapshot.feed.iter().map(|event| event.seq).max())
-            .unwrap_or(0);
-        self.dice_hold
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear_to(seen);
-        self.move_hold_now().clear_to(seen);
+        self.advance_holds_to_snapshot().await;
         self.narration_now().clear();
         self.caption_hold
             .lock()

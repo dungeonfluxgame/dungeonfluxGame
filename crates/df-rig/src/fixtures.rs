@@ -151,6 +151,20 @@ pub const PARTY: [(&str, f32); 6] = [
     ("bram", 1.9),
 ];
 
+/// Core SRD 5.2.1 battle mobs with their Meshy heights in metres (`<id>/<id>-rigged.glb`).
+pub const BATTLE_MOBS: [(&str, f32); 10] = [
+    ("goblin", 1.10),
+    ("skeleton", 1.75),
+    ("zombie", 1.75),
+    ("bandit", 1.75),
+    ("ogre", 2.80),
+    ("cultist", 1.75),
+    ("bandit_captain", 1.75),
+    ("assassin", 1.75),
+    ("berserker", 1.75),
+    ("knight", 1.75),
+];
+
 /// Whether `file` is in the models folder yet (rigs arrive one by one).
 pub fn present(file: &str) -> bool {
     models().join(file).is_file()

@@ -576,7 +576,8 @@ pub struct RollView {
     pub natural: NaturalMark,
     #[serde(default)]
     pub inspiration_reroll: Option<InspirationReroll>,
-    /// Server-simulated Jolt Physics 3D dice throw keyframes for the roll tray, when present.
+    /// The roll's 3D dice throw for the roll tray, when present: the server's seeded throw (its
+    /// values and seed, tumbled on the page with Rapier) or a throw sent with its tracks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub physics: Option<df_battle_dice::wire::DiceThrowView>,
 }

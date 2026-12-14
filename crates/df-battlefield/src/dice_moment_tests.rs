@@ -8,6 +8,55 @@ use crate::dice_roll::{RollKind, RollMode, RollView, RolledDie};
 use crate::turn_order_tests::{battle, combatant};
 use crate::wire::{CueKind, CueView, FeedLine, Side, VfxPhase};
 
+#[test]
+fn d20_choice_discloses_the_kept_face_only_after_landing() {
+    let mut r = roll(1, RollKind::Attack, &["vex", "vex"]);
+    r.dice[0].value = 3;
+    r.dice[1].kept = false;
+    r.mode = RollMode::Disadvantage;
+    assert_eq!(r.choice(false).unwrap(), "Disadvantage · Keep lower");
+    assert_eq!(r.choice(true).unwrap(), "Disadvantage · 3 or 14 · Kept 3");
+    r.mode = RollMode::Advantage;
+    r.dice[0].kept = false;
+    r.dice[1].kept = true;
+    assert_eq!(r.choice(false).unwrap(), "Advantage · Keep higher");
+    assert_eq!(r.choice(true).unwrap(), "Advantage · 3 or 14 · Kept 14");
+    r.area_cast = Some(1);
+    assert_eq!(r.choice(true), None);
+}
+
+#[test]
+fn damage_keeps_the_deciding_die_through_the_immediate_cut() {
+    use crate::dice_moment::pace_in;
+    let mut attack = roll(128, RollKind::Attack, &["vex", "vex"]);
+    attack.outcome = Some(crate::dice_roll::RollOutcome::Hit);
+    attack.target = Some("other".into());
+    attack.dice[0].value = 3;
+    let mut damage = roll(131, RollKind::Damage, &["vex"]);
+    damage.target = attack.target.clone();
+    let mut pair = [attack, damage];
+    for (mode, index, value) in [(RollMode::Advantage, 1, 14), (RollMode::Disadvantage, 0, 3)] {
+        pair[0].mode = mode;
+        pair[0].dice[index].kept = true;
+        pair[0].dice[1 - index].kept = false;
+        assert_eq!(pace_in(&pair, 0), DicePace::Hit);
+        assert!(matches!(
+            pace_in(&pair, 1),
+            DicePace::DamageAfterHit {
+                seq: 128,
+                kept_d20: Some(d),
+                other_d20: Some(other),
+                ..
+            } if d == value && other == pair[0].dice[1 - index].value
+        ));
+    }
+    pair[0].dice.clear();
+    assert!(matches!(
+        pace_in(&pair, 1),
+        DicePace::DamageAfterHit { kept_d20: None, .. }
+    ));
+}
+
 fn track(frames: usize) -> DieTrackView {
     DieTrackView {
         kind: DieKind::D20,
@@ -21,6 +70,7 @@ pub(crate) fn roll(seq: u64, kind: RollKind, rollers: &[&str]) -> RollView {
     let throw = DiceThrowView {
         dice: rollers.iter().map(|_| track(61)).collect(),
         settle_ms: 1000,
+        seed: None,
     };
     RollView {
         seq,
@@ -49,6 +99,7 @@ pub(crate) fn roll(seq: u64, kind: RollKind, rollers: &[&str]) -> RollView {
         natural: None,
         outcome: None,
         margin: None,
+        area_cast: None,
         health: None,
         throw: Some(throw),
         settle_ms: 1000,
@@ -210,6 +261,67 @@ fn a_page_opened_mid_fight_passes_over_older_rolls_but_keeps_the_openings_throw(
 }
 
 #[test]
+fn a_hit_throws_damage_on_reveal_and_shows_the_total_in_one_beat() {
+    use crate::dice_moment::{DiceCue, pace_in};
+    use crate::dice_roll::RollOutcome;
+    for outcome in [RollOutcome::Hit, RollOutcome::CriticalHit] {
+        let mut attack = roll(24, RollKind::Attack, &["vex"]);
+        attack.target = Some("goblin".into());
+        attack.outcome = Some(outcome);
+        let mut damage = roll(26, RollKind::Damage, &["vex"]);
+        damage.target = attack.target.clone();
+        let mut rolls = [attack, damage];
+        let mut queue = DiceQueue::default();
+        queue.offer(&rolls, 0.);
+        let contact = queue.reveals(0.)[0].1;
+        let amount = queue.reveals(0.)[1].1;
+        assert!((amount - contact - 215.).abs() < 0.01);
+        queue.advance(0., &|_| None);
+        queue.advance(contact - 1., &|_| None);
+        assert_eq!(queue.playing().unwrap().roll.seq, 24);
+        queue.advance(contact + 12., &|_| None);
+        let playing = queue.playing().unwrap();
+        assert_eq!(playing.roll.seq, 26);
+        assert!((playing.started_ms - contact).abs() < 0.01);
+        assert_eq!(playing.times.track_ms(215.), 1000.);
+        assert!(queue.take_cues().contains(&(26, DiceCue::Throw)));
+        queue.advance(amount + 1., &|_| None);
+        assert!(queue.take_cues().contains(&(26, DiceCue::Reveal)));
+        rolls[1].target = Some("ogre".into());
+        assert_eq!(pace_in(&rolls, 0), DicePace::Full);
+        assert_eq!(pace_in(&rolls, 1), DicePace::Quick);
+        rolls[1].target = rolls[0].target.clone();
+        rolls[0].outcome = Some(RollOutcome::Miss);
+        assert_eq!(pace_in(&rolls, 0), DicePace::Full);
+    }
+}
+
+#[test]
+fn a_save_throws_damage_on_reveal_for_the_same_defender_only() {
+    use crate::dice_moment::pace_in;
+    use crate::dice_roll::RollOutcome;
+    for outcome in [RollOutcome::Saved, RollOutcome::Failed] {
+        let mut save = roll(21, RollKind::SavingThrow, &["vex"]);
+        save.outcome = Some(outcome);
+        let mut damage = roll(23, RollKind::Damage, &["mage"]);
+        damage.roller = Some("mage".into());
+        damage.target = save.roller.clone();
+        let mut rolls = [save, damage];
+        let mut q = DiceQueue::default();
+        q.offer(&rolls, 0.);
+        let reveal = q.reveals(0.)[0].1;
+        q.advance(0., &|_| None);
+        q.advance(reveal + 1., &|_| None);
+        let playing = q.playing().unwrap();
+        assert_eq!(playing.roll.seq, 23);
+        assert_eq!(playing.started_ms, reveal);
+        assert_eq!(playing.times.throw_ms, 0.);
+        rolls[1].target = Some("other".into());
+        assert_eq!(pace_in(&rolls, 0), DicePace::Full);
+    }
+}
+
+#[test]
 fn each_queued_roll_s_reveal_is_known_ahead_and_gates_what_it_decides() {
     let mut queue = DiceQueue::default();
     queue.offer(
@@ -292,6 +404,7 @@ fn a_spell_waits_for_the_roll_after_it_and_the_panels_tell_nothing_early() {
         shots: Vec::new(),
         area: None,
         cue: None,
+        motions: Vec::new(),
     };
     let mut before = combatant("ogre_1", Side::Enemies, "ogre");
     before.hit_points = 20;
@@ -473,6 +586,7 @@ fn a_feature_waits_for_the_attack_that_delivers_it_on_either_side_of_it() {
             heavy: false,
             feature: feature.map(str::to_owned),
         }),
+        motions: Vec::new(),
     };
     // Told before its attack (Vex's Sneak Attack, then the shortbow), or after it.
     let before = [
@@ -489,6 +603,16 @@ fn a_feature_waits_for_the_attack_that_delivers_it_on_either_side_of_it() {
     ];
     let lines: Vec<&FeedLine> = after.iter().collect();
     assert_eq!(delivering_attack(&lines, 1), Some(0));
+    let combo = [
+        line(128, "attack_roll", "bram", None),
+        line(129, "frenzy", "bram", Some("frenzy")),
+        line(131, "damage", "bram", None),
+        line(132, "sneak_attack", "bram", Some("sneak_attack")),
+        line(135, "attack_roll", "bram", None),
+    ];
+    let lines: Vec<_> = combo.iter().collect();
+    assert_eq!(delivering_attack(&lines, 1), Some(0));
+    assert_eq!(delivering_attack(&lines, 3), Some(4));
     // Its look waits for that die (207), not the last one before it.
     let reveals = vec![(201, 1000.0), (207, 5000.0)];
     assert_eq!(outcome_at(&reveals, 206), Some(1000.0));
@@ -502,4 +626,176 @@ fn a_feature_waits_for_the_attack_that_delivers_it_on_either_side_of_it() {
     let lines: Vec<&FeedLine> = rage.iter().collect();
     assert_eq!(delivering_attack(&lines, 0), None);
     assert_eq!(delivering_attack(&lines, 2), None);
+}
+
+#[test]
+fn a_seeded_throw_is_tumbled_once_on_the_page_and_rests_on_the_servers_value() {
+    let mut seeded = roll(7, RollKind::Attack, &["vex"]);
+    let thrown = df_battle_dice::wire::DiceThrowView::seeded(
+        99,
+        &[df_battle_dice::DieRoll {
+            kind: DieKind::D20,
+            value: 14,
+        }],
+    )
+    .unwrap();
+    seeded.settle_ms = thrown.settle_ms;
+    seeded.throw = Some(thrown);
+    let mut queue = DiceQueue::default();
+    queue.offer(std::slice::from_ref(&seeded), 0.0);
+    queue.advance(0.0, &|_| None);
+    let playing = queue.playing().unwrap();
+    let tumbled = playing.roll.throw.as_ref().unwrap();
+    assert!(!tumbled.needs_tumble());
+    assert_eq!(tumbled.settle_ms, seeded.settle_ms);
+    let track = &tumbled.dice[0];
+    let rest = df_battle_dice::playback::pose_at(track, f32::MAX).unwrap();
+    let solid = df_battle_dice::solids::Solid::of(DieKind::D20);
+    assert_eq!(track.labels[solid.reading_index(rest.rotation)], 14);
+    // A throw sent with its tracks plays as sent.
+    let mut queue = DiceQueue::default();
+    let tracked = roll(8, RollKind::Attack, &["vex"]);
+    queue.offer(std::slice::from_ref(&tracked), 0.0);
+    queue.advance(0.0, &|_| None);
+    assert_eq!(queue.playing().unwrap().roll.throw, tracked.throw);
+}
+
+#[test]
+fn melee_lands_with_the_damage_die_even_after_a_feature() {
+    use crate::dice_moment::melee_reveal;
+    let mut attack = roll(65, RollKind::Attack, &["kuro"]);
+    attack.outcome = Some(crate::dice_roll::RollOutcome::Hit);
+    attack.target = Some("defender".into());
+    let mut damage = roll(67, RollKind::Damage, &["kuro"]);
+    damage.target = attack.target.clone();
+    let mut pair = [attack, damage];
+    let mut queue = DiceQueue::default();
+    queue.offer(&pair, 0.);
+    let reveals = queue.reveals(0.);
+    let contact = melee_reveal(&pair, &reveals, 65).unwrap();
+    assert_eq!(contact, reveals[1].1);
+    assert!(contact > reveals[0].1);
+    queue.land_damage(65, false, contact);
+    assert_eq!(queue.reveals(0.), reveals);
+    // Start the attack ten milliseconds after the forecast. This must
+    // not push the damage into the next displayed frame.
+    queue.advance(10., &|_| None);
+    queue.advance(reveals[0].1 + 16., &|_| None);
+    let playing = queue.playing().unwrap();
+    assert_eq!(playing.roll.seq, 67);
+    assert!((playing.started_ms + f64::from(playing.times.reveal_ms) - contact).abs() < 0.01);
+    queue.advance(contact, &|_| None);
+    assert!(
+        queue
+            .take_cues()
+            .contains(&(67, crate::dice_moment::DiceCue::Reveal))
+    );
+    assert_eq!(melee_reveal(&pair, &reveals[..1], 65), None);
+    pair[1].target = Some("other".into());
+    assert_eq!(melee_reveal(&pair, &reveals, 65), None);
+}
+
+#[test]
+fn long_approach_keeps_the_hit_and_damage_pair_on_the_contact_clock() {
+    let mut hit = roll(65, RollKind::Attack, &["kuro"]);
+    hit.outcome = Some(crate::dice_roll::RollOutcome::Hit);
+    hit.target = Some("defender".into());
+    let mut damage = roll(66, RollKind::Damage, &["kuro"]);
+    damage.target = hit.target.clone();
+    let pair = [hit, damage];
+    for delay in [0., 877., 1884., 3600.] {
+        let mut q = DiceQueue::default();
+        q.offer(&pair, 0.);
+        let initial = q.reveals(0.);
+        let impact = initial[1].1 + delay;
+        q.land_damage(65, false, impact);
+        q.align_melee(65, impact);
+        let expected = q.reveals(0.);
+        assert!((expected[0].1 - initial[0].1 - delay).abs() < 0.01);
+        assert!((expected[1].1 - impact).abs() < 0.01);
+        if delay > 0. {
+            q.advance(delay - 1., &|_| None);
+            assert!(q.playing().is_none());
+        }
+        q.advance(delay + 10., &|_| None);
+        let verdict = q.reveals(delay + 10.)[0].1;
+        q.advance(verdict + 14., &|_| None);
+        let p = q.playing().unwrap();
+        assert_eq!(p.roll.seq, 66);
+        assert!((p.started_ms - verdict).abs() < 0.01);
+        assert!((85.0..=215.0).contains(&p.times.reveal_ms));
+        q.advance(impact - 1., &|_| None);
+        assert!(
+            !q.take_cues()
+                .contains(&(66, crate::dice_moment::DiceCue::Reveal))
+        );
+        q.advance(impact + 0.1, &|_| None);
+        assert!(
+            q.take_cues()
+                .contains(&(66, crate::dice_moment::DiceCue::Reveal))
+        );
+        q.restart(impact + 100.);
+        q.offer(&pair, 0.);
+        assert_eq!(q.reveals(0.), initial);
+    }
+}
+
+#[test]
+fn a_long_flight_cannot_reveal_hp_before_contact() {
+    let mut attack = roll(11, RollKind::Attack, &["vex"]);
+    attack.outcome = Some(crate::dice_roll::RollOutcome::Hit);
+    attack.target = Some("defender".into());
+    let mut damage = roll(12, RollKind::Damage, &["vex"]);
+    damage.target = attack.target.clone();
+    let mut queue = DiceQueue::default();
+    queue.offer(&[attack, damage], 0.);
+    let verdict = queue.reveals(0.)[0].1;
+    queue.land_damage(11, false, verdict + 2100.);
+    assert_eq!(queue.reveals(0.)[0].1, verdict);
+    assert_eq!(queue.reveals(0.)[1].1, verdict + 2100.);
+}
+
+#[test]
+fn rolling_damage_is_visible_during_flight_but_hp_waits_for_impact() {
+    let mut attack = roll(11, RollKind::Attack, &["vex"]);
+    attack.outcome = Some(crate::dice_roll::RollOutcome::Hit);
+    attack.target = Some("defender".into());
+    let mut damage = roll(12, RollKind::Damage, &["vex"]);
+    damage.target = attack.target.clone();
+    let mut q = DiceQueue::default();
+    q.offer(&[attack, damage], 0.);
+    let verdict = q.reveals(0.)[0].1;
+    q.land_damage(11, false, verdict + 810.);
+    assert!((q.reveals(0.)[1].1 - verdict - 810.).abs() < 0.01);
+    q.advance(0., &|_| None);
+    q.advance(verdict + 5., &|_| None);
+    let p = q.playing().unwrap();
+    assert_eq!(p.roll.seq, 12);
+    assert_eq!(p.started_ms, verdict);
+    assert!((p.times.track_ms(405.) - 500.).abs() < 0.01);
+    assert_eq!(p.times.track_ms(810.), 1000.);
+}
+
+#[test]
+fn each_dart_reveals_its_own_damage_as_it_hits() {
+    let mut queue = DiceQueue::default();
+    let rolls = [49, 50, 51].map(|seq| {
+        let mut d = roll(seq, RollKind::Damage, &["vex"]);
+        d.target = Some("defender".into());
+        d
+    });
+    queue.offer(&rolls, 0.);
+    let impacts = [1650., 1740., 1830.];
+    queue.land_volley(48, "defender", impacts.into_iter());
+    assert_eq!(
+        queue.reveals(0.),
+        vec![(49, 1650.), (50, 1740.), (51, 1830.)]
+    );
+    queue.advance(0., &|_| None);
+    for (index, at) in impacts.into_iter().enumerate() {
+        let playing = queue.playing().unwrap();
+        assert_eq!(playing.roll.seq, 49 + index as u64);
+        assert_eq!(playing.started_ms + f64::from(playing.times.reveal_ms), at);
+        queue.advance(at + 15., &|_| None);
+    }
 }

@@ -1,0 +1,37 @@
+{
+  "id": "spear",
+  "class": "polearm",
+  "length_m": 1.9,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "secondary_grip_m": -0.5640625,
+  "primary_handle_half_m": [
+    0.04592783,
+    0.038276497
+  ],
+  "secondary_handle_half_m": [
+    0.04180678,
+    0.038281944
+  ],
+  "handle_run_m": [
+    1.0264902,
+    0.2529034
+  ],
+  "tip_offset_m": [
+    0.0012521249,
+    0.8757812,
+    -0.005109598
+  ],
+  "blade_base_m": [
+    0.0,
+    0.48167965,
+    0.0
+  ],
+  "grip_cant_deg": 18.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "back_diagonal"
+}

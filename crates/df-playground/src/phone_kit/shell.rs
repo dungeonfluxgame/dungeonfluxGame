@@ -84,14 +84,16 @@ pub enum TabKey {
 }
 
 impl TabKey {
-    /// Every panel, in the order of the bar.
+    /// Every panel, in fixed thumb-reach & usage-frequency order:
+    /// `Story | Talk | Act (centre) | Roll | More` on the bottom bar, with the five secondary
+    /// pages grouped in the More sheet's 3-column Pages grid nearest the thumb.
     pub const ALL: [Self; 9] = [
         Self::Story,
-        Self::Act,
         Self::Talk,
+        Self::Act,
         Self::Roll,
-        Self::Inventory,
         Self::Clues,
+        Self::Inventory,
         Self::Map,
         Self::Hero,
         Self::Notebook,
@@ -182,12 +184,46 @@ pub struct TabBar {
     pub more_groups: Vec<MoreControlGroup>,
 }
 
-/// A page the "more" sheet reaches that is not one of the bar's panels.
+/// Logical section inside the bottom "More" sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoreSection {
+    /// Secondary play pages shown in the 3-column Pages grid nearest the thumb.
+    Pages,
+    /// Table-wide toggles and Shared Session Compute Authorization.
+    #[default]
+    Table,
+    /// Host-only controls (pause/save, TV display mode).
+    Host,
+    /// Legal credits and danger-guarded Leave the table.
+    Account,
+}
+
+/// Right-aligned state badge on a More sheet row (typed, never stringly-matched in view code).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoreState {
+    On,
+    Off,
+    Text(String),
+}
+
+/// A page or control the "more" sheet reaches beyond the fixed bottom bar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MoreLink {
     pub label: String,
-    /// What a tap asks for (`nav::page_action`).
+    /// What a tap asks for (`nav::page_action` or seat/sound action).
     pub action: String,
+    #[serde(default)]
+    pub section: MoreSection,
+    #[serde(default)]
+    pub glyph: Option<PhoneGlyph>,
+    /// Right-aligned state badge or balance label.
+    #[serde(default)]
+    pub state: Option<MoreState>,
+    /// Renders with danger styling (e.g., `"Leave the table"`).
+    #[serde(default)]
+    pub danger: bool,
 }
 
 /// One pill inside a segmented control in the "more" sheet.
@@ -227,9 +263,9 @@ pub struct TabLayout {
 }
 
 impl TabBar {
-    /// Up to `PHONE_TAB_SLOTS` tabs are all on the bar. More than that, the bar keeps the first
-    /// ones and a "more" slot; a panel that is open but would sit behind "more" takes the last
-    /// bar slot, so the bar always shows where the player is.
+    /// Up to `PHONE_TAB_SLOTS` tabs are all on the bar. More than that, the bar keeps four fixed
+    /// slots (`Story | Talk | Act | Roll`) plus a fixed "More" slot and never reorders or evicts
+    /// slots under the thumb; an active off-bar panel lights the "More" tab instead.
     pub fn layout(&self) -> TabLayout {
         if self.tabs.len() <= PHONE_TAB_SLOTS {
             return TabLayout {
@@ -238,23 +274,37 @@ impl TabBar {
             };
         }
         let on_bar = PHONE_TAB_SLOTS - 1;
-        let mut bar: Vec<TabKey> = self.tabs[..on_bar].to_vec();
-        let mut more: Vec<TabKey> = self.tabs[on_bar..].to_vec();
-        if let Some(active) = self.active
-            && let Some(position) = more.iter().position(|tab| *tab == active)
-        {
-            let displaced = std::mem::replace(&mut bar[on_bar - 1], active);
-            more.remove(position);
-            more.insert(0, displaced);
+        TabLayout {
+            bar: self.tabs[..on_bar].to_vec(),
+            more: self.tabs[on_bar..].to_vec(),
         }
-        TabLayout { bar, more }
     }
 
-    /// Whether something on `tab` waits on the player.
+    /// Whether the "More" tab should carry the single active indicator: true while the More sheet
+    /// is open, when no tab key owns the current page, or when the active page lives behind More.
+    pub fn more_is_active(&self) -> bool {
+        let layout = self.layout();
+        self.more_open
+            || self.active.is_none()
+            || self
+                .active
+                .is_some_and(|active| layout.more.contains(&active))
+    }
+
+    /// Whether bar slot `tab` should carry the active indicator (never double-lit while More is
+    /// open).
+    pub fn bar_tab_is_active(&self, tab: TabKey) -> bool {
+        !self.more_open && self.active == Some(tab)
+    }
+
+    /// Whether something on `tab` waits on the player and should show a dot (suppressed on the
+    /// currently active tab so the dot never competes with the active state).
     pub fn waits(&self, tab: TabKey) -> bool {
-        self.badges
-            .iter()
-            .any(|badge| badge.tab == tab && badge.waiting)
+        self.active != Some(tab)
+            && self
+                .badges
+                .iter()
+                .any(|badge| badge.tab == tab && badge.waiting)
     }
 
     pub fn badge(&self, tab: TabKey) -> Option<u8> {

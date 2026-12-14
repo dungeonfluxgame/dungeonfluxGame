@@ -10,6 +10,19 @@ const BACK_PAGE: &str = "back";
 pub const MORE_ACTION: &str = "more";
 /// The action of a tap outside the open "more" sheet.
 pub const CLOSE_MORE_ACTION: &str = "more-close";
+/// The action that opens the confirmation sheet before leaving the table.
+pub const CONFIRM_LEAVE_ACTION: &str = "more-confirm-leave";
+/// The action that opens the confirmation sheet for Shared Session Compute Authorization.
+pub const CONFIRM_COMPUTE_ACTION: &str = "more-confirm-compute";
+/// The action that dismisses an open confirmation sheet without acting.
+pub const CANCEL_CONFIRM_ACTION: &str = "more-confirm-cancel";
+
+/// A high-stakes action from the More sheet currently awaiting explicit user confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoreConfirm {
+    Leave,
+    ComputeAuth,
+}
 
 /// The action that opens page `key`.
 pub fn page_action(key: &str) -> String {
@@ -23,6 +36,9 @@ pub enum NavAction {
     Back,
     ToggleMore,
     CloseMore,
+    AskLeave,
+    AskCompute,
+    CancelConfirm,
 }
 
 impl NavAction {
@@ -33,6 +49,15 @@ impl NavAction {
         }
         if action == CLOSE_MORE_ACTION {
             return Some(Self::CloseMore);
+        }
+        if action == CONFIRM_LEAVE_ACTION {
+            return Some(Self::AskLeave);
+        }
+        if action == CONFIRM_COMPUTE_ACTION {
+            return Some(Self::AskCompute);
+        }
+        if action == CANCEL_CONFIRM_ACTION {
+            return Some(Self::CancelConfirm);
         }
         match action.strip_prefix(PAGE_PREFIX)? {
             BACK_PAGE => Some(Self::Back),
@@ -48,6 +73,7 @@ pub struct PhoneNav {
     pub page: String,
     history: Vec<String>,
     pub more_open: bool,
+    pub confirm: Option<MoreConfirm>,
 }
 
 impl PhoneNav {
@@ -56,6 +82,7 @@ impl PhoneNav {
             page: page.to_owned(),
             history: Vec::new(),
             more_open: false,
+            confirm: None,
         }
     }
 
@@ -69,15 +96,34 @@ impl PhoneNav {
                     self.history.push(before);
                 }
                 self.more_open = false;
+                self.confirm = None;
             }
             NavAction::Back => {
                 if let Some(before) = self.history.pop() {
                     self.page = before;
                 }
                 self.more_open = false;
+                self.confirm = None;
             }
-            NavAction::ToggleMore => self.more_open = !self.more_open,
-            NavAction::CloseMore => self.more_open = false,
+            NavAction::ToggleMore => {
+                self.more_open = !self.more_open;
+                self.confirm = None;
+            }
+            NavAction::CloseMore => {
+                self.more_open = false;
+                self.confirm = None;
+            }
+            NavAction::AskLeave => {
+                self.more_open = false;
+                self.confirm = Some(MoreConfirm::Leave);
+            }
+            NavAction::AskCompute => {
+                self.more_open = false;
+                self.confirm = Some(MoreConfirm::ComputeAuth);
+            }
+            NavAction::CancelConfirm => {
+                self.confirm = None;
+            }
         }
     }
 }

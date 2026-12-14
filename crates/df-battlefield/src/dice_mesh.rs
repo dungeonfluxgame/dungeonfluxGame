@@ -60,7 +60,7 @@ pub const RIM_THICKNESS_M: f32 = 0.22;
 /// into it.
 const NUMERAL_LIFT_M: f32 = 0.004;
 /// A number's square as a share of the distance from its face's middle to the nearest edge.
-const NUMERAL_SHARE: f32 = 1.25;
+const NUMERAL_SHARE: f32 = 1.48;
 const D4_NUMERAL_SHARE: f32 = 0.8;
 /// A die's shadow reaches this far from its middle, as a share of its radius.
 const SHADOW_SHARE: f32 = 1.35;
@@ -68,7 +68,7 @@ const SHADOW_SHARE: f32 = 1.35;
 /// The atlas cell of the number `label` printed on a die of `kind`.
 pub fn glyph_cell(kind: DieKind, label: u8) -> Option<usize> {
     let mut text = label_text(kind, label);
-    if needs_underline(kind, label) {
+    if needs_underline(kind, label) || (kind == DieKind::D6 && label == 6) {
         text.push('_');
     }
     GLYPHS.iter().position(|glyph| *glyph == text)

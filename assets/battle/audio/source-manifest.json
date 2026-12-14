@@ -944,5 +944,86 @@
       "bytes": 36823,
       "high_share_db": -59.5
     }
-  ]
+  ],
+  "soundscape": {
+    "speech": {
+      "model": "onnx-community/Kokoro-82M-v1.0-ONNX",
+      "model_license": "Apache-2.0",
+      "model_source": "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX",
+      "method": "Original lines synthesized offline at 24 kHz using the supplied voices. Silence trimmed, pitch shifted, high-pass 110 Hz, low-pass 8.3 kHz, compressed, short reflections at 49 and 91 ms, loudness target -17.5 LUFS, -3.5 dBTP, mono 44.1 kHz MP3.",
+      "clips": [
+        {
+          "file": "sfx/taunt-male-1.mp3",
+          "voice": "bm_george",
+          "text": "Too slow!",
+          "phonemes": "tˈuː slˈO!",
+          "speed": 1.06,
+          "pitch": 0.95
+        },
+        {
+          "file": "sfx/taunt-male-2.mp3",
+          "voice": "bm_george",
+          "text": "Try again!",
+          "phonemes": "tɹˈI əɡˈɛn!",
+          "speed": 1.0,
+          "pitch": 0.95
+        },
+        {
+          "file": "sfx/taunt-female-1.mp3",
+          "voice": "bf_alice",
+          "text": "Is that all?",
+          "phonemes": "ɪz ðæt ˈɔːl?",
+          "speed": 1.08,
+          "pitch": 1.0
+        },
+        {
+          "file": "sfx/taunt-female-2.mp3",
+          "voice": "bf_alice",
+          "text": "Missed me!",
+          "phonemes": "mˈɪst mˈiː!",
+          "speed": 1.04,
+          "pitch": 1.0
+        },
+        {
+          "file": "sfx/taunt-small-1.mp3",
+          "voice": "am_fenrir",
+          "text": "Can't catch me!",
+          "phonemes": "kˈænt kˈætʃ mi!",
+          "speed": 0.99,
+          "pitch": 1.27
+        },
+        {
+          "file": "sfx/taunt-small-2.mp3",
+          "voice": "am_fenrir",
+          "text": "Missed again!",
+          "phonemes": "mˈɪst əɡˈɛn!",
+          "speed": 1.0,
+          "pitch": 1.26
+        },
+        {
+          "file": "sfx/taunt-rough-1.mp3",
+          "voice": "am_fenrir",
+          "text": "That all you got?",
+          "phonemes": "ðæt ˈɔːl jə ɡˈɑt?",
+          "speed": 1.03,
+          "pitch": 0.93
+        },
+        {
+          "file": "sfx/taunt-rough-2.mp3",
+          "voice": "am_fenrir",
+          "text": "My turn!",
+          "phonemes": "mˈI tˈɜɹn!",
+          "speed": 1.035,
+          "pitch": 0.92
+        }
+      ]
+    },
+    "songbirds": {
+      "files": [
+        "ambience/chirp-1.mp3",
+        "ambience/chirp-2.mp3"
+      ],
+      "method": "Original synthesized phrases with swept sinusoidal harmonics, pitch flutter and diffuse reflections. Low-pass at 4.95 and 4.65 kHz, mono MP3 44.1 kHz. No sampled recordings."
+    }
+  }
 }

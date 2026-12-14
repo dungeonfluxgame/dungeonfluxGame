@@ -81,22 +81,25 @@ fn more_tabs_keep_four_places_and_a_more_slot() {
 }
 
 #[test]
-fn an_open_panel_behind_more_takes_the_last_bar_place() {
-    let layout = bar(TabKey::Hero, &TabKey::ALL).layout();
+fn off_bar_active_panel_never_mutates_fixed_tab_bar_and_lights_more_only() {
+    let tabs = bar(TabKey::Hero, &TabKey::ALL);
+    let layout = tabs.layout();
     assert_eq!(
         layout.bar,
-        vec![TabKey::Story, TabKey::Act, TabKey::Talk, TabKey::Hero]
+        vec![TabKey::Story, TabKey::Talk, TabKey::Act, TabKey::Roll]
     );
     assert_eq!(
         layout.more,
         vec![
-            TabKey::Roll,
-            TabKey::Inventory,
             TabKey::Clues,
+            TabKey::Inventory,
             TabKey::Map,
+            TabKey::Hero,
             TabKey::Notebook
         ]
     );
+    assert!(tabs.more_is_active());
+    assert!(layout.bar.iter().all(|tab| !tabs.bar_tab_is_active(*tab)));
 }
 
 #[test]

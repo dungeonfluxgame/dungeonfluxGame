@@ -1,0 +1,32 @@
+{
+  "id": "dagger",
+  "class": "dagger",
+  "length_m": 0.36,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.013637839,
+    0.012794569
+  ],
+  "handle_run_m": [
+    0.09288713,
+    0.05348047
+  ],
+  "tip_offset_m": [
+    -0.0020337063,
+    0.2671875,
+    -0.002718986
+  ],
+  "blade_base_m": [
+    0.0,
+    0.04500001,
+    0.0
+  ],
+  "grip_cant_deg": 10.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "right_hip"
+}

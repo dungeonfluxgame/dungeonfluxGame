@@ -71,6 +71,7 @@ pub enum Status {
     Bleeding,
     Poisoned,
     Burning,
+    Raging,
     Frozen,
     Stunned,
     Paralyzed,
@@ -105,8 +106,10 @@ impl Status {
         Some(match key {
             "bleeding" | "hemorrhaging" | "bloodied" => Self::Bleeding,
             "poisoned" | "stinking_cloud" => Self::Poisoned,
-            "burning" | "on_fire" | "heated" | "raging" | "fire_shield" | "flame_blade"
-            | "holy_nimbus" => Self::Burning,
+            "raging" => Self::Raging,
+            "burning" | "on_fire" | "heated" | "fire_shield" | "flame_blade" | "holy_nimbus" => {
+                Self::Burning
+            }
             "frozen" | "chilled" => Self::Frozen,
             "stunned" => Self::Stunned,
             "paralyzed" => Self::Paralyzed,
@@ -123,11 +126,13 @@ impl Status {
             "exhaustion" => Self::Exhausted,
             "concentrating" => Self::Concentrating,
             "blessed" | "aided" | "beacon_of_hope" | "aura_of_life" => Self::Blessed,
-            "bardic_inspiration" | "heroism" | "hero" | "t_hero" | "inspired" => Self::Inspired,
+            "bardic_inspiration" | "heroism" | "hero" | "t_hero" | "inspired" | "helped" => {
+                Self::Inspired
+            }
             "hasted" | "longstrider" | "flying" | "levitating" => Self::Hasted,
             "dodging" | "blurred" | "mirror_image" => Self::Dodging,
-            "hunters_mark" | "guided" | "helped" | "studied" | "vexed" | "stunning_mark"
-            | "starry_wisp" | "foe" => Self::Marked,
+            "hunters_mark" | "guided" | "studied" | "vexed" | "stunning_mark" | "starry_wisp"
+            | "foe" => Self::Marked,
             "hex" | "bane" | "bestow_curse" | "mocked" | "sapped" | "staggered" | "hamstrung"
             | "sundered" => Self::Cursed,
             "shield"
@@ -164,6 +169,7 @@ impl Status {
             Self::Bleeding => &const { [layer(Blood, Body, 0.6, 0.9)] },
             Self::Poisoned => &const { [layer(Wisps, Body, 0.85, 0.8)] },
             Self::Burning => &const { [layer(Flames, Body, 0.75, 1.0)] },
+            Self::Raging => &const { [layer(Flames, Body, 0.72, 0.29)] },
             Self::Frozen => &const { [layer(Frost, Body, 0.8, 0.9)] },
             Self::Stunned => &const { [layer(Stars, Head, 0.42, 1.0)] },
             Self::Paralyzed => {
@@ -318,6 +324,8 @@ pub struct Bearer {
     pub standing: bool,
 }
 
+/// A piece over the head is centred this share of its size over its figure's top.
+const HEAD_LIFT_SHARE: f32 = 0.45;
 /// A lying figure's looks sit this low, as a share of its height.
 const LYING_SHARE: f32 = 0.28;
 /// Floor pieces lie this far above the floor (over the base).
@@ -354,8 +362,22 @@ pub fn add_status(
         };
         let size = layer.size * bearer.height_m;
         match layer.spot {
+            // Rage is a persistent aura. Start above the boot and keep
+            // its top below the face, even when the bearer goes prone.
+            Spot::Body if status == Status::Raging => upright(
+                out,
+                [x, y + tall * 0.105, z],
+                size * 0.5,
+                tall * 0.72,
+                &paint,
+            ),
             Spot::Body => upright(out, [x, y, z], size * 0.5, tall * 1.05, &paint),
-            Spot::Head => billboard(out, [x, y + tall + size * 0.45, z], size * 0.5, &paint),
+            Spot::Head => billboard(
+                out,
+                [x, y + tall + size * HEAD_LIFT_SHARE, z],
+                size * 0.5,
+                &paint,
+            ),
             Spot::Eyes => billboard(out, [x, y + tall * 0.88, z], size * 0.5, &paint),
             Spot::Chest => billboard(out, [x, y + tall * 0.6, z], size * 0.5, &paint),
             Spot::Waist => ring(
@@ -372,6 +394,70 @@ pub fn add_status(
             ),
         }
     }
+}
+
+/// Discrete cinders need a stable path through the volume. Sampling sparse
+/// pinpoints in the gas march causes them to split as the camera turns.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn add_embers(
+    out: &mut Vec<VfxVertex>,
+    family: u32,
+    bearer: &Bearer,
+    id: &str,
+    now_ms: f64,
+) {
+    use std::f32::consts::TAU;
+    let [x, y, z] = bearer.base;
+    let scale = bearer.height_m;
+    let rise = if bearer.standing {
+        scale
+    } else {
+        scale * LYING_SHARE
+    };
+    let key = id
+        .bytes()
+        .fold(0_u32, |a, b| a.wrapping_mul(31).wrapping_add(u32::from(b)));
+    let start = (key % 997) as f32 / 997.;
+    for i in 0..15 {
+        let seed = (start + i as f32 * 0.618_034).fract();
+        let period = 840. + f64::from(seed) * 790.;
+        let age = (now_ms / period + f64::from((seed * 7.3).fract())).rem_euclid(1.) as f32;
+        let path = |t: f32| {
+            let angle = seed * TAU + 0.39 * (t * 6. + seed * 37.).sin();
+            let r = scale * (0.19 + 0.12 * (seed * 11.).fract() + 0.044 * t);
+            [
+                x + angle.cos() * r,
+                y + rise * (0.13 + t * (0.42 + 0.37 * seed)),
+                z + angle.sin() * r,
+            ]
+        };
+        crate::vfx_shapes::beam(
+            out,
+            path((age - 0.039).max(0.)),
+            path(age),
+            scale * (0.004 + 0.003 * seed),
+            &Paint {
+                family,
+                mask: Mask::Cinder,
+                life: age,
+                seed,
+                strength: (age * 8.).min(1.) * (1. - age * age) * 0.84,
+            },
+        );
+    }
+}
+
+/// How far over its figure's top (metres) the looks of `conditions` (condition keys, as the host
+/// lists them) reach on a figure `height_m` tall: stunned stars, a blessing's halo or a hunter's
+/// mark over the head, which the name plate keeps clear of; 0 without a look over the head.
+pub fn reach_over_head_m(conditions: &[String], height_m: f32) -> f32 {
+    conditions
+        .iter()
+        .filter_map(|condition| Status::of_condition(condition))
+        .flat_map(|status| status.layers())
+        .filter(|layer| layer.spot == Spot::Head)
+        .map(|layer| layer.size * height_m * (HEAD_LIFT_SHARE + 0.5))
+        .fold(0.0, f32::max)
 }
 
 /// The contact shadow under `bearer`: a soft dark pool on the floor at its feet' lift, darkest

@@ -1,0 +1,32 @@
+{
+  "id": "dart",
+  "class": "thrown",
+  "length_m": 0.26,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.018657971,
+    0.025346806
+  ],
+  "handle_run_m": [
+    0.06701132,
+    0.19291137
+  ],
+  "tip_offset_m": [
+    -0.0015062544,
+    0.19296874,
+    -0.0020620953
+  ],
+  "blade_base_m": [
+    0.0,
+    0.13507812,
+    0.0
+  ],
+  "grip_cant_deg": 8.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "left_hip"
+}

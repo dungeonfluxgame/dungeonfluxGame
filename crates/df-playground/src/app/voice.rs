@@ -310,6 +310,17 @@ fn show_note(note: Note) {
 /// What the person asked for with a click on one of the composer's controls. Returns whether the
 /// action was the composer's.
 pub fn on_action(action: &str) -> bool {
+    if let Some(target_id) = action.strip_prefix("talk-pick:") {
+        select(target_id.to_owned());
+        if let Some(picker) = web_sys::window().and_then(|w| w.document()).and_then(|d| {
+            d.query_selector(".composer-who-picker[open]")
+                .ok()
+                .flatten()
+        }) {
+            let _ = picker.remove_attribute("open");
+        }
+        return true;
+    }
     match action {
         "mic" => {
             on_mic();

@@ -1,9 +1,9 @@
 //! The effects, missiles and figure sprites on the GPU. It loads the effect library (the manifest
 //! and its sprites, through `wire::path::VFX_FILE`), turns the host's cues into playing effects
 //! (`vfx_play`), stands each combatant's picture on its base (`sprites`; a figure with a rigged
-//! model is drawn by `model_stage` instead, and only dressed here), and draws them all in one
-//! pass after the figures' bases and before the motion blur: sprites and missiles write depth and
-//! their own motion to the velocity picture, effects blend over them (premultiplied) and leave
+//! model is drawn by `model_stage` instead, and only dressed here). Sprites and missiles write
+//! depth and their own motion to the velocity picture. The volume pass samples that depth,
+//! blends premultiplied light over the opaque scene and leaves
 //! the velocity as it is, so the blur smears only what moves. It reports each effect's start and
 //! end to the host, which records them as `BATTLE vfx` lines.
 use std::cell::RefCell;
@@ -25,9 +25,9 @@ use crate::post::SCENE_FORMAT;
 use crate::sprites::{Facing, Sprite, SpriteVertex, add_sprite, picture_tint, side_rim};
 use crate::status::{Bearer, BodyLook, PictureLook, Status, add_shadow, add_status, body_slots};
 use crate::vfx::{MAX_FAMILIES, Shader, VfxManifest};
-use crate::vfx_play::{Aim, Landing, Place, Staged, StagedArea, VfxPlay};
-use crate::vfx_shapes::{Mask, Paint, VfxVertex, beam, billboard, ribbon};
-use crate::weapons::{BowstringDraw, WeaponTrail};
+use crate::vfx_play::{Aim, Landing, Place, ShotPreview, Staged, StagedArea, VfxPlay};
+use crate::vfx_shapes::{Mask, Paint, SpellAura, SpellCast, VfxVertex, billboard};
+use crate::weapons::BowstringDraw;
 use crate::wire::{
     CombatantView, CreatureSize, CueKind, FeedLine, GridView, Side, VFX_MANIFEST_FILE, VfxLogEntry,
     VfxLogReport, VfxPhase, vfx_file_address, vfx_log_address,
@@ -53,11 +53,9 @@ const STATUS_FAMILY: &str = "arcane";
 /// How many dust motes drift over the battle area, how high they float and how big they are.
 const DUST_MOTES: u32 = 36;
 const DUST_HEIGHT_M: f32 = 3.0;
-const DUST_SIZE_M: f32 = 0.035;
+const DUST_SIZE_M: f32 = 0.009;
 /// How the dust drifts, in metres a second.
 const DUST_DRIFT_MPS: f32 = 0.12;
-/// The family id used for mundane steel weapon swing trails and bowstrings.
-const WEAPON_TRAIL_FAMILY: &str = "steel";
 
 /// The effect library as loaded: the manifest and each sprite's decoded picture.
 pub struct Library {
@@ -101,9 +99,11 @@ pub struct FigureState<'a> {
     pub side: Side,
     pub pose: Pose,
     pub conditions: &'a [String],
+    pub close: bool,
     /// Whether its rigged model stands for it (`model_stage`): it is dressed, but its sprite is
     /// not drawn.
     pub modelled: bool,
+    pub travel: Option<crate::motion::Travel>,
     /// Optional custom cutout standee URL (`CombatantVisual::standee_url`).
     pub standee_url: Option<&'a str>,
     /// Whether this combatant carries custom tabletop visual metadata (suppressing hardcoded demo
@@ -155,6 +155,7 @@ struct Stood {
 /// A figure kept for its sprite and its looks.
 struct SpriteFigure {
     id: String,
+    quadruped: bool,
     sprite: Sprite,
     /// Its looks, each with its family's index.
     statuses: Vec<(Status, u32)>,
@@ -164,7 +165,13 @@ struct SpriteFigure {
 }
 
 pub struct VfxStage {
+    preview: Option<SpellAura>,
+    cast: Option<SpellCast>,
+    shot: Option<ShotPreview>,
+    exposure_share: f32,
     pieces: wgpu::RenderPipeline,
+    depth_layout: wgpu::BindGroupLayout,
+    scene_depth: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     solids: wgpu::RenderPipeline,
     sprites: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -175,6 +182,7 @@ pub struct VfxStage {
     /// Each family's index in the shader's table, by family id.
     families: BTreeMap<String, u32>,
     family_table: Vec<u8>,
+    tints: crate::atmosphere::spill::Tints,
     /// Each art id's layer in the sprite array.
     layers: BTreeMap<String, u32>,
     /// The sprite texture array kept alive so dynamic hero/NPC standees upload into reserved slots.
@@ -212,9 +220,9 @@ pub struct VfxStage {
     missile_buf: DynamicVertexBuffer,
     missile_before_buf: DynamicVertexBuffer,
     piece_buf: DynamicVertexBuffer,
-    /// Live weapon-swing trails and drawn bowstrings exported each frame by `ModelStage`.
-    weapon_trails: Vec<Vec<[f32; 3]>>,
+    /// Bowstrings exported each frame by `ModelStage`.
     bowstrings: Vec<BowstringDraw>,
+    slings: Vec<crate::figures::Vertex>,
 }
 
 /// A grow-only vertex buffer reused across frames via `queue.write_buffer`.
@@ -356,8 +364,38 @@ impl VfxStage {
             shader: &shader,
             layout: &pipeline_layout,
         };
+        let depth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("battlefield vfx depth"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let effect_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("battlefield volume pipeline"),
+            bind_group_layouts: &[Some(&layout), Some(&depth_layout)],
+            immediate_size: 0,
+        });
+        let pieces = Pipelines {
+            device,
+            shader: &shader,
+            layout: &effect_layout,
+        }
+        .pieces();
         Self {
-            pieces: pipelines.pieces(),
+            preview: None,
+            cast: None,
+            shot: None,
+            exposure_share: 0.0,
+            pieces,
+            depth_layout,
+            scene_depth: None,
             solids: pipelines.solids(),
             sprites: pipelines.sprites(),
             layout,
@@ -367,6 +405,7 @@ impl VfxStage {
             library: None,
             families: BTreeMap::new(),
             family_table: vec![0; MAX_FAMILIES * 32],
+            tints: [[0.0; 3]; MAX_FAMILIES],
             layers: BTreeMap::new(),
             sprite_texture: None,
             layer_px: [256, 384],
@@ -396,8 +435,8 @@ impl VfxStage {
             missile_buf: DynamicVertexBuffer::new("battlefield missiles"),
             missile_before_buf: DynamicVertexBuffer::new("battlefield missiles before"),
             piece_buf: DynamicVertexBuffer::new("battlefield effects"),
-            weapon_trails: Vec::new(),
             bowstrings: Vec::new(),
+            slings: Vec::new(),
         }
     }
 
@@ -432,10 +471,18 @@ impl VfxStage {
     /// Takes the loaded effect library: its family table and its sprites, in one array.
     pub fn set_library(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, library: Library) {
         let manifest = library.manifest;
+        self.set_palette(&manifest);
+        self.set_sprites(device, queue, manifest, library.pictures);
+    }
+
+    /// The creator draws procedural effects without allocating battle sprite sheets.
+    pub fn set_palette(&mut self, manifest: &VfxManifest) {
         self.families.clear();
+        self.tints.fill([0.0; 3]);
         let mut table = vec![0_u8; MAX_FAMILIES * 32];
         for (index, id) in manifest.family_order().into_iter().enumerate() {
             let family = &manifest.families[id];
+            self.tints[index] = crate::atmosphere::spill::tint(family);
             let floats = [
                 family.core[0],
                 family.core[1],
@@ -453,15 +500,41 @@ impl VfxStage {
             self.families.insert(id.to_owned(), index as u32);
         }
         self.family_table = table;
+    }
+
+    /// Fraction of one displayed frame over which the shutter is open.
+    /// Only translucent moving spell heads need this local integration.
+    pub fn set_exposure(&mut self, share: f32) {
+        self.exposure_share = share;
+    }
+
+    pub fn showcase(
+        &mut self,
+        aura: Option<SpellAura>,
+        cast: Option<SpellCast>,
+        shot: Option<ShotPreview>,
+    ) {
+        self.shot = shot;
+        self.preview = aura;
+        self.cast = cast;
+    }
+
+    fn set_sprites(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        manifest: VfxManifest,
+        pictures: Vec<(String, Vec<u8>)>,
+    ) {
         let size = manifest.sprites.layer_px;
-        let static_count = library.pictures.len() as u32;
+        let static_count = pictures.len() as u32;
         let texture = sprite_array(
             device,
             size,
             static_count.saturating_add(DYNAMIC_STANDEE_SLOTS),
         );
         self.layers.clear();
-        for (layer, (id, rgba)) in library.pictures.iter().enumerate() {
+        for (layer, (id, rgba)) in pictures.iter().enumerate() {
             write_layer(queue, &texture, size, layer as u32, rgba);
             self.layers.insert(id.clone(), layer as u32);
         }
@@ -618,15 +691,24 @@ impl VfxStage {
         line: &FeedLine,
         grid: &GridView,
         place_of: &dyn Fn(&str) -> Option<(Place, f64)>,
-        delivery: Option<CueKind>,
+        delivery: Option<(u64, CueKind)>,
         now_ms: f64,
+        touched: &[&str],
     ) {
         let (Some(manifest), Some(cue)) = (&self.library, &line.cue) else {
             return;
         };
         let look = manifest.look(cue, line.area.as_ref().map(|area| area.shape.as_str()));
+        let accent = delivery.filter(|(_, kind)| {
+            matches!(kind, CueKind::Melee | CueKind::Ranged)
+                && cue.feature.is_some()
+                && cue.kind == CueKind::Target
+                && line.shots.is_empty()
+                && line.target.is_some()
+                && look.form.is_strike()
+        });
         let look = match delivery {
-            Some(by) if cue.feature.is_some() => manifest.delivered(look, by),
+            Some((_, by)) if cue.feature.is_some() => manifest.delivered(look, by),
             _ => look,
         };
         let family = self.families.get(&look.family).copied().unwrap_or(0);
@@ -651,6 +733,18 @@ impl VfxStage {
                 })
             })
             .collect();
+        if aims.is_empty() {
+            for &id in touched {
+                if let Some((place, _)) = place_of(id) {
+                    aims.push(Aim {
+                        id: id.into(),
+                        place,
+                        hit: Some(true),
+                        critical: false,
+                    });
+                }
+            }
+        }
         // A feature draws no line of fire: it is aimed at its line's target.
         if aims.is_empty()
             && cue.feature.is_some()
@@ -669,7 +763,7 @@ impl VfxStage {
         let area = matches!(cue.kind, CueKind::Area | CueKind::Zone)
             .then(|| line.area.as_ref().map(|area| StagedArea::on(grid, area)))
             .flatten();
-        self.play.add(&Staged {
+        let staged = Staged {
             seq: line.seq,
             look,
             family,
@@ -680,12 +774,52 @@ impl VfxStage {
             to: floor(cue.to),
             ready_ms,
             rider,
-        });
+        };
+        if let Some((attack, _)) = accent {
+            self.play.accent(attack, staged);
+        } else {
+            self.play.add(&staged);
+        }
     }
 
     /// Forgets every effect (a restarted battle).
     pub fn clear(&mut self) {
         self.play.clear();
+        self.footsteps.clear();
+    }
+
+    pub fn charge_release(&self, actor: &str, now_ms: f64) -> Option<f64> {
+        self.play.charge_release(actor, now_ms)
+    }
+
+    pub fn pose_casts(&mut self, now_ms: f64, anchors: impl Fn(&str) -> Option<[[f32; 3]; 2]>) {
+        self.play.pose_casts(now_ms, anchors);
+    }
+
+    pub fn pose_blow(&mut self, seq: u64, now_ms: f64, point: Option<[f32; 3]>) {
+        self.play.pose_blow(seq, now_ms, point);
+    }
+
+    pub fn place_melee_contact(
+        &mut self,
+        seq: u64,
+        now_ms: f64,
+        tip: [f32; 3],
+        chest: Option<[f32; 3]>,
+    ) {
+        self.play.place_melee_contact(seq, now_ms, tip, chest);
+    }
+
+    pub fn follow_contact(
+        &mut self,
+        now_ms: f64,
+        chest: impl Fn(&str) -> Option<([f32; 3], df_rig::Quat)>,
+    ) {
+        self.play.follow_contact(now_ms, chest);
+    }
+
+    pub fn clear_ally(&mut self, seq: u64) {
+        self.play.clear_ally(seq);
     }
 
     /// What landed in the cues staged since the last call (`vfx_play::Landing`).
@@ -696,6 +830,14 @@ impl VfxStage {
     /// What `take_landings` would take, left in place (the sound cues read it first).
     pub fn landings(&self) -> &[Landing] {
         self.play.landings()
+    }
+
+    pub fn missile_at(&self, seq: u64, now_ms: f64) -> Option<[f32; 3]> {
+        self.play.missile_at(seq, now_ms)
+    }
+
+    pub fn launch_ms(&self, seq: u64) -> Option<f64> {
+        self.play.launch_ms(seq)
     }
 
     /// The effect parts started and ended since the log was last sent, oldest first (the sound
@@ -777,7 +919,7 @@ impl VfxStage {
     }
 
     /// The index of family `id`, else the first family.
-    fn family(&self, id: &str) -> u32 {
+    pub(crate) fn family(&self, id: &str) -> u32 {
         self.families.get(id).copied().unwrap_or(0)
     }
 
@@ -787,11 +929,29 @@ impl VfxStage {
         self.breath_ms = breath_ms;
     }
 
+    pub fn plant(
+        &mut self,
+        figure: &FigureState<'_>,
+        step: crate::battle_stride::Plant,
+        now_ms: f64,
+    ) {
+        let walker = Walker {
+            id: figure.id,
+            base: step.at,
+            measured_since: figure.travel.map(|t| t.started_ms),
+            size: figure.size,
+            pose: figure.pose,
+        };
+        self.footsteps
+            .plant(&walker, figure.heading, step.running, now_ms);
+    }
+
     /// The figures to stand pictures for this frame (those with art), with their conditions.
     pub fn set_figures(&mut self, figures: &[FigureState<'_>], now_ms: f64) {
         let walkers: Vec<Walker<'_>> = figures
             .iter()
             .map(|figure| Walker {
+                measured_since: figure.travel.map(|t| t.started_ms),
                 id: figure.id,
                 base: figure.base,
                 size: figure.size,
@@ -804,13 +964,16 @@ impl VfxStage {
         }
         let mut kept = Vec::with_capacity(figures.len());
         for figure in figures {
-            let Some((layer, faces, silhouette)) = self.art_layer_for(
-                figure.id,
-                figure.kind,
-                figure.size,
-                figure.standee_url,
-                figure.has_custom_visual,
-            ) else {
+            let Some((layer, faces, silhouette)) = self
+                .art_layer_for(
+                    figure.id,
+                    figure.kind,
+                    figure.size,
+                    figure.standee_url,
+                    figure.has_custom_visual,
+                )
+                .or_else(|| figure.modelled.then_some((0, Facing::Front, false)))
+            else {
                 continue;
             };
             let statuses = self.statuses(figure);
@@ -821,6 +984,9 @@ impl VfxStage {
                 .fold(PictureLook::PLAIN, PictureLook::with);
             kept.push(SpriteFigure {
                 id: figure.id.to_owned(),
+                quadruped: figure.modelled
+                    && crate::battle_cast::wolf(figure.kind)
+                    && !figure.has_custom_visual,
                 modelled: figure.modelled,
                 statuses,
                 body,
@@ -855,6 +1021,14 @@ impl VfxStage {
         let mut looks: BTreeMap<Status, u32> = BTreeMap::new();
         for condition in figure.conditions {
             if let Some(status) = Status::of_condition(condition) {
+                if figure.close
+                    && !matches!(
+                        status,
+                        Status::Burning | Status::Raging | Status::Poisoned | Status::Frightened
+                    )
+                {
+                    continue;
+                }
                 let family = manifest
                     .conditions
                     .get(condition)
@@ -862,7 +1036,11 @@ impl VfxStage {
                 looks.entry(status).or_insert_with(|| self.family(family));
             }
         }
-        if figure.pose == Pose::Down {
+        // A burning combatant already has a full flame volume and embers.
+        if looks.contains_key(&Status::Burning) {
+            looks.remove(&Status::Raging);
+        }
+        if figure.pose == Pose::Down && !figure.close {
             looks.remove(&Status::Asleep);
             looks.insert(Status::Dying, self.family(DYING_FAMILY));
         }
@@ -884,80 +1062,47 @@ impl VfxStage {
         })
     }
 
-    /// Copies this frame's live weapon swing trails and bowstrings from
-    /// [`crate::model_stage::ModelStage`].
-    pub fn set_weapon_vfx(
+    /// Blade exposure is handled by BattleScene once, after camera blur.
+    pub fn set_bowstrings(
         &mut self,
-        trails: &BTreeMap<String, WeaponTrail>,
         bowstrings: &BTreeMap<String, BowstringDraw>,
+        slings: &[crate::figures::Vertex],
     ) {
-        self.weapon_trails.clear();
-        for trail in trails.values() {
-            let samples = trail.samples();
-            if samples.len() >= 2 {
-                // Sweep along the outer blade midpoint-to-tip ribbon.
-                let points: Vec<[f32; 3]> = samples
-                    .iter()
-                    .map(|sample| {
-                        [
-                            sample.blade_base[0] * 0.25 + sample.tip[0] * 0.75,
-                            sample.blade_base[1] * 0.25 + sample.tip[1] * 0.75,
-                            sample.blade_base[2] * 0.25 + sample.tip[2] * 0.75,
-                        ]
-                    })
-                    .collect();
-                self.weapon_trails.push(points);
-            }
-        }
+        self.slings.clear();
+        self.slings.extend_from_slice(slings);
         self.bowstrings.clear();
         self.bowstrings.extend(bowstrings.values().copied());
-    }
-
-    fn draw_weapon_vfx(&self, quads: &mut Vec<VfxVertex>) {
-        if self.weapon_trails.is_empty() && self.bowstrings.is_empty() {
-            return;
-        }
-        let family = self
-            .families
-            .get(WEAPON_TRAIL_FAMILY)
-            .copied()
-            .unwrap_or_else(|| self.family(DUST_FAMILY));
-        for (index, points) in self.weapon_trails.iter().enumerate() {
-            let paint = Paint {
-                family,
-                mask: Mask::Swing,
-                life: 0.45,
-                seed: index as f32 * 0.37,
-                strength: 0.78,
-            };
-            ribbon(quads, points, 0.14, &paint);
-        }
-        for (index, bow) in self.bowstrings.iter().enumerate() {
-            let paint = Paint {
-                family,
-                mask: Mask::Beam,
-                life: 0.5,
-                seed: index as f32 * 0.29,
-                strength: if bow.is_drawing { 0.85 } else { 0.45 },
-            };
-            beam(quads, bow.top, bow.nock, 0.008, &paint);
-            beam(quads, bow.nock, bow.bottom, 0.008, &paint);
+        for string in self.bowstrings.iter().filter(|s| s.is_drawing) {
+            self.play.align_arrow(string.seq, string.arrow_origin());
         }
     }
 
     /// Draws the sprites, missiles and effects at `now_ms`, seen through the camera `set_camera`
     /// gave this frame, into `targets`.
-    pub fn draw(
+    pub(crate) fn draw(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         targets: &DrawTargets<'_>,
         now_ms: f64,
-    ) {
+    ) -> crate::atmosphere::spill::Lights {
         let before_ms = self.last_frame_ms.unwrap_or(now_ms);
         self.last_frame_ms = Some(now_ms);
-        let frame = self.play.build(now_ms, before_ms);
+        let mut frame = self
+            .play
+            .build_exposed(now_ms, before_ms, self.exposure_share);
+        if let Some(shot) = self.shot {
+            shot.emit_exposed(
+                &mut frame,
+                self.family(if shot.model.is_some() {
+                    "steel"
+                } else {
+                    "arcane"
+                }),
+                self.exposure_share,
+            );
+        }
         let played = self.play.take_log();
         if !played.is_empty() {
             let played = self.on_page_clock(played, LogClock::Stage);
@@ -965,13 +1110,54 @@ impl VfxStage {
         }
         self.fill_sprite_vertices(self.eye);
         let mut quads = frame.quads;
-        self.dress_figures(&mut quads);
-        self.draw_weapon_vfx(&mut quads);
+        if let Some(aura) = self.preview {
+            aura.emit(&mut quads, ((now_ms / 1000.0) % 3600.0) as f32);
+        }
+        if let Some(cast) = self.cast {
+            let shutter = (now_ms - before_ms) as f32 * self.exposure_share * 0.001;
+            cast.emit_exposed(&mut quads, ((now_ms / 1000.0) % 3600.0) as f32, shutter);
+        }
+        self.dress_figures(&mut quads, now_ms);
+        let lights = crate::atmosphere::spill::Lights::collect(&quads, &self.tints);
+        // A taut cord needs a continuous edge, including where the nock
+        // meets the draw hand. The glow of a beam fades at both ends.
+        let start = frame.missiles.len();
+        for string in &self.bowstrings {
+            crate::projectiles::add_string(
+                &mut frame.missiles,
+                string.top,
+                string.nock,
+                string.bottom,
+            );
+        }
+        frame
+            .missiles_before
+            .extend(frame.missiles[start..].iter().map(|v| [v[0], v[1], v[2]]));
+        frame.missiles.extend_from_slice(&self.slings);
+        frame
+            .missiles_before
+            .extend(self.slings.iter().map(|v| [v[0], v[1], v[2]]));
+        // The same lit mesh shown in flight sits on the string up to the release frame.
+        for string in self.bowstrings.iter().filter(|s| s.is_drawing) {
+            let model = crate::vfx::Model::Arrow;
+            let origin = string.arrow_origin();
+            let start = frame.missiles.len();
+            crate::projectiles::add_missile(
+                &mut frame.missiles,
+                model,
+                origin,
+                string.arrow_direction,
+                0.,
+            );
+            frame
+                .missiles_before
+                .extend(frame.missiles[start..].iter().map(|v| [v[0], v[1], v[2]]));
+        }
         self.dust(&mut quads, now_ms);
         self.footsteps
             .draw(&mut quads, self.family(FOOTSTEP_FAMILY), now_ms);
         if self.sprite_now.is_empty() && frame.missiles.is_empty() && quads.is_empty() {
-            return;
+            return lights;
         }
         self.sprite_buf
             .upload(device, queue, &self.sprite_now, &mut self.upload_bytes);
@@ -998,40 +1184,73 @@ impl VfxStage {
                 },
             })
         };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("battlefield vfx"),
-            color_attachments: &[attachment(targets.colour), attachment(targets.velocity)],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: targets.depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
+        if !self.sprite_now.is_empty() || !frame.missiles.is_empty() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("battlefield vfx"),
+                color_attachments: &[attachment(targets.colour), attachment(targets.velocity)],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: targets.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
                 }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_bind_group(0, &self.bind_group, &[]);
-        for (pipeline, now_buf, before_buf) in [
-            (&self.sprites, &self.sprite_buf, &self.sprite_before_buf),
-            (&self.solids, &self.missile_buf, &self.missile_before_buf),
-        ] {
-            if let (Some((now_slice, count)), Some((before_slice, _))) =
-                (now_buf.slice(), before_buf.slice())
-            {
-                pass.set_pipeline(pipeline);
-                pass.set_vertex_buffer(0, now_slice);
-                pass.set_vertex_buffer(1, before_slice);
-                pass.draw(0..count, 0..1);
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            for (pipeline, now_buf, before_buf) in [
+                (&self.sprites, &self.sprite_buf, &self.sprite_before_buf),
+                (&self.solids, &self.missile_buf, &self.missile_before_buf),
+            ] {
+                if let (Some((now_slice, count)), Some((before_slice, _))) =
+                    (now_buf.slice(), before_buf.slice())
+                {
+                    pass.set_pipeline(pipeline);
+                    pass.set_vertex_buffer(0, now_slice);
+                    pass.set_vertex_buffer(1, before_slice);
+                    pass.draw(0..count, 0..1);
+                }
             }
         }
         if let Some((slice, count)) = self.piece_buf.slice() {
+            // Resolve after every depth writer. A fragment can see the near
+            // side of a volume even if its centre is behind a character.
+            if self
+                .scene_depth
+                .as_ref()
+                .is_none_or(|(view, _)| view != targets.depth)
+            {
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("battlefield vfx depth"),
+                    layout: &self.depth_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(targets.depth),
+                    }],
+                });
+                self.scene_depth = Some((targets.depth.clone(), group));
+            }
+            let Some((_, depth)) = &self.scene_depth else {
+                return lights;
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("battlefield volumes"),
+                color_attachments: &[attachment(targets.colour)],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
             pass.set_pipeline(&self.pieces);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_bind_group(1, depth, &[]);
             pass.set_vertex_buffer(0, slice);
             pass.draw(0..count, 0..1);
         }
+        lights
     }
 
     /// Each sprite seen from `eye`, and each of its vertices where it stood on the last frame,
@@ -1073,19 +1292,36 @@ impl VfxStage {
         }
     }
 
+    /// The table base is a square centre. During an attack the animation
+    /// advances independently, taking the shadow and aura with it.
+    pub fn follow_poses(&mut self, models: &crate::model_stage::ModelStage) {
+        for figure in &mut self.figures {
+            if figure.modelled
+                && figure.sprite.pose == Pose::Standing
+                && let Some(ground) = models.effect_ground(&figure.id)
+            {
+                figure.sprite.base = ground;
+            }
+        }
+    }
+
     /// Each figure's contact shadow and every figure's looks.
-    fn dress_figures(&self, quads: &mut Vec<VfxVertex>) {
+    fn dress_figures(&self, quads: &mut Vec<VfxVertex>, now_ms: f64) {
         for figure in &self.figures {
             let sprite = &figure.sprite;
             let bearer = Bearer {
                 base: sprite.base,
-                height_m: crate::figures::height_m(sprite.size),
+                height_m: crate::figures::height_m(sprite.size)
+                    * if figure.quadruped { 0.54 } else { 1. },
                 radius_m: f32::from(sprite.size.squares()) * BASE_RADIUS_M,
                 standing: sprite.pose == Pose::Standing,
             };
             add_shadow(quads, 0, &bearer);
             for (index, (status, family)) in figure.statuses.iter().enumerate() {
                 add_status(quads, *status, *family, &bearer, index);
+                if matches!(status, Status::Burning | Status::Raging) {
+                    crate::status::add_embers(quads, *family, &bearer, &figure.id, now_ms);
+                }
             }
         }
     }
@@ -1120,7 +1356,7 @@ impl VfxStage {
                 mask: Mask::Dust,
                 life: 0.5,
                 seed: seed(5),
-                strength: 0.5 + 0.5 * seed(6),
+                strength: 0.18 + 0.22 * seed(6),
             };
             billboard(quads, at, DUST_SIZE_M * (0.6 + seed(8)), &paint);
         }
@@ -1136,6 +1372,7 @@ impl VfxStage {
         now_ms: f64,
     ) {
         self.eye = camera.eye;
+        self.play.eye = camera.eye;
         // The shaders' clock wraps hourly, so its seconds keep their precision.
         let eye = [
             camera.eye[0],
@@ -1143,7 +1380,12 @@ impl VfxStage {
             camera.eye[2],
             ((now_ms / 1000.0) % 3600.0) as f32,
         ];
-        let size = [camera.width as f32, camera.height as f32, 0.0, 0.0];
+        let size = [
+            camera.width as f32,
+            camera.height as f32,
+            camera.near,
+            camera.far,
+        ];
         let view_projection = camera.view_projection();
         let mut bytes = [0_u8; STAGE_BYTES as usize];
         for (index, value) in view_projection
@@ -1265,9 +1507,9 @@ impl Pipelines<'_> {
                     targets,
                 }),
                 primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
+                depth_stencil: depth_write.then_some(wgpu::DepthStencilState {
                     format: countersplat_render::DEPTH_FORMAT,
-                    depth_write_enabled: Some(depth_write),
+                    depth_write_enabled: Some(true),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: Default::default(),
                     bias: Default::default(),
@@ -1312,19 +1554,11 @@ impl Pipelines<'_> {
             },
             alpha: wgpu::BlendComponent::OVER,
         };
-        let targets = [
-            Some(wgpu::ColorTargetState {
-                format: SCENE_FORMAT,
-                blend: Some(premultiplied),
-                write_mask: wgpu::ColorWrites::ALL,
-            }),
-            // Effects leave the velocity as it is: they glow sharp over the blur's smear.
-            Some(wgpu::ColorTargetState {
-                format: VELOCITY_FORMAT,
-                blend: None,
-                write_mask: wgpu::ColorWrites::empty(),
-            }),
-        ];
+        let targets = [Some(wgpu::ColorTargetState {
+            format: SCENE_FORMAT,
+            blend: Some(premultiplied),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
         self.pipeline(
             "battlefield effects",
             ("vs_piece", "fs_piece"),
@@ -1349,11 +1583,15 @@ impl Pipelines<'_> {
                 attributes: &previous,
             }),
         ];
+        let mut targets = Self::moving_targets();
+        if let Some(colour) = &mut targets[0] {
+            colour.blend = Some(wgpu::BlendState::ALPHA_BLENDING);
+        }
         self.pipeline(
             "battlefield missiles",
             ("vs_solid", "fs_solid"),
             &buffers,
-            &Self::moving_targets(),
+            &targets,
             true,
         )
     }

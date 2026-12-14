@@ -1420,15 +1420,7 @@ mod tests {
 
     #[test]
     fn bell_before_dusk_climax_battle_runs_cleanly_as_tech_demo() {
-        let story_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("assets")
-            .join("playground")
-            .join("stories")
-            .join("the-bell-before-dusk.json");
-        let raw = std::fs::read_to_string(&story_path).expect("read the-bell-before-dusk.json");
-        let mut story: Story = serde_json::from_str(&raw).expect("parse the-bell-before-dusk.json");
+        let mut story = crate::persona::story::shipped_sampler();
         let enc = story
             .encounters
             .iter()

@@ -1,0 +1,32 @@
+{
+  "id": "battleaxe",
+  "class": "one_handed_hafted",
+  "length_m": 0.8,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.023092642,
+    0.023767991
+  ],
+  "handle_run_m": [
+    0.17440751,
+    0.34280097
+  ],
+  "tip_offset_m": [
+    -0.00005203895,
+    0.5445,
+    0.12252166
+  ],
+  "blade_base_m": [
+    0.0,
+    0.34031248,
+    0.0
+  ],
+  "grip_cant_deg": 0.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "left_hip"
+}

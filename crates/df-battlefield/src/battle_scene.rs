@@ -1,0 +1,448 @@
+//! Real battle presentation. GPU pipelines and immutable weights are shared,
+//! while fit, simulation, and shutter history belong to the combatant id.
+use crate::{
+    app::Gpu,
+    camera::CameraFrame,
+    cloth_mesh::{
+        BodyRigFrame, NedoWeights,
+        wardrobe::{Cut, Wardrobe},
+    },
+    cloth_stage::{ClothSimSettings, ClothStage},
+    creator::{background::Background, shadows::Shadows, swing::Swing},
+    fetch,
+    figures::Pose,
+    model_stage::{ModelInput, ModelStage},
+    overlay::Overlay,
+    weapons::WeaponAnchors,
+    wire::{CLOTH_WEIGHTS_FILE, cloth_file_address},
+};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use wasm_bindgen_futures::spawn_local;
+
+struct Dressed {
+    character: String,
+    featured: bool,
+    elapsed: f32,
+    cloth: ClothStage,
+    rig: Option<Box<BodyRigFrame>>,
+    wardrobe: Wardrobe,
+    still_s: f32,
+    present: bool,
+}
+
+#[derive(Default)]
+struct Arc {
+    swing: Swing,
+    present: bool,
+}
+
+pub(crate) struct BattleScene {
+    shadows: Shadows,
+    background: Background,
+    cloth: ClothStage,
+    weights: Rc<RefCell<Option<Result<NedoWeights, String>>>>,
+    actors: BTreeMap<String, Dressed>,
+    arcs: BTreeMap<String, Arc>,
+    now_ms: f64,
+    dt: f32,
+    tick: usize,
+    crowd: bool,
+    vp: [f32; 16],
+    eye: [f32; 3],
+    size: [u32; 2],
+}
+
+fn outfit(name: &str, figure: &ModelInput<'_>) -> Wardrobe {
+    if let Some(storage) =
+        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+        && let Ok(Some(json)) = storage.get_item(&format!("dungeonflux.creator.wardrobe.v1.{name}"))
+        && let Some(wardrobe) = Wardrobe::restore(&json)
+    {
+        return wardrobe;
+    }
+    let mut wardrobe = Wardrobe::default();
+    for g in &mut wardrobe.worn {
+        g.enabled = false;
+    }
+    // Starter silhouettes follow the generated combatant's role. Personal
+    // tailoring above still wins when more than one role uses the same rig.
+    let side = figure.side;
+    let role = figure
+        .profile
+        .class_id
+        .as_deref()
+        .or(figure.profile.anim_style.as_deref());
+    let enemy = side == crate::wire::Side::Enemies;
+    let starter = match role {
+        Some("monk") => Some((3, Cut::Scout, [0.07, 0.32, 0.35])),
+        Some("fighter") if !enemy => Some((3, Cut::Warden, [0.12, 0.22, 0.36])),
+        // The shield already carries the crest. Keep the cleric's original
+        // belt and split robe visible beneath a short blue shoulder mantle.
+        Some("cleric") => Some((2, Cut::Classic, [0.12, 0.20, 0.36])),
+        Some("sorcerer") => Some((0, Cut::Ranger, [0.13, 0.36, 0.41])),
+        Some("warlock") => Some((0, Cut::Oracle, [0.19, 0.16, 0.36])),
+        Some("berserker" | "barbarian") => Some((
+            4,
+            Cut::Classic,
+            if enemy {
+                [0.44, 0.13, 0.07]
+            } else {
+                [0.10, 0.27, 0.34]
+            },
+        )),
+        Some("rogue_prowl" | "dual_wield") => Some((0, Cut::Ranger, [0.30, 0.09, 0.11])),
+        Some("duelist") if enemy => Some((0, Cut::Ranger, [0.42, 0.18, 0.08])),
+        Some("heavy_knight") if enemy => Some((0, Cut::Classic, [0.31, 0.065, 0.10])),
+        Some("archer") if enemy => Some((0, Cut::Ranger, [0.25, 0.145, 0.18])),
+        Some("bard") => Some((2, Cut::Classic, [0.38, 0.12, 0.20])),
+        Some("druid") => Some((0, Cut::Ranger, [0.23, 0.22, 0.11])),
+        Some("arcane_caster") => Some((0, Cut::Oracle, [0.25, 0.08, 0.15])),
+        _ => None,
+    };
+    let (slot, cut, dye) = starter.unwrap_or_else(|| {
+        let (slot, cut) = match name {
+            "lyra" => (0, Cut::Ranger),
+            "maren" => (0, Cut::Oracle),
+            "vex" => (3, Cut::Scout),
+            "wren" => (2, Cut::Classic),
+            "bram" => (3, Cut::Duelist),
+            _ => (0, Cut::Classic),
+        };
+        // Only starter pieces take team dyes. Personal tailoring wins above.
+        let dye = match (side, name) {
+            (crate::wire::Side::Enemies, "lyra") => [0.13, 0.09, 0.19],
+            (crate::wire::Side::Enemies, "vex") => [0.39, 0.17, 0.09],
+            (crate::wire::Side::Enemies, _) => [0.41, 0.09, 0.08],
+            (_, "lyra") => [0.09, 0.34, 0.31],
+            (_, "wren") => [0.12, 0.2, 0.36],
+            (_, "maren") => [0.24, 0.15, 0.46],
+            _ => [0.1, 0.23, 0.41],
+        };
+        (slot, cut, dye)
+    });
+    wardrobe.equip(slot, Some(cut));
+    wardrobe.worn[slot].colour = crate::cloth_mesh::srgb_to_linear(dye);
+    // Keep knees and hands clear. The ceremonial train needs less
+    // fullness than the creator's straight standing mannequin.
+    let garment = &mut wardrobe.worn[slot];
+    match cut {
+        Cut::Oracle => {
+            garment.width_scale = 0.80;
+            garment.length_scale = 0.91;
+        }
+        Cut::Warden => garment.length_scale = 0.55,
+        Cut::Classic if slot == 4 => garment.length_scale = 0.62,
+        Cut::Ranger => garment.width_scale = 0.86,
+        Cut::Classic if slot == 0 => {
+            garment.width_scale = 0.90;
+            garment.length_scale = 0.91;
+        }
+        _ => {}
+    }
+    if cut == Cut::Warden || role == Some("cleric") {
+        wardrobe.worn[slot].trim_colour = crate::cloth_mesh::srgb_to_linear([0.83, 0.64, 0.34]);
+    }
+    wardrobe
+}
+
+impl BattleScene {
+    pub fn new(gpu: &Gpu, models: &ModelStage) -> Self {
+        let weights = Rc::new(RefCell::new(None));
+        let inbox = weights.clone();
+        spawn_local(async move {
+            let bytes = fetch::bytes(&cloth_file_address(CLOTH_WEIGHTS_FILE)).await;
+            *inbox.borrow_mut() = Some(
+                bytes
+                    .map_err(|e| e.to_string())
+                    .and_then(|data| NedoWeights::from_bytes(&data)),
+            );
+        });
+        Self {
+            shadows: Shadows::new(&gpu.device, models.figure_layout()),
+            background: Background::default(),
+            cloth: ClothStage::new(&gpu.device, models.pbr_environment()),
+            weights,
+            actors: BTreeMap::new(),
+            arcs: BTreeMap::new(),
+            now_ms: 0.,
+            dt: 0.,
+            tick: 0,
+            crowd: false,
+            vp: [0.; 16],
+            eye: [0.; 3],
+            size: [1; 2],
+        }
+    }
+
+    pub fn begin(
+        &mut self,
+        device: &wgpu::Device,
+        now_ms: f64,
+        count: usize,
+        camera: &CameraFrame,
+    ) {
+        self.vp = camera.view_projection();
+        self.size = [camera.width, camera.height];
+        self.eye = camera.eye;
+        if let Some(weights) = self.weights.borrow_mut().take() {
+            match weights {
+                Ok(weights) => self.cloth.set_weights(device, &weights),
+                Err(err) => {
+                    web_sys::console::warn_1(&format!("Battle cloth unavailable: {err}").into())
+                }
+            }
+        }
+        self.tick = self.tick.wrapping_add(1);
+        self.crowd = count > 6;
+        self.dt = ((now_ms - self.now_ms) * 0.001).clamp(0., 0.1) as f32;
+        self.now_ms = now_ms;
+        for actor in self.actors.values_mut() {
+            actor.present = false;
+        }
+        for arc in self.arcs.values_mut() {
+            arc.present = false;
+        }
+    }
+
+    pub fn active_cloth(&self) -> usize {
+        self.actors
+            .values()
+            .filter(|actor| actor.still_s < 0.8 && actor.rig.is_some())
+            .count()
+    }
+
+    // Custom rigs keep their authored wardrobe. Never leave cloth suspended
+    // on an invisible or removed combatant. The caller excludes fallback clips.
+    pub fn dress(
+        &mut self,
+        device: &wgpu::Device,
+        figure: &ModelInput<'_>,
+        name: &str,
+        height: f32,
+        acting: bool,
+    ) -> bool {
+        let centre = [
+            figure.base[0],
+            figure.base[1] + height * 0.5,
+            figure.base[2],
+        ];
+        // Leave a full garment of guard band outside the viewport.
+        let reach = (centre, height.max(1.45));
+        if crate::aa::screen_rect(&self.vp, [reach], self.size).is_none() {
+            return false;
+        }
+        let featured = acting
+            || centre
+                .iter()
+                .zip(self.eye)
+                .map(|(&x, y)| (x - y) * (x - y))
+                .sum::<f32>()
+                < 16.;
+        if !self.cloth.has_weights() || figure.model_url.is_some() || figure.look.fade < 0.7 {
+            return false;
+        }
+        if self
+            .actors
+            .get(figure.id)
+            .is_none_or(|a| a.character != name)
+        {
+            self.actors.insert(
+                figure.id.to_owned(),
+                Dressed {
+                    character: name.to_owned(),
+                    cloth: self.cloth.battle_member(device),
+                    rig: None,
+                    wardrobe: outfit(name, figure),
+                    still_s: 0.,
+                    featured,
+                    elapsed: 0.,
+                    present: true,
+                },
+            );
+        }
+        let Some(actor) = self.actors.get_mut(figure.id) else {
+            return false;
+        };
+        actor.present = true;
+        actor.featured = featured;
+        if figure.pose == Pose::Standing {
+            actor.still_s = 0.;
+        }
+        actor.wardrobe.worn.iter().any(|g| g.enabled)
+    }
+
+    pub fn covers_back(&self, id: &str) -> bool {
+        self.actors
+            .get(id)
+            .is_some_and(|a| a.present && a.wardrobe.covers_back())
+    }
+
+    // Keep current skeleton and props on every frame. On larger boards
+    // stagger only the expensive surface sampling of idle bodies.
+    pub fn needs_surface(
+        &mut self,
+        id: &str,
+        active: bool,
+        fallen: bool,
+        rig: &mut BodyRigFrame,
+    ) -> bool {
+        // Resting corpses retain their last garment buffers. Resume after a
+        // shift, revival or displacement rather than simulating a still pose.
+        if fallen
+            && let Some(actor) = self.actors.get_mut(id)
+            && let Some(previous) = actor.rig.as_deref()
+        {
+            if rig.hips == previous.hips
+                && rig.neck == previous.neck
+                && rig.left_hand == previous.left_hand
+                && rig.right_hand == previous.right_hand
+            {
+                actor.still_s += self.dt;
+                rig.reuse_surface(previous);
+                return false;
+            }
+            actor.still_s = 0.;
+        }
+        let stagger = id
+            .bytes()
+            .fold(self.tick, |t, b| t.wrapping_add(b as usize));
+        let cadence = if self.crowd { 4 } else { 2 };
+        if !active
+            && stagger % cadence != 0
+            && let Some(previous) = self
+                .actors
+                .get(id)
+                .filter(|a| !a.featured)
+                .and_then(|a| a.rig.as_deref())
+        {
+            rig.reuse_surface(previous);
+            false
+        } else {
+            true
+        }
+    }
+
+    pub fn pose(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        id: &str,
+        mut rig: BodyRigFrame,
+        fit: bool,
+    ) {
+        let Some(actor) = self.actors.get_mut(id) else {
+            return;
+        };
+        if let Some(previous) = &mut actor.rig {
+            actor.elapsed += self.dt;
+            if fit {
+                rig.release_contacts(previous, actor.elapsed);
+                actor.elapsed = 0.;
+            }
+            **previous = rig;
+        } else {
+            actor
+                .cloth
+                .rebuild_wardrobe(device, queue, &actor.wardrobe.worn, &rig);
+            actor.rig = Some(Box::new(rig));
+        }
+    }
+
+    pub fn swing(&mut self, id: &str, phase: f32, anchors: WeaponAnchors) {
+        let arc = self.arcs.entry(id.to_owned()).or_default();
+        arc.present = true;
+        arc.swing.sample_battle(phase, anchors, self.now_ms);
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "borrows scene pass inputs")]
+    pub fn prepare(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &wgpu::TextureView,
+        camera: &CameraFrame,
+        models: &ModelStage,
+        overlay: &Overlay,
+        bases: impl Iterator<Item = [f32; 3]> + Clone,
+    ) {
+        self.actors.retain(|_, a| a.present);
+        self.arcs.retain(|_, a| a.present);
+        for actor in self.actors.values_mut() {
+            if actor.still_s < 0.8
+                && let Some(rig) = actor.rig.as_deref()
+            {
+                actor.cloth.set_settings(ClothSimSettings {
+                    gameplay: true,
+                    iterations: if actor.featured {
+                        5
+                    } else if self.crowd {
+                        2
+                    } else {
+                        3
+                    },
+                    substeps: if actor.featured { 2 } else { 1 },
+                    paused: self.dt <= 0.,
+                    ..Default::default()
+                });
+                actor.cloth.step(&gpu.queue, encoder, rig, self.dt, None);
+            }
+        }
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        for base in bases.clone() {
+            for i in 0..3 {
+                lo[i] = lo[i].min(base[i]);
+                hi[i] = hi[i].max(base[i]);
+            }
+        }
+        if !lo[0].is_finite() {
+            return;
+        }
+        let centre = std::array::from_fn(|i| (lo[i] + hi[i]) * 0.5);
+        let span = (hi[0] - lo[0]).max(hi[2] - lo[2]) + 4. + (hi[1] - lo[1]) * 2.;
+        self.background.capture(gpu, encoder, scene);
+        if let Some(saved) = &self.background.targets {
+            self.shadows.draw_group(
+                gpu,
+                encoder,
+                scene,
+                saved,
+                camera,
+                centre,
+                &models.pbr_environment().settings(),
+                models,
+                span,
+                hi[1] - lo[1],
+                bases,
+                self.actors.values().map(|a| &a.cloth),
+                Some(overlay),
+            );
+        }
+    }
+
+    pub fn draw(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        targets: &crate::vfx_stage::DrawTargets<'_>,
+        camera: &CameraFrame,
+        previous: &[f32; 16],
+    ) {
+        self.cloth
+            .set_camera(&gpu.queue, camera, previous, self.now_ms);
+        self.cloth
+            .draw_group(encoder, targets, self.actors.values().map(|a| &a.cloth));
+    }
+
+    pub fn expose(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &wgpu::TextureView,
+        vp: &[f32; 16],
+    ) {
+        for arc in self.arcs.values_mut() {
+            arc.swing.draw(gpu, encoder, scene, vp, [0.; 3], 0., 1.);
+        }
+    }
+}

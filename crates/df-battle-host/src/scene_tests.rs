@@ -12,6 +12,24 @@ fn write(directory: &Path, file: &str, text: &str) {
 }
 
 #[test]
+fn outdoor_status_comes_from_the_scene_not_its_name_or_cutaway() {
+    let assets = tempfile::tempdir().expect("temporary folder");
+    for (setting, expected) in [("true", true), ("false", false), ("null", false)] {
+        write(
+            assets.path(),
+            "scenes/court.json",
+            &format!(
+                r#"{{"resources":{{"battle":{{"level_id":"12345678","scene_id":"court",
+                    "outdoors":{setting}}}}}}}"#
+            ),
+        );
+        let (scene, problems) = scene_for(assets.path(), "12345678");
+        assert!(problems.is_empty());
+        assert_eq!(scene.unwrap().outdoors, expected);
+    }
+}
+
+#[test]
 fn the_manifest_naming_a_level_gives_its_scene_and_look() {
     let assets = tempfile::tempdir().expect("temporary folder");
     write(

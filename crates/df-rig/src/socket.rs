@@ -15,7 +15,7 @@ use crate::skeleton::{BONE_COUNT, StandardBone};
 pub const SOCKET_COUNT: usize = 7;
 
 /// Standard human reference height used to scale wielder weapons proportionally.
-const REFERENCE_HEIGHT_M: f32 = 1.75;
+pub(crate) const REFERENCE_HEIGHT_M: f32 = 1.75;
 /// Upper height cutoff for Tiny creatures (e.g. `0.60 m` sprites/imps).
 const TINY_HEIGHT_MAX_M: f32 = 0.75;
 /// Upper height cutoff for Small creatures (e.g. `0.90 m` Halfling through `1.30 m` Gnome).
@@ -32,6 +32,10 @@ const MEDIUM_WEAPON_SCALE_MIN: f32 = 0.88;
 const MEDIUM_WEAPON_SCALE_MAX: f32 = 1.18;
 /// Safety upper bound on weapon scaling for Gargantuan monsters.
 const MAXIMUM_WEAPON_SCALE: f32 = 4.0;
+
+/// How far off the forearm bone, in forearm lengths, a shield's inner face sits (about 0.08 m
+/// on a 0.26 m forearm: 0.04 m of forearm and at least 0.03 m of strap and padding).
+pub(crate) const SHIELD_STANDOFF: f32 = 0.3;
 
 /// Anatomical wrist-to-tip ratio below which a single hand tip node is classified as an MCP
 /// knuckle (`HandMiddle1`) rather than a fingertip (`HandMiddle4`).
@@ -363,7 +367,14 @@ pub(crate) fn build_profile_sockets(context: &BindContext<'_>) -> ProfileSockets
         });
     }
     if let Some(node) = context.nodes[StandardBone::LeftLowerArm.index()] {
-        let std_offset = Vec3::new(0.55 * left_forearm_len, 0.0, 0.18 * left_forearm_len);
+        // Strapped on the back of the forearm (`+Y` in the palms-down standard T-pose, the
+        // outer side once the arm hangs or comes up to guard): the board's inner face sits
+        // `SHIELD_STANDOFF` forearm lengths off the bone, clear of a forearm's ~0.04 m radius.
+        let std_offset = Vec3::new(
+            0.5 * left_forearm_len,
+            SHIELD_STANDOFF * left_forearm_len,
+            0.0,
+        );
         bindings[WeaponSocket::LeftForearm.index()] = Some(SocketBinding {
             bone: StandardBone::LeftLowerArm,
             node,
@@ -427,10 +438,12 @@ pub(crate) fn canonical_socket_rotation(socket: WeaponSocket) -> Quat {
             Vec3::new(0.0, 0.0, 1.0),
             Vec3::new(1.0, 0.0, 0.0),
         ),
+        // The board's face (`+Z_w`) faces out of the back of the forearm, its height (`+Y_w`)
+        // runs along the forearm toward the wrist.
         WeaponSocket::LeftForearm => Quat::from_basis(
-            Vec3::new(0.0, -1.0, 0.0),
-            Vec3::new(1.0, 0.0, 0.0),
             Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
         ),
         WeaponSocket::BackDiagonal => {
             let (sin, cos) = 32.0_f32.to_radians().sin_cos();

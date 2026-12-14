@@ -1,6 +1,7 @@
-//! What the page is sent of a throw: each die's kind, the numbers on its faces after the throw and
-//! its path through the tray, frame by frame until it rests. It builds on every target; the page
-//! never links the physics.
+//! What the page is sent of a throw: each die's kind and the number it rests on, and either the
+//! throw's seed (the page tumbles the dice itself, `DiceThrowView::materialize_with`) or the
+//! numbers on its faces after the throw and its path through the tray, frame by frame until it
+//! rests. The server decides every value; the physics only decides how a die tumbles.
 
 use serde::{Deserialize, Serialize};
 
@@ -77,11 +78,15 @@ pub struct DieTrackView {
     /// The number it shows at rest: the server's roll (on the percentile die, the tens digit).
     pub value: u8,
     /// The number on each face (on each corner of a d4) after the throw, in
-    /// `df_battle_dice::solids::Solid` order; the one reading at rest is [`Self::value`].
+    /// `df_battle_dice::solids::Solid` order; the one reading at rest is [`Self::value`]. Empty
+    /// on a seeded throw until the page tumbles it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<u8>,
     /// Its place and turn each frame, [`TRACK_FRAME_MS`] apart, until it rests: x, y, z in
     /// millimetres of the tray (y up from the felt, the tray's middle at x = z = 0), then the
-    /// quaternion x, y, z, w times [`QUATERNION_SCALE`]. It stays at its last frame.
+    /// quaternion x, y, z, w times [`QUATERNION_SCALE`]. It stays at its last frame. Empty on a
+    /// seeded throw until the page tumbles it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frames: Vec<[i16; 7]>,
 }
 
@@ -90,8 +95,20 @@ pub struct DieTrackView {
 #[serde(deny_unknown_fields)]
 pub struct DiceThrowView {
     pub dice: Vec<DieTrackView>,
-    /// Milliseconds from the throw until the last die rests.
+    /// Milliseconds from the throw until the last die rests: on a seeded throw, the time the
+    /// page fits its own tumble to, so the server's pacing and the page's dice agree.
     pub settle_ms: u32,
+    /// The seed the page tumbles the dice from when their tracks are not sent (a seeded throw);
+    /// `None` on a throw sent with its tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+}
+
+impl DiceThrowView {
+    /// Whether the page still has to tumble this throw: it carries a seed and a die has no track.
+    pub fn needs_tumble(&self) -> bool {
+        self.seed.is_some() && self.dice.iter().any(|die| die.frames.is_empty())
+    }
 }
 
 impl DieTrackView {

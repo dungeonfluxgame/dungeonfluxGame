@@ -123,19 +123,125 @@ fn card(document: &Document, card: &PickCard, small: bool) -> Result<Element, Js
     Ok(button)
 }
 
-fn row(document: &Document, row: &Row) -> Result<Element, JsValue> {
-    let line = element(document, "div", "ph-glass ph-row")?;
+fn split_disadvantage_reason(because: &str) -> (&str, Option<&str>) {
+    if let Some((ability, rest)) = because.split_once(" · Disadvantage (") {
+        let source = rest.strip_suffix(')').unwrap_or(rest).trim();
+        return (ability.trim(), (!source.is_empty()).then_some(source));
+    }
+    (because, None)
+}
+
+fn row(document: &Document, row: &Row, pad_art: bool) -> Result<Element, JsValue> {
+    let whole_button = row.action.is_some();
+    let is_roll_row = row.change.as_deref() == Some("Roll") && row.picture.is_none();
+    let line = if whole_button {
+        let class = if is_roll_row {
+            "ph-row ph-row-tap ph-row-check"
+        } else {
+            "ph-row ph-row-tap"
+        };
+        let btn = element(document, "button", class)?;
+        btn.set_attribute("type", "button")?;
+        if let Some(action) = &row.action {
+            set_action(&btn, action)?;
+        }
+        btn
+    } else {
+        element(document, "div", "ph-row")?
+    };
     if let Some(picture) = &row.picture {
         append(
             &line,
             &art(document, "ph-row-art", Some(picture), None, &row.label)?,
         )?;
+    } else if pad_art && !is_roll_row {
+        let placeholder = element(document, "span", "ph-row-art ph-row-art-empty")?;
+        placeholder.set_attribute("aria-hidden", "true")?;
+        append(
+            &placeholder,
+            &glyph(document, PhoneGlyph::Bag, "ph-row-art-glyph")?,
+        )?;
+        append(&line, &placeholder)?;
+    }
+    if is_roll_row {
+        // Compact single-line Roll row: Name · ability · [Tag]  +7 [Die]. When Disadvantage has a
+        // source (e.g., armor), show only the short ability inline and the source on a clean
+        // sub-line so neither the skill name nor the source ever truncates.
+        let copy_wrap = element(document, "div", "ph-check-copy")?;
+        let copy = element(document, "div", "ph-check-main")?;
+        let is_called = row
+            .mark
+            .as_ref()
+            .is_some_and(|m| m.text.eq_ignore_ascii_case("Called"));
+        if is_called {
+            let caller = crate::app::pages::resolve_called_check_caller();
+            let (name, media, crop, is_narrator) = match caller {
+                Some((who, media, crop)) => (who, Some(media), crop, false),
+                None => ("Storyteller".to_owned(), None, None, true),
+            };
+            append(
+                &copy,
+                &crate::phone_kit::draw::talk::mini_avatar(
+                    document,
+                    media.as_deref(),
+                    crop,
+                    &name,
+                    is_narrator,
+                )?,
+            )?;
+        }
+        append(
+            &copy,
+            &text_element(document, "span", "ph-row-label", &row.label)?,
+        )?;
+        let mut sub_reason: Option<String> = None;
+        if let Some(because) = &row.because {
+            let (ability, source) = split_disadvantage_reason(because);
+            if !ability.is_empty() {
+                append(
+                    &copy,
+                    &text_element(document, "span", "ph-check-ability", ability)?,
+                )?;
+            }
+            if let Some(source) = source {
+                sub_reason = Some(format!("From {source}"));
+            }
+        }
+        if let Some(note) = &row.mark {
+            append(&copy, &mark(document, note)?)?;
+        }
+        append(&copy_wrap, &copy)?;
+        if let Some(reason) = sub_reason {
+            append(
+                &copy_wrap,
+                &text_element(document, "span", "ph-check-sub", &reason)?,
+            )?;
+        }
+        append(&line, &copy_wrap)?;
+        let trailing = element(document, "span", "ph-row-trailing ph-check-trailing")?;
+        if let Some(value) = &row.value {
+            append(
+                &trailing,
+                &text_element(document, "span", "ph-check-mod", value)?,
+            )?;
+        }
+        append(
+            &trailing,
+            &glyph(document, PhoneGlyph::Roll, "ph-row-glyph")?,
+        )?;
+        append(&line, &trailing)?;
+        return Ok(line);
     }
     let text = element(document, "div", "ph-row-text")?;
+    let head = element(document, "div", "ph-row-head")?;
     append(
-        &text,
+        &head,
         &text_element(document, "div", "ph-row-label", &row.label)?,
     )?;
+    if let Some(note) = &row.mark {
+        append(&head, &mark(document, note)?)?;
+    }
+    append(&text, &head)?;
     if let Some(value) = &row.value {
         append(&text, &row_value(document, value)?)?;
     }
@@ -145,22 +251,20 @@ fn row(document: &Document, row: &Row) -> Result<Element, JsValue> {
             &text_element(document, "div", "ph-row-because", because)?,
         )?;
     }
-    if let Some(note) = &row.mark {
-        append(&text, &mark(document, note)?)?;
-    }
     append(&line, &text)?;
     if let Some(change) = &row.change {
-        let button = text_element(
-            document,
-            "button",
-            "ph-btn ph-btn-secondary ph-btn-small",
-            change,
-        )?;
-        button.set_attribute("type", "button")?;
-        if let Some(action) = &row.action {
-            set_action(&button, action)?;
+        let trailing = element(document, "span", "ph-row-trailing")?;
+        if !change.is_empty() {
+            append(
+                &trailing,
+                &text_element(document, "span", "ph-row-cta", change)?,
+            )?;
         }
-        append(&line, &button)?;
+        append(
+            &trailing,
+            &glyph(document, PhoneGlyph::ChevronRight, "ph-row-chevron")?,
+        )?;
+        append(&line, &trailing)?;
     }
     Ok(line)
 }
@@ -394,11 +498,22 @@ fn stage(
     if state == StageState::Generating {
         append(&stage, &shell::loader(document)?)?;
     }
+    if picture.is_some() && action.is_some() && state != StageState::Generating {
+        let expand = element(document, "span", "ph-stage-expand")?;
+        expand.set_attribute("aria-hidden", "true")?;
+        append(
+            &expand,
+            &glyph(document, PhoneGlyph::Expand, "ph-stage-expand-glyph")?,
+        )?;
+        append(&stage, &expand)?;
+    }
     append(&wrap, &stage)?;
-    append(
-        &wrap,
-        &text_element(document, "figcaption", "ph-stage-caption", caption)?,
-    )?;
+    if !caption.trim().is_empty() {
+        append(
+            &wrap,
+            &text_element(document, "figcaption", "ph-stage-caption", caption)?,
+        )?;
+    }
     Ok(wrap)
 }
 
@@ -778,12 +893,21 @@ pub fn block(document: &Document, block: &Block) -> Result<Element, JsValue> {
         }
         Block::Rows { rows } => {
             let list = element(document, "div", "ph-rows")?;
+            let pad_art = rows.iter().any(|item| item.picture.is_some());
             for item in rows {
-                append(&list, &row(document, item)?)?;
+                append(&list, &row(document, item, pad_art)?)?;
             }
             Ok(list)
         }
+        Block::Feed { lines } => crate::phone_kit::draw::talk::feed_lines(document, lines),
         Block::Chips { label, chips } => {
+            if label.is_empty() {
+                let wrap = element(document, "div", "ph-seg-chips")?;
+                for item in chips {
+                    append(&wrap, &chip(document, item)?)?;
+                }
+                return Ok(wrap);
+            }
             let wrap = labelled(document, "ph-group", label)?;
             let row = element(document, "div", "ph-chips")?;
             for item in chips {
@@ -800,7 +924,15 @@ pub fn block(document: &Document, block: &Block) -> Result<Element, JsValue> {
             range,
         } => slider(document, label, *percent, (low, high), range.as_ref()),
         Block::Swatches { label, swatches } => {
-            let wrap = labelled(document, "ph-group", label)?;
+            let selected_name = swatches
+                .iter()
+                .find(|item| item.selected)
+                .map(|item| item.name.as_str());
+            let heading = match selected_name {
+                Some(name) if !name.is_empty() => format!("{label} \u{00b7} {name}"),
+                _ => label.clone(),
+            };
+            let wrap = labelled(document, "ph-group", &heading)?;
             let row = element(document, "div", "ph-swatches")?;
             for item in swatches {
                 append(&row, &swatch(document, item)?)?;
@@ -870,6 +1002,9 @@ pub fn block(document: &Document, block: &Block) -> Result<Element, JsValue> {
             successes,
             failures,
         } => tally(document, label, *successes, *failures),
+        Block::Creator(creator_block) => {
+            crate::phone_kit::draw::creator::block(document, creator_block)
+        }
     }
 }
 
@@ -891,186 +1026,111 @@ fn clue_action_button(
 
 fn clue_card_element(document: &Document, card: &ClueCardView) -> Result<Element, JsValue> {
     let class = if card.selected {
-        "ph-glass ph-lit ph-clue-card ph-clue-card-selected"
+        "ph-clue-card ph-clue-card-selected"
     } else {
-        "ph-glass ph-clue-card"
+        "ph-clue-card"
     };
     let wrap = element(document, "article", class)?;
     wrap.set_attribute("data-clue-id", &card.id)?;
+
+    let select_btn = element(
+        document,
+        "button",
+        if card.selected {
+            "ph-clue-check ph-clue-check-on"
+        } else {
+            "ph-clue-check"
+        },
+    )?;
+    select_btn.set_attribute("type", "button")?;
+    select_btn.set_attribute(
+        "aria-label",
+        if card.selected {
+            "Deselect clue"
+        } else {
+            "Select clue to combine"
+        },
+    )?;
+    select_btn.set_attribute("aria-pressed", if card.selected { "true" } else { "false" })?;
+    set_action(&select_btn, &card.select_action)?;
+    if card.selected {
+        append(
+            &select_btn,
+            &glyph(document, PhoneGlyph::Check, "ph-clue-check-glyph")?,
+        )?;
+    }
+    append(&wrap, &select_btn)?;
 
     let main = element(document, "button", "ph-clue-card-main")?;
     main.set_attribute("type", "button")?;
     set_action(&main, &card.inspect_action)?;
 
-    if !card.pictures.is_empty() {
-        let media_wrap = element(document, "span", "ph-clue-card-media")?;
-        if let Some(first) = card.pictures.first()
-            && let Some(img) = photo(document, "ph-clue-card-thumb", Some(first), &card.name)?
-        {
-            append(&media_wrap, &img)?;
-        }
-        if card.pictures.len() > 1 {
-            let count = text_element(
+    let media_wrap = element(document, "span", "ph-clue-card-media")?;
+    if let Some(first) = card.pictures.first()
+        && let Some(img) = photo(document, "ph-clue-card-thumb", Some(first), &card.name)?
+    {
+        append(&media_wrap, &img)?;
+    } else {
+        append(
+            &media_wrap,
+            &glyph(document, PhoneGlyph::Clues, "ph-clue-thumb-glyph")?,
+        )?;
+    }
+    if card.pictures.len() > 1 {
+        append(
+            &media_wrap,
+            &text_element(
                 document,
                 "span",
                 "ph-clue-photo-badge",
-                &format!("{} photos", card.pictures.len()),
-            )?;
-            append(&media_wrap, &count)?;
-            let mini_row = element(document, "span", "ph-clue-mini-thumbs")?;
-            for (idx, pic) in card.pictures.iter().skip(1).take(3).enumerate() {
-                if let Some(img) = photo(
-                    document,
-                    "ph-clue-mini-thumb",
-                    Some(pic),
-                    &format!("{} evidence {}", card.name, idx + 2),
-                )? {
-                    append(&mini_row, &img)?;
-                }
-            }
-            append(&media_wrap, &mini_row)?;
-        }
-        append(&main, &media_wrap)?;
+                &card.pictures.len().to_string(),
+            )?,
+        )?;
     }
+    append(&main, &media_wrap)?;
 
     let copy = element(document, "span", "ph-clue-card-copy")?;
-    let head_row = element(document, "span", "ph-clue-card-head")?;
     append(
-        &head_row,
+        &copy,
         &text_element(document, "span", "ph-clue-card-title", &card.name)?,
     )?;
-    if card.on_table {
-        append(
-            &head_row,
-            &mark(
-                document,
-                &Mark {
-                    text: "On TV".to_owned(),
-                    tone: PillTone::Accent,
-                },
-            )?,
-        )?;
+    let status_mark = if card.on_table {
+        Some(Mark {
+            text: "On TV".to_owned(),
+            tone: PillTone::Accent,
+        })
     } else if card.worked_out {
-        append(
-            &head_row,
-            &mark(
-                document,
-                &Mark {
-                    text: "Worked out".to_owned(),
-                    tone: PillTone::Good,
-                },
-            )?,
-        )?;
-    }
-    if card.illustrating {
-        append(
-            &head_row,
-            &mark(
-                document,
-                &Mark {
-                    text: "Developing...".to_owned(),
-                    tone: PillTone::Accent,
-                },
-            )?,
-        )?;
-    }
-    append(&copy, &head_row)?;
-    if !card.detail.is_empty() {
-        append(
-            &copy,
-            &text_element(document, "span", "ph-clue-card-detail", &card.detail)?,
-        )?;
-    }
-    append(&main, &copy)?;
-    append(&wrap, &main)?;
-
-    let actions = element(document, "div", "ph-clue-card-actions")?;
-    if card.confirming_delete {
-        append(
-            &actions,
-            &clue_action_button(
-                document,
-                "ph-btn ph-btn-danger ph-clue-act-btn",
-                "Confirm delete",
-                &card.delete_action,
-                false,
-            )?,
-        )?;
-        append(
-            &actions,
-            &clue_action_button(
-                document,
-                "ph-btn ph-btn-secondary ph-clue-act-btn",
-                "Cancel",
-                &card.cancel_delete_action,
-                false,
-            )?,
-        )?;
+        Some(Mark {
+            text: "Worked out".to_owned(),
+            tone: PillTone::Good,
+        })
+    } else if card.illustrating {
+        Some(Mark {
+            text: "Developing...".to_owned(),
+            tone: PillTone::Accent,
+        })
     } else {
-        let show_label = if card.on_table {
-            "Take off TV"
-        } else {
-            "Show on TV"
-        };
-        let show_class = if card.on_table {
-            "ph-btn ph-btn-primary ph-clue-act-btn"
-        } else {
-            "ph-btn ph-btn-secondary ph-clue-act-btn"
-        };
-        append(
-            &actions,
-            &clue_action_button(document, show_class, show_label, &card.show_action, false)?,
-        )?;
-
-        let select_label = if card.selected { "Selected" } else { "Select" };
-        let select_class = if card.selected {
-            "ph-btn ph-btn-primary ph-clue-act-btn"
-        } else {
-            "ph-btn ph-btn-secondary ph-clue-act-btn"
-        };
-        append(
-            &actions,
-            &clue_action_button(
-                document,
-                select_class,
-                select_label,
-                &card.select_action,
-                false,
-            )?,
-        )?;
-
-        if card.can_illustrate || card.illustrating {
-            let label = if card.illustrating {
-                "Developing..."
-            } else if card.pictures.is_empty() {
-                "Generate visual"
-            } else {
-                "Add picture"
-            };
+        None
+    };
+    if status_mark.is_some() || !card.detail.is_empty() {
+        let meta = element(document, "span", "ph-clue-card-meta")?;
+        if let Some(m) = status_mark {
+            append(&meta, &mark(document, &m)?)?;
+        }
+        if !card.detail.is_empty() {
             append(
-                &actions,
-                &clue_action_button(
-                    document,
-                    "ph-btn ph-btn-secondary ph-clue-act-btn",
-                    label,
-                    &card.illustrate_action,
-                    card.illustrating,
-                )?,
+                &meta,
+                &text_element(document, "span", "ph-clue-card-detail", &card.detail)?,
             )?;
         }
-
-        append(
-            &actions,
-            &clue_action_button(
-                document,
-                "ph-btn ph-btn-danger ph-clue-act-btn",
-                "Delete",
-                &card.delete_action,
-                false,
-            )?,
-        )?;
+        append(&copy, &meta)?;
     }
-    append(&wrap, &actions)?;
+    append(&main, &copy)?;
+    append(
+        &main,
+        &glyph(document, PhoneGlyph::ChevronRight, "ph-row-chevron")?,
+    )?;
+    append(&wrap, &main)?;
     Ok(wrap)
 }
 
@@ -1216,10 +1276,6 @@ pub fn draw_clues_tab(document: &Document, view: &CluesTabView) -> Result<Elemen
         append(&root, &notice(document, PillTone::Warn, err)?)?;
     }
 
-    if let Some(bar) = &view.combine_bar {
-        append(&root, &clue_combine_bar(document, bar)?)?;
-    }
-
     if view.cards.is_empty() {
         append(
             &root,
@@ -1239,6 +1295,10 @@ pub fn draw_clues_tab(document: &Document, view: &CluesTabView) -> Result<Elemen
             append(&list, &clue_card_element(document, card)?)?;
         }
         append(&root, &list)?;
+    }
+
+    if let Some(bar) = &view.combine_bar {
+        append(&root, &clue_combine_bar(document, bar)?)?;
     }
     Ok(root)
 }
@@ -1323,12 +1383,12 @@ pub fn draw_clue_gallery_modal(
     append(&overlay, &frame)?;
 
     if modal.pictures.len() > 1 {
-        let thumbs = element(document, "div", "ph-clue-thumbs")?;
-        for (idx, pic) in modal.pictures.iter().enumerate() {
+        let dots = element(document, "div", "ph-clue-dots")?;
+        for idx in 0..modal.pictures.len() {
             let class = if idx == modal.active_index {
-                "ph-clue-thumb ph-clue-thumb-active"
+                "ph-clue-dot ph-clue-dot-active"
             } else {
-                "ph-clue-thumb"
+                "ph-clue-dot"
             };
             let btn = element(document, "button", class)?;
             btn.set_attribute("type", "button")?;
@@ -1339,12 +1399,9 @@ pub fn draw_clue_gallery_modal(
             if let Some(action) = modal.thumb_actions.get(idx) {
                 set_action(&btn, action)?;
             }
-            if let Some(img) = photo(document, "ph-clue-thumb-img", Some(pic), &modal.title)? {
-                append(&btn, &img)?;
-            }
-            append(&thumbs, &btn)?;
+            append(&dots, &btn)?;
         }
-        append(&overlay, &thumbs)?;
+        append(&overlay, &dots)?;
     }
 
     let words = element(document, "div", "ph-clue-words")?;
@@ -1357,37 +1414,81 @@ pub fn draw_clue_gallery_modal(
     append(&overlay, &words)?;
 
     let dock = element(document, "div", "ph-viewer-dock")?;
-    let show_label = if modal.on_table {
-        "Take off TV"
-    } else {
-        "Show on TV"
-    };
-    append(
-        &dock,
-        &clue_action_button(
-            document,
-            "ph-btn ph-btn-primary ph-clue-act-btn",
-            show_label,
-            &modal.show_action,
-            false,
-        )?,
-    )?;
-    if let Some(illustrate) = &modal.illustrate_action {
-        let label = if modal.pictures.is_empty() {
-            "Generate visual"
-        } else {
-            "Add picture"
-        };
+    if modal.confirming_delete {
+        append(
+            &dock,
+            &clue_action_button(
+                document,
+                "ph-btn ph-btn-danger ph-clue-act-btn",
+                "Confirm delete",
+                &modal.delete_action,
+                false,
+            )?,
+        )?;
         append(
             &dock,
             &clue_action_button(
                 document,
                 "ph-btn ph-btn-secondary ph-clue-act-btn",
-                label,
-                illustrate,
+                "Cancel",
+                &modal.cancel_delete_action,
                 false,
             )?,
         )?;
+    } else {
+        let show_label = if modal.on_table {
+            "Take off TV"
+        } else {
+            "Show on TV"
+        };
+        append(
+            &dock,
+            &clue_action_button(
+                document,
+                "ph-btn ph-btn-primary ph-clue-act-btn",
+                show_label,
+                &modal.show_action,
+                false,
+            )?,
+        )?;
+        if modal.illustrating {
+            append(
+                &dock,
+                &clue_action_button(
+                    document,
+                    "ph-btn ph-btn-secondary ph-clue-act-btn",
+                    "Developing...",
+                    "",
+                    true,
+                )?,
+            )?;
+        } else if let Some(illustrate) = &modal.illustrate_action {
+            let label = if modal.pictures.is_empty() {
+                "Generate visual"
+            } else {
+                "Add picture"
+            };
+            append(
+                &dock,
+                &clue_action_button(
+                    document,
+                    "ph-btn ph-btn-secondary ph-clue-act-btn",
+                    label,
+                    illustrate,
+                    false,
+                )?,
+            )?;
+        }
+        let del = element(
+            document,
+            "button",
+            "ph-btn ph-btn-danger-ghost ph-clue-del-btn",
+        )?;
+        del.set_attribute("type", "button")?;
+        del.set_attribute("aria-label", "Delete clue")?;
+        set_action(&del, &modal.delete_action)?;
+        append(&del, &glyph(document, PhoneGlyph::Trash, "ph-icon-glyph")?)?;
+        append(&dock, &del)?;
     }
     append(&overlay, &dock)?;
     Ok(overlay)

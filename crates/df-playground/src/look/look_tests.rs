@@ -79,6 +79,7 @@ mod studio_page {
                 versions,
                 lock: None,
                 no_picture: None,
+                model: None,
             }),
             controls: Some(LookControls {
                 hero: 1,
@@ -126,12 +127,12 @@ mod studio_page {
         let mut none = page(None, Vec::new());
         let lock = |page: &LookPage| {
             page.screen()
-                .drawer_buttons
+                .buttons
                 .into_iter()
-                .find(|button| button.label == "Lock in")
-                .expect("the studio drawer has Lock in")
+                .find(|button| button.label == "Save look")
+                .expect("the studio bar has Save look")
         };
-        // With a picture possible, Lock in waits for a kept picture and says so.
+        // With a picture possible, Save look waits for a kept picture and says so.
         assert!(lock(&none).action.is_none());
         for reason in [NoPicture::NoBasePose, NoPicture::ServiceOff] {
             none.studio.as_mut().expect("a studio").no_picture = Some(reason);
@@ -153,8 +154,8 @@ mod studio_page {
             page.screen()
                 .buttons
                 .into_iter()
-                .find(|button| button.label == "See my hero")
-                .expect("the studio has See my hero")
+                .find(|button| button.label == "Generate")
+                .expect("the studio has Generate")
         };
         assert!(see(&none).action.is_some());
         assert!(see(&none).reason.is_none());
@@ -200,6 +201,66 @@ mod studio_page {
     }
 
     #[test]
+    fn a_locked_heros_3d_figure_is_told_in_one_plain_line_as_the_host_tells_it() {
+        use crate::look::wire::{HeroModelFit, HeroModelStage, LockState, LookLock};
+        let mut locked = page(None, Vec::new());
+        locked.studio.as_mut().expect("a studio").lock = Some(LookLock {
+            hero: 1,
+            state: LockState::Locked {
+                portrait: None,
+                sheet: None,
+            },
+        });
+        let lines = |page: &LookPage| -> Vec<String> {
+            page.screen()
+                .blocks
+                .iter()
+                .filter_map(|block| match block {
+                    Block::Paragraph { text } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        // The host tells of no figure: the phone says nothing of one.
+        assert!(lines(&locked).is_empty());
+
+        let ready = |fit| HeroModelStage::Ready { fit };
+        let stages = [
+            HeroModelStage::Generating,
+            HeroModelStage::Rigging,
+            HeroModelStage::FittingRig,
+            HeroModelStage::AdvisingRigFit,
+            ready(None),
+            HeroModelStage::Failed,
+        ]
+        .into_iter()
+        .chain(HeroModelFit::ALL.map(|fit| ready(Some(fit))));
+        for stage in stages {
+            locked.studio.as_mut().expect("a studio").model = Some(stage);
+            let told = lines(&locked);
+            let [line] = &told[..] else {
+                panic!("{stage:?}: one line, not {told:?}");
+            };
+            let is_standee = matches!(
+                stage,
+                HeroModelStage::Failed
+                    | HeroModelStage::Ready {
+                        fit: Some(HeroModelFit::FellBack)
+                    }
+            );
+            assert_eq!(line.contains("standee in battle"), is_standee, "{stage:?}");
+            if stage == HeroModelStage::FittingRig {
+                assert_eq!(line, "Fitting your hero's skeleton...");
+            }
+        }
+        for fit in HeroModelFit::ALL {
+            assert_eq!(HeroModelFit::from_key(fit.key()), Some(fit));
+        }
+        let wire = serde_json::to_string(&ready(Some(HeroModelFit::FellBack))).expect("writes");
+        assert_eq!(wire, r#"{"stage":"ready","fit":"fell_back"}"#);
+    }
+
+    #[test]
     fn a_start_card_is_drawn_with_its_own_icon_and_a_generic_one_without() {
         use crate::look::wire::{LookStartOptions, StartCard};
         use crate::overlay::Glyph;
@@ -217,6 +278,7 @@ mod studio_page {
                 versions: Vec::new(),
                 lock: None,
                 no_picture: None,
+                model: None,
             }),
             options: Some(LookStartOptions {
                 species: vec![
@@ -341,6 +403,7 @@ mod studio_page {
                 versions: Vec::new(),
                 lock: None,
                 no_picture: None,
+                model: None,
             }),
             options: Some(LookStartOptions {
                 species: vec![StartCard {
@@ -366,9 +429,14 @@ mod studio_page {
         }));
 
         let editing = page(None, Vec::new());
-        assert!(editing.screen().drawer_buttons.iter().any(|button| {
-            button.label == "Back" && button.action == Some(LookTap::Done.action())
-        }));
+        assert!(
+            !editing
+                .screen()
+                .drawer_buttons
+                .iter()
+                .any(|button| button.label == "Back"),
+            "Look Studio header already owns ← Back; overflow menu must not duplicate Back"
+        );
 
         let comparing = page(
             Some(1),
@@ -377,9 +445,7 @@ mod studio_page {
                 version(2, VersionState::Ready),
             ],
         );
-        assert!(comparing.screen().drawer_buttons.iter().any(|button| {
-            button.label == "Back" && button.action == Some(LookTap::Done.action())
-        }));
+        assert!(comparing.screen().drawer_buttons.is_empty());
     }
 
     #[test]
@@ -449,7 +515,7 @@ mod studio_page {
         assert!(
             refine_fields[0]
                 .2
-                .is_some_and(|msg| msg.contains("Show the changes"))
+                .is_some_and(|msg| msg.contains("Preview"))
         );
         assert!(refine_screen.blocks.iter().any(|block| matches!(
             block,
@@ -512,42 +578,44 @@ mod studio_page {
 
     #[test]
     fn action_drawer_starts_collapsed_toggles_secondary_actions_and_keeps_review_compact() {
-        // Initial editing: compact 1-row bar with primary CTA only; drawer starts collapsed.
+        // Initial editing: compact 1-row bar with Generate + Save look; drawer starts collapsed.
         let mut editing = page(None, Vec::new());
         let collapsed = editing.screen();
         assert!(!collapsed.drawer_open);
-        assert_eq!(collapsed.buttons.len(), 1);
-        assert_eq!(collapsed.buttons[0].label, "See my hero");
+        assert_eq!(collapsed.buttons.len(), 2);
+        assert_eq!(collapsed.buttons[0].label, "Generate");
+        assert_eq!(collapsed.buttons[1].label, "Save look");
         let drawer_labels: Vec<&str> = collapsed
             .drawer_buttons
             .iter()
             .map(|btn| btn.label.as_str())
             .collect();
-        assert_eq!(drawer_labels, vec!["Roll a hero", "Lock in", "Back"]);
+        assert_eq!(drawer_labels, vec!["Roll a hero"]);
 
-        // Tapping the toggle opens the drawer with Roll, Lock in, and Back.
+        // Tapping the toggle opens the drawer with Roll a hero (Back stays in the header only).
         assert!(editing.apply_local(&LookTap::ToggleActions));
         let opened = editing.screen();
         assert!(opened.drawer_open);
-        assert_eq!(opened.drawer_buttons.len(), 3);
+        assert_eq!(opened.drawer_buttons.len(), 1);
 
         // Tapping the toggle again collapses it cleanly.
         assert!(editing.apply_local(&LookTap::ToggleActions));
         assert!(!editing.screen().drawer_open);
 
-        // Kept portrait editing: primary CTA is Show the changes, drawer has Roll new / Lock in.
+        // Kept portrait editing: primary CTA is Preview beside Save look; drawer has Roll new.
         let mut kept = page(Some(1), vec![version(1, VersionState::Ready)]);
         assert!(!kept.screen().drawer_open);
-        assert_eq!(kept.screen().buttons.len(), 1);
-        assert_eq!(kept.screen().buttons[0].label, "Show the changes");
+        assert_eq!(kept.screen().buttons.len(), 2);
+        assert_eq!(kept.screen().buttons[0].label, "Preview");
+        assert_eq!(kept.screen().buttons[1].label, "Save look");
         assert!(kept.apply_local(&LookTap::ToggleActions));
         assert!(kept.screen().drawer_open);
         // Opening a picture full screen also collapses the drawer.
         assert!(kept.apply_local(&LookTap::View("look-1-v1.png".to_owned())));
         assert!(!kept.screen().drawer_open);
 
-        // Preview review (first portrait): Edit this image + Try again + Lock in, Back tucked.
-        let mut first_preview = page(None, vec![version(1, VersionState::Ready)]);
+        // Preview review (first portrait): Edit this image + Try again + Lock in; header owns Back.
+        let first_preview = page(None, vec![version(1, VersionState::Ready)]);
         let review = first_preview.screen();
         assert!(!review.drawer_open);
         let bar_labels: Vec<&str> = review
@@ -556,10 +624,7 @@ mod studio_page {
             .map(|btn| btn.label.as_str())
             .collect();
         assert_eq!(bar_labels, vec!["Edit this image", "Try again", "Lock in"]);
-        assert_eq!(review.drawer_buttons.len(), 1);
-        assert_eq!(review.drawer_buttons[0].label, "Back");
-        assert!(first_preview.apply_local(&LookTap::ToggleActions));
-        assert!(first_preview.screen().drawer_open);
+        assert!(review.drawer_buttons.is_empty());
 
         // Preview review (refining kept portrait): Keep it + Keep the old one in compact row.
         let comparing = page(

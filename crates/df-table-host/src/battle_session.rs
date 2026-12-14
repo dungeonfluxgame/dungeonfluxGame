@@ -1683,7 +1683,10 @@ async fn collect_hero_and_npc_visuals(
 
         if let Some(num) = hero_num {
             let glb_path = crate::creation::model_3d::hero_glb_path(app.players_dir(), num);
-            if glb_path.is_file() {
+            // A model whose rig fit fell back stays off the battle: the hero plays as a standee.
+            if glb_path.is_file()
+                && crate::creation::rig_fit::hero_model_plays_rigged(app.players_dir(), num)
+            {
                 model_uploads.push(ModelUploadSource {
                     combatant_id: hero_id.clone(),
                     path: glb_path,

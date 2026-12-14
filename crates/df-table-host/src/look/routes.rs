@@ -224,7 +224,6 @@ where
 {
     let mut rate_limited: Option<u64> = None;
     let result = async {
-        let ask: T = parse_body(&bytes)?;
         // The key still holds the seat when the work begins (`seat::routes::still_holds`): a
         // request let in before the seat changed hands never acts on its next holder's hero.
         let caller = seat_of(&state, &headers).await?;
@@ -233,6 +232,7 @@ where
         if let Ok(engine) = state.engine() {
             crate::seat::table::withheld_gate(engine, seat, false).await?;
         }
+        let ask: T = parse_body(&bytes)?;
         if matches!(route, "refine" | "details" | "pack" | "lock")
             && let Err(retry_after_s) = allow_look_generation(Arc::as_ptr(&state) as usize, seat)
         {
@@ -571,7 +571,11 @@ pub(crate) fn start_studio(app: &Arc<AppState>) {
     let text = crate::locate::text_runtime(app);
     app.set_text(Arc::clone(&text));
     let generator = Arc::new(ImageGenerator::from_environment(app));
-    let model_3d = Arc::new(HeroModelPipeline::from_environment(Arc::clone(&generator)));
+    let model_3d = Arc::new(
+        HeroModelPipeline::from_environment(Arc::clone(&generator)).with_rig_advisor(
+            crate::creation::rig_fit::rig_fit_advisor_from_environment(Arc::clone(&text)),
+        ),
+    );
     app.set_look(Arc::new(
         LookStudio::new(generator, Arc::clone(&text)).with_model_3d(model_3d),
     ));

@@ -1,0 +1,37 @@
+{
+  "id": "glaive",
+  "class": "polearm",
+  "length_m": 2.15,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "secondary_grip_m": -0.5375,
+  "primary_handle_half_m": [
+    0.040493272,
+    0.040878937
+  ],
+  "secondary_handle_half_m": [
+    0.04589212,
+    0.044271745
+  ],
+  "handle_run_m": [
+    0.65507394,
+    0.050390303
+  ],
+  "tip_offset_m": [
+    -0.010831792,
+    1.494922,
+    -0.063643634
+  ],
+  "blade_base_m": [
+    0.0,
+    0.9742188,
+    0.0
+  ],
+  "grip_cant_deg": 18.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "back_diagonal"
+}

@@ -1,199 +1,434 @@
-/* The dice tray's surround (crates/df-battlefield/src/dice_surround.rs): the words around the
-   tray the page draws with WebGPU in the lower left corner, inside the TV-safe margin, so the
-   camera's two-shot stays in sight over and right of it. Read across a room: who rolls and why above
-   the tray, the brass gauge on its left with the number needed notched in it, the running total
-   and its modifiers as a ledger on its right, the stamp across the felt. Tokens are
-   battle-theme.css's. The section sits exactly over the drawn tray; everything hangs off it. */
+/* The roll itself lands on the field. A compact readout on the lower left
+   keeps the centre clear and the arithmetic together throughout the throw. */
 .dice-stage {
-  position: fixed; z-index: 4; pointer-events: none;
-  font-family: var(--ui-font); color: var(--ui-text);
-  visibility: hidden; opacity: 0;
-  transition: opacity .28s ease-out, visibility 0s linear .28s;
+  position: fixed;
+  z-index: 4;
+  pointer-events: none;
+  left: max(var(--tv-safe-x), env(safe-area-inset-left));
+  bottom: max(var(--tv-safe-y), env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  width: clamp(286px, 28vw, 590px);
+  padding: .85em 1.2em;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  column-gap: .85em;
+  isolation: isolate;
+  background: var(--ph-rim-lit);
+  clip-path: var(--battle-bevel);
+  font: 500 var(--battle-body)/1.25 var(--ui-sans);
+  color: var(--ui-text);
+  visibility: hidden;
+  opacity: 0;
+  translate: 0 .6em;
+  transition: opacity .25s ease-out, visibility 0s linear .25s, translate .28s;
 }
-.dice-stage.shown { visibility: visible; opacity: 1; transition: opacity .3s ease-out; }
-.dice-stage.leaving { opacity: 0; transition: opacity .3s ease-in; }
-
-/* Who rolls what, and the number needed: above the tray, centred on it, kept low and compact so
-   the two figures the camera frames above the tray stay in sight (still 32 px tall at 1080p). */
+.dice-stage::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 1.5px;
+  background: var(--battle-glass);
+  clip-path: var(--battle-bevel);
+  box-shadow: var(--ui-hilite);
+}
+.dice-stage.shown {
+  visibility: visible;
+  opacity: 1;
+  translate: none;
+  transition-delay: 0s;
+}
+/* Once hidden the result has no content classes. End its transition
+   with the last caption instead of fading an empty panel over the cut. */
+.dice-stage:not(.shown) { transition: none; }
+.dice-stage.leaving {
+  opacity: 0;
+  translate: 0 .6em;
+}
+/* The shared result is known on the host before the projectile lands.
+   Keep the roll heading during flight, then show all results together. */
+.dice-stage.area-damage:not(.revealed) :is(.dice-detail, .dice-chips) { display: none; }
 .dice-heading {
-  position: absolute; left: -6vw; right: -6vw; bottom: calc(100% + .3vw);
-  display: flex; flex-direction: column; align-items: center; gap: .25vw; text-align: center;
-  text-shadow: 0 .12vw .5vw #000c, 0 0 1.2vw #000a;
-  transform: translateY(1.2vw); opacity: 0;
-  transition: transform .38s cubic-bezier(.2, .9, .25, 1), opacity .3s;
+  grid-column: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
-.dice-stage.shown .dice-heading { transform: none; opacity: 1; }
 .dice-headline {
-  margin: 0; font: 600 1.7vw/1.1 var(--ui-display); color: var(--ui-ivory); letter-spacing: .02em;
+  margin: 0;
+  font: 600 clamp(17px, 1.4vw, 30px)/1.13 var(--ui-display);
+  color: var(--ui-text-strong);
   text-wrap: balance;
 }
-.dice-detail { margin: 0; font: italic 1.1vw/1.2 var(--ui-font); color: var(--ui-muted-warm); }
-.dice-detail:empty, .dice-need:empty { display: none; }
+/* Leave the near boot visible on a TV profile cut. Keep the same width
+   through the throw and reveal so the result does not jump at contact. */
+@media (min-width: 1001px) and (min-aspect-ratio: 4/3) and (min-height: 501px) {
+  body:not(.dev-panels) .dice-stage.kind-damage:not(.area-damage, .compact) {
+    width: clamp(286px, 22vw, 520px);
+    padding: .68em .9em;
+    column-gap: .6em;
+  }
+  .dice-stage.kind-damage:not(.area-damage, .compact) .dice-chips {
+    gap: .28em;
+    margin-top: .38em;
+  }
+}
+.dice-stage.kind-damage .dice-headline { font-size: clamp(15px, 1.22vw, 28px); }
+.dice-choice {
+  margin: .3em 0 0;
+  font-weight: 700;
+  color: var(--ui-ready);
+  font-variant-numeric: tabular-nums;
+}
+.dice-choice[data-low] { color: #ffae97; }
+.dice-choice:empty { display: none; }
+.dice-detail, .dice-need {
+  margin: .24em 0 0;
+  font-size: .93em;
+  color: var(--ui-muted-cool);
+}
 .dice-need {
-  margin: .2vw 0 0; padding: .2vw 1.1vw; border-radius: var(--ui-r-chip);
-  font: 600 1.2vw/1.3 var(--ui-font); color: var(--ui-brass-hi);
-  background: linear-gradient(180deg, #14203dcc, #0a1226e6); box-shadow: inset 0 0 0 .1vw #c6a36b88;
+  color: var(--battle-gold);
+  font-weight: 600;
 }
-.dice-stage.breath .dice-need { animation: dice-heartbeat .82s ease-in-out infinite; }
+.dice-stage :is(.dice-detail, .dice-need, .dice-chips, .dice-stamp, .dice-close):empty {
+  display: none;
+}
 
-/* The gauge: a brass column left of the tray, notched at the number needed. It fills as the total
-   counts up, and the notch flares when the count reaches it. */
+/* The threshold is named in the heading. A brass notch in the left rail
+   marks it as the rolling total rises to meet it. */
 .dice-gauge {
-  position: absolute; right: calc(100% + 1.6vw); top: 6%; bottom: 6%; width: 1.5vw;
-  border-radius: .75vw; background: linear-gradient(90deg, #070d1a, #14203d 60%, #070d1a);
-  box-shadow: inset 0 0 0 .13vw var(--ui-brass-deep), 0 0 0 .1vw #000a, 0 .4vw 1.2vw #000b;
+  position: absolute;
+  left: .4em;
+  top: 13%;
+  bottom: 13%;
+  width: 4px;
+  border-radius: var(--ui-r-chip);
+  background: var(--battle-track);
 }
-.dice-stage.no-need .dice-gauge { display: none; }
+.dice-stage.no-need .dice-gauge, .dice-gauge-number { display: none; }
 .dice-gauge-fill {
-  position: absolute; left: .22vw; right: .22vw; bottom: .22vw; height: 0;
-  max-height: calc(100% - .44vw); border-radius: .55vw;
-  background: linear-gradient(180deg, var(--ui-brass-hi), var(--ui-brass) 55%, var(--ui-brass-deep));
-  box-shadow: 0 0 1vw var(--ui-gold-glow);
+  position: absolute;
+  inset: auto 0 0;
+  max-height: 100%;
+  border-radius: inherit;
+  background: var(--ui-gold-fill);
   transition: height .16s ease-out;
 }
-.dice-stage.bad .dice-gauge-fill { filter: saturate(.55) brightness(.85); }
 .dice-gauge-mark {
-  position: absolute; left: -.5vw; right: -.5vw; height: .32vw; margin-bottom: -.16vw;
-  background: var(--ui-ivory); border-radius: .16vw; box-shadow: 0 0 .5vw #000;
+  position: absolute;
+  left: -3px;
+  right: -3px;
+  height: 3px;
+  background: var(--ui-ivory);
+  box-shadow: 0 0 3px var(--ui-night-ink);
 }
-.dice-gauge-number {
-  position: absolute; right: calc(100% + .5vw); top: 50%; transform: translateY(-50%);
-  font: 700 2vw/1 var(--ui-display); color: var(--ui-ivory); text-shadow: 0 .1vw .5vw #000;
-  font-variant-numeric: lining-nums tabular-nums;
-}
-.dice-stage.breath .dice-gauge-mark { animation: dice-heartbeat .82s ease-in-out infinite; }
 .dice-stage.reached .dice-gauge-mark {
-  background: var(--ui-gold-bevel); box-shadow: 0 0 1.4vw .3vw var(--ui-gold-glow);
+  background: var(--ui-gold-bevel);
+  box-shadow: 0 0 .5em var(--ui-gold-glow);
 }
-.dice-stage.reached .dice-gauge-number { color: var(--ui-gold-bevel); }
 
-/* The ledger right of the tray: the running total, then each modifier as it is counted in. */
+/* A single total borrows the phone's shield. Initiative has one result per die. */
 .dice-value {
-  position: absolute; left: calc(100% + 1.8vw); top: 4%;
-  min-width: 6vw; height: 6vw; display: grid; place-items: center; padding: 0 .8vw;
-  border-radius: 3vw; font: 700 3.9vw/1 var(--ui-display); color: var(--ui-ivory);
+  grid-column: 2;
+  grid-row: 1;
+  align-self: center;
+  min-width: 1.5em;
+  padding: .24em .13em .47em;
+  text-align: center;
+  font: 700 clamp(24px, 2.1vw, 48px)/1 var(--ui-display);
   font-variant-numeric: lining-nums tabular-nums;
-  background: radial-gradient(circle at 50% 35%, #1e2b4f, #070d1a 75%);
-  box-shadow: inset 0 0 0 .2vw var(--ui-brass), 0 0 0 .1vw #000, 0 .6vw 1.6vw #000c;
-  opacity: 0; transform: scale(1.9); filter: blur(.4vw);
+  color: var(--ui-gold-ink);
+  background: var(--ui-gold-fill);
+  clip-path: polygon(0 0, 100% 0, 100% 72%, 50% 100%, 0 72%);
+  box-shadow: var(--ui-hilite);
 }
-/* A compact moment (initiative) has no single total: each die's tag tells its own. */
-.dice-stage.compact .dice-value { display: none; }
-.dice-stage.revealed .dice-value {
-  opacity: 1; transform: none; filter: none;
-  transition: transform .22s cubic-bezier(.3, 1.6, .5, 1), opacity .12s, filter .18s;
+.dice-value:empty, .dice-stage.compact .dice-value { display: none; }
+/* A flight close-up can leave the actual ground throw outside the lens.
+   Indicate the live roll in the result slot without exposing a future value. */
+.dice-stage.kind-damage.rolling:not(.compact) .dice-value:empty {
+  display: grid;
+  place-items: center;
+  min-width: 1.7em;
+  padding-inline: 0;
+  background: none;
+  clip-path: none;
+  box-shadow: none;
 }
-.dice-stage.good.stamped .dice-value { color: var(--ui-gold-bevel); box-shadow: inset 0 0 0 .2vw var(--ui-brass-hi), 0 0 2vw var(--ui-gold-glow), 0 .6vw 1.6vw #000c; }
-.dice-stage.bad.stamped .dice-value { color: var(--ui-slate); }
-.dice-stage.natural-twenty.revealed .dice-value {
-  color: var(--ui-gold-ink); background: var(--ui-gold-fill);
-  box-shadow: inset 0 0 0 .2vw var(--ui-gold-bevel), 0 0 3vw 1vw var(--ui-gold-glow);
+.dice-stage.kind-damage.rolling:not(.compact) .dice-value:empty::before {
+  content: "Rolling";
+  color: var(--ui-brass-hi);
+  font: 700 clamp(14px, 1.14vw, 23px)/1.25 var(--ui-sans);
+  border-bottom: 2px solid currentColor;
+  padding: .32em 0;
 }
-.dice-stage.natural-twenty.revealed .dice-value::before {
-  content: ""; position: absolute; inset: -4vw; z-index: -1; border-radius: 50%;
-  background: repeating-conic-gradient(from 0deg, #ffe9b0aa 0 4deg, transparent 4deg 18deg);
-  mask: radial-gradient(circle, #000 20%, transparent 70%);
-  animation: dice-burst 1.4s ease-out both;
+@media (prefers-reduced-motion: no-preference) {
+  .dice-stage.kind-damage.rolling:not(.compact) .dice-value:empty::before {
+    animation: damage-rolling .48s ease-in-out infinite alternate;
+  }
+  @keyframes damage-rolling { from { opacity: .72; } to { opacity: 1; } }
 }
-.dice-stage.natural-one.revealed .dice-value {
-  color: #8c8f96; background: linear-gradient(160deg, #3a3d44, #17181c);
-  box-shadow: inset 0 0 0 .2vw #55585f, 0 .6vw 1.6vw #000c;
-  animation: dice-shudder .42s ease-out .1s both;
+.dice-stage.revealed .dice-value { animation: dice-count .22s ease-out; }
+.dice-stage.bad .dice-value {
+  background: var(--ui-slate);
+  color: var(--ui-night-ink);
 }
+.dice-stage.natural-one.revealed .dice-value { animation: dice-shudder .42s ease-out; }
+.dice-stage.natural-twenty .dice-stamp { color: var(--ui-gold-bevel); }
 .dice-chips {
-  position: absolute; left: calc(100% + 1.8vw); top: calc(4% + 7vw); margin: 0; padding: 0;
-  list-style: none; display: flex; flex-direction: column; align-items: flex-start; gap: .4vw;
-  width: max-content; max-width: 18vw;
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .32em;
+  margin: .55em 0 0;
+  padding: 0;
+  list-style: none;
+}
+.dice-chips[data-roll]::before {
+  content: attr(data-roll);
+  font-weight: 700;
+  color: var(--ui-brass-hi);
+  padding-right: .4em;
+  border-right: 1px solid #c6a36b99;
 }
 .dice-chip {
-  padding: .25vw .9vw; border-radius: var(--ui-r-chip);
-  font: 600 max(12px, 1.25vw)/1.3 var(--ui-font); color: var(--ui-text);
-  background: linear-gradient(180deg, #14203dd9, #0a1226eb); box-shadow: inset 0 0 0 .1vw #c6a36b55;
-  opacity: .62; transition: opacity .2s, transform .2s, box-shadow .2s;
+  padding: .18em .65em;
+  font-size: .9em;
+  font-weight: 600;
+  border-radius: var(--ui-r-chip);
+  background: var(--ui-night-ink);
+  border: var(--battle-line);
+  color: var(--ui-muted-cool);
+  transition: color .2s, border-color .2s;
 }
-.dice-chip.penalty { color: #ffb4a8; }
-.dice-chip.note { font-style: italic; font-weight: 400; color: var(--ui-muted-cool); }
 .dice-chip.applied {
-  opacity: 1; transform: translateX(.5vw);
-  box-shadow: inset 0 0 0 .12vw var(--ui-brass-hi), 0 0 1vw var(--ui-gold-glow);
+  border-color: currentColor;
+  color: var(--battle-gold);
 }
-.dice-chip.penalty.applied { box-shadow: inset 0 0 0 .12vw var(--ui-danger), 0 0 1vw #f05a5c55; }
-
-/* The stamp across the felt, and a close call's note under it. It is centred on the tray and
-   no wider than the tray and a little, so a long one ("Back on their feet!") breaks between its
-   words instead of running past the screen's safe edge. */
+.dice-chip.penalty { color: var(--bt-enemy); }
+.dice-chip.note { font-weight: 400; }
+.dice-stamp, .dice-close {
+  display: none;
+  margin-top: .4em;
+  grid-column: 1 / -1;
+}
+.dice-stage.stamped :is(.dice-stamp,.dice-close) {
+  display: block;
+  text-shadow: 0 1px 3px #080914;
+}
 .dice-stamp {
-  position: absolute; left: 50%; top: 34%; padding: .2vw 2vw; max-width: 34vw; width: max-content;
-  box-sizing: border-box; text-align: center; text-wrap: balance;
-  font: 700 3.4vw/1.1 var(--ui-display); letter-spacing: .04em;
-  color: var(--ui-gold-bevel); border: .3vw solid currentColor; border-radius: .6vw;
-  background: #070d1a99; text-shadow: 0 .2vw 1vw #000;
-  box-shadow: 0 0 2.4vw #000a, inset 0 0 1.2vw #0008;
-  transform: translate(-50%, -50%) rotate(-7deg) scale(2.4); opacity: 0;
+  border-top: var(--battle-line);
+  padding-top: .28em;
+  font: 700 clamp(18px, 1.5vw, 32px)/1.1 var(--ui-display);
+  color: var(--ui-ready);
 }
-.dice-stamp:empty { display: none; }
-.dice-stage.stamped .dice-stamp {
-  opacity: 1; transform: translate(-50%, -50%) rotate(-7deg) scale(1);
-  transition: transform .2s cubic-bezier(.5, 0, .7, 1.3), opacity .1s;
-}
-.dice-stage.bad .dice-stamp { color: #ff8a80; }
-.dice-stage.natural-twenty .dice-stamp { color: var(--ui-gold-ink); background: var(--ui-gold-fill); border-color: var(--ui-gold-bevel); text-shadow: none; }
-.dice-stage.natural-one .dice-stamp { color: #a9acb3; border-style: dashed; }
+.dice-stage.bad .dice-stamp { color: #ffc7bd; }
 .dice-close {
-  position: absolute; left: 0; width: 42%; top: 56%; text-align: center;
-  font: italic 600 1.3vw/1.2 var(--ui-font); color: var(--ui-ivory); text-shadow: 0 .1vw .6vw #000;
-  opacity: 0;
+  font-style: italic;
+  color: var(--ui-muted-warm);
 }
-.dice-close:empty { display: none; }
-.dice-stage.stamped .dice-close { opacity: 1; transition: opacity .3s .18s; }
-
-/* The target's Hit Points right of the total (the tray's left is the safe margin): the bar drops
-   from before to after at the stamp. */
 .dice-health {
-  position: absolute; left: calc(100% + 9.6vw); top: 4%; width: 14vw;
-  display: none; grid-template-columns: 1fr auto; gap: .3vw .8vw; align-items: baseline;
+  display: none;
+  grid-column: 1 / -1;
+  grid-template-columns: 1fr auto;
+  margin-top: .5em;
+  gap: .35em;
+  align-items: baseline;
 }
 .dice-stage.has-health .dice-health { display: grid; }
-.dice-health-name { font: 600 1.25vw/1.2 var(--ui-font); color: var(--ui-ivory); }
-.dice-health-numbers { font: 600 1.15vw/1.2 var(--ui-font); color: var(--ui-muted-warm); font-variant-numeric: tabular-nums; }
+.dice-health-name { font: 600 1em/1.2 var(--ui-font); }
+.dice-health-numbers {
+  font-size: .9em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-muted-cool);
+}
 .dice-health-track {
-  grid-column: 1 / -1; height: .7vw; border-radius: .35vw; background: #000b; overflow: hidden;
-  box-shadow: inset 0 0 0 .08vw #c6a36b55;
+  grid-column: 1 / -1;
+  grid-row: 2;
+  height: .43em;
+  background: var(--battle-track);
+  border-radius: var(--ui-r-chip);
+  overflow: hidden;
 }
 .dice-health-bar {
-  height: 100%; border-radius: .35vw; background: linear-gradient(90deg, #b8322f, var(--ui-danger));
-  transition: width .6s cubic-bezier(.3, .8, .3, 1) .15s;
+  height: 100%;
+  background: var(--ui-danger);
+  box-shadow: var(--ui-hilite);
+  /* HP figures and fill update on the same contact frame. */
+}
+.dice-health-bar[data-health="healthy"] { background: var(--ui-hp-high); }
+.dice-health-bar[data-health="wounded"] { background: var(--ui-warn); }
+@keyframes dice-count {
+  from { opacity: 1; scale: .94; }
+  to { opacity: 1; scale: 1; }
+}
+@media (max-width: 1000px) {
+  .dice-stage {
+    width: min(41vw, 336px);
+    padding: .65em .85em .65em 1.1em;
+    font-size: 13px;
+  }
+}
+@media (max-width: 620px) {
+  .dice-stage {
+    width: calc(100vw - 2 * var(--tv-safe-x));
+    font-size: 12px;
+  }
 }
 
 /* A compact moment (initiative, a group save): a tag under each die. */
 .dice-tags { position: fixed; inset: 0; z-index: 4; pointer-events: none; display: none; }
 .dice-tags.shown { display: block; }
+/* During the opening the board already lists every roll and modifier.
+   Keep the ground dice clear, while retaining tags for other group rolls. */
+body:has(.intro .intro-board) .dice-stage.kind-initiative,
+body:has(.intro .intro-board) .dice-stage.kind-initiative ~ .dice-tags,
+/* After the group insert the succeeding turn owns the frame. */
+body:not(:has(.intro-board, .banner[data-arrivals])) .dice-stage.kind-initiative,
+.dice-stage.kind-initiative ~ .dice-tags:has(> .dice-tag:nth-child(4)) {
+  display: none;
+}
 .dice-tag {
   position: absolute; left: 0; top: 0; margin: 2.2vw 0 0 -5vw; width: 10vw; text-align: center;
   display: flex; flex-direction: column; text-shadow: 0 .1vw .5vw #000;
 }
-.dice-tag-name { font: 600 1.15vw/1.2 var(--ui-font); color: var(--ui-ivory); }
-.dice-tag-total { font: 700 1.3vw/1.2 var(--ui-font); color: var(--ui-brass-hi); font-variant-numeric: tabular-nums; }
-.dice-tag.set-aside { opacity: .45; }
+.dice-tag-name { font: 600 var(--battle-body)/1.2 var(--ui-font); color: var(--ui-ivory); }
+.dice-tag-total { font: 700 var(--battle-body)/1.2 var(--ui-font); color: var(--ui-brass-hi); font-variant-numeric: tabular-nums; }
+.dice-tag.set-aside { opacity: .66; text-decoration: line-through; }
+.dice-tag.face.set-aside { color: #ece2d4; background: #332f36; }
+.dice-tag.face {
+  margin: 5.6vh 0 0 -1.05em; width: 2.1em; line-height: 1;
+  display: grid; place-items: center; height: 1.65em;
+  font: 800 clamp(14px, 1.8vh, 22px)/1 var(--ui-sans);
+  color: #201408; background: var(--ui-gold-fill); text-shadow: none;
+  clip-path: polygon(0 17%,38% 17%,50% 0,62% 17%,100% 17%,100% 100%,0 100%);
+  padding-top: .18em;
+}
 
-/* While the tray is up the name plates and floating numbers step back. */
-body.dice-moment .token-label, body.dice-moment .bf-floaters { opacity: .3; transition: opacity .3s; }
-/* The ledger (total, modifiers, chips) fills the page right of the tray, and the tray itself sits
-   over the feed on a small screen. The dice moment is the one thing to read, so the feed and the
-   look settings slide to their edges and fade for it, and come back as it leaves (body.dice-moment
-   ends with the stage's leaving). The turn order never leaves: moments follow each other nearly
-   back to back, so it stays up, a little dimmer, and shortens to its top rows so its foot stops
-   above the tray's heading and ledger instead of running under them. */
+/* The layout chooses the clear side of each projected die. */
+.dice-tag.face[data-edge] { margin: 0; translate: -50% -50%; }
+.dice-tag.face[data-edge="above"] {
+  padding: 0 0 .18em;
+  clip-path: polygon(0 0,100% 0,100% 83%,62% 83%,50% 100%,38% 83%,0 83%);
+}
+.dice-tag.face[data-edge="right"] {
+  padding: 0 0 0 .18em;
+  clip-path: polygon(12% 0,100% 0,100% 100%,12% 100%,12% 67%,0 50%,12% 33%);
+}
+.dice-tag.face[data-edge="left"] {
+  padding: 0 .18em 0 0;
+  clip-path: polygon(0 0,88% 0,88% 33%,100% 50%,88% 67%,88% 100%,0 100%);
+}
+
+/* During a confirmed TV hit the bottom matte doubles as a caption.
+   Order the result beside its arithmetic and keep HP on the same baseline.
+   Long names and modifier lists may grow the strip upwards. */
+@media (min-width: 1001px) and (min-height: 620px) and (min-aspect-ratio: 4/3) and (max-aspect-ratio: 2/1) {
+  body.hero-impact:not(.dev-panels) .dice-stage.kind-damage.quick.has-health:not(.area-damage) {
+    --caption-edge: max(var(--tv-safe-x), 3vw);
+    inset: auto 0 0;
+    width: auto;
+    min-height: max(3.6em, var(--hit-bar));
+    padding: .36em var(--caption-edge) .45em;
+    transform: none;
+    translate: none;
+    clip-path: none;
+    background: linear-gradient(0deg, #020204 0%, #060812fa 85%, #080a12f5 100%);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.38fr) 4.7em minmax(0, 1fr);
+    column-gap: 1.35vw;
+    font-size: clamp(13px, min(1.12vw, 2.05vh), 26px);
+    font-variant-numeric: tabular-nums;
+    transition: opacity .18s ease-out;
+    --ui-muted-cool: #e1e6f0;
+  }
+  body.hero-impact:not(.dev-panels) .dice-stage.kind-damage.quick.has-health:not(.area-damage)::before {
+    inset: 0 var(--caption-edge) auto;
+    height: 1px;
+    background: var(--ph-hairline-gold);
+    clip-path: none;
+    box-shadow: none;
+  }
+  body.hero-impact:not(.dev-panels) .dice-stage.kind-damage.quick.has-health:not(.area-damage) .dice-chips {
+    grid-area: 1 / 2;
+    align-items: center;
+    justify-content: center;
+    margin: 0;
+    gap: .23em .35em;
+    overflow-wrap: anywhere;
+  }
+  body.hero-impact:not(.dev-panels) .dice-stage.kind-damage.quick.has-health:not(.area-damage) .dice-chip {
+    padding: .1em .35em;
+    background: transparent;
+    border: 0;
+  }
+  body.hero-impact:not(.dev-panels) .dice-stage.kind-damage.quick.has-health:not(.area-damage) .dice-health {
+    grid-area: 1 / 4;
+    margin: 0;
+    grid-template-columns: minmax(0, 1fr) auto;
+    overflow-wrap: anywhere;
+  }
+  body.hero-impact:not(.dev-panels) .dice-stage.kind-damage.quick.has-health:not(.area-damage) .dice-value {
+    grid-area: 1 / 3;
+    justify-self: center;
+    font-size: 1.46em;
+  }
+  body.hero-impact:not(.dev-panels) .dice-stage.kind-damage.quick.has-health:not(.area-damage) .dice-detail {
+    margin-top: .12em;
+  }
+  /* In a low two-shot the leading foot sweeps through the lower left.
+     Keep the attack summary in the negative space above the charge. */
+  body:not(.dev-panels):has(#battlefield:is([data-camera-take="shoulder"], [data-camera-take="second_cut"])) .dice-stage.kind-attack {
+    bottom: auto;
+    top: max(10.5vh, var(--tv-safe-y));
+    transform: none;
+    width: clamp(224px, 20vw, 458px);
+    padding: .62em .88em;
+    font-size: clamp(13px, 1.08vw, 24px);
+  }
+  /* Clear the landing while the dice are still in flight. The small
+     gauge notch otherwise crosses the first line of the attack summary. */
+  body:not(.dev-panels):has(#battlefield[data-camera-take="shoulder"]):has(.dice-stage.kind-attack.rolling) :is(.ladder, .banner:not(.over), .turn-sweep) {
+    opacity: 0;
+    transition: opacity .16s ease-out;
+  }
+  body:not(.dev-panels):has(#battlefield:is([data-camera-take="shoulder"], [data-camera-take="second_cut"])) .dice-stage.kind-attack .dice-gauge {
+    display: none;
+  }
+  /* A queued second attacker has no place over the first fall. */
+  body:not(.dev-panels):has(#battlefield[data-camera-take="landing"]) .dice-stage.kind-attack {
+    opacity: 0;
+  }
+  body.hero-impact:not(.dev-panels) .dice-stage.kind-damage.quick.has-health:not(.area-damage) .dice-health-track {
+    background: #39252b;
+    box-shadow: inset 0 0 0 1px #bc827a66;
+  }
+}
+
+/* Lower the emphasis on name plates, while keeping the active actor and target in view. */
+body.dice-moment .token-label:not(.active, [data-target]) {
+  opacity: .82;
+  transition: opacity .3s;
+}
+body.dice-moment .token-label[data-crowded] { opacity: 0; }
+/* The casualty insert can leave another participant at the very edge.
+   Keep that person's pointer out of the shot while the camera is held. */
+body:has(#battlefield[data-camera-mode="follow"][data-camera-take="follow"])
+  .token-label:not(.arriving) { visibility: hidden !important; }
+body:has(.dice-stage.kind-damage.shown) .token-label:not(.active, [data-target]) {
+  visibility: hidden !important;
+}
+/* On the damage cut the health card names both participants. Keep the
+   landing and effect clear, including as the shooter leaves the frame. */
+body:has(.dice-stage.kind-damage.shown.revealed) .token-label {
+  visibility: hidden !important;
+}
+body:has(.dice-stage.kind-attack.shown):has(.token-label[data-target])
+  .token-label:not(.active, [data-target]) {
+  visibility: hidden !important;
+}
 body.dice-moment .feed, body.dice-moment .controls {
   opacity: 0; pointer-events: none;
   transition: opacity .22s ease-out, translate .22s ease-out;
 }
-body.dice-moment .ladder:not([data-off]):not(.hidden) {
-  opacity: .8; max-height: min(var(--ladder-room), 35vh);
-  transition: opacity .22s ease-out, max-height .3s ease-out;
-}
-/* It returns half a second after a moment ends, so the damage roll that follows an attack roll
-   finds it still short instead of growing and shrinking between the two. */
 body:not(.dice-moment) .ladder { transition: opacity .35s ease-out .5s, translate .35s ease-out .5s, max-height .35s ease-out .5s; }
 body:not(.dice-moment) .feed { transition: opacity .4s ease-out .5s, translate .4s ease-out .5s; }
 body:not(.dice-moment) .controls { transition: opacity .35s ease-out .5s, translate .35s ease-out .5s; }
@@ -202,16 +437,6 @@ body.dice-moment .controls { translate: 2vw 0; }
 /* An intro card's portrait would otherwise stand over the look settings. */
 body[data-intro] .controls { opacity: 0; pointer-events: none; transition: opacity .4s; }
 
-@keyframes dice-heartbeat {
-  0%, 100% { transform: scale(1); }
-  14% { transform: scale(1.09); }
-  28% { transform: scale(1); }
-  42% { transform: scale(1.05); }
-}
-@keyframes dice-burst {
-  from { transform: scale(.4) rotate(0deg); opacity: 1; }
-  to { transform: scale(1.25) rotate(40deg); opacity: 0; }
-}
 @keyframes dice-shudder {
   0%, 100% { transform: none; }
   20% { transform: translateX(-.4vw) rotate(-3deg); }

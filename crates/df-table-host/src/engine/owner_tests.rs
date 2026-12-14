@@ -588,6 +588,12 @@ async fn a_request_to_the_broker_settles_off_the_owner_and_arrives_as_an_engine_
     assert!(queues.running[0].sent);
 
     rig.clock.advance_ms(super::limits::DEV_IMAGE_LATENCY_MS);
+    // Hold ends an owner turn without serving inputs. The next read then follows a broker
+    // pump at the advanced time, even if this turn already pumped before the clock moved.
+    rig.handle
+        .queue_control(QueueControl::Hold)
+        .await
+        .expect("still held");
     let waiting = rig.handle.queue_show().await.expect("answered");
     assert_eq!(
         waiting

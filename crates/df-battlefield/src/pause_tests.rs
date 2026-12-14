@@ -6,6 +6,50 @@ use crate::turn_order_tests::{battle, combatant};
 use crate::wire::{CombatantView, Side};
 
 #[test]
+fn demo_waits_for_the_scan_and_only_requests_play_once() {
+    use crate::pause::DemoStart;
+    let mut start = DemoStart::Waiting(None);
+    assert!(!start.present(54000., true, false));
+    assert!(!start.present(56400., true, false));
+    assert!(start.present(57200., true, true));
+    assert!(!start.present(57233., true, true));
+    assert!(!start.present(57400., false, true));
+    assert_eq!(start, DemoStart::Off);
+    assert!(!start.present(61000., true, true));
+
+    let mut running = DemoStart::Waiting(None);
+    assert!(!running.present(800., false, false));
+    assert!(!running.present(900., true, true));
+
+    let mut loading = DemoStart::Waiting(None);
+    assert!(!loading.present_stream(0., true, false, true));
+    assert!(!loading.present_stream(12800., true, false, true));
+    assert!(loading.present_stream(13900., true, true, false));
+    let mut stalled = DemoStart::Waiting(None);
+    assert!(!stalled.present_stream(0., true, false, true));
+    assert!(stalled.present_stream(24000., true, false, true));
+
+    let mut partial = DemoStart::Waiting(None);
+    assert!(!partial.present(100., true, false));
+    assert!(partial.present(12100., true, false));
+    assert!(!partial.present(15100., true, true));
+    assert_eq!(partial, DemoStart::Off);
+}
+
+#[test]
+fn loading_does_not_flash_the_pause_menu_or_disable_later_manual_fades() {
+    let mut clock = PauseClock::default();
+    clock.set(true, 500.);
+    clock.set(false, 3500.);
+    clock.finish_loading();
+    assert_eq!(clock.shown(3500.), 0.);
+    assert_eq!(clock.play_ms(3500.), 500.);
+    clock.set(true, 4000.);
+    clock.set(false, 4800.);
+    assert_eq!(clock.shown(4800. + FADE_MS * 0.5), 0.5);
+}
+
+#[test]
 fn the_play_clock_stands_still_while_paused_and_resumes_where_it_stopped() {
     let mut clock = PauseClock::default();
     assert_eq!(clock.play_ms(1000.0), 1000.0);

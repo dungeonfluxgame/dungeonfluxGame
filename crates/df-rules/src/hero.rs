@@ -34,8 +34,8 @@ pub use cast::{CastError, CastPlan, plan_cast, plan_cast_from, plan_cast_using};
 pub(crate) use catalog::SPELLBOOK_SPELLS;
 pub use catalog::{CoreSpecies, HeroBackground, HeroClass, Tool};
 pub use choices::{
-    DesignOnlyReason, FightingStyle, HeroOffer, HeroOffers, OfferStatus, because, build_groups,
-    hero_offers, option_detail, option_id,
+    DesignOnlyReason, FightingStyle, HeroOffer, HeroOffers, OfferStatus, POINT_BUY_BUDGET,
+    POINT_COSTS, because, build_groups, hero_offers, option_detail, option_id,
 };
 pub(crate) use content::HeroContent;
 pub(crate) use content::LineageRow;

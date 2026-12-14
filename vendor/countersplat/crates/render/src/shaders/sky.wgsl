@@ -8,7 +8,14 @@ struct SkyUniforms {
     exposure: f32,
     rotation_sin: f32,
     rotation_cos: f32,
+    // rgb: the ground's radiance below the horizon (linear, before exposure); a: how much of it replaces the panorama
+    // there (0 keeps the panorama), so a gap in a scene's ground never shows sky.
+    ground: vec4f,
 };
+
+// The ground fades in from this far below the horizon (the ray's y) to whole at the second.
+const GROUND_FROM_Y: f32 = -0.02;
+const GROUND_WHOLE_Y: f32 = -0.15;
 
 @group(0) @binding(0) var<uniform> sky: SkyUniforms;
 @group(0) @binding(1) var environment: texture_cube<f32>;
@@ -50,7 +57,10 @@ fn sky_radiance(ndc: vec2f) -> vec3f {
         world_dir.y,
         sky.rotation_sin * world_dir.x + sky.rotation_cos * world_dir.z
     );
-    return textureSample(environment, environment_sampler, normalize(rotated_dir)).rgb * sky.exposure;
+    let direction = normalize(rotated_dir);
+    let panorama = textureSample(environment, environment_sampler, direction).rgb;
+    let below = smoothstep(GROUND_FROM_Y, GROUND_WHOLE_Y, direction.y) * sky.ground.a;
+    return mix(panorama, sky.ground.rgb, below) * sky.exposure;
 }
 
 @fragment

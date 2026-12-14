@@ -9,19 +9,22 @@ use crate::clues::ClueBoard;
 use crate::lobby::model::BubbleTone;
 use crate::look::studio::{LookViewer, ViewItem};
 use crate::phone_kit::PhonePanels;
+use crate::phone_kit::glyph::PhoneGlyph;
 use crate::phone_kit::nav::page_action;
 use crate::phone_kit::page::{Block, Chip, MapNode, MapWay, Mark, NodeState, PickCard, Row, Stat};
 use crate::phone_kit::shell::{
-    ButtonKind, ButtonSpec, EmptyState, MoreControlGroup, MoreLink, MorePillOption, PillTone,
-    TabBadge, TabKey,
+    ButtonKind, ButtonSpec, EmptyState, MoreControlGroup, MoreLink, MorePillOption, MoreSection,
+    MoreState, PillTone, TabBadge, TabKey,
 };
 use crate::phone_kit::talk::{CastMember, TalkPanel, ThreadLine};
 use crate::scene::VisualDisplayMode;
 use crate::seat::screen::SeatTap;
-use crate::seat::wire::{HostChoice, LobbyStep, SeatView, StoryLine};
+use crate::seat::wire::{HostChoice, SeatView, StoryLine};
 use crate::sound_plan::MUTE_TOGGLE_ACTION;
 use crate::speaker_card::Portrait;
 
+/// The live phone's primary Act tab (default landing screen in play).
+pub const ACT_PAGE: &str = "act";
 /// The live phone's Story tab (Adventure Journal & Current Thread).
 pub const STORY_PAGE: &str = "story";
 /// The page of what the character carries.
@@ -36,10 +39,25 @@ pub const LOOK_PAGE: &str = "look";
 pub const GALLERY_PAGE: &str = "gallery";
 /// In-app credits and legal attribution page (SRD 5.2.1 CC-BY-4.0), reached from "More".
 pub const CREDITS_PAGE: &str = "credits";
+
+/// Whether `page` is a top-level tab or More-grid root (where the header Back pill is hidden so
+/// peer tabs keep identical header geometry).
+pub fn is_tab_root(page: &str) -> bool {
+    matches!(
+        page,
+        ACT_PAGE
+            | STORY_PAGE
+            | TALK_PAGE
+            | super::sheet::ROLL_PAGE
+            | BAG_PAGE
+            | CLUES_PAGE
+            | MAP_PAGE
+            | super::sheet::HERO_PAGE
+            | NOTES_PAGE
+    )
+}
 /// Maximum entries kept in the mobile in-app navigation back stack.
 pub const NAV_HISTORY_MAX: usize = 20;
-/// Maximum number of recent Storyteller beats distilled in the Adventure Journal recap.
-const JOURNAL_MAX_BEATS: usize = 5;
 /// Distance from the bottom of the Talk transcript (in px) still treated as pinned to latest.
 pub const TALK_SCROLL_SLACK_PX: i32 = 48;
 /// The page of one item: `item-<id>`.
@@ -82,7 +100,7 @@ pub struct NavHistory {
 
 impl Default for NavHistory {
     fn default() -> Self {
-        Self::new(STORY_PAGE)
+        Self::new(ACT_PAGE)
     }
 }
 
@@ -260,13 +278,22 @@ impl TableWaits {
         .collect()
     }
 
-    /// The line on `page`: the open question on any page but Act, else the called roll on any
-    /// page but Act and Roll (both show it there).
+    /// The slim single-line status strip on `page`: the open question on any page but Act, else
+    /// the called roll on any page but Act and Roll. Strips the leading `"How does <Hero> "` /
+    /// `"What does <Hero> "` framing so the action and target NPC name stay intact even on 360px
+    /// screens.
     pub fn banner(&self, page: &str) -> Option<WaitBanner> {
         let act = TabKey::Act.page_key();
         if let Some(prompt) = self.ask.as_ref().filter(|_| page != act) {
+            let trimmed = prompt.trim().trim_end_matches('?').trim();
+            let concise = concise_ask_clause(trimmed);
+            let text = if concise.is_empty() {
+                "Your turn — tap to act".to_owned()
+            } else {
+                format!("Your turn — {concise}")
+            };
             return Some(WaitBanner {
-                text: format!("The table asks: {prompt} — tap to answer"),
+                text,
                 action: page_action(act),
             });
         }
@@ -275,10 +302,35 @@ impl TableWaits {
             .as_ref()
             .filter(|_| page != act && page != roll)
             .map(|title| WaitBanner {
-                text: format!("The table calls for {title} — tap to roll"),
+                text: format!("Roll called: {title}"),
                 action: page_action(roll),
             })
     }
+}
+
+/// Extracts the action + target clause from a table prompt (e.g. `"How does Rihanna answer Derren
+/// Pike"` -> `"answer Derren Pike"`) so the wait strip stays single-line without ever dropping the
+/// person being addressed.
+fn concise_ask_clause(trimmed: &str) -> &str {
+    for prefix in ["How does ", "What does ", "Does "] {
+        if let Some(rest) = trimmed.strip_prefix(prefix)
+            && let Some((_, clause)) = rest.split_once(' ')
+        {
+            let clause = clause.trim();
+            if !clause.is_empty() {
+                return clause;
+            }
+        }
+    }
+    for prefix in ["How do you ", "What do you "] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                return rest;
+            }
+        }
+    }
+    trimmed
 }
 
 /// The panel of the tab bar a live page belongs to; none for a page that is not one of these (the
@@ -335,6 +387,40 @@ impl NotesFilter {
 
     fn from_key(key: &str) -> Option<Self> {
         Self::CHOICES.into_iter().find(|filter| filter.key() == key)
+    }
+}
+
+/// The active segment of the Story tab (`Now | Journal | Leads`), defaulting to `Now` so the
+/// Storyteller narration feed leads above the fold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StorySegment {
+    #[default]
+    Now,
+    Journal,
+    Leads,
+}
+
+impl StorySegment {
+    pub const ALL: [Self; 3] = [Self::Now, Self::Journal, Self::Leads];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Now => "Now",
+            Self::Journal => "Journal",
+            Self::Leads => "Leads",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Now => "now",
+            Self::Journal => "journal",
+            Self::Leads => "leads",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|seg| seg.key() == key)
     }
 }
 
@@ -396,6 +482,8 @@ pub enum PageTap {
     TalkWith(String),
     /// Open the Living Atlas map with place `id` selected (from the Story Adventure Journal).
     OpenPlace(String),
+    /// Switch the active Story tab segment (`Now | Journal | Leads`).
+    StorySegment(StorySegment),
     /// Cast the spell `spell` (its id) at `level` (0 for a cantrip), as a ritual when `ritual`.
     Cast {
         spell: String,
@@ -438,6 +526,7 @@ impl PageTap {
             Self::NavBack => "nav-back".to_owned(),
             Self::TalkWith(id) => format!("talk-with-{id}"),
             Self::OpenPlace(id) => format!("open-place-{id}"),
+            Self::StorySegment(segment) => format!("story-seg-{}", segment.key()),
             // Ids are lowercase letters, digits, `_` and `-`: the dot cannot be in one.
             Self::Buy { shop, item, qty } => format!("buy-{qty}-{shop}.{item}"),
             Self::Cast {
@@ -485,6 +574,11 @@ impl PageTap {
                     word.strip_prefix("filter-")
                         .and_then(NotesFilter::from_key)
                         .map(Self::Filter)
+                })
+                .or_else(|| {
+                    word.strip_prefix("story-seg-")
+                        .and_then(StorySegment::from_key)
+                        .map(Self::StorySegment)
                 })
                 .or_else(|| id("talk-with-").map(Self::TalkWith))
                 .or_else(|| id("open-place-").map(Self::OpenPlace))
@@ -547,6 +641,8 @@ pub struct PagesUi {
     pub roll: Option<super::sheet::RollShown>,
     /// The clue open full screen on this phone, by id.
     pub clue: Option<String>,
+    /// Active segment on the Story tab (`Now | Journal | Leads`).
+    pub story_segment: StorySegment,
 }
 
 /// A suggested card of what the table asks now: its index, and what it shows.
@@ -744,9 +840,7 @@ fn load_blocks(load: &BagLoad) -> Vec<Block> {
         ));
     }
     if !load.containers.is_empty() {
-        blocks.push(Block::Caption {
-            text: "Your bags".to_owned(),
-        });
+        blocks.push(heading("Your bags", None));
         blocks.push(Block::Rows {
             rows: load
                 .containers
@@ -794,46 +888,111 @@ fn carried_text(item: &BagItem) -> String {
     .join(" · ")
 }
 
+fn parse_weight_lb(text: &str) -> Option<f32> {
+    text.split_whitespace()
+        .next()
+        .and_then(|num| num.parse::<f32>().ok())
+}
+
 fn bag(input: &PagesInput<'_>) -> PhonePanels {
     let pages = input.pages;
-    let mut page = vec![heading("What you carry", pages.place.clone())];
-    let cards = pages
-        .items
-        .iter()
-        .map(|item| PickCard {
-            action: Some(page_action(&item_page(&item.id))),
-            ..card(&item.name, Some(carried_text(item)), item.picture.as_ref())
-        })
-        .collect::<Vec<_>>();
-    let carries_nothing = cards.is_empty();
+    let mut page = vec![heading("Bag", pages.place.clone())];
+    let mut summary_stats = Vec::new();
     if let Some(purse) = &pages.purse {
-        page.push(notice(PillTone::Neutral, &format!("Your purse: {purse}")));
+        summary_stats.push(Stat {
+            label: "Purse".to_owned(),
+            value: purse.clone(),
+            sub: None,
+            spent: false,
+        });
     }
     if let Some(load) = &pages.load {
-        page.extend(load_blocks(load));
+        let carried = match &load.capacity {
+            Some(capacity) => format!("{} / {capacity}", load.weight),
+            None => load.weight.clone(),
+        };
+        summary_stats.push(Stat {
+            label: "Carried".to_owned(),
+            value: carried,
+            sub: None,
+            spent: load.over,
+        });
     }
+    if !summary_stats.is_empty() {
+        page.push(Block::Stats {
+            stats: summary_stats,
+        });
+    }
+    if let Some(load) = &pages.load {
+        if let (Some(cur), Some(cap)) = (
+            parse_weight_lb(&load.weight),
+            load.capacity.as_deref().and_then(parse_weight_lb),
+        ) && cap > 0.0
+        {
+            let pct = ((cur / cap) * 100.0).round().clamp(0.0, 100.0) as u8;
+            page.push(Block::Meter {
+                label: format!("Carrying capacity ({pct}%)"),
+                percent: pct,
+                tone: if load.over {
+                    PillTone::Warn
+                } else {
+                    PillTone::Good
+                },
+            });
+        }
+        if load.over {
+            page.push(notice(
+                PillTone::Warn,
+                "You carry more than your carrying capacity.",
+            ));
+        }
+        if !load.containers.is_empty() {
+            page.extend(load_blocks(load).into_iter().skip(1));
+        }
+    }
+    let rows: Vec<Row> = pages
+        .items
+        .iter()
+        .map(|item| Row {
+            label: item.name.clone(),
+            value: None,
+            because: Some(carried_text(item)),
+            change: Some(String::new()),
+            mark: None,
+            picture: item.picture.clone(),
+            action: Some(page_action(&item_page(&item.id))),
+        })
+        .collect();
+    let carries_nothing = rows.is_empty();
     if !carries_nothing {
-        page.push(Block::Cards { cards, small: true });
+        if pages
+            .load
+            .as_ref()
+            .is_some_and(|load| !load.containers.is_empty())
+        {
+            page.push(heading("Carried items", None));
+        }
+        page.push(Block::Rows { rows });
     }
     if !pages.keepers.is_empty() {
         page.push(heading(
             "Trade here",
-            Some("Say what you want: the keeper answers and your bag follows.".to_owned()),
+            Some("Talk with a keeper to buy, sell, or haggle.".to_owned()),
         ));
-        page.push(Block::Cards {
-            cards: pages
+        page.push(Block::Rows {
+            rows: pages
                 .keepers
                 .iter()
-                .map(|keeper| PickCard {
+                .map(|keeper| Row {
+                    label: keeper.name.clone(),
+                    value: None,
+                    because: keeper.about.clone(),
+                    change: Some("Trade".to_owned()),
+                    mark: None,
+                    picture: keeper.portrait.clone(),
                     action: Some(PageTap::Trade(keeper.id.clone()).action()),
-                    ..card(
-                        &format!("Buy or trade with {}", keeper.name),
-                        keeper.about.clone(),
-                        keeper.portrait.as_ref(),
-                    )
                 })
                 .collect(),
-            small: false,
         });
     }
     if !pages.wares.is_empty() {
@@ -1068,9 +1227,13 @@ fn speaker_of(input: &PagesInput<'_>, line: &StoryLine) -> (String, BubbleTone) 
     if line.you {
         return (input.hero.to_owned(), BubbleTone::Hero);
     }
-    // The host labels each speaker by the name the hero knows them by.
     match &line.speaker {
-        Some(label) => (label.clone(), BubbleTone::Npc),
+        Some(label) => {
+            let name = person_matching(input, label)
+                .map(|person| person.name.clone())
+                .unwrap_or_else(|| label.clone());
+            (name, BubbleTone::Npc)
+        }
         None => ("Storyteller".to_owned(), BubbleTone::Narrator),
     }
 }
@@ -1082,6 +1245,61 @@ fn person_named<'a>(input: &'a PagesInput<'_>, id: &str) -> Option<&'a Person> {
         .iter()
         .chain(&input.pages.keepers)
         .find(|person| person.id == id)
+}
+
+fn person_matching<'a>(input: &'a PagesInput<'_>, label: &str) -> Option<&'a Person> {
+    input
+        .pages
+        .people
+        .iter()
+        .chain(&input.pages.keepers)
+        .find(|person| person.id == label || person.name.eq_ignore_ascii_case(label))
+}
+
+fn hero_portrait_of_pages(pages: &SeatPages) -> Option<String> {
+    pages.sheet.as_ref().and_then(|sheet| {
+        sheet
+            .pack
+            .headshot
+            .picture()
+            .or_else(|| sheet.pack.portrait.picture())
+            .map(str::to_owned)
+    })
+}
+
+fn speaker_avatar(
+    input: &PagesInput<'_>,
+    line: &StoryLine,
+) -> (Option<String>, Option<crate::speaker_card::PortraitCrop>) {
+    if line.you {
+        if let Some(portrait) = hero_portrait_of_pages(input.pages) {
+            return (Some(portrait), None);
+        }
+        if let Some((_, face)) = input
+            .faces
+            .iter()
+            .find(|(id, _)| id.eq_ignore_ascii_case(input.hero))
+        {
+            return (Some(face.media.clone()), Some(face.crop));
+        }
+        return (None, None);
+    }
+    let Some(label) = line.speaker.as_deref() else {
+        return (None, None);
+    };
+    let person = person_matching(input, label);
+    let lookup_id = person.map_or(label, |p| p.id.as_str());
+    if let Some((_, face)) = input
+        .faces
+        .iter()
+        .find(|(id, _)| id == lookup_id || id.eq_ignore_ascii_case(label))
+    {
+        return (Some(face.media.clone()), Some(face.crop));
+    }
+    if let Some(portrait) = person.and_then(|p| p.portrait.clone()) {
+        return (Some(portrait), None);
+    }
+    (None, None)
 }
 
 /// What a picker of whom to speak to calls the room: no one in particular.
@@ -1109,10 +1327,13 @@ fn talk(input: &PagesInput<'_>) -> PhonePanels {
         .iter()
         .map(|line| {
             let (speaker, voice) = speaker_of(input, line);
+            let (portrait, crop) = speaker_avatar(input, line);
             ThreadLine {
                 speaker,
                 voice,
                 text: line.text.clone(),
+                portrait,
+                crop,
             }
         })
         .collect::<Vec<_>>();
@@ -1156,24 +1377,25 @@ fn talk(input: &PagesInput<'_>) -> PhonePanels {
         page.push(notice(PillTone::Neutral, &waiting));
     }
     page.push(Block::Field {
-        label: "Your words".to_owned(),
+        label: "Message".to_owned(),
         value: input.ui.talk_draft.clone(),
-        placeholder: "Say something".to_owned(),
+        placeholder: match &addressing {
+            Some(name) => format!("Speak to {name}..."),
+            None => "Speak to the room...".to_owned(),
+        },
         message: None,
         tall: false,
         id: Some(TALK_FIELD_ID.to_owned()),
     });
     if input.mic == TalkMic::Recording {
         page.push(notice(
-            PillTone::Neutral,
+            PillTone::Warn,
             "Listening. Tap Stop when you are done.",
         ));
     }
-    let mut buttons = vec![button(
-        "Say it",
-        ButtonKind::Primary,
-        PageTap::Send.action(),
-    )];
+    let mut send = button("Send", ButtonKind::Primary, PageTap::Send.action());
+    send.enabled = !input.ui.talk_draft.trim().is_empty();
+    let mut buttons = vec![send];
     buttons.extend(mic_buttons(input.mic));
     page.push(Block::Buttons { buttons });
     page.extend(problem(input));
@@ -1188,33 +1410,27 @@ fn talk(input: &PagesInput<'_>) -> PhonePanels {
     }
 }
 
-/// The Talk page's microphone and the seat's switch for talking by voice; none when the table
-/// cannot write speech down.
+/// The Talk page's microphone action button (matching Act's unified composer); voice-enable
+/// settings live in More -> Table rather than crowding the per-message action bar.
 fn mic_buttons(mic: TalkMic) -> Vec<ButtonSpec> {
     let speak = |label: &str| button(label, ButtonKind::Secondary, PageTap::Mic.action());
     let cancel = button("Cancel", ButtonKind::Secondary, PageTap::MicCancel.action());
-    let turn_off = button(
-        "Turn voice off",
-        ButtonKind::Secondary,
-        PageTap::Speaking(false).action(),
-    );
     match mic {
         TalkMic::Unavailable => Vec::new(),
         TalkMic::Off => vec![button(
-            "Turn voice on",
+            "Voice off",
             ButtonKind::Secondary,
             PageTap::Speaking(true).action(),
         )],
-        TalkMic::Ready => vec![speak("Speak"), turn_off],
-        TalkMic::Recording => vec![speak("Stop"), cancel, turn_off],
+        TalkMic::Ready => vec![speak("Mic")],
+        TalkMic::Recording => vec![speak("Stop"), cancel],
         TalkMic::Busy => vec![
             ButtonSpec {
                 enabled: false,
-                reason: Some("Working on the last one...".to_owned()),
-                ..speak("Speak")
+                reason: Some("Transcribing...".to_owned()),
+                ..speak("Mic")
             },
             cancel,
-            turn_off,
         ],
     }
 }
@@ -1929,7 +2145,11 @@ pub struct ClueGalleryModal {
     pub next_action: Option<String>,
     pub thumb_actions: Vec<String>,
     pub show_action: String,
+    pub illustrating: bool,
     pub illustrate_action: Option<String>,
+    pub confirming_delete: bool,
+    pub delete_action: String,
+    pub cancel_delete_action: String,
     pub close_action: String,
 }
 
@@ -2072,6 +2292,7 @@ pub fn build_clues_tab(
         let illustrating = ui.illustrating.iter().any(|id| id == &note.id);
         let illustrate_action = (pictures.len() < MAXIMUM_PHONE_CLUE_VISUALS && !illustrating)
             .then(|| ClueTap::Illustrate(note.id.clone()).action());
+        let confirming_delete = ui.confirm_delete.as_deref() == Some(note.id.as_str());
         Some(ClueGalleryModal {
             clue_id: note.id.clone(),
             title: note.name.clone(),
@@ -2088,7 +2309,15 @@ pub fn build_clues_tab(
             } else {
                 ClueTap::ShowOnTv(note.id.clone()).action()
             },
+            illustrating,
             illustrate_action,
+            confirming_delete,
+            delete_action: if confirming_delete {
+                ClueTap::Delete(note.id.clone()).action()
+            } else {
+                ClueTap::ConfirmDelete(note.id.clone()).action()
+            },
+            cancel_delete_action: ClueTap::CancelDelete.action(),
             close_action: ClueTap::CloseInspect.action(),
         })
     });
@@ -2242,6 +2471,55 @@ pub fn newest_seq(pages: &SeatPages) -> u64 {
     pages.kept.iter().map(|kept| kept.seq).max().unwrap_or(0)
 }
 
+/// Default Shared Session Compute Authorization increment in USD cents (`$5.00`).
+pub const SESSION_COMPUTE_AUTH_CENTS: u64 = 500;
+/// Default closed-loop per-session compute authorization cap in micro-USD (`$500.00`, strictly
+/// below the `$2,000` FinCEN / Florida Ch. 560 ceiling).
+pub const SESSION_COMPUTE_CAP_MICRO_USD: u64 = 500_000_000;
+
+/// Single source of truth for the Shared Session Compute Authorization confirmation sheet across
+/// both the More sheet and the Lobby.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComputeConfirmModel {
+    pub amount_cents: u64,
+    pub amount_text: String,
+    pub balance_text: String,
+    pub cap_text: String,
+    pub authorize_label: String,
+    pub can_authorize: bool,
+    pub disabled_reason: Option<String>,
+}
+
+/// Computes the Shared Session Compute Authorization confirmation details and enforces the
+/// configured per-session cap before allowing confirmation.
+pub fn compute_confirm_model(
+    amount_cents: u64,
+    balance_micro_usd: u64,
+    cap_micro_usd: u64,
+) -> ComputeConfirmModel {
+    let amount_micro = amount_cents.saturating_mul(10_000);
+    let amount_text = format_pool_balance(amount_micro);
+    let balance_text = format_pool_balance(balance_micro_usd);
+    let cap_text = format_pool_balance(cap_micro_usd);
+    let would_exceed = balance_micro_usd.saturating_add(amount_micro) > cap_micro_usd;
+    let disabled_reason = would_exceed.then(|| {
+        format!(
+            "Authorizing {amount_text} would exceed the {cap_text} per-session cap \
+             (current balance: {balance_text})."
+        )
+    });
+    let authorize_label = format!("Authorize {amount_text}");
+    ComputeConfirmModel {
+        amount_cents,
+        amount_text,
+        balance_text,
+        cap_text,
+        authorize_label,
+        can_authorize: !would_exceed,
+        disabled_reason,
+    }
+}
+
 /// Formats a micro-USD balance as dollars and cents (`$5.55`).
 pub fn format_pool_balance(micro_usd: u64) -> String {
     let dollars = micro_usd / 1_000_000;
@@ -2256,56 +2534,106 @@ pub struct LiveMoreInputs {
     pub sound_on: bool,
     pub is_host: bool,
     pub in_game: bool,
+    pub battle_active: bool,
     pub session_pool_micro_usd: Option<u64>,
 }
 
-/// The extra links and in-game controls listed inside the live phone's "more" sheet.
+/// The extra links and in-game controls listed inside the live phone's grouped "more" sheet.
+/// Uses the mandated Shared Session Compute Authorization framing (never "pool"/"pot"), gives
+/// every row an icon, shows typed state on Sound and balance, folds host controls here so no
+/// floating 32px pill clutters the header, and marks Leave the table as danger-guarded behind
+/// confirmation.
 pub fn live_more_links(inputs: LiveMoreInputs) -> Vec<MoreLink> {
     let mut out = vec![MoreLink {
         label: "Look closer".to_owned(),
         action: page_action(LOOK_PAGE),
+        section: MoreSection::Pages,
+        glyph: Some(PhoneGlyph::Look),
+        state: None,
+        danger: false,
     }];
     if inputs.has_paintings {
         out.push(MoreLink {
             label: "Paintings".to_owned(),
             action: page_action(GALLERY_PAGE),
+            section: MoreSection::Pages,
+            glyph: Some(PhoneGlyph::Story),
+            state: None,
+            danger: false,
+        });
+    }
+    out.push(MoreLink {
+        label: "Sound".to_owned(),
+        action: MUTE_TOGGLE_ACTION.to_owned(),
+        section: MoreSection::Table,
+        glyph: Some(if inputs.sound_on {
+            PhoneGlyph::SoundOn
+        } else {
+            PhoneGlyph::SoundOff
+        }),
+        state: Some(if inputs.sound_on {
+            MoreState::On
+        } else {
+            MoreState::Off
+        }),
+        danger: false,
+    });
+    if inputs.in_game {
+        out.push(MoreLink {
+            label: "Add session compute".to_owned(),
+            action: crate::phone_kit::nav::CONFIRM_COMPUTE_ACTION.to_owned(),
+            section: MoreSection::Table,
+            glyph: Some(PhoneGlyph::Compute),
+            state: inputs
+                .session_pool_micro_usd
+                .map(|micro| MoreState::Text(format!("Balance {}", format_pool_balance(micro)))),
+            danger: false,
+        });
+    }
+    if inputs.is_host {
+        if inputs.in_game {
+            out.push(MoreLink {
+                label: if inputs.battle_active {
+                    "End 3D battle".to_owned()
+                } else {
+                    "Launch 3D battle".to_owned()
+                },
+                action: if inputs.battle_active {
+                    SeatTap::HostBattleFinish.action()
+                } else {
+                    SeatTap::HostBattleLaunch.action()
+                },
+                section: MoreSection::Host,
+                glyph: Some(PhoneGlyph::Roll),
+                state: None,
+                danger: inputs.battle_active,
+            });
+        }
+        out.push(MoreLink {
+            label: HostChoice::PauseSave.label().to_owned(),
+            action: SeatTap::Host(HostChoice::PauseSave).action(),
+            section: MoreSection::Host,
+            glyph: Some(PhoneGlyph::Pause),
+            state: None,
+            danger: false,
         });
     }
     out.push(MoreLink {
         label: "Credits & Legal".to_owned(),
         action: page_action(CREDITS_PAGE),
+        section: MoreSection::Account,
+        glyph: Some(PhoneGlyph::Credits),
+        state: None,
+        danger: false,
     });
-    out.push(MoreLink {
-        label: if inputs.sound_on {
-            "Mute sound".to_owned()
-        } else {
-            "Unmute sound".to_owned()
-        },
-        action: MUTE_TOGGLE_ACTION.to_owned(),
-    });
-    if inputs.in_game {
-        let pool_label = match inputs.session_pool_micro_usd {
-            Some(balance) => format!(
-                "Add $5 to session pool (Session pool: {})",
-                format_pool_balance(balance)
-            ),
-            None => "Add $5 to session pool".to_owned(),
-        };
-        out.push(MoreLink {
-            label: pool_label,
-            action: SeatTap::ContributePool(500).action(),
-        });
-    }
-    if inputs.is_host {
-        out.push(MoreLink {
-            label: HostChoice::PauseSave.label().to_owned(),
-            action: SeatTap::Host(HostChoice::PauseSave).action(),
-        });
-    }
     if inputs.in_game {
         out.push(MoreLink {
             label: "Leave the table".to_owned(),
-            action: SeatTap::Act(LobbyStep::Leave).action(),
+            action: crate::phone_kit::nav::CONFIRM_LEAVE_ACTION.to_owned(),
+            section: MoreSection::Account,
+            glyph: Some(PhoneGlyph::Leave),
+            state: None,
+            danger: true,
         });
     }
     out
@@ -2374,12 +2702,145 @@ pub fn storyteller_beats(lines: &[StoryLine]) -> Vec<&StoryLine> {
         .collect()
 }
 
-/// Builds the spoiler-free Adventure Journal shown on the Story tab:
-/// 1. Where you are & What's unfolding now (current location, active prompt or latest hook),
-/// 2. Open leads from discovered/visited atlas nodes,
-/// 3. Story so far (latest Storyteller narration beats, newest highlighted, plus Talk link),
-/// 4. People here, Things in sight, and Discovered places (linking straight to Talk/Look/Map).
+/// Builds the Story tab for the default `Now` segment (narration beats first).
 pub fn story_journal_panels(input: &StoryJournalInput<'_>) -> PhonePanels {
+    story_journal_panels_for(input, StorySegment::Now)
+}
+
+fn name_matches_needle(id: &str, name: &str, needle: &str, lower_needle: &str) -> bool {
+    if id.eq_ignore_ascii_case(needle) || name.eq_ignore_ascii_case(needle) {
+        return true;
+    }
+    let lower_name = name.to_ascii_lowercase();
+    if lower_needle.contains(&lower_name) {
+        return true;
+    }
+    if let Some(first) = lower_name.split_whitespace().next()
+        && first.len() >= 4
+        && lower_needle.contains(first)
+    {
+        return true;
+    }
+    false
+}
+
+/// Resolves a character's display name and portrait media from the live `SeatView` + `SeatPages`
+/// by exact id/name or substring match (used by Story, Act prompts, Wait strip, and `"To"` chip).
+/// Prefers scene NPCs/keepers before falling back to party heroes so `"How does Rihanna answer
+/// Derren Pike?"` resolves to Derren Pike's portrait.
+pub fn resolve_character_portrait(
+    view: &SeatView,
+    pages: Option<&SeatPages>,
+    needle: &str,
+) -> Option<(String, String)> {
+    let lower = needle.to_ascii_lowercase();
+    if let Some(pages) = pages {
+        for person in speakable_of(pages) {
+            if let Some(portrait) = person.portrait.as_deref()
+                && name_matches_needle(&person.id, &person.name, needle, &lower)
+            {
+                return Some((person.name.clone(), portrait.to_owned()));
+            }
+        }
+    }
+    for player in &view.players {
+        if let Some(hero) = &player.hero {
+            let portrait = hero
+                .pack
+                .headshot
+                .picture()
+                .or_else(|| hero.pack.portrait.picture())
+                .or(hero.portrait.as_deref());
+            if let Some(portrait) = portrait
+                && name_matches_needle(&hero.name, &hero.name, needle, &lower)
+            {
+                return Some((hero.name.clone(), portrait.to_owned()));
+            }
+        }
+    }
+    None
+}
+
+fn seat_hero_portrait(view: &SeatView, pages: Option<&SeatPages>) -> Option<String> {
+    pages.and_then(hero_portrait_of_pages).or_else(|| {
+        view.players
+            .iter()
+            .find(|p| p.you)
+            .and_then(|p| p.hero.as_ref())
+            .and_then(|hero| {
+                hero.pack
+                    .headshot
+                    .picture()
+                    .or_else(|| hero.pack.portrait.picture())
+                    .or(hero.portrait.as_deref())
+                    .map(str::to_owned)
+            })
+    })
+}
+
+fn story_feed_line(
+    view: &SeatView,
+    pages: Option<&SeatPages>,
+    hero_name: &str,
+    line: &StoryLine,
+) -> ThreadLine {
+    if line.you {
+        return ThreadLine {
+            speaker: hero_name.to_owned(),
+            voice: BubbleTone::Hero,
+            text: line.text.clone(),
+            portrait: seat_hero_portrait(view, pages),
+            crop: None,
+        };
+    }
+    if let Some(raw) = line.speaker.as_deref() {
+        let resolved = resolve_character_portrait(view, pages, raw);
+        let name = resolved
+            .as_ref()
+            .map(|(n, _)| n.clone())
+            .or_else(|| {
+                pages.and_then(|p| {
+                    speakable_of(p)
+                        .into_iter()
+                        .find(|person| person.id == raw || person.name.eq_ignore_ascii_case(raw))
+                        .map(|person| person.name.clone())
+                })
+            })
+            .unwrap_or_else(|| raw.to_owned());
+        let voice = if view.players.iter().any(|p| {
+            p.hero
+                .as_ref()
+                .is_some_and(|h| h.name.eq_ignore_ascii_case(&name))
+        }) {
+            BubbleTone::Ally
+        } else {
+            BubbleTone::Npc
+        };
+        return ThreadLine {
+            speaker: name,
+            voice,
+            text: line.text.clone(),
+            portrait: resolved.map(|(_, media)| media),
+            crop: None,
+        };
+    }
+    ThreadLine {
+        speaker: "Storyteller".to_owned(),
+        voice: BubbleTone::Narrator,
+        text: line.text.clone(),
+        portrait: None,
+        crop: None,
+    }
+}
+
+/// Builds the spoiler-free Story tab with a top segmented control (`Now | Journal | Leads`):
+/// - `Now` (default): full newest-first portrait-attributed story feed immediately above the fold.
+/// - `Journal`: scene summary, people with portraits, visible and discovered places.
+/// - `Leads`: open leads from visited/discovered atlas nodes (redacted server-side until visited).
+pub fn story_journal_panels_for(
+    input: &StoryJournalInput<'_>,
+    segment: StorySegment,
+) -> PhonePanels {
     let view = input.view;
     let pages = input.pages;
     let story = view.story.as_deref();
@@ -2390,244 +2851,186 @@ pub fn story_journal_panels(input: &StoryJournalInput<'_>) -> PhonePanels {
         .or_else(|| active_place.map(|place| place.name.as_str()));
 
     let mut page: Vec<Block> = Vec::new();
-
-    // 1. Where you are & What's unfolding now.
-    let location_title = location.unwrap_or("Adventure Journal");
-    let location_caption = match active_place.and_then(|place| place.visibility.as_deref()) {
-        Some(vis) if !vis.is_empty() => {
-            format!("Adventure Journal · Where you are ({vis})")
-        }
-        _ => "Adventure Journal · Where you are".to_owned(),
-    };
-    page.push(heading(location_title, Some(location_caption)));
-
-    let lines = story.map_or(&[][..], |story| story.lines.as_slice());
-    let beats = storyteller_beats(lines);
-
-    let mut now_rows: Vec<Row> = Vec::new();
-    if let Some(place) = active_place
-        && let Some(summary) = place.summary.as_deref().filter(|s| !s.trim().is_empty())
-    {
-        now_rows.push(Row {
-            label: "Current scene".to_owned(),
-            value: Some(summary.to_owned()),
-            because: None,
-            change: Some("Map".to_owned()),
-            mark: Some(Mark {
-                text: "Here".to_owned(),
-                tone: PillTone::Accent,
-            }),
-            picture: place.plate.clone(),
-            action: Some(PageTap::OpenPlace(place.id.clone()).action()),
-        });
-    }
-
-    if let Some(ask) = &view.ask {
-        now_rows.push(Row {
-            label: "Unfolding now".to_owned(),
-            value: Some(ask.prompt.clone()),
-            because: ask.note.clone(),
-            change: Some("Act".to_owned()),
-            mark: Some(Mark {
-                text: "Your turn".to_owned(),
-                tone: PillTone::Accent,
-            }),
-            picture: None,
-            action: Some(page_action("act")),
-        });
-    } else if let Some(end) = view.day_end {
-        let (said, next) = end.player_words();
-        now_rows.push(Row {
-            label: "Unfolding now".to_owned(),
-            value: Some(said.to_owned()),
-            because: Some(next.to_owned()),
-            change: None,
-            mark: None,
-            picture: None,
-            action: None,
-        });
-    } else if let Some(other) = &view.active_hero {
-        let hook = beats.last().map_or_else(
-            || format!("{other} is taking their turn."),
-            |b| b.text.clone(),
-        );
-        now_rows.push(Row {
-            label: "Unfolding now".to_owned(),
-            value: Some(hook),
-            because: Some(format!("Waiting on {other}")),
-            change: None,
-            mark: Some(Mark {
-                text: "In play".to_owned(),
-                tone: PillTone::Neutral,
-            }),
-            picture: None,
-            action: None,
-        });
-    } else if let Some(latest) = beats.last() {
-        now_rows.push(Row {
-            label: "Current hook".to_owned(),
-            value: Some(latest.text.clone()),
-            because: None,
-            change: None,
-            mark: Some(Mark {
-                text: "Latest".to_owned(),
-                tone: PillTone::Accent,
-            }),
-            picture: None,
-            action: None,
-        });
-    }
-
-    if !now_rows.is_empty() {
-        page.push(Block::Rows { rows: now_rows });
-    }
-
-    // Open leads from visited/discovered atlas nodes (already redacted server-side until visited).
-    if let Some(pages) = pages {
-        let lead_rows: Vec<Row> = pages
-            .places
-            .iter()
-            .filter(|place| !place.open_hooks.is_empty())
-            .map(|place| Row {
-                label: place.name.clone(),
-                value: Some(place.open_hooks.join("\n")),
-                because: place.here.then(|| "Current location".to_owned()),
-                change: Some("Map".to_owned()),
-                mark: Some(Mark {
-                    text: "Lead".to_owned(),
-                    tone: PillTone::Warn,
-                }),
-                picture: None,
-                action: Some(PageTap::OpenPlace(place.id.clone()).action()),
-            })
-            .collect();
-        if !lead_rows.is_empty() {
-            page.push(heading("Current leads", None));
-            page.push(Block::Rows { rows: lead_rows });
-        }
-    }
-
-    // 2. Story so far — distilled Storyteller beats (latest 5, newest highlighted).
-    let recent_beats: Vec<&StoryLine> = beats
-        .iter()
-        .rev()
-        .take(JOURNAL_MAX_BEATS)
-        .copied()
+    let seg_chips: Vec<Chip> = StorySegment::ALL
+        .into_iter()
+        .map(|choice| Chip {
+            text: choice.label().to_owned(),
+            selected: choice == segment,
+            removable: false,
+            action: Some(PageTap::StorySegment(choice).action()),
+        })
         .collect();
-    page.push(heading(
-        "Story so far",
-        Some("Key Storyteller beats, newest first".to_owned()),
-    ));
-    if !recent_beats.is_empty() {
-        let beat_rows: Vec<Row> = recent_beats
-            .iter()
-            .enumerate()
-            .map(|(index, beat)| Row {
-                label: if index == 0 {
-                    "Latest beat".to_owned()
-                } else {
-                    "Earlier beat".to_owned()
-                },
-                value: Some(beat.text.clone()),
-                because: None,
-                change: None,
-                mark: (index == 0).then(|| Mark {
-                    text: "Newest".to_owned(),
-                    tone: PillTone::Accent,
-                }),
-                picture: None,
-                action: None,
-            })
-            .collect();
-        page.push(Block::Rows { rows: beat_rows });
-    } else {
-        page.push(Block::Paragraph {
-            text: "The adventure is just beginning. Storyteller beats will appear here as scenes \
-                   unfold."
-                .to_owned(),
-        });
-    }
-    page.push(Block::Buttons {
-        buttons: vec![button(
-            "View full chat in Talk \u{2192}",
-            ButtonKind::Secondary,
-            page_action(TALK_PAGE),
-        )],
+    page.push(Block::Chips {
+        label: String::new(),
+        chips: seg_chips,
     });
 
-    // 3. People here, things in sight, and discovered places.
-    if let Some(pages) = pages {
-        let people = speakable_of(pages);
-        let people_chips: Vec<Chip> = if !people.is_empty() {
-            people
+    let location_title = location.unwrap_or("Story");
+    match segment {
+        StorySegment::Now => {
+            let hero_name = story.map_or("Hero", |s| s.hero.as_str());
+            let lines = story.map_or(&[][..], |story| story.lines.as_slice());
+            let beats = storyteller_beats(lines);
+            page.push(heading(location_title, Some("Newest first".to_owned())));
+            let feed: Vec<ThreadLine> = beats
                 .into_iter()
-                .map(|person| Chip {
-                    text: person.name.clone(),
-                    selected: false,
-                    removable: false,
-                    action: Some(PageTap::TalkWith(person.id.clone()).action()),
-                })
-                .collect()
-        } else if let Some(place) = active_place {
-            place
-                .npcs
-                .iter()
-                .map(|name| Chip {
-                    text: name.clone(),
-                    selected: false,
-                    removable: false,
-                    action: Some(page_action(TALK_PAGE)),
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        if !people_chips.is_empty() {
-            page.push(Block::Chips {
-                label: "People here".to_owned(),
-                chips: people_chips,
-            });
-        }
-
-        if !pages.things.is_empty() {
-            let sight_chips: Vec<Chip> = pages
-                .things
-                .iter()
-                .map(|thing| Chip {
-                    text: thing.name.clone(),
-                    selected: false,
-                    removable: false,
-                    action: Some(page_action(LOOK_PAGE)),
-                })
+                .rev()
+                .map(|line| story_feed_line(view, pages, hero_name, line))
                 .collect();
-            page.push(Block::Chips {
-                label: "In sight".to_owned(),
-                chips: sight_chips,
+            if !feed.is_empty() {
+                page.push(Block::Feed { lines: feed });
+            } else if let Some(end) = view.day_end {
+                let (said, next) = end.player_words();
+                page.push(Block::Rows {
+                    rows: vec![Row {
+                        label: "Session complete".to_owned(),
+                        value: Some(said.to_owned()),
+                        because: Some(next.to_owned()),
+                        change: None,
+                        mark: None,
+                        picture: None,
+                        action: None,
+                    }],
+                });
+            } else {
+                page.push(Block::Paragraph {
+                    text: "The adventure is just beginning. Storyteller beats will appear here as \
+                           scenes unfold."
+                        .to_owned(),
+                });
+            }
+            page.push(Block::Buttons {
+                buttons: vec![button(
+                    "Open conversation in Talk",
+                    ButtonKind::Secondary,
+                    page_action(TALK_PAGE),
+                )],
             });
         }
-
-        if !pages.places.is_empty() {
-            let place_chips: Vec<Chip> = pages
-                .places
-                .iter()
-                .map(|place| {
-                    let text = if place.here {
-                        format!("{} (Here)", place.name)
-                    } else {
-                        place.name.clone()
-                    };
-                    Chip {
-                        text,
-                        selected: place.here,
-                        removable: false,
+        StorySegment::Journal => {
+            page.push(heading("Scene & people", Some(location_title.to_owned())));
+            if let Some(place) = active_place
+                && let Some(summary) = place.summary.as_deref().filter(|s| !s.trim().is_empty())
+            {
+                page.push(Block::Rows {
+                    rows: vec![Row {
+                        label: place.name.clone(),
+                        value: Some(summary.to_owned()),
+                        because: None,
+                        change: Some("Map".to_owned()),
+                        mark: Some(Mark {
+                            text: "Here".to_owned(),
+                            tone: PillTone::Accent,
+                        }),
+                        picture: place.plate.clone(),
                         action: Some(PageTap::OpenPlace(place.id.clone()).action()),
-                    }
+                    }],
+                });
+            }
+            if let Some(pages) = pages {
+                let people = speakable_of(pages);
+                if !people.is_empty() {
+                    page.push(heading("People here", None));
+                    let people_rows: Vec<Row> = people
+                        .into_iter()
+                        .map(|person| Row {
+                            label: person.name.clone(),
+                            value: None,
+                            because: person.about.clone(),
+                            change: Some(String::new()),
+                            mark: None,
+                            picture: person.portrait.clone(),
+                            action: Some(PageTap::TalkWith(person.id.clone()).action()),
+                        })
+                        .collect();
+                    page.push(Block::Rows { rows: people_rows });
+                } else if let Some(place) = active_place
+                    && !place.npcs.is_empty()
+                {
+                    let people_chips: Vec<Chip> = place
+                        .npcs
+                        .iter()
+                        .map(|name| Chip {
+                            text: name.clone(),
+                            selected: false,
+                            removable: false,
+                            action: Some(page_action(TALK_PAGE)),
+                        })
+                        .collect();
+                    page.push(Block::Chips {
+                        label: "People here".to_owned(),
+                        chips: people_chips,
+                    });
+                }
+                if !pages.things.is_empty() {
+                    let sight_chips: Vec<Chip> = pages
+                        .things
+                        .iter()
+                        .map(|thing| Chip {
+                            text: thing.name.clone(),
+                            selected: false,
+                            removable: false,
+                            action: Some(page_action(LOOK_PAGE)),
+                        })
+                        .collect();
+                    page.push(Block::Chips {
+                        label: "In sight".to_owned(),
+                        chips: sight_chips,
+                    });
+                }
+                if !pages.places.is_empty() {
+                    let place_rows: Vec<Row> = pages
+                        .places
+                        .iter()
+                        .map(|place| Row {
+                            label: place.name.clone(),
+                            value: None,
+                            because: None,
+                            change: Some(String::new()),
+                            mark: place.here.then(|| Mark {
+                                text: "Here".to_owned(),
+                                tone: PillTone::Accent,
+                            }),
+                            picture: None,
+                            action: Some(PageTap::OpenPlace(place.id.clone()).action()),
+                        })
+                        .collect();
+                    page.push(heading("Discovered places", None));
+                    page.push(Block::Rows { rows: place_rows });
+                }
+            }
+        }
+        StorySegment::Leads => {
+            page.push(heading("Current leads", None));
+            let lead_rows: Vec<Row> = pages
+                .map(|pages| {
+                    pages
+                        .places
+                        .iter()
+                        .filter(|place| !place.open_hooks.is_empty())
+                        .map(|place| Row {
+                            label: place.name.clone(),
+                            value: Some(place.open_hooks.join("\n")),
+                            because: place.here.then(|| "Current location".to_owned()),
+                            change: Some("Map".to_owned()),
+                            mark: Some(Mark {
+                                text: "Lead".to_owned(),
+                                tone: PillTone::Accent,
+                            }),
+                            picture: None,
+                            action: Some(PageTap::OpenPlace(place.id.clone()).action()),
+                        })
+                        .collect()
                 })
-                .collect();
-            page.push(Block::Chips {
-                label: "Discovered places".to_owned(),
-                chips: place_chips,
-            });
+                .unwrap_or_default();
+            if !lead_rows.is_empty() {
+                page.push(Block::Rows { rows: lead_rows });
+            } else {
+                page.push(Block::Paragraph {
+                    text: "No open leads logged yet. Explore and talk to uncover new threads."
+                        .to_owned(),
+                });
+            }
         }
     }
 

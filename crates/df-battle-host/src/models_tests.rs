@@ -88,11 +88,16 @@ fn files_the_manifest_does_not_list_are_not_served() {
 
 /// A battle of Maren (`hero-6`, modelled) and Tamsin (`hero-5`, a sprite) whose feed is `feed`.
 fn party_snapshot(feed: serde_json::Value) -> BattleSnapshot {
+    opening_snapshot("hero-6", "x", feed)
+}
+
+fn opening_snapshot(id: &str, kind: &str, feed: serde_json::Value) -> BattleSnapshot {
     let hero = |id: &str, name: &str, col: u16| {
         json!({
             "entity": format!("{id}v1"),
             "components": {
-                "Combatant": { "id": id, "name": name, "side": "heroes", "kind": "x",
+                "Combatant": { "id": id, "name": name, "side": "heroes",
+                    "kind": if id == "hero-5" { "x" } else { kind },
                     "level": 1, "size": "medium" },
                 "Position": { "col": col, "row": 0 },
                 "Health": { "hp": 10, "max": 10, "temp": 0 },
@@ -101,7 +106,7 @@ fn party_snapshot(feed: serde_json::Value) -> BattleSnapshot {
     };
     serde_json::from_value(json!({
         "grid": { "cols": 14, "rows": 4, "blocked": [] },
-        "combatants": [hero("hero-6", "Maren", 12), hero("hero-5", "Tamsin", 12)],
+        "combatants": [hero(id, "Maren", 12), hero("hero-5", "Tamsin", 12)],
         "turn": null,
         "state": null,
         "feed": feed,
@@ -125,6 +130,33 @@ fn cast(seq: u64, who: &str) -> serde_json::Value {
 }
 
 #[test]
+fn opening_fighter_and_archer_hold_their_actual_rigged_walks() {
+    let timing = ModelTiming::read(&assets()).unwrap();
+    for id in ["hero_fighter", "hero_archer"] {
+        let snapshot = opening_snapshot(id, "fighter", json!([walked(1, id, 4)]));
+        let acting = timing.acting(&snapshot, 0).expect("opening walk held");
+        assert_eq!(acting.squares, 4);
+        assert!(acting.ms > 2000, "{id} {acting:?}");
+    }
+}
+
+#[test]
+fn a_diagonal_move_holds_until_the_last_braking_step() {
+    let timing = ModelTiming::read(&assets()).unwrap();
+    let mut event = walked(1, "hero-6", 4);
+    event["payload"]["from"] = json!({"col":0,"row":0});
+    let straight = timing
+        .acting(&party_snapshot(json!([event.clone()])), 0)
+        .unwrap();
+    for cell in event["payload"]["path"].as_array_mut().unwrap() {
+        cell["row"] = cell["col"].clone();
+    }
+    let diagonal = timing.acting(&party_snapshot(json!([event])), 0).unwrap();
+    assert_eq!(straight.squares, diagonal.squares);
+    assert!(diagonal.ms > straight.ms + 500);
+}
+
+#[test]
 fn a_modelled_move_and_cast_hold_the_ticks_for_their_pace_and_a_sprite_does_not() {
     let timing = ModelTiming::read(&assets()).expect("the models read");
     let twelve = party_snapshot(json!([walked(1, "hero-6", 12)]));
@@ -139,12 +171,12 @@ fn a_modelled_move_and_cast_hold_the_ticks_for_their_pace_and_a_sprite_does_not(
     let two_ms = timing.acting(&two, 0).expect("Maren walks").ms;
     assert_eq!(moved.who, "hero-6");
     assert_eq!(moved.squares, 12);
-    // 12 squares run at 450-900 ms a square: past the 1.2 s tick that overran.
-    assert!((12 * 450..=12 * 900).contains(&moved.ms), "{moved:?}");
+    // 12 squares run at 360-1200 ms a square: past the 1.2 s tick that overran.
+    assert!((12 * 360..=12 * 1200).contains(&moved.ms), "{moved:?}");
     assert!((1500..=1800).contains(&cast_ms), "cast {cast_ms} ms");
     assert!(walked_and_cast.ms.abs_diff(moved.ms + cast_ms) <= 1);
-    assert!((2 * 450..=2 * 900).contains(&two_ms));
-    assert!((3 * 450..=3 * 900).contains(&three_ms));
+    assert!((2 * 360..=2 * 1200).contains(&two_ms));
+    assert!((3 * 360..=3 * 1200).contains(&three_ms));
     // A swing holds for the bought clip's window at its speed, not the whole clip.
     let swung = party_snapshot(json!([{ "seq": 1, "name": "attack_roll",
         "payload": { "attacker": "hero-6", "target": "hero-5", "mode": "melee", "hit": true } }]));

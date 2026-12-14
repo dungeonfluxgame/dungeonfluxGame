@@ -1,0 +1,27 @@
+{
+  "id": "arcane_focus_rod",
+  "class": "wand",
+  "length_m": 0.42,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.018137176,
+    0.02014089
+  ],
+  "handle_run_m": [
+    0.055334758,
+    0.36130342
+  ],
+  "tip_offset_m": [
+    0.00004785906,
+    0.3642187,
+    0.000113340895
+  ],
+  "grip_cant_deg": 22.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "right_hip"
+}

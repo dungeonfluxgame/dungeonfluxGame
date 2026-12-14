@@ -2,10 +2,12 @@
 //! tray's arrival, the throw at the server's pace, the held breath of the slowed last tumble, the
 //! reveal, the count, the stamp, the leaving). Moments never overlap: they wait in a queue, which
 //! hurries when rolls pile up behind. Nothing here draws; [`crate::dice_stage`] does.
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::animator::{ATTACK_EVENT, TURN_EVENT};
-use crate::dice_roll::{NaturalRoll, RollKind, RollView};
+use df_battle_dice::RapierTumbler;
+
+use crate::animator::{ATTACK_EVENT, DAMAGE_EVENT, TURN_EVENT};
+use crate::dice_roll::{NaturalRoll, RollKind, RollOutcome, RollView};
 use crate::wire::{BattleView, CombatantView, FeedLine, VfxLogEntry, VfxPhase};
 
 /// `BattleView::phase` while the battle runs, and once it is over.
@@ -17,10 +19,30 @@ pub const ENDED_PHASE: &str = "ended";
 pub enum DicePace {
     /// The whole explained moment: headline, need, chips, slowed last tumble, reveal and stamp.
     Full,
+    /// An attack or save followed by damage. End the d20 shot on reveal.
+    Hit,
+    /// Start the damage throw on that same beat and carry the verdict through it.
+    DamageAfterHit {
+        seq: u64,
+        outcome: RollOutcome,
+        total: i64,
+        kept_d20: Option<u32>,
+        other_d20: Option<u32>,
+    },
+    /// One spell damage roll after all defenders make their saves together.
+    AreaDamage,
     /// A short moment: the dice at full speed, the total and no held breath (damage).
     Quick,
+    /// Consecutive automatic damage packets, such as the darts of Magic Missile.
+    Volley { last: bool },
     /// Dice only, a name tag and total under each die (initiative).
     Compact,
+}
+
+impl DicePace {
+    fn linked_damage(self) -> bool {
+        matches!(self, Self::DamageAfterHit { .. } | Self::AreaDamage)
+    }
 }
 
 /// The pace each kind of roll plays at when nothing is waiting behind it.
@@ -34,11 +56,99 @@ pub fn pace_of(kind: RollKind) -> DicePace {
     }
 }
 
+/// Pair consecutive rolls, even when a non-roll event (e.g. a feature)
+/// separates their feed numbers. Never pair different targets. A miss may still deal real
+/// damage (Potent Cantrip).
+pub fn pace_in(rolls: &[RollView], index: usize) -> DicePace {
+    let roll = &rolls[index];
+    if let Some(cast) = roll.area_cast {
+        return if roll.kind == RollKind::Damage {
+            DicePace::AreaDamage
+        } else if rolls[index + 1..]
+            .iter()
+            .take_while(|r| r.area_cast == Some(cast))
+            .any(|r| r.kind == RollKind::Damage)
+        {
+            DicePace::Hit
+        } else {
+            DicePace::Full
+        };
+    }
+    let pair = |a: &RollView, b: &RollView| {
+        if a.area_cast.is_some()
+            || b.area_cast.is_some()
+            || b.kind != RollKind::Damage
+            || a.seq >= b.seq
+            || b.target.is_none()
+        {
+            return false;
+        }
+        match a.kind {
+            RollKind::Attack => {
+                a.roller.is_some()
+                    && a.roller == b.roller
+                    && a.target == b.target
+                    && (matches!(a.outcome, Some(RollOutcome::Hit | RollOutcome::CriticalHit))
+                        || (a.outcome == Some(RollOutcome::Miss)
+                            && b.health.is_some()
+                            && b.total > 0))
+            }
+            RollKind::SavingThrow => {
+                a.roller == b.target
+                    && matches!(a.outcome, Some(RollOutcome::Failed | RollOutcome::Saved))
+            }
+            _ => false,
+        }
+    };
+    let same_packet = |other: &RollView| {
+        other.area_cast.is_none()
+            && other.kind == RollKind::Damage
+            && other.roller == roll.roller
+            && other.target == roll.target
+            && other.seq.abs_diff(roll.seq) == 1
+    };
+    if rolls.get(index + 1).is_some_and(|next| pair(roll, next)) {
+        DicePace::Hit
+    } else if index > 0 && pair(&rolls[index - 1], roll) {
+        let attack = &rolls[index - 1];
+        DicePace::DamageAfterHit {
+            seq: attack.seq,
+            // The d20 disappears on its reveal frame. Preserve the rules'
+            // choice even for disadvantage, ties and interrupted playback.
+            kept_d20: attack
+                .dice
+                .iter()
+                .find(|d| d.sides == 20 && d.kept)
+                .map(|d| d.value),
+            other_d20: attack
+                .dice
+                .iter()
+                .find(|d| d.sides == 20 && !d.kept)
+                .map(|d| d.value),
+            outcome: attack.outcome.expect("paired hit"),
+            total: attack.total,
+        }
+    } else if roll.kind == RollKind::Damage
+        && roll.roller.is_some()
+        && roll.target.is_some()
+        && (rolls.get(index + 1).is_some_and(same_packet)
+            || (index > 0 && same_packet(&rolls[index - 1])))
+    {
+        DicePace::Volley {
+            last: !rolls.get(index + 1).is_some_and(same_packet),
+        }
+    } else {
+        pace_of(roll.kind)
+    }
+}
+
 /// When the parts of a moment happen, in milliseconds from its start.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MomentTimes {
     /// The dice leave the hand.
     pub throw_ms: f32,
+    /// Track milliseconds per millisecond of playback before the slow tail.
+    track_rate: f32,
     /// The tumble's own time (on the server's track) from which it plays slowed.
     pub slowed_from_track_ms: f32,
     /// The last die rests and its number slams in.
@@ -63,12 +173,51 @@ const MOST_WAITING: usize = 6;
 /// At most this many rests and cues wait to be taken; older ones are dropped.
 const MOST_UNTAKEN: usize = 64;
 
+/// Longest damage throw between the attack result and contact.
+pub const DAMAGE_THROW_MS: f32 = 215.;
+
 /// The parts of a moment's time at `pace`, for a throw whose last die rests `settle_ms` after it
 /// leaves the hand. Each part lasts long enough to read across a room (owner rule, AGENTS.md
 /// "Scene and interaction timing").
 pub fn moment_times(pace: DicePace, settle_ms: u32) -> MomentTimes {
+    if pace == DicePace::Hit {
+        // The damage throw overlaps the flight. Never wait for a projectile to land.
+        let mut times = moment_times(DicePace::Full, settle_ms);
+        times.counted_ms = times.reveal_ms;
+        times.stamp_ms = times.reveal_ms;
+        times.leave_ms = times.reveal_ms;
+        times.end_ms = times.leave_ms;
+        return times;
+    }
     let settle_ms = settle_ms as f32;
+    if matches!(
+        pace,
+        DicePace::DamageAfterHit { .. } | DicePace::AreaDamage | DicePace::Volley { .. }
+    ) {
+        // Play the original, complete physics track in a short burst.
+        // Leave the time for reading *after* the damage is on screen.
+        let reveal_ms = settle_ms.min(DAMAGE_THROW_MS);
+        let hold = if pace == (DicePace::Volley { last: false }) {
+            170.
+        } else {
+            1130.
+        };
+        return MomentTimes {
+            throw_ms: 0.,
+            track_rate: (settle_ms / reveal_ms.max(1.)).max(1.),
+            slowed_from_track_ms: settle_ms,
+            reveal_ms,
+            counted_ms: reveal_ms,
+            stamp_ms: reveal_ms,
+            leave_ms: reveal_ms + hold,
+            end_ms: reveal_ms + hold + if hold < 200. { 0. } else { 230. },
+        };
+    }
     let (arrive_ms, slowed, slam_ms, count_ms, stamp_gap_ms, hold_ms, leave_ms) = match pace {
+        DicePace::Hit
+        | DicePace::DamageAfterHit { .. }
+        | DicePace::AreaDamage
+        | DicePace::Volley { .. } => unreachable!(),
         DicePace::Full => (380.0, true, 320.0, 520.0, 60.0, 900.0, 320.0),
         DicePace::Quick => (220.0, false, 260.0, 360.0, 0.0, 700.0, 260.0),
         DicePace::Compact => (220.0, false, 240.0, 0.0, 0.0, 1100.0, 300.0),
@@ -85,6 +234,7 @@ pub fn moment_times(pace: DicePace, settle_ms: u32) -> MomentTimes {
     let leave_at_ms = stamp_ms + hold_ms;
     MomentTimes {
         throw_ms: arrive_ms,
+        track_rate: 1.,
         slowed_from_track_ms,
         reveal_ms,
         counted_ms,
@@ -104,7 +254,10 @@ impl MomentTimes {
     /// The track's time to show `elapsed_ms` into the moment: still before the throw, real time,
     /// then slowed for the last tumble, then at rest.
     pub fn track_ms(&self, elapsed_ms: f32) -> f32 {
-        let thrown_ms = (elapsed_ms - self.throw_ms).max(0.0);
+        if self.track_rate != 1. && elapsed_ms >= self.reveal_ms {
+            return self.slowed_from_track_ms;
+        }
+        let thrown_ms = (elapsed_ms - self.throw_ms).max(0.0) * self.track_rate;
         if thrown_ms <= self.slowed_from_track_ms {
             return thrown_ms;
         }
@@ -171,6 +324,10 @@ pub struct DiceQueue {
     waiting: VecDeque<(RollView, DicePace)>,
     playing: Option<Playing>,
     held: BTreeSet<RollKind>,
+    /// Only the settling time changes. The throw starts at the deciding d20 reveal.
+    damage_impacts: BTreeMap<u64, f64>,
+    /// When the deciding roll may start after movement or a defence.
+    melee_starts: BTreeMap<u64, f64>,
     /// The newest roll taken from the host's views.
     offered_seq: u64,
     settled: Vec<DiceSettled>,
@@ -180,9 +337,39 @@ pub struct DiceQueue {
 
 impl DiceQueue {
     /// Queues `roll` to play at `pace` after the moments before it.
-    pub fn enqueue(&mut self, roll: RollView, pace: DicePace, now_ms: f64) {
+    pub fn enqueue(&mut self, mut roll: RollView, pace: DicePace, now_ms: f64) {
+        if let Some(failed) = tumble(&mut roll) {
+            self.log
+                .push(entry(&roll, failed, VfxPhase::End, now_ms, 0.0));
+        }
+        self.damage_impacts
+            .retain(|seq, _| self.waiting.iter().any(|(r, _)| r.seq == *seq));
+        self.melee_starts
+            .retain(|seq, _| self.waiting.iter().any(|(r, _)| r.seq == *seq));
         self.waiting.push_back((roll, pace));
-        while self.waiting.len() > MOST_WAITING {
+        // A linked d20 and its immediate damage share one backlog slot.
+        while self.waiting.len() > MOST_WAITING
+            && (self.waiting.len() > 2 * MOST_WAITING
+                || self
+                    .waiting
+                    .iter()
+                    .filter(|(_, pace)| !pace.linked_damage())
+                    .count()
+                    > MOST_WAITING)
+        {
+            if self
+                .waiting
+                .front()
+                .is_some_and(|(_, pace)| *pace == DicePace::Hit)
+                && self
+                    .waiting
+                    .get(1)
+                    .is_some_and(|(_, pace)| pace.linked_damage())
+                && let Some((dropped, _)) = self.waiting.pop_front()
+            {
+                self.log
+                    .push(entry(&dropped, "skipped", VfxPhase::End, now_ms, 0.));
+            }
             if let Some((dropped, _)) = self.waiting.pop_front() {
                 self.log
                     .push(entry(&dropped, "skipped", VfxPhase::End, now_ms, 0.0));
@@ -198,10 +385,22 @@ impl DiceQueue {
             self.waiting.clear();
             self.offered_seq = 0;
         }
-        for roll in rolls {
-            if roll.seq > self.offered_seq {
-                self.enqueue(roll.clone(), pace_of(roll.kind), now_ms);
+        for (i, roll) in rolls.iter().enumerate() {
+            if roll.seq <= self.offered_seq || (roll.area_cast.is_some() && roll.moment_ms == 0) {
+                continue;
             }
+            let mut shown = roll.clone();
+            if shown.area_cast.is_some() {
+                // An individual verdict, gauge or health bar would describe just the
+                // first defender. The host supplies one result per defender instead.
+                shown.outcome = None;
+                shown.natural = None;
+                shown.need = None;
+                shown.margin = None;
+                shown.health = None;
+                shown.mode = crate::dice_roll::RollMode::Normal;
+            }
+            self.enqueue(shown, pace_in(rolls, i), now_ms);
         }
         self.offered_seq = self.offered_seq.max(newest);
     }
@@ -229,6 +428,8 @@ impl DiceQueue {
     /// Drops every moment waiting and the one playing, and forgets the rolls taken: the battle
     /// began again or was moved, and no earlier roll plays again.
     pub fn restart(&mut self, now_ms: f64) {
+        self.damage_impacts.clear();
+        self.melee_starts.clear();
         if let Some(playing) = self.playing.take() {
             let elapsed_ms = playing.elapsed_ms(now_ms);
             self.log.push(entry(
@@ -274,6 +475,108 @@ impl DiceQueue {
         }
     }
 
+    /// One die per recorded dart. The first die rolls through the flight,
+    /// followed by short throws at the remaining impacts.
+    pub fn land_volley(&mut self, seq: u64, target: &str, times: impl Iterator<Item = f64>) {
+        let mut rolls = self.waiting.iter().skip_while(|(r, _)| r.seq <= seq);
+        for at in times {
+            let Some((r, DicePace::Volley { .. })) = rolls.next() else {
+                break;
+            };
+            if r.target.as_deref() != Some(target) {
+                break;
+            }
+            self.damage_impacts.insert(r.seq, at);
+        }
+    }
+
+    /// Match the first roll of the cast (area saves follow the cast's feed number).
+    pub fn land_damage(&mut self, seq: u64, area: bool, at_ms: f64) {
+        let mut rolls = self
+            .playing
+            .iter()
+            .map(|p| (&p.roll, p.pace))
+            .chain(self.waiting.iter().map(|(r, p)| (r, *p)));
+        let Some((decision, DicePace::Hit)) = rolls.find(|(r, _)| r.seq >= seq) else {
+            return;
+        };
+        if let Some(cast) = decision.area_cast {
+            // The burst releases first. Its targets flash together on the strike
+            // just afterwards, even for a spell with no projectile flight.
+            if cast != seq {
+                return;
+            }
+        } else if decision.seq != seq && !(area && decision.kind == RollKind::SavingThrow) {
+            return;
+        }
+        if let Some((damage, pace)) = rolls.next()
+            && pace.linked_damage()
+        {
+            if pace == DicePace::AreaDamage {
+                self.damage_impacts
+                    .entry(damage.seq)
+                    .and_modify(|at| *at = at.max(at_ms))
+                    .or_insert(at_ms);
+            } else {
+                self.damage_impacts.insert(damage.seq, at_ms);
+            }
+        }
+    }
+
+    /// If the walk runs long, defer the entire pair. The d20 still hands
+    /// off directly to the short damage tumble on the exact contact clock.
+    pub fn align_melee(&mut self, seq: u64, at: f64) {
+        let mut rolls = self.waiting.iter().skip_while(|(r, _)| r.seq != seq);
+        if let Some((attack, DicePace::Hit)) = rolls.next()
+            && let Some((damage, pace @ DicePace::DamageAfterHit { .. })) = rolls.next()
+        {
+            let hit = moment_times(DicePace::Hit, attack.settle_ms);
+            let roll = moment_times(*pace, damage.settle_ms);
+            self.melee_starts
+                .insert(seq, at - f64::from(hit.end_ms) - f64::from(roll.reveal_ms));
+        }
+    }
+
+    fn schedule(&self, roll: &RollView, pace: DicePace, start: f64) -> MomentTimes {
+        let mut times = moment_times(pace, roll.settle_ms);
+        if let DicePace::Volley { last } = pace
+            && let Some(at) = self.damage_impacts.get(&roll.seq)
+        {
+            let reveal = ((*at - start) as f32).max(85.);
+            times.throw_ms = (reveal - 680.).max(0.);
+            times.track_rate = roll.settle_ms as f32 / (reveal - times.throw_ms);
+            times.reveal_ms = reveal;
+            times.counted_ms = reveal;
+            times.stamp_ms = reveal;
+            times.leave_ms = reveal + if last { 415. } else { 0. };
+            times.end_ms = times.leave_ms + if last { 110. } else { 0. };
+        }
+        if pace.linked_damage()
+            && let Some(at) = self.damage_impacts.get(&roll.seq)
+        {
+            // Stretch the tumble through the flight, keeping the same turn duration.
+            // The frame that started the d20 may have missed its forecast
+            // by a few milliseconds. Let the damage tumble absorb that
+            // difference instead of pinning it to another full 215 ms.
+            let minimum = if pace == DicePace::AreaDamage {
+                1.
+            } else {
+                times.reveal_ms.min(85.)
+            };
+            // A late contact can outlast the usual tray hold. Never reveal
+            // health early just to fit that hold, even on an in-flight roll.
+            let reveal = ((*at - start) as f32).max(minimum);
+            let extra = (reveal + 160. - times.leave_ms).max(0.);
+            times.leave_ms += extra;
+            times.end_ms += extra;
+            times.track_rate = roll.settle_ms as f32 / reveal.max(1.);
+            times.reveal_ms = reveal;
+            times.counted_ms = reveal;
+            times.stamp_ms = reveal;
+        }
+        times
+    }
+
     /// When each roll waiting or playing shows its result, by its feed sequence number, oldest
     /// first, if nothing more is queued: the playing moment's own reveal, then each waiting one's
     /// once the moments before it end, at the pace it will start at (`advance`). A moment already
@@ -301,7 +604,10 @@ impl DiceQueue {
                 DicePace::Full if behind >= HURRY_BACKLOG => DicePace::Quick,
                 pace => *pace,
             };
-            let times = moment_times(pace, roll.settle_ms);
+            if let Some(&start) = self.melee_starts.get(&roll.seq) {
+                free_ms = free_ms.max(start);
+            }
+            let times = self.schedule(roll, pace, free_ms);
             reveals.push((roll.seq, free_ms + f64::from(times.reveal_ms)));
             free_ms += f64::from(times.end_ms);
         }
@@ -344,9 +650,17 @@ impl DiceQueue {
     /// ends.
     pub fn advance(&mut self, now_ms: f64, die_point: &dyn Fn(usize) -> Option<[f32; 2]>) {
         self.report_rests(now_ms, die_point);
+        let mut next_start = now_ms;
         if let Some(playing) = &self.playing
             && playing.elapsed_ms(now_ms) >= playing.times.end_ms
         {
+            if matches!(
+                playing.pace,
+                DicePace::Hit | DicePace::Volley { last: false }
+            ) {
+                // Preserve the scheduled reveal through frame quantisation.
+                next_start = playing.started_ms + f64::from(playing.times.end_ms);
+            }
             self.log.push(entry(
                 &playing.roll,
                 "tray",
@@ -366,6 +680,15 @@ impl DiceQueue {
         else {
             return;
         };
+        let seq = self.waiting[index].0.seq;
+        if self
+            .melee_starts
+            .get(&seq)
+            .is_some_and(|start| *start > now_ms)
+        {
+            return;
+        }
+        self.melee_starts.remove(&seq);
         let Some((roll, pace)) = self.waiting.remove(index) else {
             return;
         };
@@ -374,12 +697,24 @@ impl DiceQueue {
             DicePace::Full if behind >= HURRY_BACKLOG => DicePace::Quick,
             pace => pace,
         };
-        let times = moment_times(pace, roll.settle_ms);
+        let now_ms = if matches!(
+            pace,
+            DicePace::DamageAfterHit { .. } | DicePace::AreaDamage | DicePace::Volley { .. }
+        ) {
+            next_start
+        } else {
+            now_ms
+        };
+        let times = self.schedule(&roll, pace, now_ms);
+        self.damage_impacts.remove(&roll.seq);
         self.log
             .push(entry(&roll, "tray", VfxPhase::Start, now_ms, times.end_ms));
+        if times.throw_ms == 0. {
+            self.cues.push((roll.seq, DiceCue::Throw));
+        }
         self.playing = Some(Playing {
             settled: vec![false; roll.dice.len()],
-            thrown: false,
+            thrown: times.throw_ms == 0.,
             breathing: false,
             revealed: false,
             roll,
@@ -480,6 +815,22 @@ impl DiceQueue {
     }
 }
 
+/// A melee swing can wind up under the attack roll. Time contact to
+/// the paired damage die, even with a feature line between the two.
+/// A miss or unpaired verdict keeps its own clock.
+pub fn melee_reveal(rolls: &[RollView], reveals: &[(u64, f64)], seq: u64) -> Option<f64> {
+    let index = rolls
+        .iter()
+        .position(|roll| roll.seq == seq && roll.kind == RollKind::Attack)?;
+    let damage = rolls.get(index + 1)?;
+    if !matches!(pace_in(rolls, index + 1), DicePace::DamageAfterHit { .. }) {
+        return None;
+    }
+    reveals
+        .iter()
+        .find_map(|&(id, at)| (id == damage.seq).then_some(at))
+}
+
 /// When the outcome of feed event `seq` may show, among `reveals` (`DiceQueue::reveals`): the
 /// reveal of the newest roll at or before it, the roll that decides it; `None` when no roll to
 /// come decides it.
@@ -505,6 +856,19 @@ pub fn delivering_attack(lines: &[&FeedLine], index: usize) -> Option<usize> {
             && other.actor == line.actor
             && (line.target.is_none() || other.target == line.target)
     };
+    // A feature between a hit and its damage belongs to that open
+    // attack, even when the next attack has the same actor and target.
+    if line.target.is_some()
+        && let Some((previous, attack)) = lines[..index]
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, earlier)| earlier.kind != TURN_EVENT)
+            .find(|(_, earlier)| earlier.kind == ATTACK_EVENT || earlier.kind == DAMAGE_EVENT)
+        && delivers(attack)
+    {
+        return Some(previous);
+    }
     let after = lines[index + 1..]
         .iter()
         .take_while(|later| later.kind != TURN_EVENT)
@@ -552,6 +916,16 @@ pub fn told_by(
         for combatant in &mut shown.combatants {
             if let Some(before) = told.iter().find(|before| before.id == combatant.id) {
                 combatant.hit_points = before.hit_points;
+                // A volley can land on one defender several times. Preserve the
+                // server's individual HP steps while subsequent dice still roll.
+                for roll in &battle.dice_rolls {
+                    if roll.target.as_deref() == Some(combatant.id.as_str())
+                        && let Some(health) = &roll.health
+                        && outcome_at(reveals, roll.seq).is_some_and(|t| t <= now_ms)
+                    {
+                        combatant.hit_points = health.after;
+                    }
+                }
                 combatant.temporary = before.temporary;
                 combatant.conditions.clone_from(&before.conditions);
                 combatant.death_saves = before.death_saves;
@@ -567,6 +941,26 @@ pub fn last_reveal(reveals: &[(u64, f64)]) -> Option<f64> {
 }
 
 /// A tray log entry of `roll`: recipe `dice.<kind>`, `part` what it is about.
+/// Tumbles `roll`'s seeded throw (the server sends its seed, not its tracks) once, as the roll is
+/// queued, with the page's own physics; a throw sent with its tracks plays as sent. A throw that
+/// cannot be tumbled is dropped (the moment plays without dice) and named for the log.
+fn tumble(roll: &mut RollView) -> Option<&'static str> {
+    let throw = roll.throw.as_ref().filter(|throw| throw.needs_tumble())?;
+    match throw.materialize_with(&RapierTumbler::new()) {
+        Ok(tumbled) => {
+            roll.throw = Some(tumbled);
+            None
+        }
+        Err(_) => {
+            roll.throw = None;
+            for die in &mut roll.dice {
+                die.tracks.clear();
+            }
+            Some("tumble_failed")
+        }
+    }
+}
+
 fn entry(
     roll: &RollView,
     part: &str,

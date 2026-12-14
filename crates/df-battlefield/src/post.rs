@@ -21,8 +21,8 @@ pub const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 const SHADER: &str = include_str!("post.wgsl");
 
-/// The look uniform: fourteen `vec4f`s and the figures' sixteen boxes (480 bytes).
-const LOOK_BYTES: u64 = 480;
+/// The look uniform holds seventeen vec4s followed by sixteen figure boxes.
+const LOOK_BYTES: u64 = 528;
 
 /// Which scene picture the composite shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +39,7 @@ pub struct Finish<'a> {
     /// with the boxes of the `figures` it keeps sharp (`focus`, at most `focus::MAX_FIGURES`).
     pub tilt: &'a TiltShiftSettings,
     pub centre: f32,
+    pub lens: [[f32; 4]; 2],
     pub figures: &'a [FigureBox],
     pub grade: &'a GradeSettings,
     /// Shows the picture without the grade (the velocity view).
@@ -102,6 +103,13 @@ pub struct Pictures {
     pub moved: wgpu::TextureView,
 }
 
+/// Number of progressive HDR bloom pyramid levels (1/2 -> 1/4 -> 1/8 -> 1/16 -> 1/32).
+const BLOOM_LEVELS: usize = 5;
+/// Default cinema bloom composite intensity (subtle photographic halation around HDR highlights).
+const DEFAULT_BLOOM_STRENGTH: f32 = 0.18;
+/// Default linear HDR luminance threshold where soft-knee bloom begins.
+const DEFAULT_BLOOM_THRESHOLD: f32 = 1.05;
+
 /// The pass's pictures at one size.
 struct Targets {
     size: (u32, u32),
@@ -109,9 +117,13 @@ struct Targets {
     moved: wgpu::TextureView,
     across_view: wgpu::TextureView,
     down_view: wgpu::TextureView,
+    bloom_views: [wgpu::TextureView; BLOOM_LEVELS],
     /// The across blur and composite bindings, from the scene and from the moved scene.
     across: [wgpu::BindGroup; 2],
     down: wgpu::BindGroup,
+    bloom_prefilter: [wgpu::BindGroup; 2],
+    bloom_down: [wgpu::BindGroup; BLOOM_LEVELS - 1],
+    bloom_up: [wgpu::BindGroup; BLOOM_LEVELS - 1],
     composite: [wgpu::BindGroup; 2],
 }
 
@@ -120,9 +132,18 @@ pub struct PostPass {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     blur: wgpu::RenderPipeline,
+    bloom_prefilter: wgpu::RenderPipeline,
+    bloom_down: wgpu::RenderPipeline,
+    bloom_up: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
     across_look: wgpu::Buffer,
     down_look: wgpu::Buffer,
+    bloom: f32,
+    bloom_threshold: f32,
+    edge_strength: f32,
+    edge_slider: Option<Slider>,
+    film_strength: f32,
+    high_fantasy: bool,
     targets: Option<Targets>,
 }
 
@@ -160,6 +181,17 @@ impl PostPass {
                     },
                     count: None,
                 },
+                texture_entry(4),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -171,33 +203,42 @@ impl PostPass {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |entry: &str, target: wgpu::TextureFormat| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("post"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: target,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
+        let pipeline =
+            |entry: &str, target: wgpu::TextureFormat, blend: Option<wgpu::BlendState>| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_main"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(entry),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: target,
+                            blend,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+        let additive = Some(wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent::REPLACE,
+        });
         let look_buffer = || {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("post look"),
@@ -215,21 +256,61 @@ impl PostPass {
                 min_filter: wgpu::FilterMode::Linear,
                 ..Default::default()
             }),
-            blur: pipeline("fs_blur", SCENE_FORMAT),
-            composite: pipeline("fs_composite", screen_format),
+            blur: pipeline("fs_blur", SCENE_FORMAT, None),
+            bloom_prefilter: pipeline("fs_bloom_prefilter", SCENE_FORMAT, None),
+            bloom_down: pipeline("fs_bloom_down", SCENE_FORMAT, None),
+            bloom_up: pipeline("fs_bloom_up", SCENE_FORMAT, additive),
+            composite: pipeline("fs_composite", screen_format, None),
             layout,
             across_look: look_buffer(),
             down_look: look_buffer(),
+            bloom: DEFAULT_BLOOM_STRENGTH,
+            bloom_threshold: DEFAULT_BLOOM_THRESHOLD,
+            edge_strength: 0.0,
+            edge_slider: None,
+            film_strength: 0.0,
+            high_fantasy: false,
             targets: None,
         }
     }
 
+    /// Complement figure MSAA on single-sampled geometry such as cloth and dice.
+    pub fn scene_edges(&mut self, panel: &mut ControlPanel, strength: f32) {
+        self.edge_strength = strength.clamp(0., 1.);
+        self.edge_slider = panel.section("Scene edges").and_then(|section| {
+            panel.slider(&section, "Smoothing", (0., 1., 0.05), 2, self.edge_strength)
+        });
+    }
+
+    pub fn read_edges(&mut self) {
+        if let Some(slider) = &self.edge_slider {
+            self.edge_strength = slider.value().clamp(0., 1.);
+        }
+    }
+
+    /// Crossfade from the stage grade to the creator film response.
+    pub fn set_film(&mut self, strength: f32, high_fantasy: bool) {
+        self.high_fantasy = high_fantasy;
+        self.film_strength = strength.clamp(0.0, 1.0);
+    }
+
+    /// Sets the linear-HDR cinema bloom intensity (`0.0` off .. `0.8` heavy halation).
+    pub fn set_bloom(&mut self, strength: f32) {
+        self.bloom = strength.clamp(0.0, 1.0);
+    }
+
     /// The pictures the scene is drawn into this frame, `width` by `height` (made again when the
     /// size changed).
-    pub fn pictures(&mut self, device: &wgpu::Device, width: u32, height: u32) -> Pictures {
+    pub fn pictures(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        depth: &wgpu::TextureView,
+    ) -> Pictures {
         let targets = match self.targets.take() {
             Some(targets) if targets.size == (width, height) => targets,
-            _ => self.make_targets(device, width, height),
+            _ => self.make_targets(device, width, height, depth),
         };
         let pictures = Pictures {
             scene: targets.scene.clone(),
@@ -239,8 +320,14 @@ impl PostPass {
         pictures
     }
 
-    fn make_targets(&self, device: &wgpu::Device, width: u32, height: u32) -> Targets {
-        let picture = |label, size: (u32, u32)| {
+    fn make_targets(
+        &self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        depth: &wgpu::TextureView,
+    ) -> Targets {
+        let picture = |label, size: (u32, u32), extra_usage| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
@@ -254,17 +341,32 @@ impl PostPass {
                     dimension: wgpu::TextureDimension::D2,
                     format: SCENE_FORMAT,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | extra_usage,
                     view_formats: &[],
                 })
                 .create_view(&Default::default())
         };
         let half = ((width / 2).max(1), (height / 2).max(1));
-        let scene = picture("post scene", (width, height));
-        let moved = picture("post moved scene", (width, height));
-        let across_view = picture("post tilt across", half);
-        let down_view = picture("post tilt down", half);
-        let bind = |first: &wgpu::TextureView, second: &wgpu::TextureView, look: &wgpu::Buffer| {
+        // Atmosphere samples a copy of the full scene before compositing fog.
+        let scene = picture(
+            "post scene",
+            (width, height),
+            wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+        );
+        let none = wgpu::TextureUsages::empty();
+        let moved = picture("post moved scene", (width, height), none);
+        let across_view = picture("post tilt across", half, none);
+        let down_view = picture("post tilt down", half, none);
+        let bloom_views: [wgpu::TextureView; BLOOM_LEVELS] = std::array::from_fn(|level| {
+            let shift = (level + 1) as u32;
+            let sz = ((width >> shift).max(1), (height >> shift).max(1));
+            picture("post bloom mip", sz, none)
+        });
+        let bind = |first: &wgpu::TextureView,
+                    second: &wgpu::TextureView,
+                    bloom: &wgpu::TextureView,
+                    look: &wgpu::Buffer| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("post bindings"),
                 layout: &self.layout,
@@ -285,24 +387,57 @@ impl PostPass {
                         binding: 3,
                         resource: look.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(bloom),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(depth),
+                    },
                 ],
             })
         };
+        let bloom_prefilter = [
+            bind(&scene, &scene, &bloom_views[1], &self.across_look),
+            bind(&moved, &moved, &bloom_views[1], &self.across_look),
+        ];
+        let bloom_down: [wgpu::BindGroup; BLOOM_LEVELS - 1] = std::array::from_fn(|i| {
+            bind(
+                &bloom_views[i],
+                &bloom_views[i],
+                &bloom_views[i],
+                &self.across_look,
+            )
+        });
+        let bloom_up: [wgpu::BindGroup; BLOOM_LEVELS - 1] = std::array::from_fn(|i| {
+            let src = i + 1;
+            bind(
+                &bloom_views[src],
+                &bloom_views[src],
+                &bloom_views[src],
+                &self.across_look,
+            )
+        });
         Targets {
             size: (width, height),
             across: [
-                bind(&scene, &scene, &self.across_look),
-                bind(&moved, &moved, &self.across_look),
+                bind(&scene, &scene, &bloom_views[0], &self.across_look),
+                bind(&moved, &moved, &bloom_views[0], &self.across_look),
             ],
-            down: bind(&across_view, &across_view, &self.down_look),
+            down: bind(&across_view, &across_view, &bloom_views[0], &self.down_look),
+            bloom_prefilter,
+            bloom_down,
+            bloom_up,
             composite: [
-                bind(&scene, &down_view, &self.across_look),
-                bind(&moved, &down_view, &self.across_look),
+                bind(&scene, &down_view, &bloom_views[0], &self.across_look),
+                bind(&moved, &down_view, &bloom_views[0], &self.across_look),
             ],
             scene,
             moved,
             across_view,
             down_view,
+            bloom_views,
         }
     }
 
@@ -321,12 +456,14 @@ impl PostPass {
         };
         let Finish {
             tilt,
+            lens,
             centre,
             figures,
             grade,
             raw,
             patina,
         } = *finish;
+        let blur = tilt.enabled || (!raw && lens[0][3] > 0.);
         let figures = &figures[..figures.len().min(MAX_FIGURES)];
         let (width, height) = (targets.size.0 as f32, targets.size.1 as f32);
         let balance = white_balance(grade.temperature, grade.tint);
@@ -350,9 +487,13 @@ impl PostPass {
                 centre,
                 tilt.height.max(0.0) * 0.5,
                 tilt.feather,
-                tilt.blur_px.max(0.0),
+                if tilt.enabled {
+                    tilt.blur_px.max(0.)
+                } else {
+                    0.
+                },
                 tilt.angle_deg.to_radians(),
-                flag(tilt.enabled),
+                flag(blur),
                 width,
                 height,
                 direction[0],
@@ -385,10 +526,19 @@ impl PostPass {
                 flag(raw),
                 figures.len() as f32,
                 FIGURE_FEATHER,
-                0.0,
-                0.0,
+                if raw { 0.0 } else { self.bloom },
+                self.bloom_threshold,
             ]);
             for row in patina {
+                push(&row);
+            }
+            push(&[
+                self.film_strength,
+                flag(self.high_fantasy),
+                self.edge_strength,
+                0.0,
+            ]);
+            for row in lens {
                 push(&row);
             }
             for found in figures {
@@ -403,7 +553,8 @@ impl PostPass {
         };
         let mut draw_pass = |pipeline: &wgpu::RenderPipeline,
                              bind_group: &wgpu::BindGroup,
-                             view: &wgpu::TextureView| {
+                             view: &wgpu::TextureView,
+                             load: wgpu::LoadOp<wgpu::Color>| {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("post"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -411,7 +562,7 @@ impl PostPass {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -424,11 +575,41 @@ impl PostPass {
             pass.set_bind_group(0, bind_group, &[]);
             pass.draw(0..3, 0..1);
         };
-        if tilt.enabled {
+        let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
+        if blur {
             queue.write_buffer(&self.down_look, 0, &numbers([0.0, 1.0]));
-            draw_pass(&self.blur, &targets.across[which], &targets.across_view);
-            draw_pass(&self.blur, &targets.down, &targets.down_view);
+            draw_pass(
+                &self.blur,
+                &targets.across[which],
+                &targets.across_view,
+                clear,
+            );
+            draw_pass(&self.blur, &targets.down, &targets.down_view, clear);
         }
-        draw_pass(&self.composite, &targets.composite[which], screen);
+        if !raw && self.bloom > 1e-4 {
+            draw_pass(
+                &self.bloom_prefilter,
+                &targets.bloom_prefilter[which],
+                &targets.bloom_views[0],
+                clear,
+            );
+            for i in 0..(BLOOM_LEVELS - 1) {
+                draw_pass(
+                    &self.bloom_down,
+                    &targets.bloom_down[i],
+                    &targets.bloom_views[i + 1],
+                    clear,
+                );
+            }
+            for i in (0..(BLOOM_LEVELS - 1)).rev() {
+                draw_pass(
+                    &self.bloom_up,
+                    &targets.bloom_up[i],
+                    &targets.bloom_views[i],
+                    wgpu::LoadOp::Load,
+                );
+            }
+        }
+        draw_pass(&self.composite, &targets.composite[which], screen, clear);
     }
 }

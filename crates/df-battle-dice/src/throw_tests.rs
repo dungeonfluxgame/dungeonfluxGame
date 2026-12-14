@@ -4,7 +4,7 @@ use crate::throw::{
     DieRoll, MAXIMUM_DICE, MAXIMUM_TRACK_FRAMES, MINIMUM_FLATNESS, ThrowError, dice_for, relabelled,
 };
 use crate::wire::{DiceThrowView, DieKind, DieTrackView, TRACK_FRAME_MS};
-use crate::{FakeTumbler, JoltTumbler, throw_dice};
+use crate::{FakeTumbler, RapierTumbler, throw_dice};
 
 fn values_of(kind: DieKind) -> std::ops::RangeInclusive<u8> {
     let lowest = Solid::of(kind).lowest_label();
@@ -65,8 +65,8 @@ fn relabelling_puts_any_value_on_any_reading_face() {
 }
 
 #[test]
-fn jolt_dice_settle_flat_on_the_servers_value_for_every_kind_and_many_seeds() {
-    let tumbler = JoltTumbler::new();
+fn rapier_dice_settle_flat_on_the_servers_value_for_every_kind_and_many_seeds() {
+    let tumbler = RapierTumbler::new();
     for kind in DieKind::ALL {
         for (seed, value) in (0..24_u64).zip(values_of(kind).cycle()) {
             let dice = [DieRoll { kind, value }];
@@ -94,7 +94,7 @@ fn jolt_dice_settle_flat_on_the_servers_value_for_every_kind_and_many_seeds() {
 
 #[test]
 fn several_dice_tumble_together_and_each_reads_its_value() {
-    let tumbler = JoltTumbler::new();
+    let tumbler = RapierTumbler::new();
     let advantage = [
         DieRoll {
             kind: DieKind::D20,
@@ -130,7 +130,7 @@ fn several_dice_tumble_together_and_each_reads_its_value() {
 
 #[test]
 fn the_same_seed_throws_the_same_tumble() {
-    let tumbler = JoltTumbler::new();
+    let tumbler = RapierTumbler::new();
     let dice = [
         DieRoll {
             kind: DieKind::D20,
@@ -150,7 +150,7 @@ fn the_same_seed_throws_the_same_tumble() {
 
 #[test]
 fn a_throw_rests_in_human_time() {
-    let tumbler = JoltTumbler::new();
+    let tumbler = RapierTumbler::new();
     let mut settles: Vec<u32> = (0..30)
         .map(|seed| {
             throw_dice(
@@ -236,4 +236,103 @@ fn rolled_numbers_map_to_physical_dice() {
     assert_eq!(percent(37)[1].value, 7);
     assert_eq!(percent(40)[1].value, 10);
     assert_eq!(percent(5)[0].value, 0);
+}
+
+#[test]
+fn a_seeded_throw_carries_no_tracks_and_the_page_tumbles_it_to_the_servers_values() {
+    let dice = [
+        DieRoll {
+            kind: DieKind::D20,
+            value: 17,
+        },
+        DieRoll {
+            kind: DieKind::Percentile,
+            value: 4,
+        },
+        DieRoll {
+            kind: DieKind::D10,
+            value: 10,
+        },
+    ];
+    let seeded = DiceThrowView::seeded(77, &dice).unwrap();
+    assert!(seeded.needs_tumble());
+    assert_eq!(seeded.seed, Some(77));
+    assert_eq!(
+        seeded.settle_ms,
+        crate::SEEDED_SETTLE_MS + 2 * crate::SEEDED_SETTLE_MS_PER_DIE
+    );
+    assert!(
+        seeded
+            .dice
+            .iter()
+            .all(|die| die.frames.is_empty() && die.labels.is_empty())
+    );
+    let tumbler = RapierTumbler::new();
+    let tumbled = seeded.materialize_with(&tumbler).unwrap();
+    assert!(!tumbled.needs_tumble());
+    assert_reads(&tumbled, &dice, "seeded");
+    assert_eq!(tumbled.settle_ms, seeded.settle_ms);
+    let longest_ms = tumbled
+        .dice
+        .iter()
+        .map(DieTrackView::settle_ms)
+        .fold(0.0, f32::max);
+    assert!(
+        (longest_ms - seeded.settle_ms as f32).abs() <= TRACK_FRAME_MS,
+        "fitted to the server's pace: {longest_ms} ms"
+    );
+    assert_eq!(tumbled, seeded.materialize_with(&tumbler).unwrap());
+    assert_eq!(tumbled, tumbled.materialize_with(&tumbler).unwrap());
+}
+
+#[test]
+fn a_seeded_throw_is_a_fraction_of_a_tracked_one_on_the_wire_and_reads_old_throws() {
+    let dice = [
+        DieRoll {
+            kind: DieKind::D20,
+            value: 20,
+        },
+        DieRoll {
+            kind: DieKind::D20,
+            value: 3,
+        },
+    ];
+    let seeded = DiceThrowView::seeded(4242, &dice).unwrap();
+    let tracked = throw_dice(&RapierTumbler::new(), 4242, &dice).unwrap();
+    let seeded_json = serde_json::to_string(&seeded).unwrap();
+    let tracked_json = serde_json::to_string(&tracked).unwrap();
+    assert!(
+        seeded_json.len() * 20 < tracked_json.len(),
+        "seeded {} bytes, tracked {} bytes",
+        seeded_json.len(),
+        tracked_json.len()
+    );
+    assert_eq!(
+        serde_json::from_str::<DiceThrowView>(&seeded_json).unwrap(),
+        seeded
+    );
+    let old = r#"{"dice":[{"kind":"d6","value":3,"labels":[1,2,3,4,5,6],
+        "frames":[[0,330,0,0,0,0,32767]]}],"settle_ms":0}"#;
+    let old: DiceThrowView = serde_json::from_str(old).unwrap();
+    assert_eq!(old.seed, None);
+    assert!(!old.needs_tumble());
+}
+
+#[test]
+fn a_seeded_throw_refuses_what_a_tracked_one_refuses() {
+    let d6 = |value| DieRoll {
+        kind: DieKind::D6,
+        value,
+    };
+    assert_eq!(
+        DiceThrowView::seeded(0, &[d6(7)]),
+        Err(ThrowError::InvalidValue {
+            kind: DieKind::D6,
+            value: 7
+        })
+    );
+    assert_eq!(
+        DiceThrowView::seeded(0, &[]),
+        Err(ThrowError::InvalidCount(0))
+    );
 }

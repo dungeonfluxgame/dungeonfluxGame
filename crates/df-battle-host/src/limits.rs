@@ -49,7 +49,7 @@ pub const DRAPE_BAND_M: f32 = 0.6;
 pub const MAXIMUM_LEVEL_FILE_BYTES: u64 = 512 * 1024 * 1024;
 /// Most path segments in a level file address (`0_0/means_l.webp` has two).
 pub const MAXIMUM_FILE_SEGMENTS: usize = 4;
-/// Feed events the page is sent: the newest, about a dozen lines of reading.
+/// Reading window for the page. A turn spanning its start is included in full.
 pub const FEED_LINES: usize = 12;
 /// The most of a running hold (dice, walks, a caption) a pause gives back: the page shows what a
 /// tick holds for this long after the host starts the hold at most (its next state read, and the

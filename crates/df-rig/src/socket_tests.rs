@@ -229,6 +229,110 @@ fn hand_metric_classifies_fingertip_knuckle_and_forearm_fallback_rigs() {
 }
 
 #[test]
+fn grip_hinges_follow_generated_arm_proportions_and_scale() {
+    use crate::{ElbowGuard, IkPose};
+    use StandardBone::*;
+    let source = maren().rig;
+    let template = mixamo_profile(&source);
+    let mut seed = 32941_u32;
+    let mut vary = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        seed as f32 / u32::MAX as f32
+    };
+    for sample in 0..48 {
+        let mut rig = source.clone();
+        let scale = 0.45 + 2.15 * vary();
+        for bone in [
+            LeftUpperArm,
+            RightUpperArm,
+            LeftLowerArm,
+            RightLowerArm,
+            LeftHand,
+            RightHand,
+        ] {
+            let i = template.node(bone).unwrap();
+            rig.rest[i].translation = rig.rest[i].translation * (0.65 + vary() * 0.70);
+        }
+        let profile = mixamo_profile(&rig);
+        let mut guard = ElbowGuard::default();
+        let placed = Transform {
+            scale: Vec3::new(scale, scale, scale),
+            ..Transform::IDENTITY
+        }
+        .matrix();
+        for frame in 0..40 {
+            let mut pose = StandardPose::REST;
+            let t = frame as f32 * 0.16;
+            for (upper, lower, sign) in [
+                (RightUpperArm, RightLowerArm, 1.),
+                (LeftUpperArm, LeftLowerArm, -1.),
+            ] {
+                pose.set_rotation(
+                    upper,
+                    Quat::from_axis_angle(Vec3::new(0., 0., 1.), sign * (0.70 + 0.68 * t.cos())),
+                );
+                pose.set_rotation(
+                    lower,
+                    Quat::from_axis_angle(Vec3::UP, sign * 1.82 * t.sin()),
+                );
+            }
+            let mut locals = Vec::new();
+            profile.pose_locals(&rig, &pose, &mut locals);
+            let mut worlds = Vec::new();
+            rig.world_matrices(&locals, &mut worlds);
+            let sockets = [WeaponSocket::RightHand, WeaponSocket::LeftHand];
+            let palms = |worlds: &[Mat4]| {
+                sockets.map(|socket| {
+                    profile
+                        .socket_frame(socket, worlds, &placed, Quat::IDENTITY)
+                        .unwrap()
+                        .origin
+                })
+            };
+            let before = palms(&worlds);
+            // The retargeted wrist includes the convention's bind roll.
+            // The elbow pass must preserve that fitted local rotation.
+            let wrists = [RightHand, LeftHand].map(|h| locals[profile.node(h).unwrap()].rotation);
+            guard.apply_grips(
+                &mut IkPose {
+                    rig: &rig,
+                    profile: &profile,
+                    locals: &mut locals,
+                    worlds: &mut worlds,
+                    placed,
+                },
+                frame as f64 * 1000. / 30.,
+                [true, true],
+            );
+            for (i, (a, b, c)) in [
+                (RightUpperArm, RightLowerArm, RightHand),
+                (LeftUpperArm, LeftLowerArm, LeftHand),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let [s, e, w] =
+                    [a, b, c].map(|joint| worlds[profile.node(joint).unwrap()].translation());
+                let u = (e - s).normalized().unwrap();
+                let v = (w - e).normalized().unwrap();
+                let front = profile.bone_front(a, &worlds).unwrap();
+                assert!(
+                    front.dot(v - u * u.dot(v)) >= -0.001,
+                    "inversion {sample} {frame}"
+                );
+                let delta = (palms(&worlds)[i] - before[i]).length();
+                assert!(delta < scale * 0.003, "palm {sample} {frame} drift {delta}");
+                let hand = profile.node(c).unwrap();
+                assert!(
+                    locals[hand].rotation.angle_to(wrists[i]) < 0.01,
+                    "wrist {sample} {frame}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn socket_orientations_match_across_different_rig_rolls_and_proportions() {
     let table = conventions();
     let rig_a = maren().rig;

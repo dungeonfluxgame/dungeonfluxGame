@@ -1,0 +1,27 @@
+{
+  "id": "arcane_focus_crystal",
+  "class": "wand",
+  "length_m": 0.24,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.006954149,
+    0.0069986554
+  ],
+  "handle_run_m": [
+    0.05074481,
+    0.03570931
+  ],
+  "tip_offset_m": [
+    -0.0005543828,
+    0.18937498,
+    0.00011982431
+  ],
+  "grip_cant_deg": 22.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "right_hip"
+}

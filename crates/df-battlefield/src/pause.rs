@@ -6,10 +6,70 @@
 use crate::dice_moment::ENDED_PHASE;
 use crate::wire::{BattleView, CombatantView, CreatureSize, Side};
 
+/// The HTTP reply to a pause command can arrive after a newer stream
+/// update. A real restart or replay seek advances the music epoch. With
+/// no epoch we cannot distinguish a restart from an out-of-order update.
+pub fn stale_snapshot(current: Option<u64>, incoming: Option<u64>, cursor: u64, end: u64) -> bool {
+    current.is_some() && current == incoming && end < cursor
+}
+
+#[cfg(test)]
+#[test]
+fn autoplay_refresh_does_not_rewind_the_stream_or_block_a_seek() {
+    assert!(stale_snapshot(Some(7), Some(7), 906, 904));
+    assert!(!stale_snapshot(Some(7), Some(7), 906, 906));
+    assert!(!stale_snapshot(Some(7), Some(7), 906, 908));
+    assert!(!stale_snapshot(Some(7), Some(8), 906, 1));
+    assert!(!stale_snapshot(None, None, 906, 1));
+}
+
 /// The overlay fades in and out over this long, in milliseconds.
 pub const FADE_MS: f64 = 300.0;
 /// The rules' condition id of a dead combatant.
 const DEAD: &str = "dead";
+
+/// Only an opted-in, paused demo may start itself. Keep the stage clock
+/// stopped while the opening view streams, even though the GPU is rendering.
+/// Bound both waits so a failed tile or request cannot hide manual controls.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DemoStart {
+    Off,
+    Waiting(Option<f64>),
+    Requested(f64),
+}
+
+impl DemoStart {
+    pub fn present(&mut self, now_ms: f64, paused_demo: bool, settled: bool) -> bool {
+        self.present_stream(now_ms, paused_demo, settled, false)
+    }
+
+    pub fn present_stream(
+        &mut self,
+        now_ms: f64,
+        paused_demo: bool,
+        settled: bool,
+        streaming: bool,
+    ) -> bool {
+        let limit = if streaming { 24000. } else { 12000. };
+        match self {
+            Self::Off => {}
+            Self::Requested(at) => {
+                if !paused_demo || now_ms - *at >= 3000. {
+                    *self = Self::Off;
+                }
+            }
+            Self::Waiting(first) => {
+                if !paused_demo {
+                    *self = Self::Off;
+                } else if settled || now_ms - *first.get_or_insert(now_ms) >= limit {
+                    *self = Self::Requested(now_ms);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
 
 /// A change of the pause, for the logs (`feel:pause`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,6 +121,14 @@ impl PauseClock {
 
     pub fn paused(&self) -> bool {
         self.paused_since.is_some()
+    }
+
+    /// The loading screen replaces the pause overlay on a demo start.
+    /// Discard its unused fade without touching elapsed or paused time.
+    pub fn finish_loading(&mut self) {
+        if !self.paused() {
+            self.turned = None;
+        }
     }
 
     /// The play clock at page time `now_ms`: the page's clock less every pause, standing still

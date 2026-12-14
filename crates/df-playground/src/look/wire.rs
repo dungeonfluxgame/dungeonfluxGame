@@ -396,6 +396,64 @@ pub enum NoPicture {
     NoBasePose,
 }
 
+/// How the skeleton of a hero's finished 3D figure was fitted for the game to play. The host
+/// decides it; the phone says it in plain words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeroModelFit {
+    Fitted,
+    /// Fitted, with something unusual in the figure's build.
+    FittedWithWarnings,
+    /// Fitted with an advisor's help.
+    Advised,
+    /// The figure has no skeleton the game can play: the hero is a standee in battle.
+    FellBack,
+}
+
+impl HeroModelFit {
+    pub const ALL: [Self; 4] = [
+        Self::Fitted,
+        Self::FittedWithWarnings,
+        Self::Advised,
+        Self::FellBack,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Fitted => "fitted",
+            Self::FittedWithWarnings => "fitted_with_warnings",
+            Self::Advised => "advised",
+            Self::FellBack => "fell_back",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|fit| fit.key() == key)
+    }
+}
+
+/// Where the making of a locked-in hero's 3D figure for battle stands. The host decides it; the
+/// phone only says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum HeroModelStage {
+    /// The figure's pictures and shape are being made.
+    Generating,
+    /// The figure is being given a skeleton.
+    Rigging,
+    /// The skeleton is being fitted into the game's own.
+    FittingRig,
+    /// The skeleton did not fit by itself; an advisor is being asked.
+    AdvisingRigFit,
+    /// The figure is made. `fit` is none for a figure made before skeletons were fitted.
+    Ready {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fit: Option<HeroModelFit>,
+    },
+    /// No figure could be made: the hero is a standee in battle.
+    Failed,
+}
+
 /// The seat's studio: the kept version, every version (oldest first), the lock-in and whether a
 /// picture can be made at all.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -410,6 +468,10 @@ pub struct LookStudioView {
     /// Why no picture can be made now; none when one can.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_picture: Option<NoPicture>,
+    /// Where the locked-in hero's 3D figure stands; none before the lock-in and at a table that
+    /// makes no such figures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<HeroModelStage>,
 }
 
 /// The body of the details route: what the player wrote.

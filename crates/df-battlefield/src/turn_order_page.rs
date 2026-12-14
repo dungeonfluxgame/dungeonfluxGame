@@ -12,12 +12,12 @@ use std::collections::BTreeMap;
 use wasm_bindgen::JsCast;
 use web_sys::{Document, HtmlElement};
 
-use crate::hud::{element, text_child};
+use crate::hud::{element, health_of, text_child};
 use crate::hud_format::ladder_row_note;
 use crate::sprites::SpriteManifest;
 use crate::turn_order::{
-    GlyphChange, GlyphPicture, GlyphTable, LadderRow, RowGlyphs, RowMark, ShownGlyph, ladder,
-    shared_name,
+    GlyphChange, GlyphPicture, GlyphTable, LadderRow, RowGlyphs, RowMark, ShownGlyph, shared_name,
+    tv_ladder,
 };
 use crate::wire::{BattleView, CreatureSize, vfx_file_address};
 
@@ -33,6 +33,8 @@ pub(crate) fn paint_portrait(
     size: CreatureSize,
     portrait_url: Option<&str>,
 ) -> bool {
+    let _ = portrait.remove_attribute("data-beast");
+    let _ = portrait.remove_attribute("data-atlas");
     if let Some(url) = portrait_url.filter(|url| url.starts_with('/')) {
         let address = crate::fetch::scoped(url);
         let _ = portrait
@@ -44,13 +46,54 @@ pub(crate) fn paint_portrait(
         return true;
     }
     let _ = portrait.toggle_attribute_with_force("data-custom-portrait", false);
-    let Some(art) = sprites.and_then(|sprites| sprites.art.get(sprites.art_for(id, kind, size)?))
-    else {
+    // The atlas is presentation art only. A custom portrait always wins.
+    let tile: Option<u32> = match id {
+        // Draw the built-in dwarf from the same sprite as the stage rig.
+        "hero_fighter" => None,
+        "hero_archer" => Some(1),
+        "goblin_2" => Some(4),
+        "master_kuro" => Some(5),
+        "high_priestess_lyra" => Some(6),
+        "archmage_orion" => Some(7),
+        "assassin_1" => Some(8),
+        "assassin_2" => Some(9),
+        "barbed_devil_3" => Some(10),
+        "barbed_devil_4" => Some(11),
+        "ser_veyra" => Some(12),
+        _ if crate::battle_cast::wolf(kind) => Some(2),
+        _ => match kind {
+            "goblin" | "goblin_warrior" | "goblin_boss" => Some(3),
+            "orc" | "orc_warrior" => Some(13),
+            "skeleton" => Some(14),
+            "bandit" => Some(15),
+            _ => None,
+        },
+    };
+    if let Some(tile) = tile {
+        let style = portrait.style();
+        let _ = style.remove_property("--art");
+        let _ = style.set_property("--face-x", &format!("{}%", f64::from(tile % 4) * 100. / 3.));
+        let _ = style.set_property("--face-y", &format!("{}%", f64::from(tile / 4) * 100. / 3.));
+        let _ = portrait.set_attribute("data-atlas", "");
+        let _ = portrait.remove_attribute("data-silhouette");
+        let _ = portrait.remove_attribute("data-mark");
+        return true;
+    }
+    // Use the same cast as the rendered model for the opening, queue and pause roster.
+    // Table portraits above still win and species without a rig retain their own artwork.
+    let Some((key, art)) = sprites.and_then(|sprites| {
+        let sprite = sprites.art_for(id, kind, size);
+        let key = crate::battle_cast::art(id, kind, sprite)
+            .filter(|key| sprites.art.contains_key(*key))
+            .or(sprite)?;
+        Some((key, sprites.art.get(key)?))
+    }) else {
         let initial: String = kind.chars().take(1).flat_map(char::to_uppercase).collect();
         let _ = portrait.toggle_attribute_with_force("data-silhouette", true);
         let _ = portrait.set_attribute("data-mark", &initial);
         return false;
     };
+    let _ = portrait.toggle_attribute_with_force("data-beast", key == "silhouette-beast");
     let address = crate::fetch::scoped(&vfx_file_address(&art.file));
     let _ = portrait
         .style()
@@ -79,8 +122,10 @@ struct RowElement {
     portrait: HtmlElement,
     name: HtmlElement,
     note: HtmlElement,
+    health: HtmlElement,
     initiative: HtmlElement,
-    mark: RowMark,
+    slot: Option<usize>,
+    rejoining: bool,
     /// The glyphs' strip, the glyphs in it by state id (the "+N" by [`MORE_KEY`]), those fading
     /// out (gone at the next read) and the states it showed last, most severe first.
     glyph_strip: HtmlElement,
@@ -171,7 +216,13 @@ impl TurnOrderPanel {
         let _ = self
             .root
             .toggle_attribute_with_force("data-off", !running || battle.initiative.is_empty());
-        let (rows, divider) = ladder(battle);
+        let (rows, divider) = tv_ladder(battle);
+        // The camera and plate solver should reserve only the occupied part of the ladder.
+        let extent = rows.last().map_or(0.0, |row| row.top_vh + row.height_vh);
+        let _ = self
+            .list
+            .style()
+            .set_property("height", &format!("{extent:.2}vh"));
         let keys: Vec<String> = rows.iter().map(|row| row.ids[0].clone()).collect();
         self.rows.retain(|key, row| {
             let kept = keys.contains(key);
@@ -180,6 +231,17 @@ impl TurnOrderPanel {
             }
             kept
         });
+        // Assembly's staggered entrance has higher specificity than a
+        // normal row transition. Retire it once, on the first rotation.
+        if rows.iter().enumerate().any(|(index, row)| {
+            self.rows
+                .get(&row.ids[0])
+                .and_then(|e| e.slot)
+                .is_some_and(|slot| index > slot)
+        }) && self.root.class_name() == "ladder assembling"
+        {
+            self.root.set_class_name("ladder");
+        }
         let mut changes = Vec::new();
         let document = self.document.clone();
         let view_box = self.glyph_table.view_box;
@@ -250,10 +312,12 @@ impl TurnOrderPanel {
             let text = element(document, "div", "ladder-text")?;
             let name = text_child(document, &text, "div", "ladder-name", "")?;
             let note = text_child(document, &text, "div", "ladder-note", "")?;
+            let health = text_child(document, &text, "span", "ladder-health", "")?;
             root.append_child(&text).ok()?;
             let glyph_strip = element(document, "div", "ladder-glyphs")?;
             root.append_child(&glyph_strip).ok()?;
             let initiative = text_child(document, &root, "div", "ladder-initiative", "")?;
+            let _ = initiative.set_attribute("title", "Initiative");
             self.list.append_child(&root).ok()?;
             self.rows.insert(
                 key.to_owned(),
@@ -262,8 +326,10 @@ impl TurnOrderPanel {
                     portrait,
                     name,
                     note,
+                    health,
                     initiative,
-                    mark: RowMark::Later,
+                    slot: None,
+                    rejoining: false,
                     glyph_strip,
                     glyphs: Vec::new(),
                     leaving: Vec::new(),
@@ -321,18 +387,26 @@ fn fill_row(element: &mut RowElement, row: &LadderRow, index: usize, battle: &Ba
     }
     // The combatant whose turn just ended leaves the top and fades in at its new place rather
     // than sliding through the whole ladder.
-    let rejoins = element.mark == RowMark::Active && row.mark != RowMark::Active;
-    if rejoins {
+    // Observe the actual slot change. Status-only updates keep the fade
+    // running even if an intervening snapshot had no active combatant.
+    if element.slot != Some(index) {
+        // Only the outgoing lead wraps to the bottom. Existing members
+        // displaced by new arrivals must remain visible at their new slots.
+        element.rejoining = element.slot == Some(0) && index > 0;
+        element.slot = Some(index);
+    }
+    if element.rejoining {
         class.push_str(" rejoin");
-        element.root.set_class_name("ladder-row");
-        let _ = element.root.offset_width();
     }
     element.root.set_class_name(&class);
-    element.mark = row.mark;
     let style = element.root.style();
     let _ = style.set_property("top", &format!("{:.2}vh", row.top_vh));
     let _ = style.set_property("height", &format!("{:.2}vh", row.height_vh));
     let _ = style.set_property("--row-index", &index.to_string());
+    // Switch by relative row height, independent of the TV's pixel density.
+    let _ = element
+        .root
+        .toggle_attribute_with_force("data-compact", row.height_vh < 6.0);
     let _ = element.root.set_attribute("data-ids", &row.ids.join(","));
     let name = if row.ids.len() > 1 {
         format!("{} \u{00d7}{}", shared_name(&row.name), row.ids.len())
@@ -346,6 +420,26 @@ fn fill_row(element: &mut RowElement, row: &LadderRow, index: usize, battle: &Ba
         .is_some_and(|id| row.ids.contains(id));
     let note = ladder_row_note(row.mark, row.down, row.dead, waiting);
     element.note.set_text_content(Some(note));
+    // Long queues group matching enemies. Their shared bar reflects the entire group.
+    let (points, maximum) = battle
+        .combatants
+        .iter()
+        .filter(|actor| row.ids.contains(&actor.id))
+        .fold((0_i64, 0_i64), |(points, maximum), actor| {
+            (
+                points.saturating_add(actor.hit_points.max(0)),
+                maximum.saturating_add(actor.maximum),
+            )
+        });
+    let (share, health) = health_of(points, maximum);
+    let _ = style.set_property("--life", &format!("{:.1}%", share * 100.0));
+    let _ = element.root.set_attribute("data-health", health);
+    element
+        .health
+        .set_text_content(Some(&format!("{points}/{maximum}")));
+    let _ = element
+        .health
+        .set_attribute("aria-label", &format!("{points} of {maximum} hit points"));
     if waiting {
         add_class(&element.root, "waiting");
     }

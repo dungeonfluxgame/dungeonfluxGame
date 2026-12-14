@@ -1,0 +1,37 @@
+{
+  "id": "lance",
+  "class": "polearm",
+  "length_m": 2.45,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "secondary_grip_m": -0.5359375,
+  "primary_handle_half_m": [
+    0.068580754,
+    0.068905696
+  ],
+  "secondary_handle_half_m": [
+    0.06426565,
+    0.06513833
+  ],
+  "handle_run_m": [
+    1.3208238,
+    0.17228137
+  ],
+  "tip_offset_m": [
+    -0.017183341,
+    1.1292969,
+    0.003407364
+  ],
+  "blade_base_m": [
+    0.0,
+    0.6211133,
+    0.0
+  ],
+  "grip_cant_deg": 18.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "back_diagonal"
+}

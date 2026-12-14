@@ -1,11 +1,16 @@
 //! The hero build screens and the Hero and Roll pages: what each shows and what each tap sends.
 use std::collections::BTreeMap;
 
-use super::build::{BuildInput, BuildPart, BuildTap, BuildUi, build_panels};
-use super::creation::{BuildGroup, BuildHero, BuildOption, BuildState, CreationView};
+use super::build::{
+    AbilityBarMode, BackstoryCue, BuildInput, BuildPart, BuildTap, BuildUi, CreatorBlock,
+    CreatorDrawer, SkillRowState, build_panels,
+};
+use super::creation::{
+    BackstorySpark, BuildGroup, BuildHero, BuildOption, BuildState, CreationView, PointBuyMeta,
+};
 use super::sheet::{hero_page, roll_page};
 use super::wire::{HeroSheetView, SeatPages, SheetAbility, SheetMark, SheetSkill};
-use crate::phone_kit::page::{Block, Chip};
+use crate::phone_kit::page::Block;
 
 fn option(id: &str, label: &str) -> BuildOption {
     BuildOption {
@@ -14,6 +19,7 @@ fn option(id: &str, label: &str) -> BuildOption {
         not_in_play: None,
         detail: None,
         impact: None,
+        tags: Vec::new(),
     }
 }
 
@@ -140,6 +146,18 @@ fn view() -> CreationView {
         revision: 0,
         account_id: None,
         pack: Default::default(),
+        key_abilities: vec!["strength".to_owned(), "dexterity".to_owned()],
+        point_buy: None,
+        backstory_sparks: vec![
+            BackstorySpark {
+                label: "Broken banner".to_owned(),
+                prompt: "last survivor of a frontier watch company".to_owned(),
+            },
+            BackstorySpark {
+                label: "Sworn debt".to_owned(),
+                prompt: "owes a steep favor to a harbor captain".to_owned(),
+            },
+        ],
     }
 }
 
@@ -152,24 +170,15 @@ fn panels_of(view: &CreationView, ui: &BuildUi) -> Vec<Block> {
     .blocks
 }
 
-fn chips(blocks: &[Block], label: &str) -> Vec<Chip> {
-    blocks
-        .iter()
-        .find_map(|block| match block {
-            Block::Chips {
-                label: found,
-                chips,
-            } if found.starts_with(label) => Some(chips.clone()),
-            _ => None,
-        })
-        .unwrap_or_default()
-}
-
 #[test]
 fn a_build_tap_reads_back_from_its_action() {
     for tap in [
         BuildTap::Open(None),
         BuildTap::Open(Some(BuildPart::Skills)),
+        BuildTap::SelectAbility("charisma".to_owned()),
+        BuildTap::BackstorySpark(2),
+        BuildTap::BackstoryCue(BackstoryCue::Goal),
+        BuildTap::ToggleDrawer(CreatorDrawer::SaveAndShare),
         BuildTap::Surprise,
         BuildTap::Submit,
         BuildTap::EditLook,
@@ -193,33 +202,35 @@ fn the_review_sheet_shows_the_numbers_each_part_to_change_the_marks_and_ready() 
     let blocks = panels_of(&view(), &BuildUi::default());
     assert!(blocks.iter().any(|block| matches!(
         block,
-        Block::Stats { stats }
-            if stats.iter().any(|stat| stat.label == "Armor Class" && stat.value == "17")
+        Block::Creator(CreatorBlock::VitalsBar { items })
+            if items.iter().any(|cell| cell.label == "AC" && cell.value == "17")
     )));
-    let rows = blocks
+    let items: Vec<_> = blocks
         .iter()
-        .find_map(|block| match block {
-            Block::Rows { rows } => Some(rows.clone()),
+        .filter_map(|block| match block {
+            Block::Creator(CreatorBlock::ReviewList { items }) => Some(items.clone()),
             _ => None,
         })
-        .expect("the parts are lines");
-    let background = &rows[0];
-    assert_eq!(background.value.as_deref(), Some("Soldier"));
+        .flatten()
+        .collect();
+    let background = &items[0];
+    assert_eq!(background.title, "Background");
+    assert_eq!(background.summary.as_deref(), Some("Soldier"));
     assert_eq!(
-        background.action.as_deref(),
-        Some(
-            BuildTap::Open(Some(BuildPart::Background))
-                .action()
-                .as_str()
-        )
+        background.action,
+        BuildTap::Open(Some(BuildPart::Background)).action()
     );
-    assert!(
-        rows.iter()
-            .any(|row| row.label == "Skills and tools" && row.mark.is_some())
-    );
+    assert!(items.iter().any(|item| {
+        item.title == "Skills and tools"
+            && item
+                .badge
+                .as_ref()
+                .is_some_and(|mark| mark.text.contains("to choose"))
+    }));
     assert!(blocks.iter().any(|block| matches!(
         block,
-        Block::Notice { text, .. } if text.starts_with("Not in play yet: Fighter")
+        Block::Creator(CreatorBlock::Banner { text, .. })
+            if text.starts_with("Not in play yet: Fighter")
     )));
     let panels = build_panels(&BuildInput {
         scene: None,
@@ -244,7 +255,7 @@ fn first_load_problem_shows_notice_instead_of_endless_loading() {
     assert!(panels.loading.is_none());
     assert!(panels.blocks.iter().any(|block| matches!(
         block,
-        Block::Notice { text, .. } if text == "The catalog changed."
+        Block::Creator(CreatorBlock::Banner { text, .. }) if text == "The catalog changed."
     )));
 }
 
@@ -258,12 +269,12 @@ fn a_design_only_background_is_offered_with_its_mark_and_the_chosen_one_is_lit()
     let cards = blocks
         .iter()
         .find_map(|block| match block {
-            Block::Cards { cards, .. } => Some(cards.clone()),
+            Block::Creator(CreatorBlock::OptionCards { cards }) => Some(cards.clone()),
             _ => None,
         })
-        .expect("backgrounds are cards");
+        .expect("backgrounds are option cards");
     assert!(cards[0].selected);
-    assert!(cards[1].mark.is_some() && !cards[1].off);
+    assert!(cards[1].badge.is_some());
     assert_eq!(
         cards[1].action,
         Some(
@@ -280,12 +291,24 @@ fn a_design_only_background_is_offered_with_its_mark_and_the_chosen_one_is_lit()
 fn a_standard_array_score_taken_from_another_ability_swaps_the_two() {
     let ui = BuildUi {
         part: Some(BuildPart::Abilities),
+        focused_ability: Some("strength".to_owned()),
         ..BuildUi::default()
     };
     let blocks = panels_of(&view(), &ui);
-    let strength = chips(&blocks, "Strength");
+    let pool = blocks
+        .iter()
+        .find_map(|block| match block {
+            Block::Creator(CreatorBlock::AbilityBar {
+                mode: AbilityBarMode::StandardArray { pool, .. },
+                ..
+            }) => Some(pool.clone()),
+            _ => None,
+        })
+        .expect("standard array pool");
+    assert_eq!(pool[0].sub.as_deref(), Some("STR"));
+    assert_eq!(pool[1].sub.as_deref(), Some("DEX"));
     assert_eq!(
-        strength[1].action,
+        pool[1].action,
         Some(
             BuildTap::Pick {
                 set: vec![
@@ -297,6 +320,20 @@ fn a_standard_array_score_taken_from_another_ability_swaps_the_two() {
             .action()
         )
     );
+    // P0-1 regression check: Strength row resolves SheetAbility by roll_key and shows score + mod.
+    let rows = blocks
+        .iter()
+        .find_map(|block| match block {
+            Block::Creator(CreatorBlock::AbilityMatrix { rows }) => Some(rows.clone()),
+            _ => None,
+        })
+        .expect("ability matrix");
+    assert!(
+        rows[0].formula.contains("17 (+3)"),
+        "expected host score+mod in formula, got {}",
+        rows[0].formula
+    );
+    assert!(rows[0].key_for_class);
 }
 
 #[test]
@@ -306,8 +343,14 @@ fn a_skill_chip_fills_the_first_empty_slot_and_a_chosen_one_is_taken_back() {
         ..BuildUi::default()
     };
     let blocks = panels_of(&view(), &ui);
-    let skills = chips(&blocks, "class-skills");
-    assert!(skills[0].selected);
+    let skills = blocks
+        .iter()
+        .find_map(|block| match block {
+            Block::Creator(CreatorBlock::SkillList { rows }) => Some(rows.clone()),
+            _ => None,
+        })
+        .expect("skill rows");
+    assert_eq!(skills[0].state, SkillRowState::Picked);
     assert_eq!(
         skills[0].action,
         Some(
@@ -318,6 +361,7 @@ fn a_skill_chip_fills_the_first_empty_slot_and_a_chosen_one_is_taken_back() {
             .action()
         )
     );
+    assert_eq!(skills[1].state, SkillRowState::Available);
     assert_eq!(
         skills[1].action,
         Some(
@@ -520,15 +564,21 @@ fn the_called_roll_leads_the_roll_page_and_marks_its_check_with_the_act_pages_ro
     );
     assert_eq!(
         marked(&rows),
-        [
-            ("Athletics, Strength".to_owned(), roll.clone()),
-            ("Athletics".to_owned(), roll.clone())
-        ]
+        [("Athletics, Strength".to_owned(), roll.clone())]
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.label == "Athletics" && row.action == roll),
+        "matching Athletics skill row triggers the called roll without duplicating 'Called'"
     );
 
     let save = called("saving_throw", Some("strength"), None);
     let rows = roll_rows(&roll_page(&pages, None, Some(&save)));
-    assert_eq!(marked(&rows).len(), 2, "the call and the Strength save");
+    assert_eq!(
+        marked(&rows).len(),
+        1,
+        "only the called hero row carries the Called badge"
+    );
     assert!(
         rows.iter()
             .filter(|row| row.label == "Strength")
@@ -564,7 +614,7 @@ fn a_skill_the_worn_armour_hampers_shows_its_disadvantage() {
         ),
         (
             Some("Disadvantage"),
-            Some("Strength · Disadvantage (Chain Mail)")
+            Some("STR · Disadvantage (Chain Mail)")
         )
     );
 }
@@ -725,14 +775,14 @@ fn class_picks_open_as_their_own_part_and_a_spellbook_reads_one_spell_to_a_line(
     let class_line = review
         .iter()
         .find_map(|block| match block {
-            Block::Rows { rows } => rows
+            Block::Creator(CreatorBlock::ReviewList { items }) => items
                 .iter()
-                .find(|row| row.label == "Class features")
-                .and_then(|row| row.value.clone()),
+                .find(|item| item.title == "Class features")
+                .and_then(|item| item.summary.clone()),
             _ => None,
         })
         .expect("the class line");
-    assert_eq!(class_line, "spellbook: sleep\nprepared-spells: sleep");
+    assert_eq!(class_line, "spellbook: sleep · prepared-spells: sleep");
     let part = panels_of(
         &view,
         &BuildUi {
@@ -743,12 +793,12 @@ fn class_picks_open_as_their_own_part_and_a_spellbook_reads_one_spell_to_a_line(
     let rows = part
         .iter()
         .find_map(|block| match block {
-            Block::Rows { rows } => Some(rows),
+            Block::Creator(CreatorBlock::SkillList { rows }) => Some(rows),
             _ => None,
         })
         .expect("the spellbook is a list");
     assert_eq!(
-        rows[0].because.as_deref(),
+        rows[0].detail.as_deref(),
         Some("Level 1 · Abjuration · ritual · A ward.")
     );
     // The free slot takes the new pick; the chosen one is taken back.
@@ -762,10 +812,7 @@ fn class_picks_open_as_their_own_part_and_a_spellbook_reads_one_spell_to_a_line(
             .action()
         )
     );
-    assert_eq!(
-        rows[1].mark.as_ref().map(|mark| mark.text.as_str()),
-        Some("Chosen")
-    );
+    assert_eq!(rows[1].state, SkillRowState::Picked);
     assert_eq!(
         rows[1].action,
         Some(
@@ -799,20 +846,24 @@ fn a_full_multi_pick_group_never_replaces_a_pick_and_says_how_many_are_chosen() 
         part: Some(BuildPart::Class),
         ..BuildUi::default()
     };
-    let caption = |blocks: &[Block]| {
+    let head_badge = |blocks: &[Block]| {
         blocks
             .iter()
             .find_map(|block| match block {
-                Block::Caption { text } if text.contains("chosen") => Some(text.clone()),
+                Block::Creator(CreatorBlock::SectionHead {
+                    title,
+                    badge: Some(mark),
+                    ..
+                }) if title == "cantrips" => Some(mark.text.clone()),
                 _ => None,
             })
-            .expect("the group has a header")
+            .expect("the group has a counter badge")
     };
     let rows = |blocks: &[Block]| {
         blocks
             .iter()
             .find_map(|block| match block {
-                Block::Rows { rows } => Some(rows.clone()),
+                Block::Creator(CreatorBlock::SkillList { rows }) => Some(rows.clone()),
                 _ => None,
             })
             .expect("the cantrips are a list")
@@ -823,7 +874,7 @@ fn a_full_multi_pick_group_never_replaces_a_pick_and_says_how_many_are_chosen() 
     view.picks
         .insert("cantrip-3".to_owned(), "prestidigitation".to_owned());
     let blocks = panels_of(&view, &ui);
-    assert_eq!(caption(&blocks), "cantrips: 2 of 3 chosen");
+    assert_eq!(head_badge(&blocks), "2 of 3 chosen");
     assert_eq!(
         rows(&blocks)[0].action,
         Some(
@@ -838,15 +889,10 @@ fn a_full_multi_pick_group_never_replaces_a_pick_and_says_how_many_are_chosen() 
     view.picks
         .insert("cantrip-2".to_owned(), "ray-of-frost".to_owned());
     let blocks = panels_of(&view, &ui);
-    assert_eq!(
-        caption(&blocks),
-        "cantrips: 3 of 3 chosen — take one back to change"
-    );
+    assert_eq!(head_badge(&blocks), "3 of 3 · Ready");
     let full = rows(&blocks);
-    assert_eq!(
-        (full[0].action.as_ref(), full[0].change.as_ref()),
-        (None, None)
-    );
+    assert_eq!(full[0].state, SkillRowState::Locked);
+    assert!(full[0].action.is_none());
     assert_eq!(
         full[2].action,
         Some(
@@ -857,7 +903,7 @@ fn a_full_multi_pick_group_never_replaces_a_pick_and_says_how_many_are_chosen() 
             .action()
         )
     );
-    // A full group of chips offers no tap on an unchosen chip either.
+    // Full class skills also lock unpicked rows.
     view.picks
         .insert("class-skill-2".to_owned(), "history".to_owned());
     view.picks
@@ -868,8 +914,15 @@ fn a_full_multi_pick_group_never_replaces_a_pick_and_says_how_many_are_chosen() 
         part: Some(BuildPart::Skills),
         ..BuildUi::default()
     };
-    let chips = chips(&panels_of(&skills, &skill_ui), "class-skills");
-    assert!(chips[2].action.is_none());
+    let skill_rows = panels_of(&skills, &skill_ui)
+        .into_iter()
+        .find_map(|block| match block {
+            Block::Creator(CreatorBlock::SkillList { rows }) => Some(rows),
+            _ => None,
+        })
+        .expect("skill rows");
+    assert_eq!(skill_rows[2].state, SkillRowState::Locked);
+    assert!(skill_rows[2].action.is_none());
 }
 
 #[test]
@@ -978,10 +1031,12 @@ fn a_table_that_cannot_apply_a_cast_lists_spells_without_cast_buttons_and_says_s
 }
 
 #[test]
-fn point_buy_shows_live_budget_costs_and_ability_increase_badges_with_sticky_back() {
+fn point_buy_shows_live_budget_steppers_affordability_guard_and_inline_bonuses() {
     let mut view = view();
     view.picks
         .insert("ability-method".to_owned(), "point-buy".to_owned());
+    view.picks
+        .insert("ability-increase".to_owned(), "two-and-one".to_owned());
     view.picks.insert("strength".to_owned(), "15".to_owned());
     view.picks.insert("dexterity".to_owned(), "14".to_owned());
     view.picks
@@ -994,6 +1049,21 @@ fn point_buy_shows_live_budget_costs_and_ability_increase_badges_with_sticky_bac
         .insert("increase-two".to_owned(), "strength".to_owned());
     view.picks
         .insert("increase-one".to_owned(), "constitution".to_owned());
+    view.point_buy = Some(PointBuyMeta {
+        budget: 27,
+        spent: 26,
+        remaining: 1,
+        costs: vec![
+            (8, 0),
+            (9, 1),
+            (10, 2),
+            (11, 3),
+            (12, 4),
+            (13, 5),
+            (14, 7),
+            (15, 9),
+        ],
+    });
     view.groups.retain(|group| group.id != "ability-scores");
     view.groups.push(group(
         "ability-scores",
@@ -1007,7 +1077,10 @@ fn point_buy_shows_live_budget_costs_and_ability_increase_badges_with_sticky_bac
         ],
         vec![
             option("8", "8"),
+            option("9", "9"),
             option("10", "10"),
+            option("11", "11"),
+            option("12", "12"),
             option("13", "13"),
             option("14", "14"),
             option("15", "15"),
@@ -1035,43 +1108,54 @@ fn point_buy_shows_live_budget_costs_and_ability_increase_badges_with_sticky_bac
         scene: None,
     });
 
-    // 9 + 7 + 5 + 2 + 2 + 0 = 25 spent -> 2 of 27 points left.
+    // Live budget bar reflects host PointBuyMeta (1 of 27 left).
     assert!(panels.blocks.iter().any(|block| matches!(
         block,
-        Block::Notice { text, .. } if text.contains("2 of 27 points left")
+        Block::Creator(CreatorBlock::AbilityBar {
+            mode: AbilityBarMode::PointBuy {
+                remaining: 1,
+                budget: 27,
+                ..
+            },
+            ..
+        })
     )));
-    // Point-buy chips include SRD point costs.
-    let str_chips = panels
+
+    let rows = panels
         .blocks
         .iter()
         .find_map(|block| match block {
-            Block::Chips { label, chips } if label.starts_with("Strength") => Some(chips),
+            Block::Creator(CreatorBlock::AbilityMatrix { rows }) => Some(rows),
             _ => None,
         })
-        .expect("strength chips");
-    assert!(str_chips.iter().any(|chip| chip.text == "15 (9pt)"));
-    // Background +2 / +1 chips show which bonus each ability holds.
-    let inc_chips = panels
-        .blocks
-        .iter()
-        .find_map(|block| match block {
-            Block::Chips { label, chips } if label.contains("Increase one by 2") => Some(chips),
-            _ => None,
-        })
-        .expect("increase chips");
-    assert!(inc_chips.iter().any(|chip| chip.text == "Strength (+2)"));
+        .expect("ability matrix");
+
+    // Strength (15, +2 bonus) shows Base -> +Bonus -> Final (Mod), max bound disables +.
+    assert_eq!(rows[0].formula, "15 · +2 → 17 (+3)");
+    assert!(rows[0].inc_action.is_none(), "+ disabled at max 15");
+    assert!(rows[0].dec_action.is_some());
+    assert!(rows[0].bonus.as_ref().is_some_and(|b| b.two_active));
+
+    // Dexterity (14 -> 15 costs 2pt, only 1pt left): + is disabled so over-budget is impossible!
+    assert_eq!(rows[1].inc_cost.as_deref(), Some("2pt"));
     assert!(
-        inc_chips
-            .iter()
-            .any(|chip| chip.text == "Constitution (+1)")
+        rows[1].inc_action.is_none(),
+        "+ must be disabled when step cost exceeds remaining budget"
     );
-    // Back to my hero is pinned in the sticky dock (`panels.buttons`).
-    assert_eq!(panels.buttons.len(), 1);
-    assert_eq!(panels.buttons[0].label, "Back to my hero");
-    assert_eq!(
-        panels.buttons[0].action,
-        Some(BuildTap::Open(None).action())
-    );
+
+    // Intelligence (10 -> 11 costs 1pt, 1pt left): + is affordable and enabled.
+    assert_eq!(rows[3].inc_cost.as_deref(), Some("1pt"));
+    assert!(rows[3].inc_action.is_some());
+    // Ineligible ability shows no background bonus toggles.
+    assert!(rows[3].bonus.is_none());
+
+    // Charisma (8, min bound): - is disabled.
+    assert!(rows[5].dec_action.is_none(), "- disabled at min 8");
+
+    // Guided dock has Overview + Next: Skills (primary CTA).
+    assert_eq!(panels.buttons.len(), 2);
+    assert_eq!(panels.buttons[0].label, "Overview");
+    assert_eq!(panels.buttons[1].label, "Next: Skills");
 }
 
 #[test]
@@ -1091,12 +1175,13 @@ fn review_sheet_shows_tools_in_skills_and_tools_row() {
         .blocks
         .iter()
         .find_map(|block| match block {
-            Block::Rows { rows } => rows.iter().find(|row| row.label == "Skills and tools"),
+            Block::Creator(CreatorBlock::ReviewList { items }) => {
+                items.iter().find(|item| item.title == "Skills and tools")
+            }
             _ => None,
         })
         .expect("skills and tools row");
-    let value = skills_row.value.as_deref().expect("row value");
-    assert!(value.contains("Skills:"), "missing Skills label: {value}");
+    let value = skills_row.summary.as_deref().expect("row summary");
     assert!(
         value.contains("Tools: Dragonchess"),
         "missing Tools line: {value}"
@@ -1104,7 +1189,7 @@ fn review_sheet_shows_tools_in_skills_and_tools_row() {
 }
 
 #[test]
-fn backstory_part_shows_both_quick_and_detailed_editable_fields_and_dock_actions() {
+fn backstory_part_shows_two_layer_studio_sparks_cues_and_dock_actions() {
     let mut view = view();
     view.backstory = super::creation::HeroBackstory {
         quick: "A quick-hit summary of Mara.".to_owned(),
@@ -1119,13 +1204,18 @@ fn backstory_part_shows_both_quick_and_detailed_editable_fields_and_dock_actions
         .blocks
         .iter()
         .find_map(|block| match block {
-            Block::Rows { rows } => rows.iter().find(|row| row.label == "Backstory"),
+            Block::Creator(CreatorBlock::ReviewList { items }) => {
+                items.iter().find(|item| item.title == "Backstory")
+            }
             _ => None,
         })
         .expect("backstory row on review");
-    let summary = backstory_row.value.as_deref().expect("summary");
-    assert!(summary.contains("Quick hit: A quick-hit summary of Mara."));
-    assert!(summary.contains("Details: Longer manual backstory notes for Mara."));
+    assert!(
+        backstory_row
+            .summary
+            .as_deref()
+            .is_some_and(|s| s.contains("A quick-hit summary of Mara."))
+    );
 
     let editor = build_panels(&BuildInput {
         view: Some(&view),
@@ -1135,39 +1225,36 @@ fn backstory_part_shows_both_quick_and_detailed_editable_fields_and_dock_actions
         },
         scene: None,
     });
-    let fields: Vec<(&str, &str)> = editor
+    let studio = editor
         .blocks
         .iter()
-        .filter_map(|block| match block {
-            Block::Field { id, value, .. } => Some((id.as_deref().unwrap_or(""), value.as_str())),
+        .find_map(|block| match block {
+            Block::Creator(CreatorBlock::BackstoryStudio(studio)) => Some(studio),
             _ => None,
         })
-        .collect();
-    assert!(fields.contains(&(
-        super::build::BACKSTORY_QUICK_FIELD_ID,
-        "A quick-hit summary of Mara."
-    )));
-    assert!(fields.contains(&(
-        super::build::BACKSTORY_DETAILS_FIELD_ID,
+        .expect("backstory studio block");
+    assert_eq!(studio.quick_value, "A quick-hit summary of Mara.");
+    assert_eq!(
+        studio.details_value,
         "Longer manual backstory notes for Mara."
-    )));
-    assert_eq!(editor.buttons.len(), 3);
+    );
+    assert_eq!(studio.generate_action, BuildTap::GenerateBackstory.action());
+    assert_eq!(studio.sparks.len(), 2);
+    assert_eq!(studio.cues.len(), 4);
+    assert!(studio.saved && !studio.unsaved);
+    assert_eq!(editor.buttons.len(), 2);
     assert_eq!(
         editor.buttons[0].action,
-        Some(BuildTap::SaveBackstory.action())
+        Some(BuildTap::Open(None).action())
     );
     assert_eq!(
         editor.buttons[1].action,
-        Some(BuildTap::GenerateBackstory.action())
-    );
-    assert_eq!(
-        editor.buttons[2].action,
-        Some(BuildTap::Open(None).action())
+        Some(BuildTap::SaveBackstory.action())
     );
 }
 
 #[test]
-fn campaign_backstory_diff_offers_reset_and_promote_and_review_shows_account_and_pack() {
+fn campaign_backstory_diff_offers_reset_and_promote_and_review_drawer_shows_account_and_pack() {
     use crate::look::wire::{HeroPack, PackStatus};
     let mut view = view();
     view.revision = 2;
@@ -1198,32 +1285,46 @@ fn campaign_backstory_diff_offers_reset_and_promote_and_review_shows_account_and
         },
         scene: None,
     });
-    let actions: Vec<String> = editor
+    let studio = editor
         .blocks
         .iter()
-        .filter_map(|block| match block {
-            Block::Buttons { buttons } => Some(buttons),
+        .find_map(|block| match block {
+            Block::Creator(CreatorBlock::BackstoryStudio(studio)) => Some(studio),
             _ => None,
         })
-        .flatten()
-        .filter_map(|btn| btn.action.clone())
-        .collect();
-    assert!(actions.contains(&BuildTap::ResetBackstory.action()));
-    assert!(actions.contains(&BuildTap::PromoteBackstory.action()));
+        .expect("backstory studio");
+    let diff = studio.campaign_diff.as_ref().expect("campaign diff strip");
+    assert_eq!(diff.reset_action, BuildTap::ResetBackstory.action());
+    assert_eq!(diff.promote_action, BuildTap::PromoteBackstory.action());
 
-    let review = build_panels(&BuildInput {
+    // Collapsed by default on review; expands when SaveAndShare drawer is open.
+    let collapsed = build_panels(&BuildInput {
         view: Some(&view),
         ui: &BuildUi::default(),
         scene: None,
     });
-    assert!(review.blocks.iter().any(|block| matches!(
+    assert!(collapsed.blocks.iter().any(|block| matches!(
+        block,
+        Block::Creator(CreatorBlock::DrawerToggle { open: false, summary, .. })
+            if summary.contains("cam@dungeonflux.com")
+    )));
+    let expanded = build_panels(&BuildInput {
+        view: Some(&view),
+        ui: &BuildUi {
+            open_drawer: Some(CreatorDrawer::SaveAndShare),
+            ..BuildUi::default()
+        },
+        scene: None,
+    });
+    assert!(expanded.blocks.iter().any(|block| matches!(
         block,
         Block::Strip { label, items }
             if label.contains("2 of 4 ready") && items.len() == 4
     )));
-    assert!(review.blocks.iter().any(|block| matches!(
+    assert!(expanded.blocks.iter().any(|block| matches!(
         block,
-        Block::Notice { text, .. } if text.contains("cam@dungeonflux.com") && text.contains("rev 2")
+        Block::Creator(CreatorBlock::Banner { text, .. })
+            if text.contains("cam@dungeonflux.com") && text.contains("rev 2")
     )));
 }
 
@@ -1256,12 +1357,17 @@ fn single_slot_radio_groups_never_clear_on_retap_and_always_allow_switching() {
             ..BuildUi::default()
         },
     );
-    let method_chips = chips(&blocks, "ability-method");
-    assert!(method_chips[0].selected);
-    assert!(!method_chips[0].removable);
-    // Re-tapping Standard Array keeps it (never sends clear: ["ability-method"]).
+    let segments: Vec<_> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Creator(CreatorBlock::SegmentBar { options, .. }) => Some(options.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(segments.len(), 2);
+    assert!(segments[0][0].active);
     assert_eq!(
-        method_chips[0].action,
+        segments[0][0].action,
         Some(
             BuildTap::Pick {
                 set: vec![("ability-method".to_owned(), "standard-array".to_owned())],
@@ -1270,9 +1376,8 @@ fn single_slot_radio_groups_never_clear_on_retap_and_always_allow_switching() {
             .action()
         )
     );
-    // Tapping Point Buy switches cleanly.
     assert_eq!(
-        method_chips[1].action,
+        segments[0][1].action,
         Some(
             BuildTap::Pick {
                 set: vec![("ability-method".to_owned(), "point-buy".to_owned())],
@@ -1281,20 +1386,8 @@ fn single_slot_radio_groups_never_clear_on_retap_and_always_allow_switching() {
             .action()
         )
     );
-
-    let inc_mode_chips = chips(&blocks, "ability-increase");
     assert_eq!(
-        inc_mode_chips[0].action,
-        Some(
-            BuildTap::Pick {
-                set: vec![("ability-increase".to_owned(), "two-and-one".to_owned())],
-                clear: Vec::new(),
-            }
-            .action()
-        )
-    );
-    assert_eq!(
-        inc_mode_chips[1].action,
+        segments[1][1].action,
         Some(
             BuildTap::Pick {
                 set: vec![("ability-increase".to_owned(), "one-each".to_owned())],
@@ -1306,12 +1399,14 @@ fn single_slot_radio_groups_never_clear_on_retap_and_always_allow_switching() {
 }
 
 #[test]
-fn ability_increases_keep_all_three_chips_responsive_when_full() {
+fn inline_background_bonus_toggles_are_explicit_and_never_silent() {
     let mut view = view();
+    view.picks
+        .insert("ability-increase".to_owned(), "two-and-one".to_owned());
     view.picks
         .insert("increase-two".to_owned(), "strength".to_owned());
     view.picks
-        .insert("increase-one".to_owned(), "constitution".to_owned());
+        .insert("increase-one".to_owned(), "dexterity".to_owned());
     view.groups.push(BuildGroup {
         label: "Increase one by 2 and another by 1".to_owned(),
         ..group(
@@ -1320,7 +1415,6 @@ fn ability_increases_keep_all_three_chips_responsive_when_full() {
             vec![
                 option("strength", "Strength"),
                 option("dexterity", "Dexterity"),
-                option("constitution", "Constitution"),
             ],
         )
     });
@@ -1332,12 +1426,18 @@ fn ability_increases_keep_all_three_chips_responsive_when_full() {
             ..BuildUi::default()
         },
     );
-    let inc_chips = chips(&blocks, "Increase one by 2");
-    assert_eq!(inc_chips.len(), 3);
-    // Chosen +2 chip frees increase-two and shows removable affordance.
-    assert!(inc_chips[0].selected && inc_chips[0].removable);
+    let rows = blocks
+        .iter()
+        .find_map(|block| match block {
+            Block::Creator(CreatorBlock::AbilityMatrix { rows }) => Some(rows),
+            _ => None,
+        })
+        .expect("ability matrix");
+    let str_bonus = rows[0].bonus.as_ref().expect("strength eligible");
+    assert!(str_bonus.two_active && !str_bonus.one_active);
+    // Tapping active +2 clears increase-two explicitly.
     assert_eq!(
-        inc_chips[0].action,
+        str_bonus.two_action,
         Some(
             BuildTap::Pick {
                 set: Vec::new(),
@@ -1346,26 +1446,18 @@ fn ability_increases_keep_all_three_chips_responsive_when_full() {
             .action()
         )
     );
-    // Unchosen 3rd ability is NEVER a dead button: tapping it rotates it into +1.
-    assert!(!inc_chips[1].selected);
+    // Tapping +2 on Dexterity (which holds +1) explicitly swaps +2 and +1.
+    let dex_bonus = rows[1].bonus.as_ref().expect("dexterity eligible");
+    assert!(dex_bonus.one_active);
     assert_eq!(
-        inc_chips[1].action,
+        dex_bonus.two_action,
         Some(
             BuildTap::Pick {
-                set: vec![("increase-one".to_owned(), "dexterity".to_owned())],
+                set: vec![
+                    ("increase-two".to_owned(), "dexterity".to_owned()),
+                    ("increase-one".to_owned(), "strength".to_owned()),
+                ],
                 clear: Vec::new(),
-            }
-            .action()
-        )
-    );
-    // Chosen +1 chip frees increase-one.
-    assert!(inc_chips[2].selected && inc_chips[2].removable);
-    assert_eq!(
-        inc_chips[2].action,
-        Some(
-            BuildTap::Pick {
-                set: Vec::new(),
-                clear: vec!["increase-one".to_owned()],
             }
             .action()
         )
@@ -1381,13 +1473,22 @@ fn standard_array_handles_unassigned_slot_without_creating_duplicate_score() {
         &view,
         &BuildUi {
             part: Some(BuildPart::Abilities),
+            focused_ability: Some("strength".to_owned()),
             ..BuildUi::default()
         },
     );
-    let str_chips = chips(&blocks, "Strength");
-    // Tapping 14 (currently held by Dexterity) while Strength is empty moves 15 to Dexterity.
+    let pool = blocks
+        .iter()
+        .find_map(|block| match block {
+            Block::Creator(CreatorBlock::AbilityBar {
+                mode: AbilityBarMode::StandardArray { pool, .. },
+                ..
+            }) => Some(pool),
+            _ => None,
+        })
+        .expect("standard array pool");
     assert_eq!(
-        str_chips[1].action,
+        pool[1].action,
         Some(
             BuildTap::Pick {
                 set: vec![
@@ -1402,11 +1503,8 @@ fn standard_array_handles_unassigned_slot_without_creating_duplicate_score() {
 }
 
 #[test]
-fn backstory_editor_preserves_unsaved_drafts_across_busy_and_error_redraws() {
-    use super::build::{
-        BACKSTORY_DETAILS_FIELD_ID, BACKSTORY_PROMPT_FIELD_ID, BACKSTORY_QUICK_FIELD_ID,
-        BackstoryDraft, BuildBusyAction,
-    };
+fn backstory_editor_preserves_unsaved_drafts_across_busy_error_and_reopen() {
+    use super::build::{BackstoryDraft, BuildBusyAction};
     let mut view = view();
     view.backstory = super::creation::HeroBackstory {
         quick: "Old server quick hit.".to_owned(),
@@ -1423,50 +1521,106 @@ fn backstory_editor_preserves_unsaved_drafts_across_busy_and_error_redraws() {
             quick: Some("Edited quick hit not yet saved.".to_owned()),
             details: Some("Edited manual details not yet saved.".to_owned()),
         },
+        ..BuildUi::default()
     };
     let busy_panels = build_panels(&BuildInput {
         view: Some(&view),
         ui: &ui,
         scene: None,
     });
-    let fields: Vec<(&str, &str)> = busy_panels
+    let studio = busy_panels
         .blocks
         .iter()
-        .filter_map(|block| match block {
-            Block::Field { id, value, .. } => Some((id.as_deref().unwrap_or(""), value.as_str())),
+        .find_map(|block| match block {
+            Block::Creator(CreatorBlock::BackstoryStudio(studio)) => Some(studio),
             _ => None,
         })
-        .collect();
-    assert!(fields.contains(&(BACKSTORY_PROMPT_FIELD_ID, "ex-guard seeking redemption")));
-    assert!(fields.contains(&(BACKSTORY_QUICK_FIELD_ID, "Edited quick hit not yet saved.")));
-    assert!(fields.contains(&(
-        BACKSTORY_DETAILS_FIELD_ID,
-        "Edited manual details not yet saved."
-    )));
-    // Accurate busy label for save, and buttons disabled only while busy.
-    assert_eq!(busy_panels.buttons[0].label, "Saving...");
-    assert!(!busy_panels.buttons[0].enabled);
+        .expect("backstory studio");
+    assert_eq!(studio.prompt_value, "ex-guard seeking redemption");
+    assert_eq!(studio.quick_value, "Edited quick hit not yet saved.");
+    assert_eq!(studio.details_value, "Edited manual details not yet saved.");
+    assert!(studio.unsaved);
+    assert_eq!(busy_panels.buttons[1].label, "Saving...");
     assert!(!busy_panels.buttons[1].enabled);
+    assert!(!studio.generate_enabled);
 
-    // After settling (or error), all three dock buttons re-enable and drafts survive an error.
-    let err_ui = BuildUi {
-        busy: false,
-        busy_action: None,
-        problem: Some("The table could not be reached. Try again.".to_owned()),
-        ..ui
-    };
-    let settled = build_panels(&BuildInput {
+    // After error and navigating away/back, draft survives untouched.
+    let reopened = build_panels(&BuildInput {
         view: Some(&view),
-        ui: &err_ui,
+        ui: &BuildUi {
+            busy: false,
+            busy_action: None,
+            problem: Some("The table could not be reached. Try again.".to_owned()),
+            ..ui
+        },
         scene: None,
     });
-    assert!(settled.buttons.iter().all(|btn| btn.enabled));
-    assert_eq!(settled.buttons[0].label, "Save backstory");
-    assert_eq!(settled.buttons[1].label, "Reroll quick hit");
+    assert!(reopened.buttons.iter().all(|btn| btn.enabled));
+    assert_eq!(reopened.buttons[1].label, "Save backstory");
+    let studio = reopened
+        .blocks
+        .iter()
+        .find_map(|block| match block {
+            Block::Creator(CreatorBlock::BackstoryStudio(studio)) => Some(studio),
+            _ => None,
+        })
+        .expect("reopened studio");
+    assert_eq!(studio.quick_value, "Edited quick hit not yet saved.");
+    assert_eq!(studio.generate_label, "Reroll");
 }
 
 #[test]
-fn background_screen_shows_story_description_mechanical_impact_and_backstory_link() {
+fn skills_part_distinguishes_granted_background_skills_and_shows_live_modifier_previews() {
+    let mut view = view();
+    // Athletics is already granted by Soldier background on sheet(); Arcana is untrained (-1).
+    view.groups[2] = group(
+        "class-skills",
+        &["class-skill-1", "class-skill-2"],
+        vec![
+            option("athletics", "Athletics"),
+            option("arcana", "Arcana"),
+            option("survival", "Survival"),
+        ],
+    );
+    let blocks = panels_of(
+        &view,
+        &BuildUi {
+            part: Some(BuildPart::Skills),
+            ..BuildUi::default()
+        },
+    );
+    let lists: Vec<_> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Creator(CreatorBlock::SkillList { rows }) => Some(rows),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lists.len(), 2, "pickable skills + Already trained list");
+    // Arcana is pickable and previews untrained (-1) -> trained (+1) using host proficiency_bonus.
+    let arcana = lists[0]
+        .iter()
+        .find(|row| row.title == "Arcana")
+        .expect("arcana pickable");
+    assert_eq!(arcana.state, SkillRowState::Available);
+    assert_eq!(arcana.ability.as_deref(), Some("INT"));
+    assert_eq!(arcana.modifier.as_deref(), Some("-1 → +1"));
+    // Athletics is granted by Background: shown in Already trained with no class-pick tap.
+    let athletics = lists[1]
+        .iter()
+        .find(|row| row.title == "Athletics")
+        .expect("athletics granted");
+    assert_eq!(athletics.state, SkillRowState::Granted);
+    assert!(athletics.action.is_none());
+    assert_eq!(
+        athletics.badge.as_ref().map(|m| m.text.as_str()),
+        Some("Background")
+    );
+    assert_eq!(athletics.modifier.as_deref(), Some("+5"));
+}
+
+#[test]
+fn background_screen_shows_structured_tags_single_story_card_and_backstory_link() {
     let mut view = view();
     view.groups[0] = BuildGroup {
         options: vec![
@@ -1475,24 +1629,23 @@ fn background_screen_shows_story_description_mechanical_impact_and_backstory_lin
                     "Forged by military drills, watch duty, and battlefield camaraderie."
                         .to_owned(),
                 ),
-                impact: Some(
-                    "Origin Feat: Savage Attacker\nAbilities: Strength, Dexterity, Constitution\n\
-                     Skills: Athletics, Intimidation\nTool: Gaming Set (your choice)\n\
-                     Starting Gear: Spear, Shortbow, 14 GP (or 50 GP)"
-                        .to_owned(),
-                ),
+                tags: vec![
+                    "Feat: Savage Attacker".to_owned(),
+                    "Athletics".to_owned(),
+                    "Intimidation".to_owned(),
+                    "Gaming Set".to_owned(),
+                ],
                 ..option("soldier", "Soldier")
             },
             BuildOption {
                 detail: Some(
                     "Spent years among dusty archives and forgotten manuscripts.".to_owned(),
                 ),
-                impact: Some(
-                    "Origin Feat: Magic Initiate (Wizard)\nAbilities: Constitution, Intelligence, \
-                     Wisdom\nSkills: Arcana, History\nTool: Calligrapher's Supplies\n\
-                     Starting Gear: Quarterstaff, Book (history), 8 GP (or 50 GP)"
-                        .to_owned(),
-                ),
+                tags: vec![
+                    "Feat: Magic Initiate (Wizard)".to_owned(),
+                    "Arcana".to_owned(),
+                    "History".to_owned(),
+                ],
                 ..option("sage", "Sage")
             },
         ],
@@ -1511,70 +1664,34 @@ fn background_screen_shows_story_description_mechanical_impact_and_backstory_lin
         .blocks
         .iter()
         .find_map(|block| match block {
-            Block::Cards { cards, .. } => Some(cards),
+            Block::Creator(CreatorBlock::OptionCards { cards }) => Some(cards),
             _ => None,
         })
-        .expect("background cards");
+        .expect("background option cards");
     assert_eq!(cards.len(), 2);
-    // Every background card includes its backstory flavor and key feat/skills headline.
-    assert!(
-        cards[0]
-            .sub
-            .as_deref()
-            .is_some_and(|s| s.contains("military drills") && s.contains("Savage Attacker"))
-    );
-    assert!(
-        cards[1]
-            .sub
-            .as_deref()
-            .is_some_and(|s| s.contains("dusty archives") && s.contains("Arcana, History"))
-    );
+    assert!(cards[0].tags.contains(&"Feat: Savage Attacker".to_owned()));
+    assert!(cards[1].tags.contains(&"Arcana".to_owned()));
     assert_eq!(
-        cards[0].mark.as_ref().map(|mark| mark.text.as_str()),
-        Some("Chosen")
+        cards[0].badge.as_ref().map(|mark| mark.text.as_str()),
+        Some("✓ Chosen")
     );
-    // Selected background breakdown rows explain backstory meaning + mechanical impact.
-    let rows = panels
+    // Description appears once in the chosen story card with a direct link to Backstory.
+    let story = panels
         .blocks
         .iter()
         .find_map(|block| match block {
-            Block::Rows { rows } => Some(rows),
+            Block::Creator(CreatorBlock::BackgroundStory {
+                title,
+                story,
+                backstory_action,
+            }) => Some((title, story, backstory_action)),
             _ => None,
         })
-        .expect("selected background detail rows");
-    assert_eq!(rows.len(), 2);
-    assert!(rows[0].label.contains("Soldier"));
+        .expect("chosen background story");
+    assert!(story.0.contains("Soldier"));
+    assert!(story.1.contains("military drills"));
     assert_eq!(
-        rows[0].action,
-        Some(BuildTap::Open(Some(BuildPart::Backstory)).action())
-    );
-    assert!(
-        rows[1]
-            .value
-            .as_deref()
-            .is_some_and(|v| v.contains("Origin Feat: Savage Attacker")
-                && v.contains("Skills: Athletics, Intimidation")
-                && v.contains("Starting Gear:"))
-    );
-
-    // Review screen also shows the chosen background's story description.
-    let review = build_panels(&BuildInput {
-        view: Some(&view),
-        ui: &BuildUi::default(),
-        scene: None,
-    });
-    let bg_row = review
-        .blocks
-        .iter()
-        .find_map(|block| match block {
-            Block::Rows { rows } => rows.iter().find(|row| row.label == "Background"),
-            _ => None,
-        })
-        .expect("background review row");
-    assert!(
-        bg_row
-            .because
-            .as_deref()
-            .is_some_and(|text| text.contains("military drills"))
+        story.2,
+        &BuildTap::Open(Some(BuildPart::Backstory)).action()
     );
 }

@@ -90,6 +90,12 @@ pub enum SeatTap {
     CloseHeroInspect,
     /// Host phone switches the TV visual display mode (`PLAY_SEAT_VISUAL_MODE`).
     VisualMode(VisualDisplayMode),
+    /// Open the lobby confirmation sheet before leaving the table.
+    AskLeave,
+    /// Open the lobby confirmation sheet before authorizing Shared Session Compute credits.
+    AskContributePool,
+    /// Dismiss any open lobby confirmation sheet without acting.
+    CancelConfirm,
 }
 
 const TAP_PREFIX: &str = "seat:";
@@ -139,6 +145,9 @@ impl SeatTap {
             Self::InspectHero(id) => format!("hero-inspect-{id}"),
             Self::CloseHeroInspect => "hero-inspect-close".to_owned(),
             Self::VisualMode(mode) => format!("visual-mode-{}", mode.key()),
+            Self::AskLeave => "ask-leave".to_owned(),
+            Self::AskContributePool => "ask-compute-auth".to_owned(),
+            Self::CancelConfirm => "cancel-confirm".to_owned(),
         };
         format!("{TAP_PREFIX}{word}")
     }
@@ -172,6 +181,9 @@ impl SeatTap {
             "hero-inspect-close" => Some(Self::CloseHeroInspect),
             "host-battle-launch" => Some(Self::HostBattleLaunch),
             "host-battle-finish" => Some(Self::HostBattleFinish),
+            "ask-leave" => Some(Self::AskLeave),
+            "ask-compute-auth" => Some(Self::AskContributePool),
+            "cancel-confirm" => Some(Self::CancelConfirm),
             _ => numbered("friend-pick-")
                 .map(Self::PickFriend)
                 .or_else(|| numbered("hero-manage-").map(Self::OpenHeroManage))
@@ -285,6 +297,12 @@ pub struct JoinScreen {
     pub table: Vec<TableCard>,
     /// A picture of the player's hero open full screen (`lobby_viewer`).
     pub viewer: Option<LookViewer>,
+    /// High-stakes lobby action awaiting explicit user confirmation.
+    pub confirm: Option<crate::phone_kit::nav::MoreConfirm>,
+    /// Current table session compute balance in micro-USD (shown in the compute confirm sheet).
+    pub session_pool_micro_usd: Option<u64>,
+    /// Whether the seat's connection to the table is currently down (shows `.ph-link` banner).
+    pub link_down: bool,
 }
 
 /// The player's own hero on the lobby screen: the ready picture (the portrait while it is made),
@@ -414,6 +432,14 @@ pub fn hero_header(view: &SeatView) -> Option<HeroHeader> {
     })
 }
 
+/// Prefer the local roster entry so the hero badge, ready count and toggle agree.
+fn own_ready(view: &SeatView) -> bool {
+    view.players
+        .iter()
+        .find(|player| player.you)
+        .map_or(view.ready, |player| player.ready)
+}
+
 fn showcase(view: &SeatView) -> Option<Showcase> {
     let own = view.players.iter().find(|player| player.you)?;
     let hero = own.hero.as_ref()?;
@@ -433,7 +459,7 @@ fn showcase(view: &SeatView) -> Option<Showcase> {
         picture,
         name: hero.name.clone(),
         build: build_line(&hero.species, &hero.class),
-        ready: view.ready,
+        ready: own_ready(view),
         making: hero.pack.ready == PackStatus::Pending,
         inspect,
     })
@@ -1450,42 +1476,18 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
     }
     let mut buttons = Vec::new();
     let (present, ready) = readiness(&view.players);
-    if view.can_start && present > 0 && ready == present {
-        buttons.push(button(
-            "Start the game",
-            ButtonKind::Primary,
-            SeatTap::Act(LobbyStep::Start),
-        ));
-    }
-    if view.can_toggle_ready {
-        buttons.push(if view.ready {
-            button(
-                "Not ready",
-                ButtonKind::Secondary,
-                SeatTap::Act(LobbyStep::Unready),
-            )
-        } else {
-            button(
-                "I'm ready",
-                ButtonKind::Primary,
-                SeatTap::Act(LobbyStep::Ready),
-            )
-        });
-    }
-    buttons.push(button(
-        "Leave the table",
-        ButtonKind::Danger,
-        SeatTap::Act(LobbyStep::Leave),
-    ));
-    buttons.push(button(
-        "Add $5 to session pool",
-        ButtonKind::Secondary,
-        SeatTap::ContributePool(500),
-    ));
+    // Secondary table management buttons sit above the primary CTA so the primary Start / Ready
+    // button sits lowest in the dock, directly in the thumb zone. High-stakes actions (Session
+    // compute authorization and Leave the table) ALWAYS open the shared confirmation sheet first.
     buttons.push(button(
         "Switch hero",
         ButtonKind::Secondary,
         SeatTap::SwitchHero,
+    ));
+    buttons.push(button(
+        "Add session compute",
+        ButtonKind::Secondary,
+        SeatTap::AskContributePool,
     ));
     if view.is_host {
         buttons.push(button(
@@ -1502,6 +1504,33 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
             ));
         }
     }
+    buttons.push(button(
+        "Leave the table",
+        ButtonKind::Danger,
+        SeatTap::AskLeave,
+    ));
+    if view.can_toggle_ready {
+        buttons.push(if own_ready(view) {
+            button(
+                "Not ready",
+                ButtonKind::Secondary,
+                SeatTap::Act(LobbyStep::Unready),
+            )
+        } else {
+            button(
+                "I'm ready",
+                ButtonKind::Primary,
+                SeatTap::Act(LobbyStep::Ready),
+            )
+        });
+    }
+    if view.can_start && present > 0 && ready == present {
+        buttons.push(button(
+            "Start the game",
+            ButtonKind::Primary,
+            SeatTap::Act(LobbyStep::Start),
+        ));
+    }
     let lead = if view.is_host && view.story_state == StoryState::Plotting {
         format!(
             "{} The story is still being written.",
@@ -1512,8 +1541,15 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
     } else {
         format!("{} {}.", lobby_lead(&view.players), waiting_for_host(view))
     };
+    let hero_showcase = showcase(view);
     Some(JoinScreen {
-        header: Some(seat_header(machine, seat)),
+        // Avoid repeating the hero's name and portrait in both the top header and the full
+        // showcase card on Lobby; show the room header when the hero showcase is present.
+        header: Some(if hero_showcase.is_some() {
+            room_header(machine)
+        } else {
+            seat_header(machine, seat)
+        }),
         status: Some(if view.ready {
             Pill {
                 text: "Ready".to_owned(),
@@ -1529,7 +1565,7 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
         }),
         heading: Some("At the table".to_owned()),
         lead: Some(lead),
-        showcase: showcase(view),
+        showcase: hero_showcase,
         table: table_cards(view, None),
         // How the last day ended stays in view at the table until the next day starts; a start
         // that failed says why.
@@ -1555,6 +1591,11 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
             })
         }),
         buttons,
+        confirm: machine.confirm(),
+        session_pool_micro_usd: view
+            .session_pool
+            .as_ref()
+            .map(|pool| pool.balance_micro_usd),
         ..JoinScreen::default()
     })
 }

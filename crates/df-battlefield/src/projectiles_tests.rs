@@ -2,6 +2,24 @@ use crate::projectiles::{Flight, add_missile, distance, miss_point, spin_at, spi
 use crate::vfx::Model;
 
 #[test]
+fn both_cord_segments_reach_the_nock_and_their_respective_ends() {
+    let mut mesh = Vec::new();
+    let top = [0.5, 1.8, 0.];
+    let hand = [0., 1., 0.1];
+    let bottom = [0.45, 0.2, 0.];
+    crate::projectiles::add_string(&mut mesh, top, hand, bottom);
+    for (segment, end) in mesh.chunks_exact(mesh.len() / 2).zip([top, bottom]) {
+        for target in [hand, end] {
+            assert!(
+                segment
+                    .iter()
+                    .any(|v| (0..3).all(|i| (v[i] - target[i]).abs() < 0.004))
+            );
+        }
+    }
+}
+
+#[test]
 fn a_flight_runs_from_its_start_to_its_end_rising_its_arc_at_the_middle() {
     let flight = Flight {
         from: [0.0, 1.0, 0.0],
@@ -45,7 +63,7 @@ fn thrown_blades_spin_and_arrows_fly_straight() {
 }
 
 #[test]
-fn every_model_is_lit_boxes_whose_vertex_count_does_not_change_in_flight() {
+fn every_model_keeps_a_fixed_set_of_triangles_throughout_flight() {
     for model in [
         Model::Arrow,
         Model::Quarrel,
@@ -59,8 +77,8 @@ fn every_model_is_lit_boxes_whose_vertex_count_does_not_change_in_flight() {
         let mut later = Vec::new();
         add_missile(&mut later, model, [3.0, 1.4, 0.0], [0.8, 0.6, 0.0], 2.0);
         assert!(
-            !start.is_empty() && start.len() % 36 == 0,
-            "{model:?} is whole boxes"
+            !start.is_empty() && start.len().is_multiple_of(3),
+            "{model:?} is whole triangles"
         );
         assert_eq!(start.len(), later.len());
         let reach = start
@@ -71,5 +89,35 @@ fn every_model_is_lit_boxes_whose_vertex_count_does_not_change_in_flight() {
             reach < 1.2,
             "{model:?} is missile-sized, reaching {reach} m"
         );
+    }
+}
+
+#[test]
+fn fletched_profiles_have_distinct_silhouettes_and_stable_history() {
+    let profile = |model, base| {
+        let mut v = Vec::new();
+        add_missile(&mut v, model, base, [0.0, 0.0, 1.0], 0.0);
+        v
+    };
+    let span = |v: &[crate::figures::Vertex]| {
+        let tip = v.iter().map(|p| p[2]).fold(0.0, f32::max);
+        let rear = v.iter().map(|p| p[2]).fold(0.0, f32::min);
+        assert!(
+            v.iter()
+                .filter(|p| p[2] == tip)
+                .all(|p| p[0] == 0.0 && p[1] == 0.0)
+        );
+        tip - rear
+    };
+    let arrow = profile(Model::Arrow, [0.0; 3]);
+    let bolt = profile(Model::Quarrel, [0.0; 3]);
+    assert!(span(&arrow) > 1.4 * span(&bolt));
+    for model in [Model::Arrow, Model::Quarrel] {
+        let now = profile(model, [0.0; 3]);
+        let moved = profile(model, [2.0, 0.0, 0.0]);
+        for (a, b) in now.iter().zip(moved) {
+            assert!((a[0] + 2.0 - b[0]).abs() < 1e-6);
+            assert_eq!(a[1..], b[1..]);
+        }
     }
 }

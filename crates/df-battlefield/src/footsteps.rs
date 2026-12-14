@@ -1,6 +1,7 @@
 //! Dust kicked up by walking figures, for ambience: a small, soft, low puff at each footfall of
 //! every figure walking or running on the grid (a hero or a monster, a rigged model or a
-//! sprite), and a heavier one where a figure falls. Steps are found from the distance each figure
+//! sprite), and a heavier one where a figure falls. Rigged actors report skinned sole
+//! contacts. Other steps are found from the distance each figure
 //! travels between frames (one every `WALK_STEP_M`, `RUN_STEP_M` at a run), alternating to each
 //! side of its path, on the grid's floor where it stepped. The puffs never change where or when a
 //! figure moves; at most `MOST_PUFFS` live at once. Each walk is logged once as
@@ -57,6 +58,8 @@ pub struct Walker<'a> {
     pub base: [f32; 3],
     pub size: CreatureSize,
     pub pose: Pose,
+    /// A rigged route reports real contacts through `plant` after posing.
+    pub measured_since: Option<f64>,
 }
 
 /// One puff of dust.
@@ -113,6 +116,11 @@ impl Default for Footsteps {
 }
 
 impl Footsteps {
+    pub fn clear(&mut self) {
+        self.tracks.clear();
+        self.puffs.clear();
+    }
+
     /// Puts the steps on `grid`'s floor.
     pub fn set_grid(&mut self, grid: &GridView) {
         self.grid = Some(grid.clone());
@@ -177,7 +185,17 @@ impl Footsteps {
                 now_ms,
             );
         }
-        if moved > 1e-3 && moved <= LEAP_M && elapsed_s > 0.0 {
+        if let Some(start) = walker.measured_since
+            && walker.pose == Pose::Standing
+        {
+            if track.walk.is_none_or(|(prior, _)| prior != start) {
+                track.walk = Some((start, 0));
+            }
+        } else if moved > 1e-3
+            && moved <= LEAP_M
+            && elapsed_s > 0.0
+            && walker.pose == Pose::Standing
+        {
             let going = [dx / moved, dz / moved];
             let running = moved / elapsed_s > RUN_MPS;
             let spacing = if running { RUN_STEP_M } else { WALK_STEP_M };
@@ -226,6 +244,23 @@ impl Footsteps {
         track.pose = walker.pose;
     }
 
+    /// A rig already supplies a draped floor height and exact landing point.
+    pub fn plant(&mut self, walker: &Walker<'_>, heading: f32, running: bool, now_ms: f64) {
+        if let Some(track) = self.tracks.get_mut(walker.id)
+            && let Some((_, steps)) = &mut track.walk
+        {
+            *steps += 1;
+        }
+        self.puff(
+            walker.base,
+            [heading.sin(), heading.cos()],
+            if running { RUN_SCALE } else { 1. },
+            PUFF_MS,
+            walker,
+            now_ms,
+        );
+    }
+
     /// A puff at `at` (its floor found on the grid) by `walker` going `going`.
     fn puff(
         &mut self,
@@ -240,7 +275,11 @@ impl Footsteps {
         if strength <= 0.0 {
             return;
         }
-        let floor = self.floor_at(at).unwrap_or(at[1]);
+        let floor = if walker.measured_since.is_some() {
+            at[1]
+        } else {
+            self.floor_at(at).unwrap_or(at[1])
+        };
         if self.puffs.len() >= MOST_PUFFS {
             self.puffs.pop_front();
         }

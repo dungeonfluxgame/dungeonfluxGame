@@ -161,6 +161,11 @@ function M.next(ctx)
             turn.round = turn.round + 1
             state.set_turn(turn)
             state.emit(ctx, "round_start", { round = turn.round })
+            local reserve = ecs.get_resource("battle.reinforcements")
+            if reserve and reserve.round and turn.round >= reserve.round and not outcome.decided(ctx) then
+                require("rules.reinforcements").arrive(ctx, turn, reserve.enemies)
+                state.set_turn(turn)
+            end
             M.round_start(ctx)
         end
         turn.active = turn.order[turn.index]

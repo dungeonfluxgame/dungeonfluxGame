@@ -58,7 +58,7 @@ fn check_budget_exhausted(exhausted: &Option<Arc<AtomicBool>>) -> mlua::Result<(
     Ok(())
 }
 
-fn charge_host_budget(
+pub(crate) fn charge_host_budget(
     lua: &Lua,
     exhausted: &Option<Arc<AtomicBool>>,
     cost: u64,
@@ -244,6 +244,7 @@ use crate::{
     limits::{
         FEED_EVENTS, MAXIMUM_DICE_PER_ROLL, MAXIMUM_DIE_SIDES, MAXIMUM_REMEMBERED_SIGHT_LINES,
     },
+    motion::{BattleMotions, motion_table},
     snapshot::{FEED_RESOURCE, Feed},
     trace::Tape,
 };
@@ -262,6 +263,10 @@ pub(crate) struct HostState {
     pub(crate) sight_lines: RefCell<SightLines>,
     /// The tick that may wait for a phone's dice, while one runs (`crate::battle`).
     pub(crate) held: RefCell<Option<HeldTick>>,
+    /// What `host.motion` answers from; `None` for a battle without a motion database.
+    pub(crate) motions: RefCell<Option<BattleMotions>>,
+    /// The battle's seed, for the takes `host.motion.play` chooses: never the dice stream.
+    pub(crate) motion_seed: u64,
 }
 
 impl HostState {
@@ -488,6 +493,7 @@ pub(crate) fn install_host_api(
         })?,
     )?;
     host.set("grid", grid_table(lua, state, &budget_exhausted)?)?;
+    host.set("motion", motion_table(lua, state, &budget_exhausted)?)?;
     let log_state = Rc::clone(state);
     let log_exhausted = budget_exhausted.clone();
     let log_unheld = unheld_log_budget;
@@ -856,6 +862,14 @@ fn record_line(
     Ok(state.write_line_bounded(lua, unheld_budget, kind, fields))
 }
 
+/// A line the host itself writes during a script's call (a motion cue): kept with a held tick
+/// and bounded outside one, as the script's own `host.log` lines are.
+pub(crate) fn record_host_line(lua: &Lua, state: &HostState, head: &str, fields: &JsonValue) {
+    if let Some(budget) = lua.app_data_ref::<Rc<UnheldLogBudget>>() {
+        state.write_line_bounded(lua, &budget, head, fields);
+    }
+}
+
 /// Writes `BATTLE <head> k=v ...` through the host's audit log, keys in order.
 pub(crate) fn write_line(head: &str, fields: &JsonValue) {
     df_observe::record_audit_line("BATTLE", line_text(head, fields));
@@ -992,6 +1006,8 @@ mod bounded_json_tests {
             grid: RefCell::new(Arc::new(FlatGrid::new(10, 10))),
             sight_lines: RefCell::new(SightLines::default()),
             held: RefCell::new(None),
+            motions: RefCell::new(None),
+            motion_seed: 1,
         })
     }
 

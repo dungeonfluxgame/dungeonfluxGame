@@ -54,6 +54,17 @@ pub fn file_path(
     Some(library.join(manifest.sources.get(source)?).join(path))
 }
 
+/// A bare relative asset directory such as `battle` has an empty
+/// parent. Resolve that parent as the working directory so the sound
+/// and music routes can still canonicalize and check the shared root.
+pub(crate) fn shared_root(assets: &FilePath) -> &FilePath {
+    match assets.parent() {
+        Some(parent) if parent.as_os_str().is_empty() => FilePath::new("."),
+        Some(parent) => parent,
+        None => assets,
+    }
+}
+
 /// Resolves `(containment_root, candidate_path)` for `file`, verifying that the source directory
 /// remains inside the shared assets root (never escaping via `..` or symlinks).
 fn file_root_and_path(
@@ -71,7 +82,7 @@ fn file_root_and_path(
     let (source, rel_path) = split_file(file)?;
     let source_spec = manifest.sources.get(source)?;
     let source_root = library.join(source_spec);
-    let allowed_base = assets_directory.parent().unwrap_or(assets_directory);
+    let allowed_base = shared_root(assets_directory);
     let canonical_base = std::fs::canonicalize(allowed_base).ok()?;
     let canonical_source = std::fs::canonicalize(&source_root).ok()?;
     if !canonical_source.starts_with(&canonical_base) {

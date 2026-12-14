@@ -4,16 +4,23 @@
 //!
 //! Chunks are fetched and decoded in Rust on the page thread (no worker scripts): a single-SOG
 //! level is one chunk, a streamed level asks for the chunks its view needs, a few at a time.
+//!
+//! Every level has a sky behind its splats, so no gap in a scan shows black: CounterSplat's
+//! procedural sky at once, then the HDRI panorama the environments manifest gives the level (or
+//! its default) once it is fetched and decoded. A panorama that cannot be had leaves the
+//! procedural sky; it never holds up the level's load.
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::rc::Rc;
 
 use wasm_bindgen_futures::spawn_local;
 
+use countersplat_assets::environment::decode_hdr;
 use countersplat_assets::lod::LodMeta;
 use countersplat_assets::sog::{self, Bundle};
 use countersplat_render::camera::{self, Mat4};
+use countersplat_render::env::{self, Cubemap, Sky, SkyLook};
 use countersplat_render::scene::{self, GsplatScene, Pipelines, View};
 use countersplat_render::sort::{self, Cutout};
 use countersplat_render::stream::{DrawRegion, LevelStream, StreamSettings};
@@ -22,7 +29,10 @@ use countersplat_render::worker_decode::StagedChunk;
 use crate::camera::CameraFrame;
 use crate::fetch;
 use crate::view_cut::{self, ViewCut};
-use crate::wire::{GridView, LevelEntry, LevelFormat, level_file_address};
+use crate::wire::{
+    ENVIRONMENT_MANIFEST_FILE, GridView, LevelEntry, LevelFormat, environment_file_address,
+    level_file_address,
+};
 
 /// Chunks fetched and decoded at once.
 const MAXIMUM_CHUNKS_IN_FLIGHT: usize = 4;
@@ -34,6 +44,52 @@ const STREAMED_POOL_MAXIMUM: u32 = 6_000_000;
 const DEPTH_ALPHA_CLIP: f32 = 0.5;
 /// The chunk folder a single-SOG level is given in its one-leaf tree.
 const SINGLE_FOLDER: &str = "single";
+/// The sky's cubemap face size in texels for a fetched panorama, and the procedural sky's
+/// panorama and face sizes: small, so the page thread converts them quickly.
+const SKY_FACE_TEXELS: usize = 256;
+const PROCEDURAL_SKY_TEXELS: (usize, usize, usize) = (256, 128, 128);
+/// The procedural sky's sun direction (world space, toward the sun) and its exposure.
+const PROCEDURAL_SUN: [f32; 3] = [0.35, 0.72, 0.55];
+const PROCEDURAL_EXPOSURE: f32 = 1.0;
+/// The earth shown below the horizon (linear radiance before exposure) where a skybox names none:
+/// a warm, dim ground bounce, so a gap in a scan's ground never reads as blue water or a pit.
+const DEFAULT_GROUND_RGB: [f32; 3] = [0.16, 0.13, 0.10];
+
+/// The battle's HDRI skybox library (`assets/battle/environments/manifest.json`): each skybox by
+/// id, the one each level uses by its id, and the default for any other.
+#[derive(Debug, serde::Deserialize)]
+struct EnvironmentManifest {
+    default: String,
+    skyboxes: BTreeMap<String, Skybox>,
+    #[serde(default)]
+    levels: BTreeMap<String, String>,
+}
+
+/// One skybox: its panorama file in the environments folder, how far it is turned about the
+/// vertical, its exposure and the ground shown below its horizon (`DEFAULT_GROUND_RGB` unless
+/// named).
+#[derive(Debug, Clone, serde::Deserialize)]
+struct Skybox {
+    file: String,
+    #[serde(default)]
+    rotation_deg: f32,
+    exposure: f32,
+    #[serde(default = "default_ground_rgb")]
+    ground_rgb: [f32; 3],
+}
+
+fn default_ground_rgb() -> [f32; 3] {
+    DEFAULT_GROUND_RGB
+}
+
+/// The sky drawn behind the splats, and how (its exposure, turn and ground), plus the CPU
+/// cubemap retained for PBR Image-Based Lighting.
+struct Backdrop {
+    sky: Sky,
+    look: SkyLook,
+    cubemap: Cubemap,
+    generation: u64,
+}
 
 /// Why a level could not be loaded.
 #[derive(Debug)]
@@ -104,20 +160,34 @@ impl Cutaway {
     }
 }
 
-/// `cut` as the renderer takes it, for an eye at `eye` (its near clearing depends on the eye).
-fn renderer_view_cut(cut: &ViewCut, eye: [f32; 3]) -> sort::ViewCut {
+/// `cut` as the renderer takes it, for an eye at `eye` (its floor test needs the eye's height).
+fn renderer_view_cut(cut: &ViewCut, frame: &CameraFrame) -> sort::ViewCut {
+    let eye = frame.eye;
+    let mut holes = [sort::CutHole::default(); sort::MAX_HOLES];
+    for (slot, hole) in holes.iter_mut().zip(cut.holes()) {
+        *slot = sort::CutHole {
+            centre: hole.centre,
+            radius: hole.radius_m,
+            floor_y: hole.floor_y_m,
+            strength: hole.strength,
+        };
+    }
     sort::ViewCut {
-        from: cut.from,
-        from_radius: cut.from_radius_m,
-        to: cut.to,
-        to_radius: cut.to_radius_m,
-        near_clear: cut.near_clear_m(eye),
-        floor_y: cut.floor_y_m,
+        holes,
+        hole_count: u32::try_from(cut.count.min(sort::MAX_HOLES)).unwrap_or(0),
+        eye_y: eye[1],
+        lens_guard: cut.lens_guard(),
+        floor_guard: cut.floor_guard_in_view(eye[1], frame.view[6], frame.projection[5].recip()),
+        guard_band: cut.guard_band(),
         depth_margin: view_cut::DEPTH_MARGIN_M,
+        depth_fade: view_cut::DEPTH_FADE_M,
+        near_cone_radius: view_cut::NEAR_CONE_RADIUS_M,
         edge: view_cut::EDGE_M,
         splat_reach: view_cut::SPLAT_REACH_M,
         big_splat: view_cut::BIG_SPLAT_M,
-        strength: cut.strength,
+        low_rise: view_cut::LOW_RISE_KEPT_M,
+        ground_up: view_cut::GROUND_UP_SHARE,
+        ground_flat: view_cut::GROUND_FLAT_SHARE,
     }
 }
 
@@ -140,6 +210,8 @@ pub struct SplatLevel {
     in_flight: usize,
     /// The view cutaway the next draws leave out (`set_view_cut`).
     view_cut: Option<ViewCut>,
+    /// The sky behind the splats: the procedural one until the level's panorama replaces it.
+    backdrop: Rc<RefCell<Option<Backdrop>>>,
 }
 
 impl SplatLevel {
@@ -149,6 +221,16 @@ impl SplatLevel {
         queue: &wgpu::Queue,
         color_format: wgpu::TextureFormat,
         entry: &LevelEntry,
+    ) -> Result<Self, SplatError> {
+        Self::load_scene(device, queue, color_format, entry, false).await
+    }
+
+    pub async fn load_scene(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        color_format: wgpu::TextureFormat,
+        entry: &LevelEntry,
+        outdoors: bool,
     ) -> Result<Self, SplatError> {
         let manifest = fetch::bytes(&level_file_address(&entry.id, entry.format.manifest_file()))
             .await
@@ -165,7 +247,9 @@ impl SplatLevel {
             keep_s: 2.5,
             near_lod0_m: 12.0,
             center_lod0_m: 1000.0,
-            offscreen_keep_m: 12.0,
+            // Keep the far side of a tactical grid resident at coarse detail
+            // so a reverse angle never starts with a blank patch of ground.
+            offscreen_keep_m: 42.0,
             allow_fade_cuts: false,
             max_in_flight: MAXIMUM_CHUNKS_IN_FLIGHT,
             cache_chunks: 16,
@@ -187,6 +271,19 @@ impl SplatLevel {
         )
         .map_err(|error| SplatError::Renderer(error.to_string()))?;
         stream.init_pool(&pool, queue);
+        let backdrop = Rc::new(RefCell::new(procedural_backdrop(
+            device,
+            queue,
+            color_format,
+        )));
+        spawn_local(fetch_backdrop(
+            device.clone(),
+            queue.clone(),
+            color_format,
+            entry.id.clone(),
+            outdoors,
+            Rc::clone(&backdrop),
+        ));
         let model = if entry.rotate_z_180 {
             [
                 -1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
@@ -205,6 +302,7 @@ impl SplatLevel {
             decoded: Rc::new(RefCell::new(VecDeque::new())),
             in_flight: 0,
             view_cut: None,
+            backdrop,
         })
     }
 
@@ -282,7 +380,7 @@ impl SplatLevel {
         let view_cut = self
             .view_cut
             .as_ref()
-            .map(|cut| renderer_view_cut(cut, frame.eye));
+            .map(|cut| renderer_view_cut(cut, frame));
         self.pool.prepare_with_cuts(
             queue,
             encoder,
@@ -294,6 +392,16 @@ impl SplatLevel {
         {
             let mut pass =
                 scene::color_pass(encoder, color, depth, true, true, "battlefield splats");
+            // The sky first, at the far plane without writing depth: the splats draw over it.
+            if let Some(backdrop) = self.backdrop.borrow().as_ref() {
+                backdrop.sky.draw_looking(
+                    queue,
+                    &mut pass,
+                    &frame.view,
+                    &frame.projection,
+                    backdrop.look,
+                );
+            }
             self.pool.draw_color(&mut pass, &self.pipelines);
         }
         // The colour pass tests depth without writing it; the overlay is tested against this.
@@ -305,6 +413,175 @@ impl SplatLevel {
     pub fn resident_splats(&self) -> u32 {
         self.stream.stats().resident_splats
     }
+
+    pub fn streaming(&self) -> bool {
+        self.in_flight != 0
+            || !self.decoded.borrow().is_empty()
+            || self.stream.stats().chunks_in_flight > 0
+    }
+
+    /// Start a moving demo once the opening terrain has been uploaded.
+    /// The finest requested LOD can exceed the pool budget indefinitely.
+    /// Reserve the stricter settled check for freezing a still image.
+    pub fn playable(&self) -> bool {
+        let stats = self.stream.stats();
+        stats.resident_splats > 0
+            && (stats.leaves_empty == 0
+                || u64::from(stats.resident_splats) * 100 >= stats.wanted_splats * 96
+                || (self.in_flight == 0
+                    && self.decoded.borrow().is_empty()
+                    && stats.chunks_in_flight == 0))
+    }
+
+    /// After drawing, can a stationary showcase keep this exact image until
+    /// the view or sky changes? Never freeze a partial upload or crossfade.
+    pub fn settled(&self) -> bool {
+        if self.in_flight != 0 || !self.decoded.borrow().is_empty() {
+            return false;
+        }
+        let stats = self.stream.stats();
+        stats.fading == 0
+            && stats.leaves_pending == 0
+            && stats.leaves_empty == 0
+            && stats.chunks_in_flight == 0
+    }
+
+    /// If the level's skybox cubemap has updated since `last_generation`, invokes `apply` with
+    /// `(cubemap, exposure, rotation_degrees)` and returns the new generation number.
+    pub fn sync_pbr_environment<F>(&self, last_generation: u64, apply: F) -> u64
+    where
+        F: FnOnce(&Cubemap, f32, f32),
+    {
+        let backdrop = self.backdrop.borrow();
+        let Some(backdrop) = backdrop.as_ref() else {
+            return last_generation;
+        };
+        if backdrop.generation <= last_generation {
+            return last_generation;
+        }
+        apply(
+            &backdrop.cubemap,
+            backdrop.look.exposure,
+            backdrop.look.rotation_degrees,
+        );
+        backdrop.generation
+    }
+}
+
+/// CounterSplat's procedural sky for a colour target of `color_format`; `None` (and a warning)
+/// if the GPU refuses it.
+fn procedural_backdrop(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    color_format: wgpu::TextureFormat,
+) -> Option<Backdrop> {
+    let (width, height, face) = PROCEDURAL_SKY_TEXELS;
+    let panorama = env::procedural(width, height, PROCEDURAL_SUN);
+    let built = env::try_to_cubemap(&panorama, face, 0.0).and_then(|cubemap| {
+        let sky = Sky::try_new(device, queue, &cubemap, color_format)?;
+        Ok((sky, cubemap))
+    });
+    match built {
+        Ok((sky, cubemap)) => Some(Backdrop {
+            sky,
+            look: SkyLook {
+                exposure: PROCEDURAL_EXPOSURE,
+                rotation_degrees: 0.0,
+                ground: Some(DEFAULT_GROUND_RGB),
+            },
+            cubemap,
+            generation: 1,
+        }),
+        Err(error) => {
+            web_sys::console::warn_1(&format!("BATTLE sky procedural refused: {error}").into());
+            None
+        }
+    }
+}
+
+/// Fetches the environments manifest, then the panorama it gives `level` (or its default), and
+/// puts it in `backdrop` for a colour target of `color_format`. On any failure the procedural sky
+/// stays, and the reason is logged.
+async fn fetch_backdrop(
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    color_format: wgpu::TextureFormat,
+    level: String,
+    outdoors: bool,
+    backdrop: Rc<RefCell<Option<Backdrop>>>,
+) {
+    match level_backdrop(&device, &queue, color_format, &level, outdoors).await {
+        Ok(fetched) => {
+            web_sys::console::info_1(
+                &format!(
+                    "BATTLE sky level={level} exposure={} rotation_deg={} ground={:?}",
+                    fetched.look.exposure, fetched.look.rotation_degrees, fetched.look.ground
+                )
+                .into(),
+            );
+            *backdrop.borrow_mut() = Some(fetched);
+        }
+        Err(error) => web_sys::console::warn_1(
+            &format!("BATTLE sky level={level} kept the procedural sky: {error}").into(),
+        ),
+    }
+}
+
+/// `level`'s panorama sky from the environments manifest, or why it could not be had.
+async fn level_backdrop(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    color_format: wgpu::TextureFormat,
+    level: &str,
+    outdoors: bool,
+) -> Result<Backdrop, String> {
+    let manifest: EnvironmentManifest =
+        fetch::json(&environment_file_address(ENVIRONMENT_MANIFEST_FILE))
+            .await
+            .map_err(|error| format!("manifest: {error}"))?;
+    let id = manifest.levels.get(level).unwrap_or(&manifest.default);
+    let skybox = manifest
+        .skyboxes
+        .get(id)
+        .or_else(|| manifest.skyboxes.get(&manifest.default))
+        .ok_or_else(|| format!("no skybox {id}"))?;
+    let bytes = fetch::bytes(&environment_file_address(&skybox.file))
+        .await
+        .map_err(|error| format!("{}: {error}", skybox.file))?;
+    let panorama = decode_hdr(&bytes).map_err(|error| format!("{}: {error}", skybox.file))?;
+    let cubemap = env::try_to_cubemap(&panorama, SKY_FACE_TEXELS, 0.0)?;
+    // Render the distant landscape behind the scan. Keep the original HDR
+    // lighting for PBR, including reflections on faces and polished armour.
+    let sky = if outdoors {
+        let mut horizon = cubemap.clone();
+        for face in [0, 1, 3, 4, 5] {
+            let step = 2. / horizon.size as f32;
+            for (index, pixel) in horizon.faces[face].iter_mut().enumerate() {
+                let v = (index / horizon.size) as f32 * step + step * 0.5 - 1.;
+                if face != 3 && v < -0.34 {
+                    continue;
+                }
+                let u = (index % horizon.size) as f32 * step + step * 0.5 - 1.;
+                let ray = env::face_direction(face, u, v);
+                *pixel = crate::highlands::distant(ray, *pixel, skybox.ground_rgb);
+            }
+        }
+        Sky::try_new(device, queue, &horizon, color_format)?
+    } else {
+        Sky::try_new(device, queue, &cubemap, color_format)?
+    };
+    Ok(Backdrop {
+        sky,
+        look: SkyLook {
+            exposure: skybox.exposure,
+            rotation_degrees: skybox.rotation_deg,
+            // The outdoor cube already includes its own ground. A second
+            // flat fill in Sky would erase it below the first few degrees.
+            ground: (!outdoors).then_some(skybox.ground_rgb),
+        },
+        cubemap,
+        generation: 2,
+    })
 }
 
 /// A single SOG as a one-leaf, one-detail tree (as CounterSplat's browser host does), its one
@@ -387,8 +664,12 @@ pub fn depth_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Tex
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: countersplat_render::DEPTH_FORMAT,
-            // The motion blur reads it.
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            // Motion blur reads this. The creator restores static scene depth
+            // here before the animated foreground writes its own depth.
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         })
         .create_view(&Default::default())

@@ -3,6 +3,24 @@ use crate::feel::Kick;
 use crate::vfx_play::{Landing, LandingKind};
 use crate::wire::{CombatantView, CreatureSize, FeedLine, Side};
 
+#[test]
+fn damage_and_fall_keep_the_matte_through_roll_delay_and_slow_motion() {
+    use crate::beats::{FALL_INSERT_MS, NUMBER_MS, ReactionMatte};
+    let mut bars = ReactionMatte::default();
+    bars.schedule(400., 650., NUMBER_MS);
+    bars.schedule(1290., 650., FALL_INSERT_MS);
+    assert!(!bars.active(390., 700.));
+    assert!(bars.active(450., 770.));
+    assert!(bars.active(1290., 1600.));
+    assert!(bars.active(1951., 2400.));
+    assert!(bars.active(2369., 2600.));
+    assert!(!bars.active(2370., 2601.));
+    bars.schedule(2450., 3000., NUMBER_MS);
+    assert!(!bars.active(2500., 2999.));
+    assert!(bars.active(2600., 3000.));
+    assert!(!bars.active(4100., 4500.));
+}
+
 fn combatant(id: &str, hit_points: i64, conditions: &[&str]) -> CombatantView {
     CombatantView {
         id: id.to_owned(),
@@ -53,6 +71,80 @@ fn context_beats(
 }
 
 #[test]
+fn damage_stays_over_the_same_shoulder_during_a_dolly() {
+    let size = [96., 40.];
+    let view = (1280., 720.);
+    let offset = Some((174., 0.));
+    for x in [659., 643., 639., 610.] {
+        let [l, t, _, _] =
+            crate::beats::follow_number([x, 240.], size, view, false, &[], offset).unwrap();
+        assert_eq!([l, t], [x + 126., 220.]);
+    }
+    let rail = [[960., 0., 320., 720.]];
+    let [l, _, w, _] =
+        crate::beats::follow_number([790., 210.], size, view, false, &rail, offset).unwrap();
+    assert!(l + w <= 960.);
+}
+
+#[test]
+fn close_hit_can_clear_a_large_defenders_chest() {
+    let [x, _, w, _] = crate::beats::number_slot(
+        [550., 320.],
+        [110., 42.],
+        (1280., 720.),
+        false,
+        &[[410., 130., 280., 350.]],
+    )
+    .unwrap();
+    assert!(x + w <= 410. || x >= 690.);
+}
+
+#[test]
+fn blast_includes_the_far_corner_of_a_large_defender() {
+    let mut actor = combatant("giant", 70, &[]);
+    actor.size = CreatureSize::Large;
+    actor.col = 5;
+    actor.row = 9;
+    let mut area = crate::wire::AreaView {
+        shape: "sphere".into(),
+        origin: [7, 11],
+        origin_h_m: 0.,
+        size_ft: 5,
+        squares: vec![[6, 10]],
+        damage_type: Some("fire".into()),
+    };
+    assert!(area.intersects(&actor));
+    area.squares = vec![[7, 10], [4, 9], [5, 8]];
+    assert!(!area.intersects(&actor));
+}
+
+#[test]
+fn clustered_numbers_never_overlap_in_the_tower_blast() {
+    let mut reserved = vec![[885., 0., 395., 720.], [40., 490., 360., 205.]];
+    for (x, y) in [
+        (450., 270.),
+        (460., 292.),
+        (500., 355.),
+        (500., 356.),
+        (575., 402.),
+        (622., 332.),
+        (688., 355.),
+        (712., 392.),
+        (708., 414.),
+    ] {
+        let rect =
+            crate::beats::number_slot([x, y], [82., 49.], (1280., 720.), true, &reserved).unwrap();
+        let [l, t, w, h] = rect;
+        assert!(
+            reserved
+                .iter()
+                .all(|&[a, b, c, d]| l + w <= a || l >= a + c || t + h <= b || t >= b + d)
+        );
+        reserved.push(rect);
+    }
+}
+
+#[test]
 fn a_hit_shakes_and_shows_its_damage_when_the_blow_lands() {
     let before = [combatant("goblin", 10, &[])];
     let after = [combatant("goblin", 4, &[])];
@@ -76,6 +168,85 @@ fn a_hit_shakes_and_shows_its_damage_when_the_blow_lands() {
     assert_eq!(number.kind, NumberKind::Damage(6));
     assert!(number.critical);
     assert_eq!(number.family, Some(3));
+}
+
+#[test]
+fn a_blast_keeps_the_fall_in_its_wide_shot_and_preserves_an_unrelated_insert() {
+    use crate::wire::{AreaView, CoverView, ShotView};
+    let line = FeedLine {
+        seq: 4,
+        kind: "spell_cast".into(),
+        text: String::new(),
+        actor: Some("mage".into()),
+        target: None,
+        path: vec![],
+        cue: None,
+        motions: vec![],
+        area: Some(AreaView {
+            shape: "sphere".into(),
+            origin: [1, 2],
+            origin_h_m: 0.,
+            size_ft: 20,
+            squares: vec![[1, 2], [1, 3]],
+            damage_type: Some("fire".into()),
+        }),
+        shots: ["a", "b"]
+            .map(|id| ShotView {
+                target: id.into(),
+                cover: CoverView::None,
+                hit: None,
+                critical: false,
+            })
+            .to_vec(),
+    };
+    let before = ["a", "b", "c"].map(|id| combatant(id, 10, &[]));
+    let after = ["a", "b", "c"].map(|id| combatant(id, 0, &["dead"]));
+    let out = context_beats(&before, &after, &[&line], &[]);
+    let recipients = out
+        .iter()
+        .filter_map(|b| b.number.as_ref()?.recipient.as_deref())
+        .collect::<Vec<_>>();
+    assert_eq!(recipients, ["a", "b"]);
+    assert_eq!(
+        out.iter()
+            .filter(|b| matches!(b.kick, Some(Kick::Hit { .. })))
+            .count(),
+        2,
+        "one shared hit and the separate strike"
+    );
+    let inserts = out
+        .iter()
+        .filter_map(|b| match &b.kick {
+            Some(Kick::Death { id }) => Some(id.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(inserts, ["c"]);
+    assert_eq!(out.iter().filter(|b| b.number.is_some()).count(), 3);
+    let pair = context_beats(&before[..2], &after[..2], &[&line], &[]);
+    assert!(
+        !pair
+            .iter()
+            .any(|b| matches!(b.kick, Some(Kick::Death { .. })))
+    );
+
+    let one = [after[0].clone(), combatant("b", 3, &[])];
+    let hits = [
+        strike("a", 1700., Some(true), false),
+        strike("b", 1700., Some(true), false),
+    ];
+    let blast = context_beats(&before[..2], &one, &[&line], &hits);
+    let mut inserts = blast
+        .iter()
+        .filter(|b| matches!(&b.kick, Some(Kick::Death { id }) if id == "a"));
+    assert_eq!(inserts.next().unwrap().at_ms, 1970.);
+    assert!(inserts.next().is_none());
+    let results = blast
+        .iter()
+        .filter(|b| b.number.is_some())
+        .map(|b| b.at_ms)
+        .collect::<Vec<_>>();
+    assert_eq!(results, [1700., 1700.]);
 }
 
 #[test]
@@ -119,6 +290,51 @@ fn a_miss_says_so_a_heal_breathes_and_a_fall_gets_its_beat() {
 }
 
 #[test]
+fn a_lethal_hit_reports_the_result_without_a_second_damage_total() {
+    for (conditions, result) in [
+        (&["dead"][..], NumberKind::Defeated),
+        (&["unconscious"][..], NumberKind::Down),
+    ] {
+        let out = context_beats(
+            &[combatant("a", 6, &[])],
+            &[combatant("a", 0, conditions)],
+            &[],
+            &[strike("a", 1200., Some(true), false)],
+        );
+        let number = out.iter().find_map(|b| b.number.as_ref()).unwrap();
+        assert_eq!(number.kind, result);
+    }
+}
+
+#[test]
+fn a_miss_with_mastery_damage_shows_one_graze_at_contact() {
+    let before = [combatant("a", 10, &[])];
+    let after = [combatant("a", 7, &[])];
+    let lines = [(4, "attack_roll"), (5, "mastery"), (6, "damage")].map(|(seq, k)| FeedLine {
+        seq,
+        kind: k.into(),
+        text: String::new(),
+        actor: Some("hero".into()),
+        target: Some("a".into()),
+        path: Vec::new(),
+        shots: Vec::new(),
+        area: None,
+        cue: None,
+        motions: Vec::new(),
+    });
+    let fresh = lines.iter().collect::<Vec<_>>();
+    let out = context_beats(
+        &before,
+        &after,
+        &fresh,
+        &[strike("a", 1500., Some(false), false)],
+    );
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].at_ms, 1500.);
+    assert_eq!(out[0].number.as_ref().unwrap().kind, NumberKind::Graze(3));
+}
+
+#[test]
 fn a_push_nudges_the_camera_the_way_its_creature_went() {
     let before = [combatant("a", 10, &[])];
     let after = [combatant("a", 10, &[])];
@@ -132,6 +348,7 @@ fn a_push_nudges_the_camera_the_way_its_creature_went() {
         shots: Vec::new(),
         area: None,
         cue: None,
+        motions: Vec::new(),
     };
     let out = context_beats(&before, &after, &[&line], &[]);
     assert_eq!(

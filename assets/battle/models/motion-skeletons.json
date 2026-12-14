@@ -1,0 +1,90 @@
+{
+  "conventions": {
+    "hymotion": {
+      "source": "HY-Motion 1.0's BVH files (the 22 body joints of SMPL-H, metres, y up, facing +Z; the zero pose is a T-pose; L_Foot and R_Foot are the toe joints and the hands end at the wrists, so there are no tips; rest stands the pelvis where straight legs and flat feet put it, over the root offset the files move it from. Rest also gives the figure the build of the game's rigs, so the upright zero pose plays as a game rig's own bind posture: SMPL's joints zig-zag up an upright back (the chest's leans 17 degrees back) and put the knee behind the hip, so rest stands the spine, neck and head joints plumb over the pelvis, each at its own height, puts each knee 4.7 degrees ahead of its hip joint and each toe joint 45 degrees below its ankle, and turns the head, which has no tip, 6.75 degrees back and 4 degrees to its right, the line a game rig's head bone keeps in an upright head. Every joint's turn in a file then carries over as a turn from that posture)",
+      "bones": {
+        "hips": ["Pelvis"],
+        "spine": ["Spine1"],
+        "chest": ["Spine2"],
+        "upper_chest": ["Spine3"],
+        "neck": ["Neck"],
+        "head": ["Head"],
+        "left_shoulder": ["L_Collar"],
+        "left_upper_arm": ["L_Shoulder"],
+        "left_lower_arm": ["L_Elbow"],
+        "left_hand": ["L_Wrist"],
+        "right_shoulder": ["R_Collar"],
+        "right_upper_arm": ["R_Shoulder"],
+        "right_lower_arm": ["R_Elbow"],
+        "right_hand": ["R_Wrist"],
+        "left_upper_leg": ["L_Hip"],
+        "left_lower_leg": ["L_Knee"],
+        "left_foot": ["L_Ankle"],
+        "left_toes": ["L_Foot"],
+        "right_upper_leg": ["R_Hip"],
+        "right_lower_leg": ["R_Knee"],
+        "right_foot": ["R_Ankle"],
+        "right_toes": ["R_Foot"]
+      },
+      "rest": {
+        "Pelvis": { "translation": [-0.0018, 1.005, 0.0282] },
+        "Spine1": { "translation": [0.0, 0.0941858, 0.0] },
+        "Spine2": { "translation": [0.0, 0.1226223, 0.0] },
+        "Spine3": { "translation": [0.0, 0.0802598, 0.0] },
+        "Neck": { "translation": [0.0, 0.1958301, 0.0] },
+        "Head": { "translation": [0.0, 0.0956441, 0.0], "rotation": [-0.0588956, 0.0, 0.0348884, 0.9976543] },
+        "L_Knee": { "translation": [0.0192595, -0.3773168, 0.0310211] },
+        "R_Knee": { "translation": [-0.0172759, -0.3774128, 0.031029] },
+        "L_Foot": { "translation": [0.0062, -0.0716, 0.0716] },
+        "R_Foot": { "translation": [-0.0062, -0.0716, 0.0716] }
+      }
+    },
+    "soma": {
+      "source": "NVIDIA MotionBricks' BVH files on the 30-joint SOMA skeleton (centimetres, y up, facing +Z; every joint's own X axis runs along its bone and its Z axis is its hinge, so the zero pose is no figure and rest gives the T-pose: trunk and right leg X up, Y front, Z left; left leg X down, Y back; left arm X left, Y front, Z down; right arm X left, Y back, Z up; feet 20 degrees and toes 15 degrees below level; hips where straight legs and flat feet put them. Rest also gives the figure the build of the game's rigs, so its T-pose plays as a game rig's own bind posture: the spine and neck joints stand plumb over the hips, each knee 4.7 degrees ahead of its hip joint, each ankle 7.5 degrees behind its knee and each toe joint 45 degrees below its ankle, each at its own height, and the head, which has no tip, is turned 6.75 degrees back and 4 degrees to its right, the line a game rig's head bone keeps in an upright head)",
+      "unit_m": 0.01,
+      "bones": {
+        "hips": ["Hips"],
+        "spine": ["Spine1"],
+        "chest": ["Spine2"],
+        "upper_chest": ["Chest"],
+        "neck": ["Neck1"],
+        "head": ["Head"],
+        "left_shoulder": ["LeftShoulder"],
+        "left_upper_arm": ["LeftArm"],
+        "left_lower_arm": ["LeftForeArm"],
+        "left_hand": ["LeftHand"],
+        "right_shoulder": ["RightShoulder"],
+        "right_upper_arm": ["RightArm"],
+        "right_lower_arm": ["RightForeArm"],
+        "right_hand": ["RightHand"],
+        "left_upper_leg": ["LeftLeg"],
+        "left_lower_leg": ["LeftShin"],
+        "left_foot": ["LeftFoot"],
+        "left_toes": ["LeftToeBase"],
+        "right_upper_leg": ["RightLeg"],
+        "right_lower_leg": ["RightShin"],
+        "right_foot": ["RightFoot"],
+        "right_toes": ["RightToeBase"]
+      },
+      "tips": {
+        "left_hand": ["LeftHandMiddleEnd"],
+        "right_hand": ["RightHandMiddleEnd"]
+      },
+      "rest": {
+        "Hips": { "translation": [0.0, 1.01, 0.0], "rotation": [0.5, 0.5, 0.5, 0.5] },
+        "Spine1": { "translation": [0.0500391, 0.0, 0.0] },
+        "Neck1": { "translation": [0.2631309, 0.0, 0.0] },
+        "Head": { "rotation": [0.0, 0.0348884, -0.0588956, 0.9976543] },
+        "LeftShoulder": { "rotation": [0.0, -0.7071068, 0.0, 0.7071068] },
+        "RightShoulder": { "rotation": [0.7071068, 0.0, 0.7071068, 0.0] },
+        "LeftLeg": { "rotation": [0.0, 0.0, 1.0, 0.0] },
+        "LeftShin": { "translation": [0.432292, -0.0355409, 0.0] },
+        "LeftFoot": { "translation": [0.4229861, 0.0556872, 0.0], "rotation": [0.0, 0.0, -0.5735764, 0.8191520] },
+        "LeftToeBase": { "translation": [0.0622, 0.029, 0.0], "rotation": [0.0, 0.0, -0.0436194, 0.9990482] },
+        "RightShin": { "translation": [-0.4336968, 0.0356564, 0.0] },
+        "RightFoot": { "translation": [-0.4226079, -0.0556374, 0.0], "rotation": [0.0, 0.0, -0.5735764, 0.8191520] },
+        "RightToeBase": { "translation": [-0.0622, -0.029, 0.0], "rotation": [0.0, 0.0, -0.0436194, 0.9990482] }
+      }
+    }
+  }
+}

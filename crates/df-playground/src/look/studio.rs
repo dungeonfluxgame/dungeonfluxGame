@@ -8,9 +8,9 @@
 //! action a state does not take is ignored.
 
 use crate::look::wire::{
-    ControlKind, ControlValue, LockState, LookControl, LookControls, LookDetails, LookDraft,
-    LookRefineAsk, LookStartOptions, LookStudioView, LookVersion, NoPicture, StartCard,
-    VersionState,
+    ControlKind, ControlValue, HeroModelFit, HeroModelStage, LockState, LookControl, LookControls,
+    LookDetails, LookDraft, LookRefineAsk, LookStartOptions, LookStudioView, LookVersion,
+    NoPicture, StartCard, VersionState,
 };
 use crate::overlay::Glyph;
 use crate::phone_kit::page::{
@@ -205,6 +205,42 @@ fn no_picture_block(studio: &LookStudioView) -> Option<Block> {
     };
     Some(Block::Notice {
         tone: PillTone::Warn,
+        text: text.to_owned(),
+    })
+}
+
+/// Where the hero's 3D figure stands, as the host tells it, in one line; none when it tells of
+/// no figure.
+fn model_block(studio: &LookStudioView) -> Option<Block> {
+    let text = match studio.model? {
+        HeroModelStage::Generating => "Making your hero's 3D figure for battle...",
+        HeroModelStage::Rigging => "Giving your hero's 3D figure a skeleton...",
+        HeroModelStage::FittingRig => "Fitting your hero's skeleton...",
+        HeroModelStage::AdvisingRigFit => {
+            "Still fitting your hero's skeleton; this one needs a closer look..."
+        }
+        HeroModelStage::Ready { fit: None } => "Your hero's 3D figure is ready.",
+        HeroModelStage::Ready {
+            fit: Some(HeroModelFit::Fitted | HeroModelFit::Advised),
+        } => "Your hero's 3D figure is ready for battle.",
+        HeroModelStage::Ready {
+            fit: Some(HeroModelFit::FittedWithWarnings),
+        } => {
+            "Your hero's 3D figure is ready for battle. Its build is unusual, so a few moves \
+             may look a little off."
+        }
+        HeroModelStage::Ready {
+            fit: Some(HeroModelFit::FellBack),
+        } => {
+            "Your hero's 3D figure has no working skeleton, so your hero will appear as a \
+             standee in battle."
+        }
+        HeroModelStage::Failed => {
+            "Your hero's 3D figure could not be made, so your hero will appear as a standee in \
+             battle."
+        }
+    };
+    Some(Block::Paragraph {
         text: text.to_owned(),
     })
 }
@@ -649,9 +685,9 @@ impl LookPage {
             ),
             _ if self.fresh => (
                 StageState::Ready,
-                "A new roll: See my hero makes a new person.",
+                "A new roll: Generate makes a new person.",
             ),
-            _ => (StageState::Ready, "Change anything, then Show the changes."),
+            _ => (StageState::Ready, ""),
         };
         Block::Stage {
             action: kept.clone().map(|kept| LookTap::View(kept).action()),
@@ -770,8 +806,7 @@ impl LookPage {
                     placeholder: "Give them a braided beard, warmer smile, weathered cloak..."
                         .to_owned(),
                     message: Some(
-                        "Edits your current portrait directly when you tap Show the changes."
-                            .to_owned(),
+                        "Edits your current portrait directly when you tap Preview.".to_owned(),
                     ),
                     tall: true,
                     id: Some(REFINE_PROMPT_FIELD_ID.to_owned()),
@@ -792,10 +827,7 @@ impl LookPage {
         }
         let free = !self.sending;
         let (buttons, drawer_buttons) = match phase {
-            LookPhase::Comparing(fresh) => (
-                comparing_buttons(studio, fresh, free),
-                vec![button("Back", ButtonKind::Secondary, Some(&LookTap::Done))],
-            ),
+            LookPhase::Comparing(fresh) => (comparing_buttons(studio, fresh, free), Vec::new()),
             LookPhase::Refining(_) => (
                 vec![
                     button("Making your look...", ButtonKind::Primary, None),
@@ -809,36 +841,28 @@ impl LookPage {
                     .is_some_and(|fresh| matches!(fresh.state, VersionState::Failed { .. }));
                 let lockable = studio.kept.is_some() || studio.no_picture.is_some() || failed;
                 let mut lock = button(
-                    "Lock in",
+                    "Save look",
                     ButtonKind::Secondary,
                     (free && lockable).then_some(&LookTap::LockIn),
                 );
                 lock.reason = (!lockable).then(|| "Keep a picture of your hero first.".to_owned());
                 let mut see = button(
-                    if anew {
-                        "See my hero"
-                    } else {
-                        "Show the changes"
-                    },
+                    if anew { "Generate" } else { "Preview" },
                     ButtonKind::Primary,
                     (free && studio.no_picture.is_none()).then_some(&LookTap::Refine),
                 );
                 see.reason = studio.no_picture.map(no_picture_reason);
                 (
-                    vec![see],
-                    vec![
-                        button(
-                            if studio.kept.is_none() {
-                                "Roll a hero"
-                            } else {
-                                "Roll new"
-                            },
-                            ButtonKind::Secondary,
-                            free.then_some(&LookTap::Roll),
-                        ),
-                        lock,
-                        button("Back", ButtonKind::Secondary, Some(&LookTap::Done)),
-                    ],
+                    vec![see, lock],
+                    vec![button(
+                        if studio.kept.is_none() {
+                            "Roll a hero"
+                        } else {
+                            "Roll new"
+                        },
+                        ButtonKind::Secondary,
+                        free.then_some(&LookTap::Roll),
+                    )],
                 )
             }
         };
@@ -917,6 +941,7 @@ impl LookPage {
             }]
             .into_iter()
             .chain(pair)
+            .chain(model_block(studio))
             .chain(self.notice_block())
             .collect(),
             buttons: match studio.lock.as_ref() {

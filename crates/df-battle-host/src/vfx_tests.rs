@@ -215,10 +215,14 @@ fn every_figure_finds_art_by_its_id_its_kind_or_its_size() {
     );
     assert_eq!(
         sprites.art_for("goblin_1", "goblin", CreatureSize::Small),
-        Some("silhouette-biped")
+        Some("goblin")
+    );
+    assert_eq!(
+        sprites.art_for("ogre_1", "ogre", CreatureSize::Large),
+        Some("ogre")
     );
     let missing = sprites.missing_art();
-    assert!(missing.contains(&"tamsin".to_owned()) && missing.contains(&"goblin".to_owned()));
+    assert!(missing.contains(&"tamsin".to_owned()) && !missing.contains(&"goblin".to_owned()));
     for art in sprites.art.values() {
         assert!(
             assets().join("vfx").join(&art.file).is_file(),

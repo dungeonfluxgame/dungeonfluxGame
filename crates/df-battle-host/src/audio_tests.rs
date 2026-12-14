@@ -11,6 +11,19 @@ fn assets() -> PathBuf {
 }
 
 #[test]
+fn a_single_relative_asset_folder_has_a_resolvable_shared_audio_root() {
+    use crate::audio::shared_root;
+    use std::path::Path;
+    assert_eq!(
+        shared_root(Path::new("battle")).canonicalize().unwrap(),
+        std::env::current_dir().unwrap().canonicalize().unwrap()
+    );
+    assert_eq!(shared_root(Path::new("assets/battle")), Path::new("assets"));
+    let dir = assets();
+    assert_eq!(shared_root(&dir), dir.parent().unwrap());
+}
+
+#[test]
 fn the_shipped_library_is_whole_and_every_listed_file_exists() {
     let assets = assets();
     let manifest = read_manifest(&assets).expect("the sound manifest is readable and whole");

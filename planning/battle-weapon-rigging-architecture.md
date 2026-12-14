@@ -293,12 +293,15 @@ Each `WeaponClass` specifies an anatomical grip search band `[s_min, s_max]` alo
 | `OneHandedBlade`, `Dagger` | `[0.06, 0.26]` | Minimum `r_smooth(i)` inside band; bias `+2` bins toward crossguard (upper hand choke). |
 | `TwoHandedBlade` | `[0.12, 0.28]` | Upper half of the minimum-radius hilt valley (just below crossguard); `secondary_grip_m` placed at lower hilt valley (`~0.06 * L`). |
 | `OneHandedHafted` | `[0.10, 0.36]` | Narrowest shaft bin in band (above pommel knob, well below weapon head). |
-| `TwoHandedHafted`, `Polearm` | `[0.42, 0.66]` | Mid-upper shaft centroid (lead right hand); `secondary_grip_m` set `-0.36 m` / `-0.55 m` down the shaft. |
+| `TwoHandedHafted` | `[0.42, 0.66]` | Mid-upper shaft centroid (lead right hand); `secondary_grip_m` set `-0.36 m` down the shaft. |
+| `Polearm` | `[0.26, 0.66]` | As `TwoHandedHafted`, `secondary_grip_m` `-0.55 m`; the band starts lower because a glaive's blade and hook take everything above `0.33`. |
 | `Bow` | `[0.44, 0.56]` | Narrowest riser waist nearest geometric center (`s = 0.50`). |
 | `Staff` | `[0.44, 0.58]` | Center-upper shaft waist (`s ~ 0.52`). |
 | `Wand` | `[0.06, 0.24]` | Handle end waist nearest `s = 0.14`. |
 | `Shield` | N/A | Center `(cx, cy, z_min)` (inner back face of shield sits flush on `LeftForearm` strap socket!). |
 | `Crossbow` | `[0.18, 0.40]` along `Z` | Trigger-grip underside behind prod center; `secondary_grip_m` at fore-stock `+0.22 m` forward. |
+
+**Handle rule (built 2026-12-12, replaces the radius waist above).** The grip is chosen on a thickness profile, not on a sampled radius: each triangle is clipped to each of the 64 slices it crosses, giving the cross-section's exact extent across `X` and across the other cross axis, and its *core* (the widest gap-free run, so a knuckle bow, quillon or trigger guard standing more than 6 mm off the handle is left out; blades and `Crossbow` are judged by the core, every other class by the whole section). A hand is 10 cm of handle at weapon scale 1, at most 22% of the weapon's length (wands, darts, foci). A hand-wide stretch is as thick as its thickest slice; it is *handle-like* when no thicker than 1.6 times the thinnest stretch in the class's band, and roughly round when `X` against the other axis is within 2 to 1. The main hand takes the handle-like (round, when any is) stretch of the band with the least `distance from the class's usual place / length + 0.25 * (thickness / thinnest - 1)`: under the guard for blades, daggers and thrown weapons, `0.22` for `OneHandedHafted`, `0.54` for `TwoHandedHafted` and `Polearm`, `0.50` `Bow`, `0.52` `Staff`, `0.14` `Wand`, `0.28` `Crossbow`. The origin is the slice's middle along the length and the core's centre across it. The off hand takes the handle-like stretch nearest the class's default spacing (`default_secondary_grip_m`; thickness does not move it, the arms' reach sets the spacing) on its class's side (toward the butt, or forward under a crossbow's stock), at least one hand from the main hand. No fixed shift is applied after the finder: the catalog's old `grip_shift_y` (+14 cm on the greataxe and halberd) is what had put those grips in their heads, and `bake_weapon --flip-primary` / `--roll-z-deg` now re-find the grip (`regrip_weapon_glb`) instead of re-centring at a fixed 16%.
 
 Translate all mesh vertices by `-(c_x(s_grip), y(s_grip), c_z(s_grip))` and uniformly scale by `target_length_m / (y_max - y_min)`.
 
@@ -320,6 +323,15 @@ pub struct WeaponMeta {
     /// Signed offset along weapon `+Y` (or `+Z` for `Crossbow`) where the off-hand grips.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secondary_grip_m: Option<f32>,
+    /// Half thickness of the handle under the main hand, `[across X, across Z]` (`Y` for `Crossbow`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_handle_half_m: Option<[f32; 2]>,
+    /// The same under the off hand at `secondary_grip_m`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_handle_half_m: Option<[f32; 2]>,
+    /// How far the handle stays handle-like from the primary grip, `[toward the butt, toward the tip]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle_run_m: Option<[f32; 2]>,
     /// Blade tip, weapon head impact center, staff finial, or crossbow/bow muzzle in mesh space.
     pub tip_offset_m: [f32; 3],
     /// Start of the cutting edge (just above crossguard / beard of axe) for VFX blade ribbons.
@@ -339,6 +351,8 @@ pub struct WeaponMeta {
     pub default_stow_socket: SocketId,
 }
 ```
+
+The three handle fields only measure the mesh (nothing is thinned): the middle value of the handle's core over the hand's width, in metres at weapon scale 1. The baked manifest carries the sizes of the low-poly mesh the battle draws; `measure_weapon_handle` reads them back from any baked GLB, and a test walks `assets/battle/weapons/manifest.json` to hold every weapon to "both grips on a handle-like stretch, sizes equal to the manifest". They are absent for `Shield` and in manifests written before 2026-12-12. In `manifest.json` an alias's `secondary_grip_m` replaces its mesh's in play, so `battle-weapon-generate.py manifest` writes the mesh's measured off-hand grip into the alias when the alias has the mesh's class.
 
 ### 3.6 Edge Cases Explicitly Handled
 
@@ -686,3 +700,93 @@ Following `planning/coding-style.md` ("Swappable boundaries": assets are always 
 2. **`crates/df-table-host/src/creation/weapon_3d.rs` (new module) & `crates/df-battle-host/src/custom_weapon.rs`:**
    - Add async metered custom magic-loot mesh generation reusing `BattleModelPort::generate_mesh` (`ModelKind::Model3d`, **no rigging**), `df_rig::weapon::normalize_weapon_glb`, content-addressed `<players_dir>/weapons/<sha256>.glb` cache, and `GET/POST /battle/weapon/{level}/{hash}.glb` (strictly bounded, host-authorized, mirroring `df-battle-host/src/custom_model.rs`).
    - Wire `WorldBook` equipped magic items into `CombatantVisualPayload::loadout`, falling back cleanly to starter SRD mesh + `enchant_family` glow whenever custom generation is disabled, pending, or pool-refused.
+
+---
+
+## 8. Weapon in hand (`df-rig::hold`)
+
+Built 2026-12-12 in `crates/df-rig/src/hold.rs` (ported from the Rig Explorer prototype); called by the battle page for a figure its motion machine poses (`df-battlefield/src/weapon_hold.rs`; `planning/battle-models.md`, "The motion engine"), not for one the manifest's clips pose. It makes any figure hold any weapon whatever its size, from the model's own skin, with no finger bones and no per-model table:
+
+- **Measure.** `HandMeasure::new(model, profile, convention, side, rig_unit_m)` reads one hand from the skin the hand bone carries: its length, the fingers' thickness, the thumb's side, and the fingers' middle line from knuckles to tip. The palm's side is the side of the fingers the thumb lies on (over 1 cm), else the rig's standard frame's, and only then the side the fingers curl to (`palm_votes`): a splayed glove's fingers bend backward. `rig_unit_m` is the figure's drawn height in metres over its bind height in rig units.
+- **Fit.** `WeaponHold::new(hand, meta, weapon_scale, wielder_height_m)` draws the weapon at `weapon_scale` (the caller's rule; the hold adds no scale rule of its own) and slims its handle (`girth`, 0.35 to 1, never fattened) so the handle is 0.19 of the hand's length across, from the handle's measured half thickness (`WeaponMeta::primary_handle_half_m`). The hand's length counts as 0.09 to 0.13 of the wielder's height; a crossbow keeps its own thickness. `in_hand` is the weapon's place under the hand bone: shaft toward the thumb, edge the way the knuckles head, canted by the weapon's grip cant.
+- **Close.** `hand.close(radius)` winds the fingers' skin about the handle in the bind pose and returns the edits (`ClosedHand`); the skin then carries the closed hand through every pose. `apply_amount` (or `ClosedVertex::at`) closes it by degrees.
+- **Aim.** Generated motions carry no usable wrist angle, and their two hands cross, meet or lie across the weapon at the bottom of a strike. Each frame `WeaponHold::aim` turns the weapon hand about its grip (through the arm's two-bone solve) so a blade, haft, dagger, wand, polearm or staff points as a held weapon would. The direction wanted is the motion's own, turned: away from the body's middle (0.35 of the way from hips to mid-shoulders), leaning up (0.9) and toward the way the body faces (0.6), by up to 0.75 of the way as the grip stands 0.25 to 0.5 of the arm's length from that middle; on in the line from shoulder to grip as the weapon arm straightens (0.6 to 0.9 of its length), an arm hanging down carrying it ahead of the body; onto the line through the motion's two hands while the off hand is more than 0.5 (wholly at 0.9) of the grips' spacing from the weapon's grip and that line is within 0.8 rad (fading out by 1.3) of the direction so far, the tip's end of the line being the end nearer that direction, never read off the hands' order; and so that neither end is under the floor (the lowest of the feet less 0.08 m, hips and upper chest less 0.12 m, head less 0.10 m, plus 0.03 m; a weapon near straight down is laid toward the way the body faces). The weapon's direction is kept in the world and trails the direction wanted with a time constant of 0.04 s plus 0.035 s a metre of the weapon's length, at 25 rad/s at most, the floor applied again after; a jump of more than 0.25 s of the motion's time takes it at once. A staff's off hand takes whichever side of the weapon hand is nearer here. A bow, crossbow, shield or thrown weapon keeps the motion's wrist.
+- **Off hand.** `OffHandHold::new` readies the other hand for a weapon of two hands (closed on the second grip) or a crossbow (open under the stock). Each frame, after the aim, `steady_off_hand` bends the off arm onto the weapon; past its reach the weapon hand gives way toward the off shoulder by the shortfall (at most 0.45 of its arm, a staff's 0.15), and the off hand lets go of a grip 0.35 of that arm further, or behind the chest. Behind is measured in the trunk's own frame (a bowed figure keeps its hold), and a grip above the shoulders may lie as far behind as it is above. The weight is eased at 5 shares a second of the motion's time, and the off hand's fingers open with it (`OffHandOutcome::closed_share`).
+- **Shield.** `ShieldStrap::new` places a shield on the back of the forearm, where `WeaponSocket::LeftForearm` puts it, on either arm; the fist closes on the grip bar. Each frame `face_out` turns it about the forearm (at most 1.7 rad, 6 rad/s) so its face looks away from the chest.
+
+What the game must call:
+
+1. **At equip** (once per figure and weapon, after `RiggedModel::repair_skin`): `HandMeasure::new` for the weapon hand (and the other hand for a two-handed weapon or crossbow; a measure may be kept per model and height). Then `WeaponHold::new` (kept, mutable, with the figure: it carries where the weapon last pointed, in the world, between frames), `hand.close(hold.handle_radius_m)`, and write the edits to the figure's own vertex buffer (`ClosedHand::apply` on a mesh, or the `vertices` list on a GPU buffer). For the off hand: `OffHandHold::new` (kept, mutable, with the figure: it carries the hold's weight between frames), and `off_hand.close(radius)` when `closing_radius_m()` is `Some`. For a shield: `ShieldStrap::new` (kept, mutable) and `hand.close(strap.bar_radius_m)`. A hand that cannot be measured is a `RigError::InvalidHold`: fall back to the palm socket (`RigProfile::socket_frame`).
+2. **Per frame**, after the pose is set and before the joint matrices are made: `hold.aim(rig, profile, locals, worlds, &placed, off.as_mut(), dt_s)` for every held weapon, one-handed ones too, with the motion's time since the last frame; then `steady_off_hand(rig, profile, locals, worlds, &placed, &mut off, dt_s)` if there is an off hand; write the off hand's fingers at `outcome.closed_share` when it changed (the prototype skips changes under 0.02); then draw the weapon at `placed * worlds[hand] * hold.in_hand.matrix()` (read after both: the weapon hand is aimed and may have given way; `hold.frame` gives the same as a rigid frame). A shield: `strap.face_out(profile, worlds, &placed, dt_s)`, then draw at `placed * worlds[forearm] * strap.on_forearm.matrix()`.
+3. **At unequip**: put the fingers back (`ClosedHand::undo`, or the `open_position` and `open_normal` of each edit) and drop the holds. A figure whose vertex buffer is shared with others of its model needs its own copy while its hand is closed.
+
+Open, the owner's to decide: the weapon's length scale for its wielder (the prototype used height / 1.75 clamped to 0.35..4.0; `wielder_weapon_scale` uses size bands). Wiring it into the game is a separate task: there it would take the place of the chord coupling and girth of sections 4.1 and 4.2 (`df-battlefield/src/weapons.rs`).
+
+Known limits of the aim rule (found porting it, 2026-12-12; behaviour left as it is, for the refinement pass to start from):
+
+- **The laid heading can jump.** A weapon pointing near straight down is laid toward the way the body faces by adding that way to its level part and taking the heading of the sum. For a weapon leaning against the facing the sum passes through zero and the heading flips: with the tip's limit at -0.83 (a 1.2 m tip gripped 1.2 m up), at about 0.18 rad of lean the laid direction jumps 68 degrees. The floor is applied again after the trailing, so the weapon as shown can make that jump in one frame.
+- **Trailing lag in fast swings.** The weapon trails by the turn rate times its time constant (0.04 s + 0.035 s a metre): a longsword (0.9 m, 0.072 s) is 41 degrees behind its hands at 10 rad/s and 61 at 15; a greatsword (1.42 m, 0.090 s) 51 and 77; a pike (2.5 m, 0.128 s) 73 and 110. On a hit frame the blade can be well short of its target. A wrist that flips for one frame still moves a 0.9 m weapon by up to 0.42 rad in that frame at 60 frames a second (the 25 rad/s cap).
+- **Roll about the shaft is not eased.** Only the weapon's direction is kept; each frame the hand is turned the short way from the motion's wrist onto it. A wrist that flips keeps the weapon's direction but can turn its edge about the shaft by up to half a turn in one frame.
+- **Re-facing a figure.** The direction is kept in the world. A caller that turns or moves a figure at once (a new facing between turns, a teleport) must pass a time step over 0.25 s on the next `aim`, or the weapon trails round from where it pointed.
+
+---
+
+## 9. Rig fit at hero creation (`df-rig::onboard`, `df-table-host` `creation/rig_fit.rs`)
+
+Built 2026-12-12. A newly generated hero's skeleton is fitted into the standard skeleton when its
+rigged model arrives, so any rig source can be played by the clip library, the sockets and the hand
+measure, not only one that already uses a convention of `skeletons.json`.
+
+- **The fit.** `df_rig::fit_rig(glb, height_m, conventions, proposal)` returns a versioned
+  `RigFit` (JSON, `RIG_FIT_FORMAT`): the node of every standard bone and tip, how the map was found
+  (`FitSource`: a convention of the table, `inferred` from structure, or `advised`), the file's up
+  and facing axes, the rest pose kind (T, A, I, other), the measured body (unit, hip height,
+  widths, arm span, bone lengths), the seven sockets, both hands' measures or the typed reason a
+  hand has none, and a report. Each convention of the table is tried first, then the structure
+  (the joint tree, bind positions, mirrored limb pairs, which joints carry skin; no name is read).
+  Every candidate is judged by the same checks, so a convention whose names put the left arm on
+  the figure's right fails and the structural map is used instead.
+- **The checks** (`FitCheckId`, each pass, warn or fail with its numbers): `one_skeleton`,
+  `bones_mapped`, `chain_order`, `axes` (a file not Y-up facing +Z warns), `sides`, `symmetry`,
+  `proportions` (only ever warns: short arms are flagged, not refused), `skin_coverage` (after
+  `repair_skin`), `hands` (only ever warns: a hand with no measure takes the palm socket),
+  `feet`, and `motion_smoke` (rest, a walk frame, an overhead strike and a crouch: finite, no bone
+  stretched, limbs where the pose sends them, the skin with its joints). A fit passes when no
+  check fails.
+- **The advisor.** When the fit fails a check, `df-table-host` asks a `RigFitAdvisor` (a port):
+  it is shown a `SkeletonOutline` (node indices, names, parents, bind positions, lengths, skin
+  counts), the failed checks and the stated height, and nothing of the hero or the player. It
+  answers a closed `RigProposal` (a node index for each standard bone, and the axes). The proposal
+  is only a candidate: `fit_rig` judges it with the same checks, a proposal that does not pass is
+  refused, and the next round is told which checks it failed. Rounds and time are bounded
+  (`RigFitLimits`: 2 rounds, 45 s a round, 90 s in all). `DF_RIG_FIT_ADVISOR` picks the adapter:
+  `text` (the default; the host's text service, so `DF_TEXT_BACKEND` picks the model behind it) or
+  `off`. A faithful scripted fake drives the tests.
+- **What is stored.** A passing fit is conformed (`conform_glb`): fitted nodes take the names the
+  battle's convention has for them and the figure is turned upright at its roots, so the battle
+  host and the client load it like any other rig. The fit is stored beside the model as
+  `hero-<id>.rigfit.json`; the model's status holds a summary (`rig_fit`: state, source, warnings,
+  failed checks, advisor, rounds, timing) and passes through `fitting_rig` and, when the advisor
+  is asked, `advising_rig_fit`. Each step logs a `HERO_3D fit ...` line with its timing.
+- **The fallback.** If neither the structure nor the advisor gives a passing fit, creation still
+  completes: the model is stored as it came, the status says `fell_back`, and the battle does not
+  load it, so the hero plays as its 2D standee, exactly as when rigging itself fails.
+- **On the phone.** The studio view the phone polls (`LookStudioView::model`, a closed
+  `HeroModelStage`: `generating`, `rigging`, `fitting_rig`, `advising_rig_fit`, `ready` with
+  `fitted`, `fitted_with_warnings`, `advised` or `fell_back`, `failed`) carries the stage once
+  the look is locked in; the locked-in screen says it in one plain line, and says the hero will
+  appear as a standee in battle when the fit fell back or no model could be made. The host maps
+  its status to the stage (`HeroModelStatus::stage`); the phone only says it.
+
+`cargo run -p df-rig --example fit_report -- <skeletons.json> <model.glb> <height_m>` prints a
+model's fit and report.
+
+The fit goes by node index throughout: the copy under trial has every node named by its index,
+so names that nodes share (generated files have them) cannot fail it. Of nodes that share a name
+of the table, the name means a joint of the skin first. The count is told (`bones_mapped`,
+`names_shared`), and the conformed copy shares no fitted name. The advisor's text requests are
+background work at the Codex gate (`BACKGROUND_OPERATIONS`, kind `rig_fit`).
+
+Open: a Claude Code connector needs a text backend the host does not have; a model in other
+units is measured (`unit_m`) but stored unscaled; the account's copy of the model
+(`accounts/<id>/models/`) holds the GLB alone, neither its status nor its fit.

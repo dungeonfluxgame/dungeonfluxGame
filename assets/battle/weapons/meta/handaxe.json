@@ -1,0 +1,32 @@
+{
+  "id": "handaxe",
+  "class": "one_handed_hafted",
+  "length_m": 0.42,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.015927842,
+    0.018276569
+  ],
+  "handle_run_m": [
+    0.09267107,
+    0.18853769
+  ],
+  "tip_offset_m": [
+    -0.000012149425,
+    0.2858625,
+    0.066595696
+  ],
+  "blade_base_m": [
+    0.0,
+    0.17866407,
+    0.0
+  ],
+  "grip_cant_deg": 0.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "left_hip"
+}

@@ -20,6 +20,38 @@ local SETUP = {
         { id = "archmage_orion", name = "Archmage Orion", class = "wizard", build = "evoker", level = 20 },
         { id = "high_priestess_lyra", name = "High Priestess Lyra", class = "cleric", build = "life", level = 20 },
     },
+    -- The exhibition is self-contained. The two sides use the same at-will casting rules.
+    duel_heroes = {
+        { id = "hero_wizard", name = "Maren", class = "wizard", level = 5, duel_spell = "fire_bolt" },
+        { id = "hero_cleric", name = "Wren", class = "cleric", level = 5, duel_spell = "guiding_bolt" },
+        { id = "hero_archer", name = "Lyra", class = "ranger", level = 5, duel_spell = "ray_of_frost" },
+        { id = "hero_fighter", name = "Kaelen", class = "paladin", level = 5, duel_spell = "magic_missile" },
+    },
+    -- Four vanguards, two flank archers and a back line including a Life cleric.
+    warband_heroes = {
+        { id = "hero_fighter", name = "Kaelen", class = "paladin", level = 5 },
+        { id = "hero_barbarian", name = "Bram", class = "barbarian", level = 5 },
+        { id = "warband_kuro", name = "Kuro", class = "monk", level = 5 },
+        { id = "warband_veyra", name = "Veyra", class = "fighter", level = 5 },
+        { id = "hero_archer", name = "Lyra", class = "ranger", level = 5 },
+        { id = "warband_vex", name = "Vex", class = "rogue", level = 5 },
+        { id = "hero_cleric", name = "Wren", class = "cleric", level = 5 },
+        { id = "hero_wizard", name = "Maren", class = "wizard", level = 5 },
+        { id = "warband_iris", name = "Iris", class = "sorcerer", level = 5, duel_spell = "ray_of_frost" },
+        { id = "warband_orion", name = "Orion", class = "warlock", level = 5 },
+    },
+    warband_reserve = {
+        round = 3,
+        enemies = {
+            { id = "warband_aldric", name = "Aldric", class = "fighter", level = 3, lane = -2,
+                kit = { "warhammer", "trident" } },
+            { id = "warband_drav", name = "Drav", class = "fighter", level = 3, lane = 2,
+                kit = { "war_pick", "blowgun" } },
+            { id = "warband_vesper", name = "Vesper", class = "bard", level = 5, lane = 0 },
+            { id = "skeleton_13", name = "Rattle", kind = "skeleton", lane = -4 },
+            { id = "warband_pike", name = "Pike", class = "druid", level = 5, lane = 4 },
+        },
+    },
     -- Heroes start in the columns from this share of the grid's width in from the west, monsters
     -- the same share in from the east: close enough that the fight starts within a few turns.
     start_inset_share = 0.2,
@@ -29,6 +61,24 @@ local SETUP = {
 local PRESETS = {
     default = {
         { name = "Goblin", kind = "goblin" }, { name = "Goblin", kind = "goblin" }, { name = "Wolf", kind = "wolf" },
+    },
+    spell_duel = {
+        { name = "Vaelor", kind = "knight", duel_spell = "lightning_bolt" },
+        { name = "Nox", kind = "cultist", duel_spell = "shatter" },
+        { name = "Sable", kind = "assassin", duel_spell = "acid_splash" },
+        { name = "Corvin", kind = "bandit_captain", duel_spell = "vicious_mockery" },
+    },
+    warband = {
+        { name = "Garran", kind = "berserker" },
+        { name = "Harl", kind = "knight" },
+        { name = "Rusk", kind = "ogre" },
+        { name = "Corvin", kind = "bandit_captain" },
+        { name = "Thorn", kind = "skeleton" },
+        { name = "Skrit", kind = "goblin" },
+        { name = "Sable", kind = "assassin", duel_spell = "acid_splash" },
+        { name = "Nox", kind = "cultist", duel_spell = "shatter" },
+        { name = "Vaelor", kind = "zombie", duel_spell = "lightning_bolt" },
+        { name = "Mord", kind = "bandit", duel_spell = "guiding_bolt" },
     },
     goblin_ambush = {
         { name = "Goblin", kind = "goblin" }, { name = "Goblin", kind = "goblin" },
@@ -144,10 +194,31 @@ local function pick_squares(count, first_col, step)
             end
         end
     end
+    -- Prefer the dominant walkable floor level (most open squares in 0.25 m bins, breaking ties
+    -- toward the lower floor) so combatants start on real ground rather than isolated prop tops
+    -- (car hoods, crates) that happen to sit near the spawn edge.
+    local bin_counts = {}
+    local best_bin, best_count = nil, 0
+    for _, square in ipairs(open_squares) do
+        if type(square.height) == "number" then
+            local bin = math.floor(square.height * 4 + 0.5)
+            local n = (bin_counts[bin] or 0) + 1
+            bin_counts[bin] = n
+            if n > best_count or (n == best_count and (best_bin == nil or bin < best_bin)) then
+                best_bin, best_count = bin, n
+            end
+        end
+    end
     local level = open_squares[1] and open_squares[1].height
+    local function on_main_floor(square)
+        if best_bin ~= nil and type(square.height) == "number" then
+            return math.abs(square.height - best_bin * 0.25) <= 0.30
+        end
+        return square.height == level
+    end
     local squares = {}
     for _, square in ipairs(open_squares) do
-        if #squares < count and square.height == level then squares[#squares + 1] = square end
+        if #squares < count and on_main_floor(square) then squares[#squares + 1] = square end
     end
     for _, square in ipairs(open_squares) do
         if #squares >= count then break end
@@ -156,6 +227,71 @@ local function pick_squares(count, first_col, step)
         if not taken then squares[#squares + 1] = square end
     end
     return squares
+end
+
+-- A loose echelon on each side of the centre. Keep the duel off the map edges on slopes,
+-- where the most common elevation may be a single diagonal strip. Prefer nearby open ground
+-- to an exact mark and fall back to normal deployment if a side has too few squares.
+-- Each mark is { ranks behind the front, rows from the centre lane }.
+local DUEL_MARKS = { { 0, 0 }, { 1, -2 }, { 1, 2 }, { 0, -4 } }
+local WARBAND_MARKS = {
+    { 0, -1 }, { 0, 1 }, { 0, -3 }, { 0, 3 },
+    { 2, -4 }, { 2, 4 },
+    { 1, 0 }, { 3, -2 }, { 3, 2 }, { 3, 0 },
+}
+
+local function formation_squares(marks, foes)
+    local cols, rows = grid_size()
+    local mid = math.floor((cols - 1) / 2)
+    local gap = math.min(marks == WARBAND_MARKS and 2 or 3, math.floor(cols / 4))
+    local left, right = mid - gap, cols - 1 - (mid - gap)
+    local centre = math.floor(rows / 2)
+    local lane = centre
+    for offset = 0, rows - 1 do
+        local y = centre + (offset % 2 == 0 and offset // 2 or -(offset + 1) // 2)
+        if is_open(left, y) or is_open(right, y) then
+            lane = y
+            break
+        end
+    end
+    local grid = require("rules.grid")
+    local monsters = require("data.monsters")
+    local function team(front, back, first, last, entries)
+        local squares, used = {}, {}
+        local function fits(col, row, width)
+            for _, cell in ipairs(grid.cells(col, row, width)) do
+                if used[grid.key(cell.col, cell.row)] or not is_open(cell.col, cell.row) then return false end
+            end
+            return true
+        end
+        for i, mark in ipairs(marks) do
+            local width = entries and grid.width(monsters[entries[i].kind].size) or 1
+            local x = front + mark[1] * back
+            local y = lane + mark[2]
+            local best, score
+            for col = first, last - width + 1 do
+                for row = 0, rows - width do
+                    local cost = (col - x)^2 + (row - y)^2
+                    -- Keep displaced ranks in the clearing where possible.
+                    if marks == WARBAND_MARKS then
+                        local excess = math.max(0, math.abs(row - centre) - 4)
+                        local edge = math.max(0, 2 - col, col - (cols - 3))
+                        cost = cost + 4 * (excess^2 + edge^2)
+                    end
+                    if (not score or cost < score) and fits(col, row, width) then
+                        best, score = { col = col, row = row }, cost
+                    end
+                end
+            end
+            if not best then return nil end
+            for _, cell in ipairs(grid.cells(best.col, best.row, width)) do
+                used[grid.key(cell.col, cell.row)] = true
+            end
+            squares[i] = best
+        end
+        return squares
+    end
+    return team(left, -1, 0, mid), team(right, 1, mid + 1, cols - 1, foes)
 end
 
 local function copy_with_start(entry, square)
@@ -209,6 +345,8 @@ local function hero_entries()
     if not sheets then
         local config = ecs and ecs.get_resource and ecs.get_resource("battle.config")
         local preset = tostring((config and config.preset) or SETUP.preset)
+        if preset == "spell_duel" then return SETUP.duel_heroes end
+        if preset == "warband" or preset == "warband_arsenal" then return SETUP.warband_heroes end
         if preset:sub(1, 9) == "gauntlet_" then return SETUP.gauntlet_heroes end
         return SETUP.default_heroes
     end
@@ -233,10 +371,11 @@ end
 local function monster_entries(hero_count)
     local config = ecs and ecs.get_resource and ecs.get_resource("battle.config")
     local name = (config and config.preset) or SETUP.preset
+    if name == "warband_arsenal" then name = "warband" end
     local group = assert(PRESETS[name], "unknown encounter preset " .. tostring(name))
     local count = #group
     local is_gauntlet = tostring(name):sub(1, 9) == "gauntlet_"
-    if not is_gauntlet and type(hero_count) == "number" then
+    if not is_gauntlet and name ~= "warband" and type(hero_count) == "number" then
         if hero_count == 1 and count > 2 then
             count = 2
         elseif hero_count > 2 then
@@ -251,7 +390,7 @@ local function monster_entries(hero_count)
         local seen = (name_counts[entry.name] or 0) + 1
         name_counts[entry.name] = seen
         local label = seen == 1 and entry.name or (entry.name .. " " .. seen)
-        out[index] = { id = entry.kind .. "_" .. index, name = label, kind = entry.kind }
+        out[index] = { id = entry.kind .. "_" .. index, name = label, kind = entry.kind, duel_spell = entry.duel_spell }
     end
     return out
 end
@@ -294,6 +433,42 @@ local function dynamic_ally_entries(dynamic)
     return out
 end
 
+-- A second equipment layout for the same deployment. Each kit fits
+-- the page's main, off-hand and ranged slots. Rusk and Vaelor keep
+-- their monster blocks, Large footprint and innate lightning.
+local function arsenal(battle)
+    local kits = {
+        hero_fighter = { "longsword", "javelin" },
+        hero_barbarian = { "greataxe", "handaxe" },
+        warband_kuro = { "spear", "dagger" },
+        warband_veyra = { "halberd", "light_hammer" },
+        hero_archer = { "longbow", "scimitar", "shortsword" },
+        warband_vex = { "shortbow", "rapier" },
+        hero_cleric = { "mace" },
+        hero_wizard = { "quarterstaff", "sling" },
+        warband_iris = { "club", "dart" },
+        warband_orion = { "sickle", "light_crossbow" },
+    }
+    for _, entry in ipairs(battle.heroes) do entry.kit = kits[entry.id] end
+    local function rival(entry, id, build, kit)
+        entry.id, entry.class, entry.build = "warband_" .. id, "fighter", build
+        entry.kind, entry.duel_spell = nil, nil
+        entry.level, entry.kit = 3, kit
+    end
+    local foes = battle.monsters
+    rival(foes[1], "garran", "melee", { "maul" })
+    rival(foes[2], "harl", "melee", { "greatsword" })
+    rival(foes[4], "corvin", "longbow", { "flail", "pistol" })
+    rival(foes[5], "thorn", "longbow", { "battleaxe", "heavy_crossbow" })
+    rival(foes[6], "skrit", "longbow", { "whip", "hand_crossbow" })
+    rival(foes[7], "sable", "melee", { "glaive" })
+    rival(foes[8], "nox", "melee", { "pike" })
+    rival(foes[10], "mord", "longbow", { "morningstar", "musket" })
+    local rook = battle.reinforcements.enemies[4]
+    rook.name = "Rook"
+    rival(rook, "rook", "melee", { "lance" })
+end
+
 local function build()
     local cols = grid_size()
     local heroes_in = hero_entries()
@@ -315,6 +490,15 @@ local function build()
     local hero_squares = pick_squares(#hero_side_in, inset, 1)
     local monster_squares = pick_squares(#monsters_in, cols - 1 - inset, -1)
     local config = ecs and ecs.get_resource and ecs.get_resource("battle.config")
+    if not dynamic and (heroes_in == SETUP.duel_heroes or heroes_in == SETUP.warband_heroes) then
+        local marks = heroes_in == SETUP.warband_heroes and WARBAND_MARKS or DUEL_MARKS
+        local west, east = formation_squares(marks, monsters_in)
+        if west and east then hero_squares, monster_squares = west, east end
+        if marks == WARBAND_MARKS and not (west and east) then
+            -- Normal deployment only finds single squares on cramped maps.
+            monsters_in[3] = { id = "guard_3", name = monsters_in[3].name, kind = "guard" }
+        end
+    end
     local heroes, monsters = {}, {}
     for index, entry in ipairs(hero_side_in) do
         heroes[index] = copy_with_start(entry, hero_squares[index] or { col = 0, row = index })
@@ -328,7 +512,10 @@ local function build()
         seed = SETUP.seed,
         heroes = heroes,
         monsters = monsters,
+        reinforcements = not dynamic and heroes_in == SETUP.warband_heroes
+            and require("rules.util").copy(SETUP.warband_reserve) or nil,
     }
+    if out.reinforcements and config and config.preset == "warband_arsenal" then arsenal(out) end
     if dynamic then
         if type(dynamic.lighting) == "string" and dynamic.lighting ~= "" then
             out.lighting = dynamic.lighting

@@ -5,11 +5,61 @@ use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
 use crate::dom::{append, element, set_action, set_style, text_element};
+use crate::lobby::model::BubbleTone;
 use crate::phone_kit::draw::glyph;
 use crate::phone_kit::glyph::PhoneGlyph;
-use crate::phone_kit::talk::{CastMember, TalkPanel};
+use crate::phone_kit::talk::{CastMember, TalkPanel, ThreadLine};
 use crate::speaker_card::PortraitCrop;
 use crate::view::kit::portrait;
+
+/// Shared compact portrait avatar (26px) for every speaker/character attribution across Talk,
+/// Story, Act, Wait strip, and the `"To"` selector: cropped room-plate face when `crop` is given,
+/// else full portrait photo, else Storyteller glyph for narration, else brass initial monogram.
+pub fn mini_avatar(
+    document: &Document,
+    media: Option<&str>,
+    crop: Option<PortraitCrop>,
+    name: &str,
+    is_narrator: bool,
+) -> Result<Element, JsValue> {
+    if is_narrator && media.is_none() {
+        let badge = element(document, "span", "ph-attr-avatar ph-attr-narrator")?;
+        badge.set_attribute("aria-hidden", "true")?;
+        append(
+            &badge,
+            &glyph(document, PhoneGlyph::Story, "ph-attr-glyph")?,
+        )?;
+        return Ok(badge);
+    }
+    if let (Some(media), Some(crop)) = (media, crop) {
+        let outer = element(document, "span", "ph-attr-avatar ph-attr-cut")?;
+        outer.set_attribute("aria-hidden", "true")?;
+        let image = element(document, "img", "ph-art-cut-image")?;
+        image.set_attribute("src", &crate::path::media_file(media))?;
+        image.set_attribute("alt", "")?;
+        let (width, height, left, top) = crop.frame();
+        set_style(
+            &image,
+            &format!("width:{width:.2}%;height:{height:.2}%;left:{left:.2}%;top:{top:.2}%;"),
+        )?;
+        append(&outer, &image)?;
+        return Ok(outer);
+    }
+    if let Some(media) = media {
+        let outer = element(document, "span", "ph-attr-avatar")?;
+        outer.set_attribute("aria-hidden", "true")?;
+        let image = element(document, "img", "ph-attr-img")?;
+        image.set_attribute("src", &crate::path::media_file(media))?;
+        image.set_attribute("alt", "")?;
+        image.set_attribute("decoding", "async")?;
+        append(&outer, &image)?;
+        return Ok(outer);
+    }
+    let initial: String = name.chars().take(1).collect();
+    let badge = text_element(document, "span", "ph-attr-avatar ph-attr-initial", &initial)?;
+    badge.set_attribute("aria-hidden", "true")?;
+    Ok(badge)
+}
 
 /// A cast chip's chamfered portrait: cropped from a room plate when `crop` is present, else the
 /// member's portrait or initial.
@@ -47,21 +97,11 @@ fn cast_cut_avatar(
 }
 
 /// The people here, by the name the hero has learned, as a compact single-row scrollable strip
-/// with the one addressed lit and a concise header line saying whom the next words go to.
+/// with the addressed person lit (the composer placeholder mirrors the target so the name is never
+/// repeated three times).
 pub fn cast_strip(document: &Document, panel: &TalkPanel) -> Result<Element, JsValue> {
     let wrap = element(document, "section", "ph-cast-wrap")?;
-    wrap.set_attribute("aria-label", "Who is here")?;
-
-    let head = element(document, "div", "ph-cast-head")?;
-    append(
-        &head,
-        &text_element(document, "span", "ph-cast-title", "Who is here")?,
-    )?;
-    append(
-        &head,
-        &text_element(document, "span", "ph-cast-target", &panel.addressing_text())?,
-    )?;
-    append(&wrap, &head)?;
+    wrap.set_attribute("aria-label", &panel.addressing_text())?;
 
     let strip = element(document, "div", "ph-cast")?;
     let room_on = panel.is_room_addressed();
@@ -120,7 +160,7 @@ pub fn cast_strip(document: &Document, panel: &TalkPanel) -> Result<Element, JsV
     Ok(wrap)
 }
 
-/// The conversation: each turn has the speaker's name once, then the lines.
+/// The conversation: each turn has the speaker's portrait and name once, then the lines.
 pub fn thread(document: &Document, panel: &TalkPanel) -> Result<Element, JsValue> {
     let thread = element(document, "section", "ph-thread")?;
     thread.set_attribute("aria-label", "The conversation")?;
@@ -130,14 +170,71 @@ pub fn thread(document: &Document, panel: &TalkPanel) -> Result<Element, JsValue
             "div",
             &format!("ph-turn ph-voice-{}", turn.voice.key()),
         )?;
+        let header = element(document, "div", "ph-speaker-row")?;
         append(
-            &block,
+            &header,
+            &mini_avatar(
+                document,
+                turn.portrait,
+                turn.crop,
+                turn.speaker,
+                turn.voice == BubbleTone::Narrator,
+            )?,
+        )?;
+        append(
+            &header,
             &text_element(document, "div", "ph-speaker", turn.speaker)?,
         )?;
+        append(&block, &header)?;
         for line in turn.lines {
             append(&block, &text_element(document, "p", "ph-said", line)?)?;
         }
         append(&thread, &block)?;
     }
     Ok(thread)
+}
+
+/// A list of attributed story/feed lines (Story `Now` feed), grouping consecutive entries from the
+/// same speaker under one portrait attribution header so `Storyteller` never repeats four times in
+/// a row on one screen.
+pub fn feed_lines(document: &Document, lines: &[ThreadLine]) -> Result<Element, JsValue> {
+    let list = element(document, "div", "ph-feed")?;
+    let mut idx = 0;
+    while idx < lines.len() {
+        let first = &lines[idx];
+        let mut end = idx + 1;
+        while end < lines.len()
+            && lines[end].speaker == first.speaker
+            && lines[end].voice == first.voice
+        {
+            end += 1;
+        }
+        let card = element(
+            document,
+            "article",
+            &format!("ph-feed-entry ph-voice-{}", first.voice.key()),
+        )?;
+        let header = element(document, "div", "ph-speaker-row")?;
+        append(
+            &header,
+            &mini_avatar(
+                document,
+                first.portrait.as_deref(),
+                first.crop,
+                &first.speaker,
+                first.voice == BubbleTone::Narrator,
+            )?,
+        )?;
+        append(
+            &header,
+            &text_element(document, "div", "ph-speaker", &first.speaker)?,
+        )?;
+        append(&card, &header)?;
+        for line in &lines[idx..end] {
+            append(&card, &text_element(document, "p", "ph-said", &line.text)?)?;
+        }
+        append(&list, &card)?;
+        idx = end;
+    }
+    Ok(list)
 }

@@ -10,6 +10,9 @@
 //!    [`crate::spend::SessionSpendLedger`] with [`ModelKind::Model3d`], normalizes orientation via
 //!    [`df_rig::turn_glb_y`] (falling back to [`df_rig::rotate_glb_root_nodes_y`]), and writes
 //!    `<players_dir>/models/hero-<id>.glb` + `hero-<id>.status.json` atomically.
+//! 3. **Rig fit:** a rigged model is fitted into the standard skeleton before it is stored
+//!    ([`super::rig_fit`]): by its structure, else by a [`RigFitAdvisor`]'s checked proposal,
+//!    else it is kept as it came and the status says the fit fell back.
 //!
 //! Never blocks Look Studio lock-in or gameplay: disabled ports, pool refusals, or provider
 //! failures are logged (`HERO_3D ...`) and recorded in the status sidecar while combat uses the
@@ -35,12 +38,13 @@ use tokio::time::Instant;
 use df_commerce::margin::{
     DEFAULT_MODEL_3D_MESH_MICRO_USD, DEFAULT_MODEL_3D_RIG_MICRO_USD, ModelKind,
 };
+use df_playground::look::wire::{HeroModelFit, HeroModelStage};
 use df_providers::{
     HttpMethod, HttpRequest, NativeHttp, NativeHttpCause, ProviderLimits, fetch_fal_binary,
     is_valid_credential,
 };
 use df_rig::{
-    Conventions, DEFAULT_FACING_TURN_DEGREES, GlbCause, RigError, RigProfile, RiggedModel,
+    DEFAULT_FACING_TURN_DEGREES, GlbCause, RigError, RigProfile, RiggedModel,
     rotate_glb_root_nodes_y, turn_glb_y,
 };
 use df_table::ports::Clock;
@@ -52,6 +56,11 @@ use crate::media_library::media_directory;
 use crate::observe::WallClock;
 use crate::spend::{SpendCharge, SpendRefusal, format_spend_audit_line};
 use crate::state::AppState;
+
+use super::rig_fit::{
+    DisabledRigFitAdvisor, RigFitAdvisor, RigFitLimits, RigFitSummary, battle_conventions,
+    fit_and_store,
+};
 
 /// Primary environment variable holding the fal.ai API key for 3D hero generation.
 pub const FAL_API_KEY_VARIABLE: &str = "DF_FAL_API_KEY";
@@ -196,6 +205,12 @@ pub enum HeroModelStatus {
     Pending,
     GeneratingTpose,
     GeneratingMesh,
+    /// The mesh is made and is being given a skeleton.
+    Rigging,
+    /// The rigged model has arrived and its skeleton is being fitted into the standard one.
+    FittingRig,
+    /// The skeleton did not fit by its structure; an advisor is being asked for a mapping.
+    AdvisingRigFit,
     Ready {
         glb_file: String,
         tpose_front: String,
@@ -207,10 +222,38 @@ pub enum HeroModelStatus {
         hip_height_m: Option<f32>,
         #[serde(default)]
         rigged: bool,
+        /// How the rigged model's skeleton was fitted; `None` for an unrigged model and for one
+        /// stored before rigs were fitted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rig_fit: Option<Box<RigFitSummary>>,
     },
     Failed {
         reason: String,
     },
+}
+
+impl HeroModelStatus {
+    /// The status as the phone is told it (`LookStudioView::model`). A model made without a
+    /// skeleton is told as one whose skeleton did not fit: either way the battle shows the
+    /// hero's standee.
+    #[must_use]
+    pub fn stage(&self) -> HeroModelStage {
+        match self {
+            Self::Pending | Self::GeneratingTpose | Self::GeneratingMesh => {
+                HeroModelStage::Generating
+            }
+            Self::Rigging => HeroModelStage::Rigging,
+            Self::FittingRig => HeroModelStage::FittingRig,
+            Self::AdvisingRigFit => HeroModelStage::AdvisingRigFit,
+            Self::Ready { rigged: false, .. } => HeroModelStage::Ready {
+                fit: Some(HeroModelFit::FellBack),
+            },
+            Self::Ready { rig_fit, .. } => HeroModelStage::Ready {
+                fit: rig_fit.as_ref().map(|summary| summary.state.told()),
+            },
+            Self::Failed { .. } => HeroModelStage::Failed,
+        }
+    }
 }
 
 /// Status sidecar written atomically to `<players_dir>/models/hero-<id>.status.json`.
@@ -983,6 +1026,8 @@ struct InFlightModelJob {
 pub struct HeroModelPipeline {
     generator: Arc<ImageGenerator>,
     port: Arc<dyn BattleModelPort>,
+    rig_advisor: Arc<dyn RigFitAdvisor>,
+    rig_fit_limits: RigFitLimits,
     deadline: Duration,
     in_flight: Mutex<BTreeMap<u64, InFlightModelJob>>,
 }
@@ -994,9 +1039,25 @@ impl HeroModelPipeline {
         Self {
             generator,
             port,
+            rig_advisor: Arc::new(DisabledRigFitAdvisor),
+            rig_fit_limits: RigFitLimits::default(),
             deadline: DEFAULT_MODEL_3D_DEADLINE,
             in_flight: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// Sets the advisor a rig that does not fit by its structure is put to (none by default).
+    #[must_use]
+    pub fn with_rig_advisor(mut self, advisor: Arc<dyn RigFitAdvisor>) -> Self {
+        self.rig_advisor = advisor;
+        self
+    }
+
+    /// Overrides the bounds of the rig fit's advisor rounds.
+    #[must_use]
+    pub fn with_rig_fit_limits(mut self, limits: RigFitLimits) -> Self {
+        self.rig_fit_limits = limits;
+        self
     }
 
     /// Creates a disabled pipeline that never spawns background jobs (default for unit tests).
@@ -1340,6 +1401,13 @@ impl HeroModelPipeline {
                     .await;
                 }
             };
+            let _ = write_status_async(
+                app.players_dir().to_path_buf(),
+                hero_id,
+                &revision,
+                HeroModelStatus::Rigging,
+            )
+            .await;
             let rig_request = RigRequest {
                 hero_id,
                 turned_glb_bytes: turned_glb,
@@ -1374,6 +1442,21 @@ impl HeroModelPipeline {
             }
         } else {
             (turned_glb, false)
+        };
+        let (final_glb, rig_fit) = if rigged {
+            let (fitted_glb, summary) = fit_and_store(
+                app,
+                hero_id,
+                &revision,
+                final_glb,
+                height_m,
+                self.rig_advisor.as_ref(),
+                self.rig_fit_limits,
+            )
+            .await;
+            (fitted_glb, Some(summary))
+        } else {
+            (final_glb, None)
         };
 
         let assets_dir = app.playground().files().assets().to_path_buf();
@@ -1415,6 +1498,7 @@ impl HeroModelPipeline {
             height_m: Some(height_m),
             hip_height_m,
             rigged,
+            rig_fit: rig_fit.map(Box::new),
         };
         let record =
             write_status_async(app.players_dir().to_path_buf(), hero_id, &revision, ready).await;
@@ -1574,7 +1658,7 @@ async fn read_file_async(path: PathBuf) -> std::io::Result<Vec<u8>> {
         .map_err(|_| std::io::Error::other("read task stopped"))?
 }
 
-async fn write_status_async(
+pub(super) async fn write_status_async(
     players_dir: PathBuf,
     hero_id: u64,
     portrait_revision: &str,
@@ -1614,12 +1698,7 @@ pub fn normalize_glb_facing(glb: &[u8]) -> Result<Vec<u8>, RigError> {
 
 fn inspect_hip_height(assets_dir: &Path, glb: &[u8]) -> Option<f32> {
     let model = RiggedModel::from_glb(glb).ok()?;
-    let skeletons_path = assets_dir
-        .join("battle")
-        .join("models")
-        .join("skeletons.json");
-    let bytes = std::fs::read(skeletons_path).ok()?;
-    let conventions = Conventions::from_json(&bytes).ok()?;
+    let conventions = battle_conventions(assets_dir)?;
     let mixamo = conventions.get("mixamo").ok()?;
     let profile = RigProfile::new(&model.rig, mixamo).ok()?;
     Some(profile.hip_height_m())
@@ -1685,11 +1764,15 @@ fn mime_for_media_name(name: &str) -> &'static str {
 }
 
 fn extract_mesh_url(result: &Value) -> Option<&str> {
+    // Always prefer explicit PBR GLB outputs first so future Tripo/fal responses that return
+    // both a plain base mesh and a PBR-textured GLB never drop PBR maps.
     for pointer in [
-        "/model_mesh/url",
-        "/model_urls/pbr_model",
-        "/model_urls/model",
         "/pbr_model/url",
+        "/model_urls/pbr_model/url",
+        "/model_urls/pbr_model",
+        "/model_mesh/url",
+        "/model_urls/model/url",
+        "/model_urls/model",
         "/base_model/url",
     ] {
         if let Some(url) = result.pointer(pointer).and_then(Value::as_str) {

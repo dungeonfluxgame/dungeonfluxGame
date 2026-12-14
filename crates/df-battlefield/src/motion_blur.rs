@@ -14,7 +14,7 @@ use crate::camera::CameraFrame;
 use crate::post::SCENE_FORMAT;
 
 /// The velocity buffer's format: pixels moved since the last frame (x right, y down), then the
-/// distance from the eye's plane in metres, so the blur reads both in one load.
+/// distance from the eye's plane in metres. W marks rigid model pixels.
 pub const VELOCITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The tiles' side in pixels, which is also the blur's longest reach either side of a pixel.
 const TILE_PX: u32 = 24;
@@ -154,7 +154,11 @@ fn cylinder(distance: f32, reach: f32) -> f32 {
         return here;
     }
     let moved_here = textureLoad(velocity, pixel, 0);
-    let reach_here = max(length(spread(moved_here.xy)), 0.5);
+    let local = spread(moved_here.xy);
+    let reach_here = max(length(local), 0.5);
+    // The widest neighbour can be a prop moving across an almost still
+    // forearm. Sample the surface along its own velocity wherever reliable.
+    let search = select(widest, local, reach_here > 1.35);
     let z_here = moved_here.z;
     let samples = i32(shutter.frame.w);
     let middle = (samples - 1) / 2;
@@ -166,21 +170,29 @@ fn cylinder(distance: f32, reach: f32) -> f32 {
             continue;
         }
         let along = mix(-1.0, 1.0, (f32(index) + jitter + 1.0) / f32(samples + 1));
-        let offset = widest * along;
+        let offset = search * along;
         let there = clamp(vec2i(floor(input.position.xy + offset)), vec2i(0), last_pixel());
         let distance = length(offset);
         let moved_there = textureLoad(velocity, there, 0);
-        let reach_there = max(length(spread(moved_there.xy)), 0.5);
+        let remote = spread(moved_there.xy);
+        let reach_there = max(length(remote), 0.5);
+        let lateral = abs(offset.x*remote.y - offset.y*remote.x) / reach_there;
+        let crosses = 1.0 - smoothstep(0.75,1.65+0.12*distance,lateral);
         let z_there = moved_there.z;
         // A sample in front whose own blur reaches here, the background behind this pixel's
         // blur, and both blurred together.
-        let share = in_front(z_there, z_here) * cone(distance, reach_there)
+        let share = in_front(z_there, z_here) * cone(distance, reach_there) * crosses
             + in_front(z_here, z_there) * cone(distance, reach_here)
-            + cylinder(distance, reach_there) * cylinder(distance, reach_here) * 2.0;
+            + cylinder(distance, reach_there) * cylinder(distance, reach_here) * 2.0 * crosses
+                * in_front(max(z_here,z_there),min(z_here,z_there));
         weight += share;
         sum += share * textureLoad(scene, there, 0);
     }
-    return sum / weight;
+    // A thin handle can travel several times its width between samples.
+    // Retain a short exposure of the current surface over the long one.
+    // The trail can still reach neighbouring pixels at the full velocity.
+    let rigid = select(0.0, 0.62 * smoothstep(1.0, 4.0, reach_here), moved_here.w > 0.5);
+    return mix(sum / weight, here, rigid);
 }
 ";
 
@@ -404,6 +416,16 @@ impl MotionBlur {
         encoder: &mut wgpu::CommandEncoder,
         exposure: &Exposure<'_>,
     ) -> bool {
+        self.write_scene_velocity(queue, encoder, false, exposure)
+    }
+
+    pub fn write_scene_velocity(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        static_tabletop: bool,
+        exposure: &Exposure<'_>,
+    ) -> bool {
         let (Some(targets), Some(inverse)) = (
             &self.targets,
             camera::inverse(&exposure.frame.view_projection()),
@@ -432,6 +454,32 @@ impl MotionBlur {
             bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
         }
         queue.write_buffer(&self.uniform, 0, &bytes);
+        if static_tabletop {
+            // A fixed tabletop's backdrop is behind every moving model and
+            // has zero motion. Actors overwrite these neutral velocities.
+            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("static tabletop velocity"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.velocity,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.,
+                            g: 0.,
+                            b: f64::from(frame.far),
+                            a: 0.,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            return true;
+        }
         full_screen(
             encoder,
             &targets.velocity,

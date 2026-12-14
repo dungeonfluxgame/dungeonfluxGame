@@ -1,0 +1,42 @@
+{
+  "id": "longbow",
+  "class": "bow",
+  "length_m": 1.68,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.043455802,
+    0.042902507
+  ],
+  "handle_run_m": [
+    0.800625,
+    0.87937504
+  ],
+  "tip_offset_m": [
+    0.0,
+    0.04,
+    0.06
+  ],
+  "bowstring_top_m": [
+    0.00050947256,
+    0.78625745,
+    -0.085069224
+  ],
+  "bowstring_bottom_m": [
+    -0.004674073,
+    -0.70306915,
+    -0.10498319
+  ],
+  "bowstring_nock_m": [
+    -0.0020823001,
+    0.041594148,
+    -0.09502621
+  ],
+  "grip_cant_deg": 0.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "left_hand",
+  "default_stow_socket": "back_center"
+}

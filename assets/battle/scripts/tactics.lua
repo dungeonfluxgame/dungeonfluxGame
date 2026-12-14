@@ -23,7 +23,9 @@ end
 
 --- Read every combatant from the ECS into a plain table keyed by id.
 function M.read_world()
-    local world = { by_id = {}, list = {}, tokens = {} }
+    local config = ecs.get_resource("battle.config")
+    local world = { by_id = {}, list = {}, tokens = {},
+        warband = config and (config.preset == "warband" or config.preset == "warband_arsenal") }
     for _, entity in ipairs(ecs.query({ "Combatant" })) do
         local info = ecs.get(entity, "Combatant")
         if info.token then
@@ -722,6 +724,24 @@ local function choose_action(id, actions, world, ctx)
     local stand = has(actions, "stand")
     if stand then return stand end
 
+    if world.warband then
+        local move = require("warband").position(me, live_foes, actions, ctx)
+        if move then return move end
+    end
+
+    -- Spell duelists favour their signature spell. Respect real offers, line of sight,
+    -- friendly fire and target scores, then fall back to the normal tactics if blocked.
+    if me.stats.duel_spell then
+        local casts = {}
+        for _, action in ipairs(actions) do
+            if action.kind == "cast" and spell_of(action) == me.stats.duel_spell and damaging_cast(action, world, me) then
+                casts[#casts + 1] = action
+            end
+        end
+        local best = best_by_score(casts, function(a) return score_attack(me, a, world, foes, ctx) end)
+        if best then return best end
+    end
+
     -- Help a dying ally: Healing Word (a bonus action, at range), Cure Wounds, Spare the Dying,
     -- then first aid. Not beside them yet: walk over. Heroes only.
     if me.side == "heroes" then
@@ -1004,6 +1024,11 @@ local function choose_action(id, actions, world, ctx)
         if pick then return pick end
     end
 
+    -- After a cast, a duelist may have repositioned for cover above. Spending the action
+    -- does not mean the target was out of range. Do not rush it with the leftover movement.
+    if me.resources.action == 0 and (me.stats.duel_spell
+        or world.warband and #attacks == 0 and require("warband").skirmisher(me)) then return end_turn end
+
     -- Attack: the best-scored legal attack.
     if #attacks > 0 then
         local best = best_by_score(attacks, function(a) return score_attack(me, a, world, foes, ctx) end)
@@ -1256,6 +1281,15 @@ function M.choose(id, actions, world, ctx)
     local me = world.by_id[id]
     if me and pick and pick.kind == "cast" and not pick.reaction then
         pick = decorate_cast(me, pick, actions, world)
+    elseif me and pick and pick.feature == "lay_on_hands" and pick.amount == nil and not pick.cure then
+        -- A raw offer only names the patient. Spend the bonus action on
+        -- healing without changing the offered choices or an explicit cure.
+        local target = world.by_id[pick.target]
+        local pool = me.resources.uses and me.resources.uses.lay_on_hands
+        if target and pool and pool.left > 0 and target.hp < target.max then
+            pick = require("rules.util").copy(pick)
+            pick.amount = math.min(pool.left, target.max - target.hp)
+        end
     end
     return pick
 end

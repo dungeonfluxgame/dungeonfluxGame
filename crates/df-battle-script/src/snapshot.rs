@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use countersplat_ecs::{Value, World};
 
-use crate::grid::{BattleGrid, GridSquare};
+use crate::{
+    grid::{BattleGrid, GridSquare},
+    motion::{MOTION_CUES_FIELD, MotionRefusalReason},
+};
 
 /// The ECS component that marks an entity as a combatant.
 const COMBATANT_COMPONENT: &str = "Combatant";
@@ -111,6 +114,9 @@ pub(crate) fn combatants(world: &World) -> Vec<CombatantSnapshot> {
 pub(crate) struct Feed {
     events: VecDeque<FeedEvent>,
     last_seq: u64,
+    /// The number of the motion cue attached last (`host.motion`); 0 before the first.
+    #[serde(default)]
+    last_cue: u64,
 }
 
 impl Feed {
@@ -124,6 +130,47 @@ impl Feed {
         while self.events.len() > limit {
             self.events.pop_front();
         }
+    }
+
+    /// The number the next motion cue gets.
+    pub(crate) fn next_cue(&self) -> u64 {
+        self.last_cue + 1
+    }
+
+    /// Adds a motion cue to event `seq` (the newest when `None`) under its payload's
+    /// [`MOTION_CUES_FIELD`]: `cue` is given the cue's number and returns it as JSON. Returns
+    /// the event's seq; refused when the feed no longer holds the event (or holds none), or the
+    /// event already carries `limit` cues.
+    pub(crate) fn attach_cue(
+        &mut self,
+        seq: Option<u64>,
+        limit: usize,
+        cue: impl FnOnce(u64) -> Value,
+    ) -> Result<u64, MotionRefusalReason> {
+        let number = self.next_cue();
+        let event = match seq {
+            Some(seq) => self.events.iter_mut().find(|event| event.seq == seq),
+            None => self.events.back_mut(),
+        }
+        .ok_or(MotionRefusalReason::NoEvent)?;
+        if !event.payload.is_object() {
+            event.payload = Value::Object(serde_json::Map::new());
+        }
+        let cues = event
+            .payload
+            .as_object_mut()
+            .ok_or(MotionRefusalReason::NoEvent)?
+            .entry(MOTION_CUES_FIELD)
+            .or_insert_with(|| Value::Array(Vec::new()));
+        let Value::Array(cues) = cues else {
+            return Err(MotionRefusalReason::NoEvent);
+        };
+        if cues.len() >= limit {
+            return Err(MotionRefusalReason::CueLimit);
+        }
+        cues.push(cue(number));
+        self.last_cue = number;
+        Ok(event.seq)
     }
 
     /// The event pushed last.

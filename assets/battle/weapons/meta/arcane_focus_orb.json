@@ -1,0 +1,27 @@
+{
+  "id": "arcane_focus_orb",
+  "class": "wand",
+  "length_m": 0.24,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.01203181,
+    0.012262869
+  ],
+  "handle_run_m": [
+    0.031874254,
+    0.06937338
+  ],
+  "tip_offset_m": [
+    -0.0014333515,
+    0.208125,
+    0.0027229213
+  ],
+  "grip_cant_deg": 22.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "right_hip"
+}

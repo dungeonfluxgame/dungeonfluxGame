@@ -29,6 +29,7 @@ mod format;
 pub mod model_3d;
 pub mod narrative_magic;
 pub mod request;
+pub mod rig_fit;
 #[cfg(feature = "dev-surfaces")]
 pub mod routes;
 #[cfg(not(feature = "dev-surfaces"))]
@@ -65,6 +66,12 @@ pub use self::narrative_magic::{
     collect_hero_magic_snapshot, execute_narrative_magic_action, narrative_magic_action_schema,
     resolve_phone_cast_healing,
 };
+pub use self::rig_fit::{
+    FakeRigFitAdvisor, RigAdvisorCause, RigAdvisorError, RigAdvisorRequest, RigFitAdvisor,
+    RigFitAdvisorKind, RigFitLimits, RigFitState, RigFitSummary, TextRigFitAdvisor, fit_hero_rig,
+    hero_model_plays_rigged, hero_rig_fit, hero_rig_fit_path, rig_fit_advisor_from_environment,
+    rig_fit_advisor_from_settings,
+};
 pub use self::rules::{HeroRules, hero_profile};
 pub use self::view::sheet_view;
 pub(crate) use self::vitals::{
@@ -81,5 +88,7 @@ mod creation_tests;
 mod model_3d_tests;
 #[cfg(test)]
 mod narrative_magic_tests;
+#[cfg(test)]
+mod rig_fit_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod vitals_tests;

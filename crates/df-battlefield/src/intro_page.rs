@@ -542,7 +542,19 @@ impl IntroPlayer {
         for roll in thrown {
             // Alike foes share their group's roll: one row for the group.
             if let Some(chip) = chips.iter_mut().find(|chip| {
-                roll.shared && names.get(chip.ids[0].as_str()) == names.get(roll.id.as_str())
+                // Numbered model cards still use their group's single physical die.
+                let first = opening.rolls.iter().find(|r| r.id == chip.ids[0]);
+                let pair = names
+                    .get(chip.ids[0].as_str())
+                    .zip(names.get(roll.id.as_str()));
+                (roll.shared || first.is_some_and(|r| r.shared))
+                    && chip.kept == roll.kept
+                    && chip.total == roll.total
+                    && pair.is_some_and(|(a, b)| {
+                        a.side == b.side
+                            && crate::turn_order::shared_name(&a.title)
+                                == crate::turn_order::shared_name(&b.title)
+                    })
             }) {
                 chip.ids.push(roll.id.clone());
                 continue;
@@ -578,14 +590,33 @@ impl IntroPlayer {
                 1 => notes.push("Natural 1".to_owned()),
                 _ => {}
             }
-            notes.extend(roll.notes.iter().cloned());
+            notes.extend(
+                roll.notes.iter().map(|note| {
+                    note.replace("Advantage: Remarkable Athlete", "Remarkable Athlete")
+                }),
+            );
+            // Separate model cards can still share one initiative result.
+            if let Some(card) = card
+                && opening.rolls.iter().any(|other| {
+                    other.shared
+                        && other.id != roll.id
+                        && names.get(other.id.as_str()).is_some_and(|c| {
+                            c.side == card.side
+                                && crate::turn_order::shared_name(&c.title)
+                                    == crate::turn_order::shared_name(&card.title)
+                        })
+                })
+                && !notes.iter().any(|note| note.contains("group"))
+            {
+                notes.push("One roll for the group".to_owned());
+            }
             if !notes.is_empty() {
                 text_child(
                     &document,
                     &row,
                     "div",
                     "intro-chip-notes",
-                    &notes.join(". "),
+                    &notes.join(" · "),
                 )?;
             }
             board.append_child(&row).ok()?;
@@ -615,7 +646,11 @@ impl IntroPlayer {
             if chip.ids.len() > 1 {
                 let count = format!(" \u{00d7}{}", chip.ids.len());
                 if let Some(name) = chip.root.query_selector(".intro-chip-name").ok().flatten() {
-                    let _ = name.append_with_str_1(&count);
+                    let title = name.text_content().unwrap_or_default();
+                    name.set_text_content(Some(&format!(
+                        "{}{count}",
+                        crate::turn_order::shared_name(&title)
+                    )));
                 }
             }
         }
@@ -675,8 +710,7 @@ impl IntroPlayer {
         let mut lines: Vec<String> = Vec::new();
         if !playing.sorted {
             playing.sorted = true;
-            // The order is known: the ladder fills in while the rows sort.
-            ladder.set_assembling(false);
+            // Keep the right side clear until the board hands off to the ladder.
             for chip in &mut playing.chips {
                 settle(chip);
                 let _ = chip
@@ -699,6 +733,7 @@ impl IntroPlayer {
         }
         if progress >= HANDOFF_SHARE && !playing.handed_off {
             playing.handed_off = true;
+            ladder.set_assembling(false);
             for chip in &playing.chips {
                 let Some([to_x, to_y]) = ladder.slot_point(&chip.ids[0]) else {
                     continue;

@@ -91,22 +91,19 @@ fn row(label: &str, value: String, because: Option<String>, mark: Option<Mark>) 
     }
 }
 
-fn trained() -> Option<Mark> {
-    Some(Mark {
-        text: "Trained".to_owned(),
-        tone: PillTone::Good,
-    })
-}
-
-/// A skill's mark: Expertise (double proficiency) over Trained.
+/// A skill's mark: Expertise (double proficiency) over Trained. Uses Neutral tone so mechanical
+/// proficiency tags never collide with Warm Brass attention badges.
 fn skill_mark(skill: &SheetSkill) -> Option<Mark> {
     if skill.expertise {
         Some(Mark {
             text: "Expertise".to_owned(),
-            tone: PillTone::Accent,
+            tone: PillTone::Neutral,
         })
     } else {
-        skill.source.as_ref().and_then(|_| trained())
+        skill.source.as_ref().map(|_| Mark {
+            text: "Trained".to_owned(),
+            tone: PillTone::Neutral,
+        })
     }
 }
 
@@ -690,7 +687,22 @@ fn called_row(called: &PendingRoll) -> Row {
     }
 }
 
-/// A check as a line: what it adds, and Roll. The called check's Roll answers the call.
+/// Short 3-letter ability code so single-line check rows stay compact (<= 54px).
+fn short_ability(ability: &str) -> &str {
+    match ability {
+        "Strength" => "STR",
+        "Dexterity" => "DEX",
+        "Constitution" => "CON",
+        "Intelligence" => "INT",
+        "Wisdom" => "WIS",
+        "Charisma" => "CHA",
+        other => other,
+    }
+}
+
+/// A check as a compact single-line row: name, modifier, muted ability, proficiency tag, and die
+/// glyph. Keeps proficiency tags intact even when the same check is also pinned as the called
+/// check hero above (never duplicates `"Called"`).
 fn check_row(
     label: &str,
     bonus: i64,
@@ -705,7 +717,7 @@ fn check_row(
         value: Some(signed(bonus)),
         because,
         change: Some("Roll".to_owned()),
-        mark: if is_called { Some(called_mark()) } else { mark },
+        mark,
         picture: None,
         action: Some(if is_called {
             SeatTap::Roll.action()
@@ -753,8 +765,11 @@ pub fn roll_page(
     roll_page_with_initiative(pages, shown, called, None)
 }
 
-/// Like [`roll_page`], prepending the live-play `"Roll Initiative"` combat launcher blocks when
-/// `initiative` is provided (`ALPHA-129`).
+/// Like [`roll_page`], ordering the Roll tab strictly by urgency and frequency:
+/// 1. Any active called check first (hero card + primary one-tap roll CTA),
+/// 2. Last roll outcome/notice if shown,
+/// 3. Compact scannable skill/ability/save check rows,
+/// 4. Optional `"Roll Initiative"` combat launcher below the called check (`ALPHA-129`).
 pub fn roll_page_with_initiative(
     pages: &SeatPages,
     shown: Option<&RollShown>,
@@ -768,32 +783,31 @@ pub fn roll_page_with_initiative(
     let called_check = called_check.as_ref();
     let mut skills: Vec<_> = sheet.skills.iter().collect();
     skills.sort_by_key(|skill| (std::cmp::Reverse(skill.bonus), skill.name.clone()));
-    let mut blocks = initiative.map(initiative_blocks).unwrap_or_default();
-    blocks.push(Block::Heading {
-        text: "Your checks".to_owned(),
-        caption: Some(
-            "Tap Roll: the table sets what it takes, and the server rolls the dice.".to_owned(),
-        ),
-    });
+    let mut blocks = Vec::new();
     if let Some(called) = called {
         blocks.push(Block::Rows {
             rows: vec![called_row(called)],
         });
     }
     blocks.extend(shown.map(shown_blocks).unwrap_or_default());
+    blocks.push(Block::Heading {
+        text: "Skills".to_owned(),
+        caption: Some("Tap any check to roll.".to_owned()),
+    });
     blocks.push(Block::Rows {
         rows: skills
             .into_iter()
             .map(|skill| {
+                let ab = short_ability(&skill.ability);
                 let (because, mark) = match &skill.disadvantage {
                     Some(from) => (
-                        format!("{} · Disadvantage ({from})", skill.ability),
+                        format!("{ab} · Disadvantage ({from})"),
                         Some(Mark {
                             text: "Disadvantage".to_owned(),
                             tone: PillTone::Warn,
                         }),
                     ),
-                    None => (skill.ability.clone(), skill_mark(skill)),
+                    None => (ab.to_owned(), skill_mark(skill)),
                 };
                 check_row(
                     &skill.name,
@@ -808,8 +822,9 @@ pub fn roll_page_with_initiative(
             })
             .collect(),
     });
-    blocks.push(Block::Caption {
+    blocks.push(Block::Heading {
         text: "Ability checks".to_owned(),
+        caption: None,
     });
     blocks.push(Block::Rows {
         rows: sheet
@@ -829,8 +844,9 @@ pub fn roll_page_with_initiative(
             })
             .collect(),
     });
-    blocks.push(Block::Caption {
+    blocks.push(Block::Heading {
         text: "Saving throws".to_owned(),
+        caption: None,
     });
     blocks.push(Block::Rows {
         rows: sheet
@@ -843,7 +859,7 @@ pub fn roll_page_with_initiative(
                     None,
                     ability.save_proficient.then(|| Mark {
                         text: "Trained".to_owned(),
-                        tone: PillTone::Good,
+                        tone: PillTone::Neutral,
                     }),
                     &SeatCheck::Save {
                         ability: ability.key.clone(),
@@ -853,6 +869,9 @@ pub fn roll_page_with_initiative(
             })
             .collect(),
     });
+    if let Some(initiative) = initiative {
+        blocks.extend(initiative_blocks(initiative));
+    }
     PhonePanels {
         blocks,
         ..PhonePanels::default()

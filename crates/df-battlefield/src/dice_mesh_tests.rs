@@ -20,7 +20,8 @@ fn every_number_of_every_die_has_a_glyph() {
         }
     }
     assert_eq!(GLYPHS[glyph_cell(DieKind::D20, 6).unwrap()], "6_");
-    assert_eq!(GLYPHS[glyph_cell(DieKind::D6, 6).unwrap()], "6");
+    assert_eq!(GLYPHS[glyph_cell(DieKind::D6, 6).unwrap()], "6_");
+    assert_eq!(GLYPHS[glyph_cell(DieKind::D8, 6).unwrap()], "6_");
     assert_eq!(GLYPHS[glyph_cell(DieKind::D10, 10).unwrap()], "0");
 }
 

@@ -31,6 +31,7 @@
     },
     "battle": {
       "scene_id": "barn",
+      "outdoors": false,
       "level_id": "58d333ae",
       "title": "The Barn",
       "audio": {
@@ -120,7 +121,7 @@
         "TacticalCamera": {
           "mode": "overhead_tilt",
           "look_at": "grid_center",
-          "pitch_deg": 55,
+          "pitch_deg": 40,
           "yaw_deg": 0,
           "distance_squares": 14,
           "fov_deg": 45,

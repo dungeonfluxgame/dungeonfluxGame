@@ -16,7 +16,10 @@ fn die(document: &Document, state: &RollState) -> Result<Element, JsValue> {
     let (face, class) = match state {
         RollState::Ready => ("20".to_owned(), "ph-die"),
         RollState::Rolling => ("?".to_owned(), "ph-die ph-die-rolling"),
-        RollState::Done(result) => (RollCard::from(result).total_text(), "ph-die ph-die-done"),
+        RollState::Done(result) => (
+            RollCard::from(result.as_ref()).total_text(),
+            "ph-die ph-die-done",
+        ),
     };
     let shape = element(document, "div", class)?;
     shape.set_attribute("aria-hidden", "true")?;
@@ -27,12 +30,7 @@ fn die(document: &Document, state: &RollState) -> Result<Element, JsValue> {
     append(&wrap, &shape)?;
     if let RollState::Done(result) = state {
         let words = element(document, "div", "ph-result-words")?;
-        let total = text_element(
-            document,
-            "p",
-            "ph-total",
-            &format!("You rolled {}", RollCard::from(result).total_text()),
-        )?;
+        let total = text_element(document, "p", "ph-total", &format!("You rolled {face}"))?;
         total.set_attribute("role", "status")?;
         append(&words, &total)?;
         append(

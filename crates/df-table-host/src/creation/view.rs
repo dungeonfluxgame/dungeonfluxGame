@@ -6,15 +6,15 @@
 //! sheet the rules derive for the seat's picks.
 
 use df_playground::pages::creation::{
-    BuildGroup, BuildHero, BuildOption, BuildState, CreationView,
+    BackstorySpark, BuildGroup, BuildHero, BuildOption, BuildState, CreationView, PointBuyMeta,
 };
 use df_playground::pages::wire::{
     HeroSheetView, SheetAbility, SheetAttackLine, SheetFeature, SheetMark, SheetSkill, SheetSlots,
     SheetSpell, SheetSpellcasting, SheetUses,
 };
 use df_rules::hero::{
-    HeroBackground, HeroSheet, HeroVitals, OfferStatus, SpellSource, Spellcasting, because,
-    build_groups, hero_offers, option_detail, option_id,
+    HeroBackground, HeroClass, HeroSheet, HeroVitals, OfferStatus, POINT_BUY_BUDGET, POINT_COSTS,
+    SpellSource, Spellcasting, because, build_groups, hero_offers, option_detail, option_id,
 };
 use df_rules::roll::{Ability, Skill};
 use df_table::creation::{Derivation, SeatCreation, SeatCreationState};
@@ -409,6 +409,126 @@ fn enriched_impact(group_id: &str, option_id: &str) -> Option<String> {
     background_impact(background)
 }
 
+/// Structured summary tags for a background option (feat, skills, tool) so the phone renders
+/// option badges without parsing prose strings.
+fn enriched_tags(group_id: &str, option_id: &str) -> Vec<String> {
+    if group_id != "background" {
+        return Vec::new();
+    }
+    let Some(background) = background_of(option_id) else {
+        return Vec::new();
+    };
+    let Some(srd) = background.srd() else {
+        return Vec::new();
+    };
+    let feat = match srd.feat_list {
+        Some(list) => format!("Feat: {} ({list})", srd.feat.title()),
+        None => format!("Feat: {}", srd.feat.title()),
+    };
+    let mut tags = vec![feat];
+    for skill in srd.skills {
+        tags.push(titled(skill.key()));
+    }
+    let tool = match background {
+        HeroBackground::Acolyte | HeroBackground::Sage => "Calligrapher's Supplies",
+        HeroBackground::Criminal => "Thieves' Tools",
+        HeroBackground::Soldier => "Gaming Set",
+        _ => "Tool",
+    };
+    tags.push(tool.to_owned());
+    tags
+}
+
+/// Primary ability keys (SRD 5.2.1 `suggested_array`, scores >= 14) ordered highest first.
+fn class_key_abilities(class_id: Option<&str>) -> Vec<String> {
+    let Some(class) = class_id.and_then(|id| HeroClass::from_key(&id.replace('-', "_"))) else {
+        return Vec::new();
+    };
+    let mut ranked: Vec<(u8, &'static str)> = Ability::ALL
+        .iter()
+        .zip(class.suggested_array())
+        .filter(|(_, score)| *score >= 14)
+        .map(|(ability, score)| (score, ability.key()))
+        .collect();
+    ranked.sort_by_key(|&(score, _)| std::cmp::Reverse(score));
+    ranked.into_iter().map(|(_, key)| key.to_owned()).collect()
+}
+
+/// Live SRD 5.2.1 point-buy metadata derived directly from `df_rules::hero::POINT_COSTS`.
+fn point_buy_meta(picks: &std::collections::BTreeMap<String, String>) -> Option<PointBuyMeta> {
+    if picks.get("ability-method").map(String::as_str) != Some("point-buy") {
+        return None;
+    }
+    let cost_of = |score: u8| -> u8 {
+        POINT_COSTS
+            .iter()
+            .find_map(|(known, cost)| (*known == score).then_some(*cost))
+            .unwrap_or(0)
+    };
+    let spent: u8 = Ability::ALL
+        .iter()
+        .filter_map(|ability| picks.get(ability.key()))
+        .filter_map(|raw| raw.parse::<u8>().ok())
+        .map(cost_of)
+        .sum();
+    Some(PointBuyMeta {
+        budget: POINT_BUY_BUDGET,
+        spent,
+        remaining: i16::from(POINT_BUY_BUDGET) - i16::from(spent),
+        costs: POINT_COSTS.to_vec(),
+    })
+}
+
+/// Original SRD-safe 1-tap backstory inspiration sparks tailored by background (zero WotC Product
+/// Identity, strictly table-safe).
+fn backstory_sparks(background_id: Option<&str>) -> Vec<BackstorySpark> {
+    let spark = |label: &str, prompt: &str| BackstorySpark {
+        label: label.to_owned(),
+        prompt: prompt.to_owned(),
+    };
+    let mut sparks = Vec::with_capacity(5);
+    if let Some(background) = background_id.and_then(background_of) {
+        match background {
+            HeroBackground::Criminal => sparks.push(spark(
+                "Rigged heist",
+                "slipped out of a dockside syndicate with a stolen ledger and a sharp wit",
+            )),
+            HeroBackground::Acolyte => sparks.push(spark(
+                "Fading relic",
+                "left a quiet hillside shrine to return a cracked silver reliquary",
+            )),
+            HeroBackground::Sage => sparks.push(spark(
+                "Missing volume",
+                "chasing the torn final chapter of a star-chart locked out of the archive",
+            )),
+            HeroBackground::Soldier => sparks.push(spark(
+                "Broken banner",
+                "last survivor of a frontier watch company keeping a vow to fallen comrades",
+            )),
+            _ => {}
+        }
+    }
+    sparks.extend([
+        spark(
+            "Sworn debt",
+            "owes a steep favor to a harbor captain who once pulled them from the tide",
+        ),
+        spark(
+            "Hidden heirloom",
+            "carries a brass compass engraved with a town no living map names",
+        ),
+        spark(
+            "Missing mentor",
+            "searching for the old teacher who vanished overnight leaving only a cipher",
+        ),
+        spark(
+            "Quiet vow",
+            "adventures to buy out a younger sibling's indenture before winter arrives",
+        ),
+    ]);
+    sparks
+}
+
 /// The seat's build as its phone is shown it; an empty draft for a seat not in creation yet.
 pub fn creation_view(creation: Option<&SeatCreation>) -> CreationView {
     let Some(creation) = creation else {
@@ -433,6 +553,7 @@ pub fn creation_view(creation: Option<&SeatCreation>) -> CreationView {
                         .map(|(_, note)| note.clone()),
                     detail: enriched_detail(&group.id, &option.id),
                     impact: enriched_impact(&group.id, &option.id),
+                    tags: enriched_tags(&group.id, &option.id),
                     id: option.id,
                     label: option.label,
                 })
@@ -453,6 +574,13 @@ pub fn creation_view(creation: Option<&SeatCreation>) -> CreationView {
         .as_ref()
         .and_then(|hero| HeroRules::sheet(hero, &creation.draft).ok())
         .map(|sheet| sheet_view(&sheet));
+    let class_id = picks
+        .get("class")
+        .map(String::as_str)
+        .or_else(|| creation.hero.as_ref().map(|hero| hero.class.as_str()));
+    let key_abilities = class_key_abilities(class_id);
+    let point_buy = point_buy_meta(&picks);
+    let backstory_sparks = backstory_sparks(picks.get("background").map(String::as_str));
     CreationView {
         state: state_of(creation.state),
         hero: creation.hero.as_ref().map(|hero| BuildHero {
@@ -470,5 +598,8 @@ pub fn creation_view(creation: Option<&SeatCreation>) -> CreationView {
         revision: 0,
         account_id: None,
         pack: Default::default(),
+        key_abilities,
+        point_buy,
+        backstory_sparks,
     }
 }

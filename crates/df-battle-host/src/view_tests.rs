@@ -229,6 +229,29 @@ fn spells_heals_reactions_and_turns_read_as_words() {
 }
 
 #[test]
+fn a_large_cast_keeps_its_origin_and_targets_when_the_next_turn_starts() {
+    let mut feed = vec![
+        json!({"seq":1, "name":"turn_start", "payload":{"who":"hero"}}),
+        json!({"seq":2, "name":"spell_cast", "payload":{
+            "caster":"hero", "spell":"fireball", "name":"Fireball",
+            "targets":["goblin_1", "goblin_2"], "covers":{"goblin_2":"half"}
+        }}),
+    ];
+    for seq in 3..22 {
+        feed.push(json!({"seq":seq, "name":"saving_throw", "payload":{"who":"goblin_1"}}));
+    }
+    feed.push(json!({"seq":22, "name":"turn_start", "payload":{"who":"goblin_1"}}));
+    let view = battle_view(&snapshot(json!(feed)), context());
+    assert_eq!(view.feed[1].kind, "spell_cast");
+    assert_eq!(view.feed[1].shots.len(), 2);
+    assert_eq!(
+        view.feed[1].shots[1].cover,
+        df_battlefield::wire::CoverView::Half
+    );
+    assert_eq!(view.feed.last().unwrap().seq, 22);
+}
+
+#[test]
 fn only_the_newest_feed_lines_are_sent() {
     let feed: Vec<serde_json::Value> = (1..=30)
         .map(|seq| json!({ "seq": seq, "name": "tick", "payload": {} }))
@@ -587,4 +610,77 @@ fn a_square_the_rules_answer_reads_their_distance_and_cover_with_the_floors_heig
         30,
     );
     assert_eq!((off.open, off.height_m, off.cover), (false, None, None));
+}
+
+#[test]
+fn fog_of_war_hides_unseen_enemies_behind_3d_walls_and_remembers_explored_squares() {
+    use df_battlefield::wire::{VIS_EXPLORED, VIS_UNEXPLORED, VIS_VISIBLE};
+
+    let wall_x = 2.5 * crate::limits::SQUARE_M;
+    let floor = voxel_floor(6, move |[x, y, _]| (x - wall_x).abs() < 0.06 && y < 3.0);
+    let snap: BattleSnapshot = serde_json::from_value(json!({
+        "grid": { "cols": 6, "rows": 1, "blocked": [] },
+        "combatants": [
+            combatant("1v1", "hero", "Brannoch", "heroes", (0, 0), 10),
+            combatant("2v1", "near_foe", "Goblin Scout", "enemies", (1, 0), 8),
+            combatant("3v1", "hidden_foe", "Goblin Stalker", "enemies", (5, 0), 9),
+        ],
+        "turn": { "round": 1, "order": ["hero", "near_foe", "hidden_foe"], "index": 2,
+            "active": "hidden_foe" },
+        "state": { "phase": "running" },
+        "feed": [
+            { "seq": 1, "name": "move", "payload": { "who": "hidden_foe", "cost_ft": 5 } },
+            { "seq": 2, "name": "move", "payload": { "who": "near_foe", "cost_ft": 5 } }
+        ],
+        "reload": { "count": 0, "error": null },
+        "script_error": null,
+    }))
+    .expect("snapshot");
+
+    let mut explored = Vec::new();
+    let mut view = battle_view(&snap, context());
+    crate::view::apply_party_visibility(&floor, &mut explored, &mut view);
+
+    // Hidden enemy behind the 3D wall is completely stripped from the client view.
+    let ids: Vec<&str> = view.combatants.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["hero", "near_foe"]);
+    assert_eq!(view.initiative, ["hero", "near_foe"]);
+    assert_eq!(
+        view.active, None,
+        "active turn of a hidden enemy is redacted"
+    );
+    assert_eq!(view.feed.len(), 1, "hidden enemy movement is filtered out");
+    assert_eq!(view.feed[0].actor.as_deref(), Some("near_foe"));
+
+    let vis = view.visibility.as_ref().expect("visibility grid");
+    assert_eq!(vis.cells[0], VIS_VISIBLE);
+    assert_eq!(vis.cells[1], VIS_VISIBLE);
+    assert_eq!(vis.cells[5], VIS_UNEXPLORED);
+
+    // Once the hero steps past the wall, the hidden enemy is revealed and the left room becomes
+    // remembered explored terrain (`VIS_EXPLORED`), no longer live visible.
+    let snap_crossed: BattleSnapshot = serde_json::from_value(json!({
+        "grid": { "cols": 6, "rows": 1, "blocked": [] },
+        "combatants": [
+            combatant("1v1", "hero", "Brannoch", "heroes", (3, 0), 10),
+            combatant("2v1", "near_foe", "Goblin Scout", "enemies", (1, 0), 8),
+            combatant("3v1", "hidden_foe", "Goblin Stalker", "enemies", (5, 0), 9),
+        ],
+        "turn": { "round": 2, "order": ["hero", "near_foe", "hidden_foe"], "index": 0,
+            "active": "hero" },
+        "state": { "phase": "running" },
+        "feed": [],
+        "reload": { "count": 0, "error": null },
+        "script_error": null,
+    }))
+    .expect("snapshot");
+
+    let mut view2 = battle_view(&snap_crossed, context());
+    crate::view::apply_party_visibility(&floor, &mut explored, &mut view2);
+    let ids2: Vec<&str> = view2.combatants.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids2, ["hero", "hidden_foe"]);
+    let vis2 = view2.visibility.as_ref().expect("visibility grid 2");
+    assert_eq!(vis2.cells[0], VIS_EXPLORED);
+    assert_eq!(vis2.cells[3], VIS_VISIBLE);
+    assert_eq!(vis2.cells[5], VIS_VISIBLE);
 }

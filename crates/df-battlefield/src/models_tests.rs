@@ -118,7 +118,7 @@ fn a_character_of_a_species_the_heights_table_lacks_at_its_size_is_refused() {
     let maren = manifest.characters.get_mut("maren").expect("maren");
     assert_eq!(maren.height_m(), Some(1.75));
     // Dwarves are Medium only (SRD 5.2.1).
-    maren.species = "dwarf".to_owned();
+    maren.species = Some("dwarf".to_owned());
     maren.size = crate::wire::CreatureSize::Small;
     assert_eq!(
         manifest.validate(),
@@ -127,6 +127,18 @@ fn a_character_of_a_species_the_heights_table_lacks_at_its_size_is_refused() {
             species: "dwarf".to_owned()
         })
     );
+}
+
+#[test]
+fn a_monster_without_a_playable_species_stands_at_its_size_height() {
+    let mut manifest = manifest(&whole(r#""idle": { "procedural": "breathe" }"#));
+    let ogre = manifest.characters.get_mut("maren").expect("maren");
+    ogre.species = None;
+    ogre.size = crate::wire::CreatureSize::Large;
+    assert_eq!(ogre.height_m(), Some(2.8));
+    manifest
+        .validate()
+        .expect("a monster with no playable species validates at its size height");
 }
 
 #[test]

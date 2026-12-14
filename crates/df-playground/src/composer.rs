@@ -296,12 +296,12 @@ pub enum MicLook {
 }
 
 impl MicLook {
-    /// What the button says.
+    /// What the button says: concise "Mic" so it never collides with the "Talk" tab name.
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Waiting => "Waiting...",
+            Self::Waiting => "Waiting",
             Self::Recording => "Stop",
-            Self::Unavailable { .. } | Self::Ready | Self::Busy => "Talk",
+            Self::Unavailable { .. } | Self::Ready | Self::Busy => "Mic",
         }
     }
 

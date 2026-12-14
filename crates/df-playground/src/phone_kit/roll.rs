@@ -94,7 +94,7 @@ pub enum RollState {
     Ready,
     /// The dice are in the air.
     Rolling,
-    Done(RollView),
+    Done(Box<RollView>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

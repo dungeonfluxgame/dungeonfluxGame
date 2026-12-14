@@ -1,0 +1,32 @@
+{
+  "id": "morningstar",
+  "class": "one_handed_hafted",
+  "length_m": 0.78,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.020509167,
+    0.020357845
+  ],
+  "handle_run_m": [
+    0.11644115,
+    0.28803864
+  ],
+  "tip_offset_m": [
+    0.0006284284,
+    0.5308875,
+    0.094111115
+  ],
+  "blade_base_m": [
+    0.0,
+    0.3318047,
+    0.0
+  ],
+  "grip_cant_deg": 0.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "left_hip"
+}

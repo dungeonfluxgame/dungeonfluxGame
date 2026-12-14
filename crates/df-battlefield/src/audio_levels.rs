@@ -165,7 +165,14 @@ pub const NARRATION_LUFS: f64 = -21.0;
 pub const MOST_MATCH_DB: f64 = 18.0;
 /// How far the buses go down under the DM's line, as shares of their level: the ambience -12 dB,
 /// the music -8 dB, so the fight music sits about 22 LU under the voice while it speaks.
-pub const NARRATION_DUCK: [(Bus, f32); 2] = [(Bus::Ambience, 0.25), (Bus::Music, 0.4)];
+// Narration goes straight into the voice fader, bypassing its duck node. Creature
+// voices use the duck node, so speech remains clear even over an existing reaction.
+pub const NARRATION_DUCK: [(Bus, f32); 4] = [
+    (Bus::Ambience, 0.25),
+    (Bus::Music, 0.4),
+    (Bus::Voice, 0.20),
+    (Bus::Sfx, 0.55),
+];
 
 /// One second-order filter section, transposed direct form II.
 struct Biquad {

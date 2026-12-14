@@ -1,30 +1,34 @@
 //! The phone's hero build after Lock in (`planning/phone-and-creation.md` P3): the quick hero
-//! with its review sheet, and "Go deeper" into each part (background, ability scores, skills,
-//! languages, equipment, the species' own choices), each with its one-line "because".
+//! review hub and focused editors for abilities, skills, backstory, background, class features,
+//! equipment, species, and languages.
 //!
 //! Decided here from the host's `CreationView`, so native tests cover what each screen shows and
-//! what each tap sends; the browser only draws it. A tap carries a `BuildTap` as its action. A
-//! pick is a slot and an option id; a standard-array score taken from another ability swaps the
-//! two; a multi-slot choice (skills, languages) fills its first empty slot. Every number shown is
-//! the host's.
+//! what each tap sends; the browser only draws it (`phone_kit::draw::creator`). Every derived
+//! score, modifier, skill bonus, key ability, and point-buy cost comes from the host.
+
+use std::cmp::Ordering;
+
+use serde::{Deserialize, Serialize};
 
 use super::creation::{BuildGroup, BuildOption, BuildState, CreationView};
-use super::wire::HeroSheetView;
+use super::wire::{HeroSheetView, SheetAbility, SheetSkill};
 use crate::phone_kit::PhonePanels;
-use crate::phone_kit::page::{Block, Chip, Mark, PickCard, Row, Stat};
+use crate::phone_kit::page::{Block, Mark};
 use crate::phone_kit::shell::{ButtonKind, ButtonSpec, LoadingState, PhoneHeader, PillTone};
 
-/// The prefix of a build tap's action.
 const BUILD_PREFIX: &str = "build:";
-/// The standard array's slots take each score once, so a score taken swaps (SRD p. 21).
 const STANDARD_ARRAY: &str = "standard-array";
 const POINT_BUY: &str = "point-buy";
-const POINT_BUY_BUDGET: i32 = 27;
 const ABILITY_METHOD: &str = "ability-method";
 const ABILITY_SCORES: &str = "ability-scores";
+const ABILITY_INCREASE: &str = "ability-increase";
+const TWO_AND_ONE: &str = "two-and-one";
+const ONE_EACH: &str = "one-each";
 const INCREASES: &str = "increases";
 const INCREASE_TWO: &str = "increase-two";
 const INCREASE_ONE: &str = "increase-one";
+const CLASS_SKILLS: &str = "class-skills";
+
 /// The field ids for the backstory editor (optional steering prompt, quick-hit, and detailed).
 pub const BACKSTORY_PROMPT_FIELD_ID: &str = "ph-build-backstory-prompt";
 pub const BACKSTORY_QUICK_FIELD_ID: &str = "ph-build-backstory-quick";
@@ -32,7 +36,7 @@ pub const BACKSTORY_DETAILS_FIELD_ID: &str = "ph-build-backstory-details";
 /// The field id for tying a saved hero to an account identifier.
 pub const ACCOUNT_FIELD_ID: &str = "ph-build-account-id";
 
-/// A part of the build "Go deeper" opens.
+/// A part of the build opened from the review hub.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildPart {
     Background,
@@ -56,6 +60,18 @@ impl BuildPart {
         Self::Equipment,
         Self::Species,
         Self::Class,
+    ];
+
+    /// Guided creator flow order for the thumb-zone "Next: <Part>" progression button.
+    const FLOW: [Self; 8] = [
+        Self::Background,
+        Self::Abilities,
+        Self::Skills,
+        Self::Class,
+        Self::Species,
+        Self::Backstory,
+        Self::Equipment,
+        Self::Languages,
     ];
 
     pub fn key(self) -> &'static str {
@@ -84,6 +100,19 @@ impl BuildPart {
         }
     }
 
+    fn short_title(self) -> &'static str {
+        match self {
+            Self::Background => "Background",
+            Self::Backstory => "Backstory",
+            Self::Abilities => "Abilities",
+            Self::Skills => "Skills",
+            Self::Languages => "Languages",
+            Self::Equipment => "Equipment",
+            Self::Species => "Species",
+            Self::Class => "Class",
+        }
+    }
+
     /// The part a group of the build belongs to; none for the species and class the look studio
     /// chose.
     fn of(group: &str) -> Option<Self> {
@@ -94,8 +123,8 @@ impl BuildPart {
             | "background-cantrips"
             | "background-spell"
             | "background-casting-ability" => Self::Background,
-            ABILITY_METHOD | ABILITY_SCORES | "ability-increase" | "increases" => Self::Abilities,
-            "class-skills" | "instruments" | "monk-tool" => Self::Skills,
+            ABILITY_METHOD | ABILITY_SCORES | ABILITY_INCREASE | INCREASES => Self::Abilities,
+            CLASS_SKILLS | "instruments" | "monk-tool" => Self::Skills,
             "languages" | "alignment" => Self::Languages,
             "class-equipment" | "background-equipment" => Self::Equipment,
             "fighting-style" | "expertise" | "weapon-mastery" | "rogue-language" | "cantrips"
@@ -103,6 +132,74 @@ impl BuildPart {
             | "tome-cantrips" | "tome-rituals" => Self::Class,
             _ => Self::Species,
         })
+    }
+}
+
+/// Which secondary panel is open on the review screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreatorDrawer {
+    HeroMenu,
+    SaveAndShare,
+}
+
+impl CreatorDrawer {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::HeroMenu => "hero-menu",
+            Self::SaveAndShare => "save-share",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "hero-menu" => Some(Self::HeroMenu),
+            "save-share" => Some(Self::SaveAndShare),
+            _ => None,
+        }
+    }
+}
+
+/// One structured note cue inserted into the Full Backstory Notes field on tap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackstoryCue {
+    Origin,
+    Bond,
+    Flaw,
+    Goal,
+}
+
+impl BackstoryCue {
+    pub const ALL: [Self; 4] = [Self::Origin, Self::Bond, Self::Flaw, Self::Goal];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Origin => "origin",
+            Self::Bond => "bond",
+            Self::Flaw => "flaw",
+            Self::Goal => "goal",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Origin => "Origin",
+            Self::Bond => "Bond",
+            Self::Flaw => "Flaw",
+            Self::Goal => "Goal",
+        }
+    }
+
+    pub fn heading_prefix(self) -> &'static str {
+        match self {
+            Self::Origin => "Origin: ",
+            Self::Bond => "Bond: ",
+            Self::Flaw => "Flaw: ",
+            Self::Goal => "Goal: ",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|cue| cue.key() == key)
     }
 }
 
@@ -116,6 +213,14 @@ pub enum BuildTap {
         set: Vec<(String, String)>,
         clear: Vec<String>,
     },
+    /// Focus an ability row in Standard Array mode so the pool strip swaps directly into it.
+    SelectAbility(String),
+    /// Apply one host-supplied backstory inspiration spark by index.
+    BackstorySpark(usize),
+    /// Insert a structured Origin / Bond / Flaw / Goal heading into detailed backstory notes.
+    BackstoryCue(BackstoryCue),
+    /// Toggle a collapsible review drawer (Hero menu or Save & share).
+    ToggleDrawer(CreatorDrawer),
     Surprise,
     Submit,
     EditLook,
@@ -141,6 +246,10 @@ impl BuildTap {
                     .collect();
                 format!("pick:{};{}", set.join(","), clear.join(","))
             }
+            Self::SelectAbility(slot) => format!("focus-ability:{slot}"),
+            Self::BackstorySpark(index) => format!("spark:{index}"),
+            Self::BackstoryCue(cue) => format!("cue:{}", cue.key()),
+            Self::ToggleDrawer(drawer) => format!("drawer:{}", drawer.key()),
             Self::Surprise => "surprise".to_owned(),
             Self::Submit => "submit".to_owned(),
             Self::EditLook => "edit-look".to_owned(),
@@ -180,6 +289,18 @@ impl BuildTap {
                 .find(|known| known.key() == part)
                 .map(|part| Self::Open(Some(part)));
         }
+        if let Some(slot) = body.strip_prefix("focus-ability:") {
+            return (!slot.is_empty()).then(|| Self::SelectAbility(slot.to_owned()));
+        }
+        if let Some(index) = body.strip_prefix("spark:") {
+            return index.parse::<usize>().ok().map(Self::BackstorySpark);
+        }
+        if let Some(cue) = body.strip_prefix("cue:") {
+            return BackstoryCue::from_key(cue).map(Self::BackstoryCue);
+        }
+        if let Some(drawer) = body.strip_prefix("drawer:") {
+            return CreatorDrawer::from_key(drawer).map(Self::ToggleDrawer);
+        }
         let (set, clear) = body.strip_prefix("pick:")?.split_once(';')?;
         let set = set
             .split(',')
@@ -198,8 +319,8 @@ impl BuildTap {
     }
 }
 
-/// Local draft text for the backstory editor so redraws, busy states, errors, and background
-/// polls never wipe what the player is typing or just typed.
+/// Local draft text for the backstory editor so redraws, Back navigation, busy states, errors, and
+/// background polls never wipe what the player is typing.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BackstoryDraft {
     pub prompt: String,
@@ -215,8 +336,8 @@ pub enum BuildBusyAction {
     Other,
 }
 
-/// What the phone keeps of the build screens: the part open, whether a step is on its way, the
-/// last refusal or confirmation notice, and unsaved backstory drafts.
+/// What the phone keeps of the build screens: the open part, focused ability, open drawer, busy
+/// state, notices, last standard-array swap feedback, and unsaved backstory drafts.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BuildUi {
     pub part: Option<BuildPart>,
@@ -225,6 +346,12 @@ pub struct BuildUi {
     pub problem: Option<String>,
     pub notice: Option<String>,
     pub backstory_draft: BackstoryDraft,
+    /// Focused ability slot in Standard Array mode (defaults to first key ability or strength).
+    pub focused_ability: Option<String>,
+    /// Confirmation note for the most recent Standard Array swap (e.g. `"Swapped with WIS"`).
+    pub swap_note: Option<String>,
+    /// Currently expanded secondary drawer on the review screen, if any.
+    pub open_drawer: Option<CreatorDrawer>,
 }
 
 /// Everything the build screens are drawn from.
@@ -237,6 +364,231 @@ pub struct BuildInput<'a> {
     pub scene: Option<&'a str>,
 }
 
+/// One cell of the compact 4-up vitals bar (HP, AC, Init, Speed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VitalCell {
+    pub label: String,
+    pub value: String,
+}
+
+/// A compact tappable chip inside a creator bar or segmented switch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatorChip {
+    pub label: String,
+    #[serde(default)]
+    pub sub: Option<String>,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub action: Option<String>,
+}
+
+/// One cell in the Review screen's 6-ability score + modifier strip.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AbilityBadge {
+    pub short: String,
+    pub score: u8,
+    pub modifier: String,
+    #[serde(default)]
+    pub key_for_class: bool,
+}
+
+/// One row of the Review hub (Core build or Details).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReviewItem {
+    pub title: String,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub abilities: Vec<AbilityBadge>,
+    #[serde(default)]
+    pub badge: Option<Mark>,
+    pub action: String,
+}
+
+/// Sticky header bar for Ability scores (Point Buy budget OR Standard Array pool).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum AbilityBarMode {
+    PointBuy {
+        spent: u8,
+        budget: u8,
+        remaining: i16,
+        percent: u8,
+        status: Mark,
+    },
+    StandardArray {
+        focused_label: String,
+        pool: Vec<CreatorChip>,
+    },
+}
+
+/// Inline background bonus state for one ability row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AbilityBonusControls {
+    pub two_active: bool,
+    pub two_action: Option<String>,
+    pub one_active: bool,
+    pub one_action: Option<String>,
+    /// Static `+1` badge when in `+1 to all three` mode.
+    pub static_one: bool,
+}
+
+/// One compact ability row (`<= 64px` tall) in the unified 6-ability allotment matrix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AbilityRow {
+    pub slot: String,
+    pub short: String,
+    pub name: String,
+    pub key_for_class: bool,
+    pub focused: bool,
+    pub focus_action: Option<String>,
+    /// Live host-derived formula, e.g. `"14 · +2 → 16 (+3)"` or `"15 → 15 (+2)"`.
+    pub formula: String,
+    pub base_score: String,
+    pub dec_action: Option<String>,
+    pub dec_cost: Option<String>,
+    pub inc_action: Option<String>,
+    pub inc_cost: Option<String>,
+    pub bonus: Option<AbilityBonusControls>,
+}
+
+/// Visual state of one skill / tool / feature row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillRowState {
+    Available,
+    Picked,
+    Granted,
+    Locked,
+}
+
+/// One compact skill, tool, or feature pick row (`<= 54px` tall for skills/tools).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkillRow {
+    pub title: String,
+    #[serde(default)]
+    pub ability: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// Live host modifier or preview (`"+4"`, `"+2 → +4"`, `"+5"`).
+    #[serde(default)]
+    pub modifier: Option<String>,
+    #[serde(default)]
+    pub badge: Option<Mark>,
+    pub state: SkillRowState,
+    #[serde(default)]
+    pub action: Option<String>,
+}
+
+/// One single-column option card with zero empty art placeholder (Background, Equipment, Feat).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreatorOptionCard {
+    pub title: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub badge: Option<Mark>,
+    pub selected: bool,
+    #[serde(default)]
+    pub action: Option<String>,
+}
+
+/// Presentation view for the two-layer Backstory Studio.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackstoryStudioView {
+    #[serde(default)]
+    pub background_chip: Option<String>,
+    pub unsaved: bool,
+    pub saved: bool,
+    pub prompt_value: String,
+    pub quick_value: String,
+    pub details_value: String,
+    pub generate_label: String,
+    pub generate_enabled: bool,
+    pub generate_action: String,
+    pub sparks: Vec<CreatorChip>,
+    pub cues: Vec<CreatorChip>,
+    pub campaign_diff: Option<BackstoryDiffView>,
+}
+
+/// Compact campaign diff strip when campaign backstory differs from saved base.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackstoryDiffView {
+    pub summary: String,
+    pub reset_action: String,
+    pub promote_action: String,
+    pub enabled: bool,
+}
+
+/// Bespoke mobile presentation blocks for the Character Creator (`pages::build`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "creator_kind", rename_all = "snake_case")]
+pub enum CreatorBlock {
+    VitalsBar {
+        items: Vec<VitalCell>,
+    },
+    IncompleteBar {
+        summary: String,
+        jumps: Vec<CreatorChip>,
+    },
+    SectionHead {
+        title: String,
+        #[serde(default)]
+        badge: Option<Mark>,
+        #[serde(default)]
+        hint: Option<String>,
+        #[serde(default)]
+        sticky: bool,
+        #[serde(default)]
+        progress_percent: Option<u8>,
+    },
+    SegmentBar {
+        #[serde(default)]
+        label: Option<String>,
+        options: Vec<CreatorChip>,
+    },
+    ReviewList {
+        items: Vec<ReviewItem>,
+    },
+    DrawerToggle {
+        label: String,
+        summary: String,
+        open: bool,
+        action: String,
+    },
+    HeroMenuSheet {
+        items: Vec<ButtonSpec>,
+        close_action: String,
+    },
+    AbilityBar {
+        mode: AbilityBarMode,
+        #[serde(default)]
+        swap_note: Option<String>,
+    },
+    AbilityMatrix {
+        rows: Vec<AbilityRow>,
+    },
+    SkillList {
+        rows: Vec<SkillRow>,
+    },
+    OptionCards {
+        cards: Vec<CreatorOptionCard>,
+    },
+    BackgroundStory {
+        title: String,
+        story: String,
+        backstory_action: String,
+    },
+    BackstoryStudio(BackstoryStudioView),
+    Banner {
+        tone: PillTone,
+        text: String,
+    },
+}
+
 fn button(label: &str, kind: ButtonKind, tap: &BuildTap, enabled: bool) -> ButtonSpec {
     ButtonSpec {
         label: label.to_owned(),
@@ -247,11 +599,11 @@ fn button(label: &str, kind: ButtonKind, tap: &BuildTap, enabled: bool) -> Butto
     }
 }
 
-fn notice(tone: PillTone, text: &str) -> Block {
-    Block::Notice {
+fn banner(tone: PillTone, text: &str) -> Block {
+    Block::Creator(CreatorBlock::Banner {
         tone,
         text: text.to_owned(),
-    }
+    })
 }
 
 fn signed(value: i64) -> String {
@@ -260,7 +612,7 @@ fn signed(value: i64) -> String {
 
 /// The words for a title id: `high-elf` reads "High Elf".
 fn titled(id: &str) -> String {
-    id.split('-')
+    id.split(['-', '_'])
         .map(|word| {
             let mut characters = word.chars();
             characters.next().map_or_else(String::new, |first| {
@@ -271,7 +623,36 @@ fn titled(id: &str) -> String {
         .join(" ")
 }
 
-/// The label of `option` in `group`, or the option id in words.
+fn short_ability(slot_or_name: &str) -> &'static str {
+    match slot_or_name.to_ascii_lowercase().as_str() {
+        "str" | "strength" => "STR",
+        "dex" | "dexterity" => "DEX",
+        "con" | "constitution" => "CON",
+        "int" | "intelligence" => "INT",
+        "wis" | "wisdom" => "WIS",
+        "cha" | "charisma" => "CHA",
+        _ => "ABL",
+    }
+}
+
+/// Matches a `SheetAbility` by its full `roll_key`, short `key`, or `name` (fixes P0-1 where
+/// `slot` is `"strength"` and `ability.key` is `"str"`).
+fn find_sheet_ability<'s>(sheet: &'s HeroSheetView, slot: &str) -> Option<&'s SheetAbility> {
+    sheet.abilities.iter().find(|ability| {
+        ability.roll_key.eq_ignore_ascii_case(slot)
+            || ability.key.eq_ignore_ascii_case(slot)
+            || ability.name.eq_ignore_ascii_case(slot)
+    })
+}
+
+fn find_sheet_skill<'s>(sheet: &'s HeroSheetView, option_id: &str) -> Option<&'s SheetSkill> {
+    let underscore = option_id.replace('-', "_");
+    sheet
+        .skills
+        .iter()
+        .find(|skill| skill.key.eq_ignore_ascii_case(&underscore))
+}
+
 fn option_label(group: Option<&BuildGroup>, option: &str) -> String {
     group
         .and_then(|group| group.options.iter().find(|known| known.id == option))
@@ -282,7 +663,6 @@ fn group<'v>(view: &'v CreationView, id: &str) -> Option<&'v BuildGroup> {
     view.groups.iter().find(|group| group.id == id)
 }
 
-/// The picks of `group`, in slot order, as their labels.
 fn picked(view: &CreationView, id: &str) -> Vec<String> {
     let Some(found) = group(view, id) else {
         return Vec::new();
@@ -295,13 +675,62 @@ fn picked(view: &CreationView, id: &str) -> Vec<String> {
         .collect()
 }
 
-/// The screen of the build: loading, the review sheet, or the part open.
+fn selected_option<'v>(view: &'v CreationView, group_id: &str) -> Option<&'v BuildOption> {
+    let found = group(view, group_id)?;
+    let slot = found.slots.first()?;
+    let chosen = view.picks.get(slot)?;
+    found.options.iter().find(|option| &option.id == chosen)
+}
+
+fn is_key_ability(view: &CreationView, slot: &str) -> bool {
+    view.key_abilities
+        .iter()
+        .any(|key| key.eq_ignore_ascii_case(slot) || short_ability(key) == short_ability(slot))
+}
+
+/// How many required slots in `part` are still empty (plus over/under point-buy check for
+/// Abilities).
+fn missing_slots_in_part(view: &CreationView, part: BuildPart) -> usize {
+    let mut missing: usize = view
+        .groups
+        .iter()
+        .filter(|group| BuildPart::of(&group.id) == Some(part))
+        .flat_map(|group| group.slots.iter())
+        .filter(|slot| !view.picks.contains_key(*slot))
+        .count();
+    if part == BuildPart::Abilities
+        && let Some(pb) = &view.point_buy
+        && pb.remaining != 0
+    {
+        missing += 1;
+    }
+    missing
+}
+
+fn part_has_groups(view: &CreationView, part: BuildPart) -> bool {
+    part == BuildPart::Backstory
+        || view
+            .groups
+            .iter()
+            .any(|group| BuildPart::of(&group.id) == Some(part))
+}
+
+/// The next guided part after `current`, skipping parts with no groups for this hero.
+fn next_part_after(view: &CreationView, current: BuildPart) -> Option<BuildPart> {
+    let pos = BuildPart::FLOW.iter().position(|part| *part == current)?;
+    BuildPart::FLOW[pos + 1..]
+        .iter()
+        .copied()
+        .find(|part| part_has_groups(view, *part))
+}
+
+/// The screen of the build: loading, the review hub, or the open part editor.
 pub fn build_panels(input: &BuildInput<'_>) -> PhonePanels {
     let Some(view) = input.view else {
         if let Some(problem) = &input.ui.problem {
             return PhonePanels {
                 scene: input.scene.map(str::to_owned),
-                blocks: vec![notice(PillTone::Warn, problem)],
+                blocks: vec![banner(PillTone::Warn, problem)],
                 ..PhonePanels::default()
             };
         }
@@ -313,10 +742,11 @@ pub fn build_panels(input: &BuildInput<'_>) -> PhonePanels {
             ..PhonePanels::default()
         };
     };
+    let level = view.sheet.as_ref().map_or(1, |sheet| sheet.level);
     let header = view.hero.as_ref().map(|hero| PhoneHeader {
         name: hero.name.clone(),
         subtitle: Some(format!(
-            "{} {}: your build",
+            "{} {} · Lvl {level}",
             titled(&hero.species),
             titled(&hero.class)
         )),
@@ -325,13 +755,15 @@ pub fn build_panels(input: &BuildInput<'_>) -> PhonePanels {
     });
     let mut blocks = Vec::new();
     if let Some(problem) = &input.ui.problem {
-        blocks.push(notice(PillTone::Warn, problem));
+        blocks.push(banner(PillTone::Warn, problem));
     } else if let Some(info) = &input.ui.notice {
-        blocks.push(notice(PillTone::Good, info));
+        blocks.push(banner(PillTone::Good, info));
     }
     let buttons = match input.ui.part {
         None => review(view, input.ui, &mut blocks),
         Some(BuildPart::Backstory) => backstory_blocks(view, input.ui, &mut blocks),
+        Some(BuildPart::Abilities) => abilities_blocks(view, input.ui, &mut blocks),
+        Some(BuildPart::Skills) => skills_blocks(view, input.ui, &mut blocks),
         Some(part) => part_blocks(view, input.ui, part, &mut blocks),
     };
     PhonePanels {
@@ -343,7 +775,6 @@ pub fn build_panels(input: &BuildInput<'_>) -> PhonePanels {
     }
 }
 
-/// The value of a review line, or what it waits for.
 fn line_value(values: Vec<String>) -> String {
     if values.is_empty() {
         "Not chosen yet".to_owned()
@@ -375,10 +806,6 @@ fn clean_equipment_pick(view: &CreationView, raw: &str) -> String {
     }
 }
 
-/// The review line of a part made of several groups: each group's picks on its own line under its
-/// own label ("Spellbook: ...\nPrepared spells (four from your spellbook): ..."), so a pick one
-/// group makes from another's (a prepared spell is a spellbook spell) reads as what it is, never
-/// as the same spell listed twice.
 fn groups_line(view: &CreationView, part: BuildPart) -> String {
     let chosen: Vec<String> = view
         .groups
@@ -395,69 +822,42 @@ fn groups_line(view: &CreationView, part: BuildPart) -> String {
                     }
                 })
                 .collect();
-            (!picks.is_empty()).then(|| format!("{}: {}", group.label, picks.join(", ")))
+            if picks.is_empty() {
+                None
+            } else if part == BuildPart::Equipment {
+                Some(picks.join(", "))
+            } else {
+                Some(format!("{}: {}", group.label, picks.join(", ")))
+            }
         })
         .collect();
     if chosen.is_empty() {
         line_value(chosen)
     } else {
-        chosen.join("\n")
+        chosen.join(" · ")
     }
 }
 
-fn review_row(view: &CreationView, part: BuildPart, value: String, because: &str) -> Row {
-    let waiting = view
-        .groups
-        .iter()
-        .filter(|group| BuildPart::of(&group.id) == Some(part))
-        .any(|group| {
-            group
-                .slots
-                .iter()
-                .any(|slot| !view.picks.contains_key(slot))
-        });
-    Row {
-        label: part.title().to_owned(),
-        value: Some(value),
-        because: Some(because.to_owned()),
-        change: Some("Change".to_owned()),
-        mark: waiting.then(|| Mark {
-            text: "To choose".to_owned(),
-            tone: PillTone::Warn,
-        }),
-        picture: None,
-        action: Some(BuildTap::Open(Some(part)).action()),
+fn background_summary(view: &CreationView) -> String {
+    let Some(chosen) = selected_option(view, "background") else {
+        return "Not chosen yet".to_owned();
+    };
+    let mut parts = vec![chosen.label.clone()];
+    if let Some(feat) = chosen.tags.first() {
+        parts.push(feat.clone());
     }
+    for group in view.groups.iter().filter(|group| {
+        group.id != "background" && BuildPart::of(&group.id) == Some(BuildPart::Background)
+    }) {
+        let picks = picked(view, &group.id);
+        if !picks.is_empty() {
+            parts.push(picks.join(", "));
+        }
+    }
+    parts.join(" · ")
 }
 
-/// Background review summary: the chosen background alone when there are no sub-choices, or the
-/// background plus any sub-choices (gaming set, Magic Initiate spells) on separate lines.
-fn background_line(view: &CreationView) -> String {
-    let base = line_value(picked(view, "background"));
-    let extras: Vec<String> = view
-        .groups
-        .iter()
-        .filter(|group| {
-            group.id != "background" && BuildPart::of(&group.id) == Some(BuildPart::Background)
-        })
-        .filter_map(|group| {
-            let picks = picked(view, &group.id);
-            (!picks.is_empty()).then(|| format!("{}: {}", group.label, picks.join(", ")))
-        })
-        .collect();
-    if extras.is_empty() {
-        base
-    } else {
-        let mut lines = Vec::with_capacity(1 + extras.len());
-        lines.push(base);
-        lines.extend(extras);
-        lines.join("\n")
-    }
-}
-
-/// Skills and tools review summary: trained skills, plus tool proficiencies on a second line when
-/// the hero has any.
-fn skills_and_tools_line(view: &CreationView) -> String {
+fn skills_and_tools_summary(view: &CreationView) -> String {
     let skills = view.sheet.as_ref().map_or_else(Vec::new, |sheet| {
         sheet
             .skills
@@ -476,149 +876,290 @@ fn skills_and_tools_line(view: &CreationView) -> String {
     } else if skills.is_empty() {
         format!("Tools: {}", tools.join(", "))
     } else {
-        format!("Skills: {}\nTools: {}", skills.join(", "), tools.join(", "))
+        format!("{} · Tools: {}", skills.join(", "), tools.join(", "))
     }
 }
 
-fn scores_line(sheet: Option<&HeroSheetView>) -> String {
-    sheet.map_or_else(
-        || "Not chosen yet".to_owned(),
-        |sheet| {
-            sheet
-                .abilities
-                .iter()
-                .map(|ability| format!("{}\u{00A0}{}", ability.key.to_uppercase(), ability.score))
-                .collect::<Vec<_>>()
-                .join("  ")
-        },
-    )
+fn backstory_summary(view: &CreationView) -> String {
+    let quick = view.backstory.quick.trim();
+    if !quick.is_empty() {
+        return truncate_chars(quick, 110);
+    }
+    let details = view.backstory.details.trim();
+    if !details.is_empty() {
+        return truncate_chars(details, 110);
+    }
+    "Add a quick intro or detailed notes".to_owned()
 }
 
-/// The currently selected option of `group_id`, when the group has a single slot and a pick.
-fn selected_option<'v>(view: &'v CreationView, group_id: &str) -> Option<&'v BuildOption> {
-    let found = group(view, group_id)?;
-    let slot = found.slots.first()?;
-    let chosen = view.picks.get(slot)?;
-    found.options.iter().find(|option| &option.id == chosen)
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_owned()
+    } else {
+        let cut: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+        format!("{cut}…")
+    }
 }
 
-/// The review sheet: the numbers, each part as a line to change, what is not in play yet, and
-/// sticky Surprise me and I'm ready buttons.
-fn review(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) -> Vec<ButtonSpec> {
-    blocks.push(Block::Heading {
-        text: "Your hero".to_owned(),
-        caption: Some(
-            "A quick hero, ready to play. Tap any line to change it; the rest stays.".to_owned(),
-        ),
-    });
-    if let Some(sheet) = &view.sheet {
-        blocks.push(Block::Stats {
-            stats: vec![
-                stat("Hit points", sheet.hit_points.to_string(), None),
-                stat(
-                    "Armor Class",
-                    sheet.armor_class.to_string(),
-                    Some(sheet.armor_note.clone()),
-                ),
-                stat("Initiative", signed(i64::from(sheet.initiative)), None),
-                stat(
-                    "Speed",
-                    sheet
-                        .speed_feet
-                        .map_or_else(|| "Not in play yet".to_owned(), |feet| format!("{feet} ft")),
-                    None,
-                ),
-            ],
-        });
-    }
-    for issue in &view.issues {
-        blocks.push(notice(PillTone::Warn, issue));
-    }
-    let background_because = selected_option(view, "background")
-        .and_then(|option| option.detail.as_deref())
-        .unwrap_or("Where your hero comes from: skills, a tool, a feat and gear.");
-    let mut rows = vec![
-        review_row(
-            view,
-            BuildPart::Background,
-            background_line(view),
-            background_because,
-        ),
-        review_row(
-            view,
-            BuildPart::Abilities,
-            scores_line(view.sheet.as_ref()),
-            "Strength to Charisma: what every roll adds.",
-        ),
-        review_row(
-            view,
-            BuildPart::Skills,
-            skills_and_tools_line(view),
-            "What your hero is trained in.",
-        ),
-        review_row(
-            view,
-            BuildPart::Languages,
-            {
-                let mut parts = picked(view, "languages");
-                parts.extend(picked(view, "alignment"));
-                line_value(parts)
-            },
-            "Common and two more; and how your hero tends to act.",
-        ),
-        review_row(
-            view,
-            BuildPart::Equipment,
-            groups_line(view, BuildPart::Equipment),
-            "What your hero carries into the day.",
-        ),
-        review_row(
-            view,
-            BuildPart::Backstory,
-            backstory_summary(view),
-            "Your hero's quick-hit summary and detailed story (flavour only).",
-        ),
-    ];
-    for (part, because) in [
-        (BuildPart::Species, "The choices your people make."),
-        (
-            BuildPart::Class,
-            "What your class asks you to choose: expertise, masteries, spells.",
-        ),
-    ] {
-        if !view
-            .groups
-            .iter()
-            .any(|group| BuildPart::of(&group.id) == Some(part))
-        {
-            continue;
+fn completion_badge(missing: usize) -> Mark {
+    if missing == 0 {
+        Mark {
+            text: "✓ Done".to_owned(),
+            tone: PillTone::Good,
         }
-        rows.push(review_row(view, part, groups_line(view, part), because));
+    } else {
+        Mark {
+            text: format!("{missing} to choose"),
+            tone: PillTone::Warn,
+        }
     }
-    blocks.push(Block::Rows { rows });
-    pack_gallery_blocks(&view.pack, ui.busy, blocks);
-    account_and_base_blocks(view, ui.busy, blocks);
+}
+
+fn ability_badges(view: &CreationView) -> Vec<AbilityBadge> {
+    let Some(sheet) = &view.sheet else {
+        return Vec::new();
+    };
+    sheet
+        .abilities
+        .iter()
+        .map(|ability| AbilityBadge {
+            short: ability.key.to_uppercase(),
+            score: ability.score,
+            modifier: signed(i64::from(ability.modifier)),
+            key_for_class: is_key_ability(view, &ability.roll_key)
+                || is_key_ability(view, &ability.key),
+        })
+        .collect()
+}
+
+/// The review hub: compact vitals strip, single incomplete bar when drafting, Core Build &
+/// Details groups with live completion badges, collapsed Save & share, and a compact dock.
+fn review(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) -> Vec<ButtonSpec> {
+    if let Some(sheet) = &view.sheet {
+        let speed = sheet
+            .speed_feet
+            .map_or_else(|| "—".to_owned(), |feet| format!("{feet} ft"));
+        blocks.push(Block::Creator(CreatorBlock::VitalsBar {
+            items: vec![
+                VitalCell {
+                    label: "HP".to_owned(),
+                    value: sheet.hit_points.to_string(),
+                },
+                VitalCell {
+                    label: "AC".to_owned(),
+                    value: sheet.armor_class.to_string(),
+                },
+                VitalCell {
+                    label: "Init".to_owned(),
+                    value: signed(i64::from(sheet.initiative)),
+                },
+                VitalCell {
+                    label: "Speed".to_owned(),
+                    value: speed,
+                },
+            ],
+        }));
+    }
+
+    let incomplete_parts: Vec<(BuildPart, usize)> = BuildPart::FLOW
+        .into_iter()
+        .filter(|part| *part != BuildPart::Backstory)
+        .filter_map(|part| {
+            let missing = missing_slots_in_part(view, part);
+            (missing > 0).then_some((part, missing))
+        })
+        .collect();
+    if view.state != BuildState::Reviewing {
+        let total_missing: usize = incomplete_parts.iter().map(|(_, count)| *count).sum();
+        let summary = if total_missing == 1 {
+            "1 choice left before readying up".to_owned()
+        } else if total_missing > 1 {
+            format!("{total_missing} choices left before readying up")
+        } else {
+            view.issues
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "Finish open choices before readying up".to_owned())
+        };
+        let jumps = incomplete_parts
+            .iter()
+            .map(|(part, count)| CreatorChip {
+                label: format!("{} ({count})", part.short_title()),
+                sub: None,
+                active: false,
+                action: Some(BuildTap::Open(Some(*part)).action()),
+            })
+            .collect();
+        blocks.push(Block::Creator(CreatorBlock::IncompleteBar {
+            summary,
+            jumps,
+        }));
+    }
+
+    // Core build group: Background, Ability scores, Skills & tools, Class features, Species.
+    blocks.push(Block::Creator(CreatorBlock::SectionHead {
+        title: "Core build".to_owned(),
+        badge: None,
+        hint: None,
+        sticky: false,
+        progress_percent: None,
+    }));
+    let mut core_items = vec![
+        ReviewItem {
+            title: BuildPart::Background.title().to_owned(),
+            summary: Some(background_summary(view)),
+            abilities: Vec::new(),
+            badge: Some(completion_badge(missing_slots_in_part(
+                view,
+                BuildPart::Background,
+            ))),
+            action: BuildTap::Open(Some(BuildPart::Background)).action(),
+        },
+        ReviewItem {
+            title: BuildPart::Abilities.title().to_owned(),
+            summary: view.sheet.is_none().then(|| "Not chosen yet".to_owned()),
+            abilities: ability_badges(view),
+            badge: Some(completion_badge(missing_slots_in_part(
+                view,
+                BuildPart::Abilities,
+            ))),
+            action: BuildTap::Open(Some(BuildPart::Abilities)).action(),
+        },
+        ReviewItem {
+            title: BuildPart::Skills.title().to_owned(),
+            summary: Some(skills_and_tools_summary(view)),
+            abilities: Vec::new(),
+            badge: Some(completion_badge(missing_slots_in_part(
+                view,
+                BuildPart::Skills,
+            ))),
+            action: BuildTap::Open(Some(BuildPart::Skills)).action(),
+        },
+    ];
+    for part in [BuildPart::Class, BuildPart::Species] {
+        if part_has_groups(view, part) {
+            core_items.push(ReviewItem {
+                title: part.title().to_owned(),
+                summary: Some(groups_line(view, part)),
+                abilities: Vec::new(),
+                badge: Some(completion_badge(missing_slots_in_part(view, part))),
+                action: BuildTap::Open(Some(part)).action(),
+            });
+        }
+    }
+    blocks.push(Block::Creator(CreatorBlock::ReviewList {
+        items: core_items,
+    }));
+
+    // Details group: Equipment, Languages & outlook, Backstory.
+    blocks.push(Block::Creator(CreatorBlock::SectionHead {
+        title: "Details".to_owned(),
+        badge: None,
+        hint: None,
+        sticky: false,
+        progress_percent: None,
+    }));
+    let backstory_written = !view.backstory.is_empty();
+    let backstory_badge = if backstory_written {
+        Mark {
+            text: "✓ Written".to_owned(),
+            tone: PillTone::Good,
+        }
+    } else {
+        Mark {
+            text: "Optional".to_owned(),
+            tone: PillTone::Neutral,
+        }
+    };
+    let mut lang_parts = picked(view, "languages");
+    lang_parts.extend(picked(view, "alignment"));
+    let detail_items = vec![
+        ReviewItem {
+            title: BuildPart::Equipment.title().to_owned(),
+            summary: Some(groups_line(view, BuildPart::Equipment)),
+            abilities: Vec::new(),
+            badge: Some(completion_badge(missing_slots_in_part(
+                view,
+                BuildPart::Equipment,
+            ))),
+            action: BuildTap::Open(Some(BuildPart::Equipment)).action(),
+        },
+        ReviewItem {
+            title: BuildPart::Languages.title().to_owned(),
+            summary: Some(line_value(lang_parts)),
+            abilities: Vec::new(),
+            badge: Some(completion_badge(missing_slots_in_part(
+                view,
+                BuildPart::Languages,
+            ))),
+            action: BuildTap::Open(Some(BuildPart::Languages)).action(),
+        },
+        ReviewItem {
+            title: BuildPart::Backstory.title().to_owned(),
+            summary: Some(backstory_summary(view)),
+            abilities: Vec::new(),
+            badge: Some(backstory_badge),
+            action: BuildTap::Open(Some(BuildPart::Backstory)).action(),
+        },
+    ];
+    blocks.push(Block::Creator(CreatorBlock::ReviewList {
+        items: detail_items,
+    }));
+
+    // Collapsed Save & share drawer (keeps account & ref-sheet pack out of the main build scroll).
+    let save_open = ui.open_drawer == Some(CreatorDrawer::SaveAndShare);
+    let save_summary = match &view.account_id {
+        Some(account) => format!("Tied to {account} · rev {}", view.revision.max(1)),
+        None => "Account link, ref sheet & profile photos".to_owned(),
+    };
+    blocks.push(Block::Creator(CreatorBlock::DrawerToggle {
+        label: "Save & share".to_owned(),
+        summary: save_summary,
+        open: save_open,
+        action: BuildTap::ToggleDrawer(CreatorDrawer::SaveAndShare).action(),
+    }));
+    if save_open {
+        pack_gallery_blocks(&view.pack, ui.busy, blocks);
+        account_and_base_blocks(view, ui.busy, blocks);
+    }
+
     if let Some(sheet) = &view.sheet {
         for mark in &sheet.marks {
-            blocks.push(notice(
+            blocks.push(banner(
                 PillTone::Neutral,
                 &format!("Not in play yet: {}", mark.note),
             ));
         }
     }
+
+    // Hero options drawer above the dock (Edit look & Switch hero tucked cleanly out of dock).
+    if ui.open_drawer == Some(CreatorDrawer::HeroMenu) {
+        blocks.push(Block::Creator(CreatorBlock::HeroMenuSheet {
+            items: vec![
+                button(
+                    "Edit look",
+                    ButtonKind::Secondary,
+                    &BuildTap::EditLook,
+                    !ui.busy,
+                ),
+                button(
+                    "Switch hero",
+                    ButtonKind::Secondary,
+                    &BuildTap::SwitchHero,
+                    !ui.busy,
+                ),
+            ],
+            close_action: BuildTap::ToggleDrawer(CreatorDrawer::HeroMenu).action(),
+        }));
+    }
+
     let ready = view.state == BuildState::Reviewing && !ui.busy;
-    let ready_reason = if ui.busy {
-        Some("Updating your hero...".to_owned())
-    } else if view.state != BuildState::Reviewing {
-        view.issues
-            .first()
-            .cloned()
-            .or_else(|| Some("Finish any choices marked To choose before readying up.".to_owned()))
-    } else {
-        None
-    };
-    let mut ready_button = button("I'm ready", ButtonKind::Primary, &BuildTap::Submit, ready);
-    ready_button.reason = ready_reason;
+    let ready_button = button(
+        if ui.busy { "Updating..." } else { "I'm ready" },
+        ButtonKind::Primary,
+        &BuildTap::Submit,
+        ready,
+    );
     vec![
         ready_button,
         button(
@@ -628,64 +1169,29 @@ fn review(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) -> Vec<But
             !ui.busy,
         ),
         button(
-            "Edit look",
+            if ui.open_drawer == Some(CreatorDrawer::HeroMenu) {
+                "Close menu"
+            } else {
+                "Hero menu"
+            },
             ButtonKind::Secondary,
-            &BuildTap::EditLook,
-            !ui.busy,
-        ),
-        button(
-            "Switch hero",
-            ButtonKind::Secondary,
-            &BuildTap::SwitchHero,
+            &BuildTap::ToggleDrawer(CreatorDrawer::HeroMenu),
             !ui.busy,
         ),
     ]
 }
 
-/// Backstory review summary showing both quick-hit and detailed manual notes when present.
-fn backstory_summary(view: &CreationView) -> String {
-    let mut lines = Vec::new();
-    let quick = view.backstory.quick.trim();
-    if !quick.is_empty() {
-        lines.push(format!("Quick hit: {quick}"));
-    }
-    let details = view.backstory.details.trim();
-    if !details.is_empty() {
-        let preview = if details.chars().count() > 160 {
-            let cut: String = details.chars().take(157).collect();
-            format!("{cut}...")
-        } else {
-            details.to_owned()
-        };
-        lines.push(format!("Details: {preview}"));
-    }
-    if lines.is_empty() {
-        "Not written yet — generate a quick hit or write your own.".to_owned()
-    } else {
-        lines.join("\n")
-    }
-}
-
-/// The Backstory editor: quick-hit generation with optional steering prompt plus full read/edit
-/// boxes for both the quick-hit summary and detailed manual backstory.
+/// Compact two-layer Backstory Studio: Quick-Hit Summary + inline AI Storyteller Assist & 1-tap
+/// sparks, plus Full Backstory Notes with persistent Origin/Bond/Flaw/Goal cue chips.
 fn backstory_blocks(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) -> Vec<ButtonSpec> {
-    blocks.push(Block::Heading {
-        text: BuildPart::Backstory.title().to_owned(),
-        caption: Some(
-            concat!(
-                "Flavour only — people at the table react to it, and it never changes your stats. ",
-                "Generate a quick hit or edit both sections directly."
-            )
-            .to_owned(),
-        ),
+    let background_chip = selected_option(view, "background").map(|bg| {
+        if bg.tags.is_empty() {
+            bg.label.clone()
+        } else {
+            let headline: Vec<&str> = bg.tags.iter().take(3).map(String::as_str).collect();
+            format!("{} · {}", bg.label, headline.join(" · "))
+        }
     });
-    if let Some(bg) = selected_option(view, "background") {
-        let context = match &bg.detail {
-            Some(detail) => format!("Background — {}: {detail}", bg.label),
-            None => format!("Background: {}", bg.label),
-        };
-        blocks.push(notice(PillTone::Neutral, &context));
-    }
     let quick_value = ui
         .backstory_draft
         .quick
@@ -696,74 +1202,71 @@ fn backstory_blocks(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) 
         .details
         .clone()
         .unwrap_or_else(|| view.backstory.details.clone());
-    blocks.push(Block::Field {
-        label: "Quick generation prompt (optional)".to_owned(),
-        value: ui.backstory_draft.prompt.clone(),
-        placeholder: concat!(
-            "Steer the quick generator — e.g. orphan who stole a spellbook from a noble, ",
-            "dry humor, owes a debt"
-        )
-        .to_owned(),
-        message: Some(
-            "Leave blank to generate from your species, class, background, and alignment."
-                .to_owned(),
-        ),
-        tall: false,
-        id: Some(BACKSTORY_PROMPT_FIELD_ID.to_owned()),
-    });
-    blocks.push(Block::Field {
-        label: "Quick-hit backstory".to_owned(),
-        value: quick_value.clone(),
-        placeholder: "2-3 punchy sentences introducing your hero — generated or written by you."
-            .to_owned(),
-        message: Some(
-            "Tap Generate / Reroll to create or refresh this, then edit any word you like."
-                .to_owned(),
-        ),
-        tall: true,
-        id: Some(BACKSTORY_QUICK_FIELD_ID.to_owned()),
-    });
-    blocks.push(Block::Field {
-        label: "Detailed backstory (manual)".to_owned(),
-        value: details_value,
-        placeholder: concat!(
-            "Write their fuller story: origin, personality, quirks, bonds, flaws, ",
-            "and what drives them."
-        )
-        .to_owned(),
-        message: Some("Your manual notes stay untouched when you reroll the quick hit.".to_owned()),
-        tall: true,
-        id: Some(BACKSTORY_DETAILS_FIELD_ID.to_owned()),
-    });
-    if !view.base_backstory.is_empty() && view.backstory != view.base_backstory {
-        blocks.push(notice(
-            PillTone::Neutral,
-            &format!(
-                "Campaign edits differ from your saved base backstory (rev {}). \
-                 Reset for a fresh campaign, or keep these changes as your new base.",
-                view.revision.max(1)
-            ),
-        ));
-        blocks.push(Block::Buttons {
-            buttons: vec![
-                button(
-                    "Reset to base",
-                    ButtonKind::Secondary,
-                    &BuildTap::ResetBackstory,
-                    !ui.busy,
-                ),
-                button(
-                    "Keep for next campaign",
-                    ButtonKind::Secondary,
-                    &BuildTap::PromoteBackstory,
-                    !ui.busy,
-                ),
-            ],
-        });
-    }
+    let unsaved = quick_value != view.backstory.quick || details_value != view.backstory.details;
+    let saved = !unsaved && !view.backstory.is_empty();
     let saving = ui.busy && ui.busy_action == Some(BuildBusyAction::SaveBackstory);
     let generating = ui.busy && ui.busy_action == Some(BuildBusyAction::GenerateBackstory);
+
+    let sparks = view
+        .backstory_sparks
+        .iter()
+        .enumerate()
+        .map(|(index, spark)| CreatorChip {
+            label: spark.label.clone(),
+            sub: None,
+            active: ui.backstory_draft.prompt.trim() == spark.prompt.trim(),
+            action: Some(BuildTap::BackstorySpark(index).action()),
+        })
+        .collect();
+    let cues = BackstoryCue::ALL
+        .into_iter()
+        .map(|cue| CreatorChip {
+            label: format!("+ {}", cue.label()),
+            sub: None,
+            active: details_value.contains(cue.heading_prefix()),
+            action: Some(BuildTap::BackstoryCue(cue).action()),
+        })
+        .collect();
+    let campaign_diff = (!view.base_backstory.is_empty() && view.backstory != view.base_backstory)
+        .then(|| BackstoryDiffView {
+            summary: format!("Changed since base hero (rev {})", view.revision.max(1)),
+            reset_action: BuildTap::ResetBackstory.action(),
+            promote_action: BuildTap::PromoteBackstory.action(),
+            enabled: !ui.busy,
+        });
+
+    let generate_label = if generating {
+        "Writing...".to_owned()
+    } else if quick_value.trim().is_empty() {
+        "Generate".to_owned()
+    } else {
+        "Reroll".to_owned()
+    };
+
+    blocks.push(Block::Creator(CreatorBlock::BackstoryStudio(
+        BackstoryStudioView {
+            background_chip,
+            unsaved,
+            saved,
+            prompt_value: ui.backstory_draft.prompt.clone(),
+            quick_value,
+            details_value,
+            generate_label,
+            generate_enabled: !ui.busy,
+            generate_action: BuildTap::GenerateBackstory.action(),
+            sparks,
+            cues,
+            campaign_diff,
+        },
+    )));
+
     vec![
+        button(
+            "Overview",
+            ButtonKind::Secondary,
+            &BuildTap::Open(None),
+            !ui.busy,
+        ),
         button(
             if saving {
                 "Saving..."
@@ -774,27 +1277,962 @@ fn backstory_blocks(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) 
             &BuildTap::SaveBackstory,
             !ui.busy,
         ),
-        button(
-            if generating {
-                "Generating..."
-            } else if ui.busy {
-                "Working..."
-            } else if quick_value.trim().is_empty() {
-                "Generate quick hit"
+    ]
+}
+
+/// Ability Scores Studio: single-line method switch, sticky Point Buy budget / Standard Array
+/// pool bar, single-line Background bonus mode switch, and a compact 6-row ability matrix showing
+/// host-derived `Base · +Bonus → Final (Mod)`, key ability badges, steppers, and inline +2/+1.
+fn abilities_blocks(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) -> Vec<ButtonSpec> {
+    if let Some(method_group) = group(view, ABILITY_METHOD) {
+        blocks.push(Block::Creator(CreatorBlock::SegmentBar {
+            label: None,
+            options: segment_options(view, method_group),
+        }));
+    }
+
+    let method = view.picks.get(ABILITY_METHOD).map(String::as_str);
+    let is_point_buy = method == Some(POINT_BUY);
+    let is_standard_array = method == Some(STANDARD_ARRAY);
+
+    let Some(scores_group) = group(view, ABILITY_SCORES) else {
+        return part_dock_buttons(view, ui, BuildPart::Abilities);
+    };
+
+    let focused_slot = ui
+        .focused_ability
+        .as_deref()
+        .filter(|slot| scores_group.slots.iter().any(|s| s == slot))
+        .or_else(|| {
+            view.key_abilities
+                .first()
+                .map(String::as_str)
+                .filter(|slot| scores_group.slots.iter().any(|s| s == slot))
+        })
+        .or_else(|| scores_group.slots.first().map(String::as_str))
+        .unwrap_or("strength");
+
+    if is_point_buy {
+        if let Some(pb) = &view.point_buy {
+            let percent = if pb.budget == 0 {
+                0
             } else {
-                "Reroll quick hit"
+                let raw = (u32::from(pb.spent) * 100) / u32::from(pb.budget);
+                u8::try_from(raw.min(100)).unwrap_or(100)
+            };
+            let status = match pb.remaining.cmp(&0) {
+                Ordering::Greater => Mark {
+                    text: format!("{} / {} left", pb.remaining, pb.budget),
+                    tone: PillTone::Accent,
+                },
+                Ordering::Equal => Mark {
+                    text: "All spent · Ready".to_owned(),
+                    tone: PillTone::Good,
+                },
+                Ordering::Less => Mark {
+                    text: format!("{} over budget", -pb.remaining),
+                    tone: PillTone::Warn,
+                },
+            };
+            blocks.push(Block::Creator(CreatorBlock::AbilityBar {
+                mode: AbilityBarMode::PointBuy {
+                    spent: pb.spent,
+                    budget: pb.budget,
+                    remaining: pb.remaining,
+                    percent,
+                    status,
+                },
+                swap_note: None,
+            }));
+        }
+    } else if is_standard_array {
+        let pool = scores_group
+            .options
+            .iter()
+            .map(|option| {
+                let holder = scores_group
+                    .slots
+                    .iter()
+                    .find(|slot| view.picks.get(*slot) == Some(&option.id));
+                let active = holder.is_some_and(|slot| slot == focused_slot);
+                let action = standard_array_swap_tap(view, scores_group, focused_slot, &option.id)
+                    .map(|tap| tap.action());
+                CreatorChip {
+                    label: option.label.clone(),
+                    sub: holder.map(|slot| short_ability(slot).to_owned()),
+                    active,
+                    action,
+                }
+            })
+            .collect();
+        blocks.push(Block::Creator(CreatorBlock::AbilityBar {
+            mode: AbilityBarMode::StandardArray {
+                focused_label: titled(focused_slot),
+                pool,
             },
-            ButtonKind::Secondary,
-            &BuildTap::GenerateBackstory,
+            swap_note: ui.swap_note.clone(),
+        }));
+    }
+
+    if let Some(inc_mode_group) = group(view, ABILITY_INCREASE) {
+        let bg_name = selected_option(view, "background")
+            .map(|opt| opt.label.as_str())
+            .unwrap_or("Background");
+        blocks.push(Block::Creator(CreatorBlock::SegmentBar {
+            label: Some(format!("{bg_name} bonuses")),
+            options: segment_options(view, inc_mode_group),
+        }));
+    }
+
+    let inc_mode = view.picks.get(ABILITY_INCREASE).map(String::as_str);
+    let eligible_increases = eligible_background_abilities(view);
+    let ctx = AbilityRowContext {
+        view,
+        scores_group,
+        is_point_buy,
+        is_standard_array,
+        inc_mode,
+        eligible: &eligible_increases,
+    };
+
+    let rows = scores_group
+        .slots
+        .iter()
+        .map(|slot| build_ability_row(&ctx, slot, focused_slot == slot))
+        .collect();
+    blocks.push(Block::Creator(CreatorBlock::AbilityMatrix { rows }));
+
+    part_dock_buttons(view, ui, BuildPart::Abilities)
+}
+
+fn segment_options(view: &CreationView, group: &BuildGroup) -> Vec<CreatorChip> {
+    group
+        .options
+        .iter()
+        .map(|option| {
+            let (tap, chosen) = pick_tap(view, group, &option.id);
+            CreatorChip {
+                label: option.label.clone(),
+                sub: None,
+                active: chosen,
+                action: tap.map(|tap| tap.action()),
+            }
+        })
+        .collect()
+}
+
+fn eligible_background_abilities(view: &CreationView) -> Vec<String> {
+    if let Some(inc_group) = group(view, INCREASES) {
+        return inc_group.options.iter().map(|opt| opt.id.clone()).collect();
+    }
+    let Some(bg) = selected_option(view, "background") else {
+        return Vec::new();
+    };
+    let Some(impact) = &bg.impact else {
+        return Vec::new();
+    };
+    for line in impact.lines() {
+        if let Some(rest) = line.strip_prefix("Abilities: ") {
+            return rest
+                .split(',')
+                .map(|item| item.trim().to_ascii_lowercase())
+                .filter(|item| !item.is_empty())
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+fn background_bonus_for(
+    view: &CreationView,
+    slot: &str,
+    inc_mode: Option<&str>,
+    eligible: &[String],
+) -> u8 {
+    let is_eligible = eligible.iter().any(|item| item.eq_ignore_ascii_case(slot));
+    if !is_eligible {
+        return 0;
+    }
+    if inc_mode == Some(ONE_EACH) {
+        return 1;
+    }
+    let mut bonus = 0_u8;
+    if view
+        .picks
+        .get(INCREASE_TWO)
+        .is_some_and(|val| val.eq_ignore_ascii_case(slot))
+    {
+        bonus = bonus.saturating_add(2);
+    }
+    if view
+        .picks
+        .get(INCREASE_ONE)
+        .is_some_and(|val| val.eq_ignore_ascii_case(slot))
+    {
+        bonus = bonus.saturating_add(1);
+    }
+    bonus
+}
+
+fn bonus_controls_for(
+    view: &CreationView,
+    slot: &str,
+    inc_mode: Option<&str>,
+    eligible: &[String],
+) -> Option<AbilityBonusControls> {
+    if !eligible.iter().any(|item| item.eq_ignore_ascii_case(slot)) {
+        return None;
+    }
+    if inc_mode == Some(ONE_EACH) {
+        return Some(AbilityBonusControls {
+            two_active: false,
+            two_action: None,
+            one_active: false,
+            one_action: None,
+            static_one: true,
+        });
+    }
+    if inc_mode != Some(TWO_AND_ONE) {
+        return None;
+    }
+    let current_two = view.picks.get(INCREASE_TWO).map(String::as_str);
+    let current_one = view.picks.get(INCREASE_ONE).map(String::as_str);
+    let two_active = current_two == Some(slot);
+    let one_active = current_one == Some(slot);
+
+    let two_tap = if two_active {
+        BuildTap::Pick {
+            set: Vec::new(),
+            clear: vec![INCREASE_TWO.to_owned()],
+        }
+    } else if one_active {
+        // Explicit swap: move +2 here and shift previous +2 into +1 (or clear +1).
+        let mut set = vec![(INCREASE_TWO.to_owned(), slot.to_owned())];
+        let mut clear = Vec::new();
+        if let Some(prev_two) = current_two {
+            set.push((INCREASE_ONE.to_owned(), prev_two.to_owned()));
+        } else {
+            clear.push(INCREASE_ONE.to_owned());
+        }
+        BuildTap::Pick { set, clear }
+    } else {
+        BuildTap::Pick {
+            set: vec![(INCREASE_TWO.to_owned(), slot.to_owned())],
+            clear: Vec::new(),
+        }
+    };
+
+    let one_tap = if one_active {
+        BuildTap::Pick {
+            set: Vec::new(),
+            clear: vec![INCREASE_ONE.to_owned()],
+        }
+    } else if two_active {
+        let mut set = vec![(INCREASE_ONE.to_owned(), slot.to_owned())];
+        let mut clear = Vec::new();
+        if let Some(prev_one) = current_one {
+            set.push((INCREASE_TWO.to_owned(), prev_one.to_owned()));
+        } else {
+            clear.push(INCREASE_TWO.to_owned());
+        }
+        BuildTap::Pick { set, clear }
+    } else {
+        BuildTap::Pick {
+            set: vec![(INCREASE_ONE.to_owned(), slot.to_owned())],
+            clear: Vec::new(),
+        }
+    };
+
+    Some(AbilityBonusControls {
+        two_active,
+        two_action: Some(two_tap.action()),
+        one_active,
+        one_action: Some(one_tap.action()),
+        static_one: false,
+    })
+}
+
+fn standard_array_swap_tap(
+    view: &CreationView,
+    group: &BuildGroup,
+    slot: &str,
+    target_value: &str,
+) -> Option<BuildTap> {
+    let current = view.picks.get(slot);
+    if current.map(String::as_str) == Some(target_value) {
+        return None;
+    }
+    let mut set = vec![(slot.to_owned(), target_value.to_owned())];
+    let mut clear = Vec::new();
+    if let Some(other) = group.slots.iter().find(|other| {
+        other.as_str() != slot && view.picks.get(*other).map(String::as_str) == Some(target_value)
+    }) {
+        if let Some(mine) = current {
+            set.push((other.clone(), mine.clone()));
+        } else if let Some(unused) = group.options.iter().find(|candidate| {
+            candidate.id != target_value
+                && !group
+                    .slots
+                    .iter()
+                    .any(|s| view.picks.get(s) == Some(&candidate.id))
+        }) {
+            set.push((other.clone(), unused.id.clone()));
+        } else {
+            clear.push(other.clone());
+        }
+    }
+    Some(BuildTap::Pick { set, clear })
+}
+
+struct AbilityRowContext<'a> {
+    view: &'a CreationView,
+    scores_group: &'a BuildGroup,
+    is_point_buy: bool,
+    is_standard_array: bool,
+    inc_mode: Option<&'a str>,
+    eligible: &'a [String],
+}
+
+fn build_ability_row(ctx: &AbilityRowContext<'_>, slot: &str, focused: bool) -> AbilityRow {
+    let view = ctx.view;
+    let scores_group = ctx.scores_group;
+    let is_point_buy = ctx.is_point_buy;
+    let is_standard_array = ctx.is_standard_array;
+    let inc_mode = ctx.inc_mode;
+    let eligible = ctx.eligible;
+    let base_raw = view.picks.get(slot).map(String::as_str).unwrap_or("—");
+    let base_num = base_raw.parse::<u8>().ok();
+    let bonus_val = background_bonus_for(view, slot, inc_mode, eligible);
+    let sheet_ab = view
+        .sheet
+        .as_ref()
+        .and_then(|sheet| find_sheet_ability(sheet, slot));
+
+    let formula = match (sheet_ab, bonus_val) {
+        (Some(ability), bonus) if bonus > 0 => format!(
+            "{base_raw} · +{bonus} → {} ({})",
+            ability.score,
+            signed(i64::from(ability.modifier))
+        ),
+        (Some(ability), _) => format!(
+            "{base_raw} → {} ({})",
+            ability.score,
+            signed(i64::from(ability.modifier))
+        ),
+        (None, bonus) if bonus > 0 => format!("{base_raw} · +{bonus}"),
+        (None, _) => format!("Base {base_raw}"),
+    };
+
+    let (dec_action, dec_cost, inc_action, inc_cost) = if is_point_buy {
+        point_buy_steppers(view, scores_group, slot, base_num)
+    } else if is_standard_array {
+        standard_array_steppers(view, scores_group, slot, base_raw)
+    } else {
+        (None, None, None, None)
+    };
+
+    AbilityRow {
+        slot: slot.to_owned(),
+        short: short_ability(slot).to_owned(),
+        name: titled(slot),
+        key_for_class: is_key_ability(view, slot),
+        focused: is_standard_array && focused,
+        focus_action: is_standard_array.then(|| BuildTap::SelectAbility(slot.to_owned()).action()),
+        formula,
+        base_score: base_raw.to_owned(),
+        dec_action,
+        dec_cost,
+        inc_action,
+        inc_cost,
+        bonus: bonus_controls_for(view, slot, inc_mode, eligible),
+    }
+}
+
+fn point_buy_steppers(
+    view: &CreationView,
+    scores_group: &BuildGroup,
+    slot: &str,
+    base_num: Option<u8>,
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
+    let Some(current) = base_num else {
+        return (None, None, None, None);
+    };
+    let mut allowed: Vec<u8> = scores_group
+        .options
+        .iter()
+        .filter_map(|opt| opt.id.parse::<u8>().ok())
+        .collect();
+    allowed.sort_unstable();
+    let Some(pos) = allowed.iter().position(|val| *val == current) else {
+        return (None, None, None, None);
+    };
+
+    let cost_of = |score: u8| -> Option<i16> {
+        view.point_buy.as_ref().and_then(|pb| {
+            pb.costs
+                .iter()
+                .find_map(|(known, cost)| (*known == score).then_some(i16::from(*cost)))
+        })
+    };
+    let remaining = view.point_buy.as_ref().map(|pb| pb.remaining);
+
+    let (dec_action, dec_cost) = if pos > 0 {
+        let lower = allowed[pos - 1];
+        let refund = match (cost_of(current), cost_of(lower)) {
+            (Some(now), Some(prev)) if now > prev => Some(format!("+{}pt", now - prev)),
+            _ => None,
+        };
+        let tap = BuildTap::Pick {
+            set: vec![(slot.to_owned(), lower.to_string())],
+            clear: Vec::new(),
+        };
+        (Some(tap.action()), refund)
+    } else {
+        (None, None)
+    };
+
+    let (inc_action, inc_cost) = if pos + 1 < allowed.len() {
+        let higher = allowed[pos + 1];
+        let step_cost = match (cost_of(higher), cost_of(current)) {
+            (Some(next), Some(now)) => Some(next - now),
+            _ => None,
+        };
+        let affordable = match (step_cost, remaining) {
+            (Some(cost), Some(left)) => cost <= left,
+            _ => true,
+        };
+        let cost_label = step_cost.map(|cost| format!("{cost}pt"));
+        let action = affordable.then(|| {
+            BuildTap::Pick {
+                set: vec![(slot.to_owned(), higher.to_string())],
+                clear: Vec::new(),
+            }
+            .action()
+        });
+        (action, cost_label)
+    } else {
+        (None, None)
+    };
+
+    (dec_action, dec_cost, inc_action, inc_cost)
+}
+
+fn standard_array_steppers(
+    view: &CreationView,
+    scores_group: &BuildGroup,
+    slot: &str,
+    base_raw: &str,
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
+    let mut sorted: Vec<u8> = scores_group
+        .options
+        .iter()
+        .filter_map(|opt| opt.id.parse::<u8>().ok())
+        .collect();
+    sorted.sort_unstable();
+    let Some(current) = base_raw.parse::<u8>().ok() else {
+        return (None, None, None, None);
+    };
+    let Some(pos) = sorted.iter().position(|val| *val == current) else {
+        return (None, None, None, None);
+    };
+    let dec = (pos > 0)
+        .then(|| {
+            standard_array_swap_tap(view, scores_group, slot, &sorted[pos - 1].to_string())
+                .map(|tap| tap.action())
+        })
+        .flatten();
+    let inc = (pos + 1 < sorted.len())
+        .then(|| {
+            standard_array_swap_tap(view, scores_group, slot, &sorted[pos + 1].to_string())
+                .map(|tap| tap.action())
+        })
+        .flatten();
+    (dec, None, inc, None)
+}
+
+/// Skills & Tools Allotment: sticky live counter, pickable class skills with live ability +
+/// modifier preview, distinct Already-Trained skills (Background / Species), and compact tool rows.
+fn skills_blocks(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) -> Vec<ButtonSpec> {
+    let pb = view.sheet.as_ref().map_or(2, |sheet| {
+        i8::try_from(sheet.proficiency_bonus).unwrap_or(2)
+    });
+
+    for group in view
+        .groups
+        .iter()
+        .filter(|group| BuildPart::of(&group.id) == Some(BuildPart::Skills))
+    {
+        let total = group.slots.len();
+        let chosen_count = group
+            .slots
+            .iter()
+            .filter(|slot| view.picks.contains_key(*slot))
+            .count();
+        let percent = chosen_count
+            .saturating_mul(100)
+            .checked_div(total)
+            .and_then(|share| u8::try_from(share).ok())
+            .unwrap_or(100);
+        let unit = if group.id == CLASS_SKILLS {
+            "skills"
+        } else if group.id == "instruments" {
+            "instruments"
+        } else {
+            "picks"
+        };
+        let badge = if chosen_count >= total {
+            Mark {
+                text: format!("{chosen_count} of {total} {unit} · Ready"),
+                tone: PillTone::Good,
+            }
+        } else {
+            Mark {
+                text: format!("{chosen_count} of {total} {unit} picked"),
+                tone: PillTone::Accent,
+            }
+        };
+        blocks.push(Block::Creator(CreatorBlock::SectionHead {
+            title: group.label.clone(),
+            badge: Some(badge),
+            hint: (chosen_count >= total && total > 1)
+                .then(|| "Tap a picked row to free a slot.".to_owned()),
+            sticky: group.id == CLASS_SKILLS,
+            progress_percent: Some(percent),
+        }));
+
+        if group.id == CLASS_SKILLS {
+            let mut pickable = Vec::new();
+            let mut granted = Vec::new();
+            for option in &group.options {
+                let is_class_pick = group
+                    .slots
+                    .iter()
+                    .any(|slot| view.picks.get(slot) == Some(&option.id));
+                let sheet_skill = view
+                    .sheet
+                    .as_ref()
+                    .and_then(|sheet| find_sheet_skill(sheet, &option.id));
+                let external_source = sheet_skill
+                    .and_then(|skill| skill.source.as_deref())
+                    .filter(|_| !is_class_pick);
+
+                if let Some(source) = external_source {
+                    let source_tag = compact_source_badge(source);
+                    granted.push(SkillRow {
+                        title: option.label.clone(),
+                        ability: sheet_skill.map(|s| short_ability(&s.ability).to_owned()),
+                        detail: None,
+                        modifier: sheet_skill.map(|s| signed(i64::from(s.bonus))),
+                        badge: Some(Mark {
+                            text: source_tag,
+                            tone: PillTone::Neutral,
+                        }),
+                        state: SkillRowState::Granted,
+                        action: None,
+                    });
+                    continue;
+                }
+
+                let (tap, chosen) = pick_tap(view, group, &option.id);
+                let state = if chosen {
+                    SkillRowState::Picked
+                } else if tap.is_some() {
+                    SkillRowState::Available
+                } else {
+                    SkillRowState::Locked
+                };
+                let modifier = sheet_skill.map(|skill| match state {
+                    SkillRowState::Available => {
+                        let preview = i64::from(skill.bonus) + i64::from(pb);
+                        format!("{} → {}", signed(i64::from(skill.bonus)), signed(preview))
+                    }
+                    _ => signed(i64::from(skill.bonus)),
+                });
+                let badge = match state {
+                    SkillRowState::Picked => Some(Mark {
+                        text: "✓ Picked".to_owned(),
+                        tone: PillTone::Good,
+                    }),
+                    SkillRowState::Locked => Some(Mark {
+                        text: "Full".to_owned(),
+                        tone: PillTone::Neutral,
+                    }),
+                    SkillRowState::Available | SkillRowState::Granted => None,
+                };
+                pickable.push(SkillRow {
+                    title: option.label.clone(),
+                    ability: sheet_skill.map(|s| short_ability(&s.ability).to_owned()),
+                    detail: None,
+                    modifier,
+                    badge,
+                    state,
+                    action: tap.map(|tap| tap.action()),
+                });
+            }
+            blocks.push(Block::Creator(CreatorBlock::SkillList { rows: pickable }));
+            if !granted.is_empty() {
+                blocks.push(Block::Creator(CreatorBlock::SectionHead {
+                    title: "Already trained".to_owned(),
+                    badge: Some(Mark {
+                        text: format!("{} granted", granted.len()),
+                        tone: PillTone::Neutral,
+                    }),
+                    hint: Some(
+                        "Granted by your background or species — no class pick needed.".to_owned(),
+                    ),
+                    sticky: false,
+                    progress_percent: None,
+                }));
+                blocks.push(Block::Creator(CreatorBlock::SkillList { rows: granted }));
+            }
+        } else {
+            let rows = group
+                .options
+                .iter()
+                .map(|option| {
+                    let (tap, chosen) = pick_tap(view, group, &option.id);
+                    let state = if chosen {
+                        SkillRowState::Picked
+                    } else if tap.is_some() {
+                        SkillRowState::Available
+                    } else {
+                        SkillRowState::Locked
+                    };
+                    let badge = match state {
+                        SkillRowState::Picked => Some(Mark {
+                            text: "✓ Picked".to_owned(),
+                            tone: PillTone::Good,
+                        }),
+                        SkillRowState::Locked => Some(Mark {
+                            text: "Full".to_owned(),
+                            tone: PillTone::Neutral,
+                        }),
+                        SkillRowState::Available | SkillRowState::Granted => None,
+                    };
+                    SkillRow {
+                        title: option.label.clone(),
+                        ability: None,
+                        detail: option.detail.clone(),
+                        modifier: None,
+                        badge,
+                        state,
+                        action: tap.map(|tap| tap.action()),
+                    }
+                })
+                .collect();
+            blocks.push(Block::Creator(CreatorBlock::SkillList { rows }));
+        }
+    }
+
+    part_dock_buttons(view, ui, BuildPart::Skills)
+}
+
+fn compact_source_badge(source: &str) -> String {
+    let lower = source.to_ascii_lowercase();
+    if lower.contains("background") {
+        "Background".to_owned()
+    } else if lower.contains("human")
+        || lower.contains("elf")
+        || lower.contains("species")
+        || lower.contains("skillful")
+        || lower.contains("senses")
+    {
+        "Species".to_owned()
+    } else {
+        "Granted".to_owned()
+    }
+}
+
+/// Generic part screens (Background, Equipment, Class features, Species, Languages): clean
+/// upright section headers, zero narration bands, zero empty art boxes, and guided bottom dock.
+fn part_blocks(
+    view: &CreationView,
+    ui: &BuildUi,
+    part: BuildPart,
+    blocks: &mut Vec<Block>,
+) -> Vec<ButtonSpec> {
+    for group in view
+        .groups
+        .iter()
+        .filter(|group| BuildPart::of(&group.id) == Some(part))
+    {
+        let total = group.slots.len();
+        let chosen_count = group
+            .slots
+            .iter()
+            .filter(|slot| view.picks.contains_key(*slot))
+            .count();
+        let badge = if total > 1 {
+            Some(if chosen_count >= total {
+                Mark {
+                    text: format!("{chosen_count} of {total} · Ready"),
+                    tone: PillTone::Good,
+                }
+            } else {
+                Mark {
+                    text: format!("{chosen_count} of {total} chosen"),
+                    tone: PillTone::Accent,
+                }
+            })
+        } else {
+            None
+        };
+        let progress = (total > 1).then(|| u8::try_from((chosen_count * 100) / total).unwrap_or(0));
+        blocks.push(Block::Creator(CreatorBlock::SectionHead {
+            title: group.label.clone(),
+            badge,
+            hint: (chosen_count >= total && total > 1)
+                .then(|| "Tap a chosen option to swap.".to_owned()),
+            sticky: false,
+            progress_percent: progress,
+        }));
+
+        if group.id == "background" {
+            let cards = group
+                .options
+                .iter()
+                .map(|option| {
+                    let selected = view.picks.get(&group.slots[0]) == Some(&option.id);
+                    let badge = option
+                        .not_in_play
+                        .as_ref()
+                        .map(|_| Mark {
+                            text: "Not in play yet".to_owned(),
+                            tone: PillTone::Neutral,
+                        })
+                        .or_else(|| {
+                            selected.then(|| Mark {
+                                text: "✓ Chosen".to_owned(),
+                                tone: PillTone::Good,
+                            })
+                        });
+                    CreatorOptionCard {
+                        title: option.label.clone(),
+                        body: option.not_in_play.clone(),
+                        tags: option.tags.clone(),
+                        badge,
+                        selected,
+                        action: Some(
+                            BuildTap::Pick {
+                                set: vec![(group.slots[0].clone(), option.id.clone())],
+                                clear: Vec::new(),
+                            }
+                            .action(),
+                        ),
+                    }
+                })
+                .collect();
+            blocks.push(Block::Creator(CreatorBlock::OptionCards { cards }));
+            if let Some(chosen) = selected_option(view, "background")
+                && let Some(detail) = &chosen.detail
+            {
+                blocks.push(Block::Creator(CreatorBlock::BackgroundStory {
+                    title: format!("{} story", chosen.label),
+                    story: detail.clone(),
+                    backstory_action: BuildTap::Open(Some(BuildPart::Backstory)).action(),
+                }));
+            }
+        } else if matches!(
+            group.id.as_str(),
+            "class-equipment" | "background-equipment"
+        ) {
+            let cards = group
+                .options
+                .iter()
+                .enumerate()
+                .map(|(index, option)| {
+                    let selected = view.picks.get(&group.slots[0]) == Some(&option.id);
+                    let cleaned = clean_equipment_pick(view, &option.label);
+                    let is_gold_only = cleaned.ends_with("GP") && !cleaned.contains(',');
+                    let title = if is_gold_only {
+                        format!("Starting gold ({cleaned})")
+                    } else if index == 0 {
+                        "Starting kit".to_owned()
+                    } else {
+                        format!("Option {}", index + 1)
+                    };
+                    let body = (!is_gold_only).then_some(cleaned);
+                    CreatorOptionCard {
+                        title,
+                        body,
+                        tags: Vec::new(),
+                        badge: selected.then(|| Mark {
+                            text: "✓ Chosen".to_owned(),
+                            tone: PillTone::Good,
+                        }),
+                        selected,
+                        action: Some(
+                            BuildTap::Pick {
+                                set: vec![(group.slots[0].clone(), option.id.clone())],
+                                clear: Vec::new(),
+                            }
+                            .action(),
+                        ),
+                    }
+                })
+                .collect();
+            blocks.push(Block::Creator(CreatorBlock::OptionCards { cards }));
+        } else if is_card_group(group) {
+            let cards = group
+                .options
+                .iter()
+                .map(|option| {
+                    let selected = view.picks.get(&group.slots[0]) == Some(&option.id);
+                    CreatorOptionCard {
+                        title: option.label.clone(),
+                        body: option.detail.clone().or_else(|| option.not_in_play.clone()),
+                        tags: option.tags.clone(),
+                        badge: selected.then(|| Mark {
+                            text: "✓ Chosen".to_owned(),
+                            tone: PillTone::Good,
+                        }),
+                        selected,
+                        action: Some(
+                            BuildTap::Pick {
+                                set: vec![(group.slots[0].clone(), option.id.clone())],
+                                clear: Vec::new(),
+                            }
+                            .action(),
+                        ),
+                    }
+                })
+                .collect();
+            blocks.push(Block::Creator(CreatorBlock::OptionCards { cards }));
+        } else {
+            let single_slot = group.slots.len() == 1;
+            let rows = group
+                .options
+                .iter()
+                .map(|option| {
+                    let (tap, chosen) = pick_tap(view, group, &option.id);
+                    let tap = if single_slot && chosen { None } else { tap };
+                    let state = if chosen {
+                        SkillRowState::Picked
+                    } else if tap.is_some() {
+                        SkillRowState::Available
+                    } else {
+                        SkillRowState::Locked
+                    };
+                    let badge = if chosen {
+                        Some(Mark {
+                            text: "✓ Chosen".to_owned(),
+                            tone: PillTone::Good,
+                        })
+                    } else if option.not_in_play.is_some() {
+                        Some(Mark {
+                            text: "Not in play yet".to_owned(),
+                            tone: PillTone::Neutral,
+                        })
+                    } else if state == SkillRowState::Locked {
+                        Some(Mark {
+                            text: "Full".to_owned(),
+                            tone: PillTone::Neutral,
+                        })
+                    } else {
+                        None
+                    };
+                    SkillRow {
+                        title: option.label.clone(),
+                        ability: None,
+                        detail: option.detail.clone().or_else(|| option.not_in_play.clone()),
+                        modifier: None,
+                        badge,
+                        state,
+                        action: tap.map(|tap| tap.action()),
+                    }
+                })
+                .collect();
+            blocks.push(Block::Creator(CreatorBlock::SkillList { rows }));
+        }
+    }
+
+    part_dock_buttons(view, ui, part)
+}
+
+fn part_dock_buttons(view: &CreationView, ui: &BuildUi, current: BuildPart) -> Vec<ButtonSpec> {
+    let next = next_part_after(view, current);
+    let primary = match next {
+        Some(next_part) => button(
+            &format!("Next: {}", next_part.short_title()),
+            ButtonKind::Primary,
+            &BuildTap::Open(Some(next_part)),
             !ui.busy,
         ),
+        None => button(
+            "Review hero",
+            ButtonKind::Primary,
+            &BuildTap::Open(None),
+            !ui.busy,
+        ),
+    };
+    vec![
         button(
-            "Back to my hero",
+            "Overview",
             ButtonKind::Secondary,
             &BuildTap::Open(None),
             !ui.busy,
         ),
+        primary,
     ]
+}
+
+fn is_card_group(group: &BuildGroup) -> bool {
+    group.slots.len() == 1
+        && matches!(
+            group.id.as_str(),
+            "background"
+                | "class-equipment"
+                | "background-equipment"
+                | "fighting-style"
+                | "versatile"
+        )
+}
+
+/// The tap on `option` of a group of picks, if any, and whether it is chosen.
+fn pick_tap(view: &CreationView, group: &BuildGroup, option: &str) -> (Option<BuildTap>, bool) {
+    if let [only] = group.slots.as_slice() {
+        let chosen = view.picks.get(only).map(String::as_str) == Some(option);
+        let pick = BuildTap::Pick {
+            set: vec![(only.clone(), option.to_owned())],
+            clear: Vec::new(),
+        };
+        return (Some(pick), chosen);
+    }
+    let held = group
+        .slots
+        .iter()
+        .find(|slot| view.picks.get(*slot).map(String::as_str) == Some(option));
+    if let Some(slot) = held {
+        let take_back = BuildTap::Pick {
+            set: Vec::new(),
+            clear: vec![slot.clone()],
+        };
+        return (Some(take_back), true);
+    }
+    if let Some(free) = group
+        .slots
+        .iter()
+        .find(|slot| !view.picks.contains_key(*slot))
+    {
+        return (
+            Some(BuildTap::Pick {
+                set: vec![(free.clone(), option.to_owned())],
+                clear: Vec::new(),
+            }),
+            false,
+        );
+    }
+    (None, false)
 }
 
 /// Shows the hero's generated profile photos and 3-view character reference sheet, with a button
@@ -856,7 +2294,7 @@ pub(crate) fn pack_gallery_blocks(
     if missing_count > 0 && pending_count == 0 {
         blocks.push(Block::Buttons {
             buttons: vec![button(
-                "Generate ref sheet & profile photos",
+                "Generate ref sheet & photos",
                 ButtonKind::Secondary,
                 &BuildTap::GeneratePack,
                 !busy,
@@ -866,22 +2304,23 @@ pub(crate) fn pack_gallery_blocks(
 }
 
 /// Shows the saved character's revision, account link control, and base-reset action for new
-/// campaigns.
+/// campaigns inside the expanded Save & share section.
 fn account_and_base_blocks(view: &CreationView, busy: bool, blocks: &mut Vec<Block>) {
     let status = match &view.account_id {
         Some(account) => format!(
-            "Saved hero (rev {}) — tied to account: {account}",
+            "Saved hero (rev {}) — tied to {account}",
             view.revision.max(1)
         ),
-        None if view.revision > 0 => format!(
-            "Saved hero (rev {}) — tie to an account to keep across devices and campaigns.",
-            view.revision
-        ),
-        None => "Tie this hero to your account to keep their profile photos, reference sheet, \
-                 and base snapshot across campaigns."
+        None if view.revision > 0 => {
+            format!(
+                "Saved hero (rev {}) — link an account to sync across campaigns.",
+                view.revision
+            )
+        }
+        None => "Link your account to keep this hero's photos and base snapshot across campaigns."
             .to_owned(),
     };
-    blocks.push(notice(PillTone::Neutral, &status));
+    blocks.push(banner(PillTone::Neutral, &status));
     blocks.push(Block::Field {
         label: "Account ID or email".to_owned(),
         value: view.account_id.clone().unwrap_or_default(),
@@ -909,473 +2348,4 @@ fn account_and_base_blocks(view: &CreationView, busy: bool, blocks: &mut Vec<Blo
         ));
     }
     blocks.push(Block::Buttons { buttons: actions });
-}
-
-fn stat(label: &str, value: String, sub: Option<String>) -> Stat {
-    Stat {
-        label: label.to_owned(),
-        value,
-        sub,
-        spent: false,
-    }
-}
-
-/// Compact subtitle for a card option: shows design-only note if present, otherwise a concise
-/// description (and for backgrounds, appends the feat and skills headline from `impact`).
-fn card_sub(group: &BuildGroup, option: &BuildOption) -> Option<String> {
-    if let Some(note) = &option.not_in_play {
-        return Some(note.clone());
-    }
-    let detail = option.detail.as_deref();
-    if group.id == "background" {
-        let mut headline = Vec::new();
-        if let Some(impact) = &option.impact {
-            for line in impact.lines() {
-                if let Some(feat) = line.strip_prefix("Origin Feat: ") {
-                    headline.push(format!("Feat: {feat}"));
-                } else if let Some(skills) = line.strip_prefix("Skills: ") {
-                    headline.push(format!("Skills: {skills}"));
-                }
-            }
-        }
-        return match (detail, headline.is_empty()) {
-            (Some(desc), false) => Some(format!("{desc} — {}", headline.join(" · "))),
-            (Some(desc), true) => Some(desc.to_owned()),
-            (None, false) => Some(headline.join(" · ")),
-            (None, true) => None,
-        };
-    }
-    detail.map(str::to_owned)
-}
-
-/// Renders the chosen background's story meaning and structured mechanical breakdown right below
-/// the background picker cards so the player sees immediately what changing background means for
-/// their character's backstory, feat, abilities, skills, tool, and starting gear.
-fn background_detail_blocks(view: &CreationView, group: &BuildGroup, blocks: &mut Vec<Block>) {
-    let Some(slot) = group.slots.first() else {
-        return;
-    };
-    let Some(chosen_id) = view.picks.get(slot) else {
-        return;
-    };
-    let Some(chosen) = group.options.iter().find(|opt| &opt.id == chosen_id) else {
-        return;
-    };
-    if chosen.detail.is_none() && chosen.impact.is_none() {
-        return;
-    }
-    let mut rows = Vec::new();
-    if let Some(detail) = &chosen.detail {
-        rows.push(Row {
-            label: format!("{} — what this means for your story", chosen.label),
-            value: Some(detail.clone()),
-            because: Some(
-                "Shapes who your hero was before adventuring. Pairs with your Backstory page."
-                    .to_owned(),
-            ),
-            change: Some("Edit backstory".to_owned()),
-            mark: None,
-            picture: None,
-            action: Some(BuildTap::Open(Some(BuildPart::Backstory)).action()),
-        });
-    }
-    if let Some(impact) = &chosen.impact {
-        rows.push(Row {
-            label: format!("{} — what you get & what changes", chosen.label),
-            value: Some(impact.clone()),
-            because: Some(
-                "Switching background updates your origin feat, ability increase options, \
-                 background skills, tool proficiency, and starting gear."
-                    .to_owned(),
-            ),
-            change: None,
-            mark: None,
-            picture: None,
-            action: None,
-        });
-    }
-    if !rows.is_empty() {
-        blocks.push(Block::Rows { rows });
-    }
-}
-
-/// A part: each of its groups as cards (one pick of few, long choices) or chips, with a sticky
-/// Back to my hero button in the dock.
-fn part_blocks(
-    view: &CreationView,
-    ui: &BuildUi,
-    part: BuildPart,
-    blocks: &mut Vec<Block>,
-) -> Vec<ButtonSpec> {
-    let caption = match part {
-        BuildPart::Background => {
-            "Who your hero was before adventuring — sets their origin feat, ability bonuses, \
-             trained skills, tool, and starting gear."
-        }
-        BuildPart::Abilities => {
-            "Switch freely between Standard Array and Point Buy, swap scores, and set your \
-             background bonuses."
-        }
-        _ => "Pick what you like; whatever you leave is chosen for you.",
-    };
-    blocks.push(Block::Heading {
-        text: part.title().to_owned(),
-        caption: Some(caption.to_owned()),
-    });
-    for group in view
-        .groups
-        .iter()
-        .filter(|group| BuildPart::of(&group.id) == Some(part))
-    {
-        if group.id == ABILITY_SCORES {
-            score_blocks(view, group, blocks);
-            continue;
-        }
-        if let Some(because) = &group.because {
-            blocks.push(Block::Caption {
-                text: format!("{}: {because}", group.label),
-            });
-        }
-        if is_card_group(group) {
-            blocks.push(Block::Cards {
-                cards: group
-                    .options
-                    .iter()
-                    .map(|option| {
-                        let selected = view.picks.get(&group.slots[0]) == Some(&option.id);
-                        let mark = option
-                            .not_in_play
-                            .as_ref()
-                            .map(|_| Mark {
-                                text: "Not in play yet".to_owned(),
-                                tone: PillTone::Neutral,
-                            })
-                            .or_else(|| {
-                                selected.then(|| Mark {
-                                    text: "Chosen".to_owned(),
-                                    tone: PillTone::Good,
-                                })
-                            });
-                        PickCard {
-                            title: option.label.clone(),
-                            sub: card_sub(group, option),
-                            picture: None,
-                            glyph: None,
-                            mark,
-                            rarity: None,
-                            selected,
-                            off: false,
-                            action: Some(
-                                BuildTap::Pick {
-                                    set: vec![(group.slots[0].clone(), option.id.clone())],
-                                    clear: Vec::new(),
-                                }
-                                .action(),
-                            ),
-                            crop: None,
-                        }
-                    })
-                    .collect(),
-                small: false,
-            });
-            if group.id == "background" {
-                background_detail_blocks(view, group, blocks);
-            }
-        } else if group.options.iter().any(|option| option.detail.is_some()) {
-            blocks.push(Block::Caption {
-                text: pick_label(view, group),
-            });
-            blocks.push(rows_block(view, group));
-        } else {
-            blocks.push(chips_block(view, group));
-        }
-    }
-    vec![button(
-        "Back to my hero",
-        ButtonKind::Secondary,
-        &BuildTap::Open(None),
-        !ui.busy,
-    )]
-}
-
-/// A single pick among long choices: cards.
-fn is_card_group(group: &BuildGroup) -> bool {
-    group.slots.len() == 1
-        && matches!(
-            group.id.as_str(),
-            "background"
-                | "class-equipment"
-                | "background-equipment"
-                | "fighting-style"
-                | "versatile"
-        )
-}
-
-/// The tap on `option` of a group of picks, if any, and whether it is chosen.
-///
-/// - Single-slot groups (`slots.len() == 1`) behave as radio choices: tapping another option
-///   replaces the slot directly, and tapping the already-selected option keeps it instead of
-///   clearing a required choice and hiding dependent groups (such as `ability-method` or
-///   `ability-increase`).
-/// - Background `+2` / `+1` increases (`increases`): tapping a chosen ability takes back its slot
-///   (`+2` or `+1`), tapping an unchosen ability fills any free slot, and when both slots are full
-///   tapping the third ability rotates it into `+1` so no button is ever dead.
-/// - Other multi-slot groups (skills, languages, spells, masteries): tapping a chosen option takes
-///   back its slot; tapping an unchosen option fills the first empty slot; when full, an unchosen
-///   option has no tap until one is taken back so nothing is replaced unseen.
-fn pick_tap(view: &CreationView, group: &BuildGroup, option: &str) -> (Option<BuildTap>, bool) {
-    if let [only] = group.slots.as_slice() {
-        let chosen = view.picks.get(only).map(String::as_str) == Some(option);
-        let pick = BuildTap::Pick {
-            set: vec![(only.clone(), option.to_owned())],
-            clear: Vec::new(),
-        };
-        return (Some(pick), chosen);
-    }
-    let held = group
-        .slots
-        .iter()
-        .find(|slot| view.picks.get(*slot).map(String::as_str) == Some(option));
-    if let Some(slot) = held {
-        let take_back = BuildTap::Pick {
-            set: Vec::new(),
-            clear: vec![slot.clone()],
-        };
-        return (Some(take_back), true);
-    }
-    if let Some(free) = group
-        .slots
-        .iter()
-        .find(|slot| !view.picks.contains_key(*slot))
-    {
-        return (
-            Some(BuildTap::Pick {
-                set: vec![(free.clone(), option.to_owned())],
-                clear: Vec::new(),
-            }),
-            false,
-        );
-    }
-    if group.id == INCREASES {
-        return (
-            Some(BuildTap::Pick {
-                set: vec![(INCREASE_ONE.to_owned(), option.to_owned())],
-                clear: Vec::new(),
-            }),
-            false,
-        );
-    }
-    (None, false)
-}
-
-/// The label of a group of picks: for more than one, how many of them are chosen, and how to change
-/// a full group.
-fn pick_label(view: &CreationView, group: &BuildGroup) -> String {
-    let count = group.slots.len();
-    if count < 2 {
-        return group.label.clone();
-    }
-    let chosen = group
-        .slots
-        .iter()
-        .filter(|slot| view.picks.contains_key(*slot))
-        .count();
-    if chosen < count {
-        format!("{}: {chosen} of {count} chosen", group.label)
-    } else if group.id == INCREASES {
-        format!(
-            "{}: {count} of {count} chosen — tap a chosen ability to free +2/+1, or tap another \
-             for +1",
-            group.label
-        )
-    } else {
-        format!(
-            "{}: {count} of {count} chosen — take one back to change",
-            group.label
-        )
-    }
-}
-
-/// A choice as chips. For Background ability increases (`+2` / `+1`), chosen chips show which
-/// bonus they hold so the player can see and change `+2` vs `+1` directly.
-fn chips_block(view: &CreationView, group: &BuildGroup) -> Block {
-    let multi_slot = group.slots.len() > 1;
-    let chips = group
-        .options
-        .iter()
-        .map(|option| {
-            let (tap, chosen) = pick_tap(view, group, &option.id);
-            let mut text = match &option.not_in_play {
-                Some(_) => format!("{} (not in play yet)", option.label),
-                None => option.label.clone(),
-            };
-            if group.id == INCREASES {
-                if view.picks.get(INCREASE_TWO) == Some(&option.id) {
-                    text.push_str(" (+2)");
-                } else if view.picks.get(INCREASE_ONE) == Some(&option.id) {
-                    text.push_str(" (+1)");
-                }
-            }
-            Chip {
-                text,
-                selected: chosen,
-                removable: chosen && multi_slot,
-                action: tap.map(|tap| tap.action()),
-            }
-        })
-        .collect();
-    Block::Chips {
-        label: pick_label(view, group),
-        chips,
-    }
-}
-
-/// A choice whose options need more than a name (spells, weapon masteries), one to a line: the
-/// name, the host's line about it and whether it is chosen.
-fn rows_block(view: &CreationView, group: &BuildGroup) -> Block {
-    let single_slot = group.slots.len() == 1;
-    let rows = group
-        .options
-        .iter()
-        .map(|option| {
-            let (tap, chosen) = pick_tap(view, group, &option.id);
-            let tap = if single_slot && chosen { None } else { tap };
-            let mark = if chosen {
-                Some(Mark {
-                    text: "Chosen".to_owned(),
-                    tone: PillTone::Good,
-                })
-            } else {
-                option.not_in_play.as_ref().map(|_| Mark {
-                    text: "Not in play yet".to_owned(),
-                    tone: PillTone::Neutral,
-                })
-            };
-            Row {
-                label: option.label.clone(),
-                value: None,
-                because: option.detail.clone().or_else(|| option.not_in_play.clone()),
-                change: tap
-                    .as_ref()
-                    .map(|_| if chosen { "Take back" } else { "Pick" }.to_owned()),
-                mark,
-                picture: None,
-                action: tap.map(|tap| tap.action()),
-            }
-        })
-        .collect();
-    Block::Rows { rows }
-}
-
-/// SRD 5.2.1 point-buy cost for a base score from 8 to 15 (SRD p. 21).
-fn point_buy_cost(score: &str) -> Option<i32> {
-    Some(match score {
-        "8" => 0,
-        "9" => 1,
-        "10" => 2,
-        "11" => 3,
-        "12" => 4,
-        "13" => 5,
-        "14" => 7,
-        "15" => 9,
-        _ => return None,
-    })
-}
-
-/// The scores, one ability to a line. Under the standard array a score another ability holds is
-/// swapped with it. Under point buy, shows the live remaining budget and each score's point cost.
-fn score_blocks(view: &CreationView, group: &BuildGroup, blocks: &mut Vec<Block>) {
-    let method = view.picks.get(ABILITY_METHOD).map(String::as_str);
-    let swaps = method == Some(STANDARD_ARRAY);
-    let point_buy = method == Some(POINT_BUY);
-    if point_buy {
-        let spent: i32 = group
-            .slots
-            .iter()
-            .filter_map(|slot| view.picks.get(slot))
-            .filter_map(|value| point_buy_cost(value))
-            .sum();
-        let remaining = POINT_BUY_BUDGET - spent;
-        let (tone, text) = match remaining.cmp(&0) {
-            std::cmp::Ordering::Greater => (
-                PillTone::Neutral,
-                format!("Point buy: {remaining} of {POINT_BUY_BUDGET} points left."),
-            ),
-            std::cmp::Ordering::Equal => (
-                PillTone::Good,
-                format!("Point buy: all {POINT_BUY_BUDGET} points spent."),
-            ),
-            std::cmp::Ordering::Less => (
-                PillTone::Warn,
-                format!(
-                    "Point buy: {} over the {POINT_BUY_BUDGET}-point budget — lower a score.",
-                    -remaining
-                ),
-            ),
-        };
-        blocks.push(notice(tone, &text));
-    }
-    for slot in &group.slots {
-        let current = view.picks.get(slot);
-        let chips = group
-            .options
-            .iter()
-            .map(|option| {
-                let mut set = vec![(slot.clone(), option.id.clone())];
-                let mut clear = Vec::new();
-                if swaps
-                    && let Some(other) = group
-                        .slots
-                        .iter()
-                        .find(|other| *other != slot && view.picks.get(*other) == Some(&option.id))
-                {
-                    if let Some(mine) = current {
-                        set.push((other.clone(), mine.clone()));
-                    } else if let Some(unused) = group.options.iter().find(|candidate| {
-                        candidate.id != option.id
-                            && !group
-                                .slots
-                                .iter()
-                                .any(|s| view.picks.get(s) == Some(&candidate.id))
-                    }) {
-                        set.push((other.clone(), unused.id.clone()));
-                    } else {
-                        clear.push(other.clone());
-                    }
-                }
-                let text = if point_buy && let Some(cost) = point_buy_cost(&option.id) {
-                    format!("{} ({cost}pt)", option.label)
-                } else {
-                    option.label.clone()
-                };
-                Chip {
-                    text,
-                    selected: current == Some(&option.id),
-                    removable: false,
-                    action: Some(BuildTap::Pick { set, clear }.action()),
-                }
-            })
-            .collect();
-        let label = view
-            .sheet
-            .as_ref()
-            .and_then(|sheet| {
-                sheet
-                    .abilities
-                    .iter()
-                    .find(|ability| ability.key.eq_ignore_ascii_case(slot))
-            })
-            .map_or_else(
-                || titled(slot),
-                |ability| {
-                    format!(
-                        "{} — {} ({})",
-                        titled(slot),
-                        ability.score,
-                        signed(i64::from(ability.modifier))
-                    )
-                },
-            );
-        blocks.push(Block::Chips { label, chips });
-    }
 }

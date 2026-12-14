@@ -54,6 +54,40 @@ pub enum RollMode {
     Disadvantage,
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+impl RollView {
+    /// Explain a single d20 choice without disclosing either face before landing.
+    /// The rules mark the retained die, including a tie or a reroll.
+    pub(crate) fn choice(&self, revealed: bool) -> Option<String> {
+        if self.area_cast.is_some() || self.kind == RollKind::Initiative {
+            return None;
+        }
+        let (label, instruction) = match self.mode {
+            RollMode::Normal => {
+                let reason =
+                    |prefix: &str| self.chips.iter().any(|chip| chip.text.starts_with(prefix));
+                return (reason("Advantage: ") && reason("Disadvantage: "))
+                    .then(|| "Advantage and disadvantage cancel · 1d20".to_owned());
+            }
+            RollMode::Advantage => ("Advantage", "higher"),
+            RollMode::Disadvantage => ("Disadvantage", "lower"),
+        };
+        let mut faces = self.dice.iter().filter(|d| d.sides == 20);
+        let (first, second) = (faces.next()?, faces.next()?);
+        if !revealed {
+            return Some(format!("{label} · Keep {instruction}"));
+        }
+        let kept = [first, second].into_iter().find(|d| d.kept)?;
+        if first.value == second.value {
+            return Some(format!("{label} · Both rolled {}", first.value));
+        }
+        Some(format!(
+            "{label} · {} or {} · Kept {}",
+            first.value, second.value, kept.value
+        ))
+    }
+}
+
 /// How a roll ended, as the tray stamps it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -178,6 +212,10 @@ pub struct RollView {
     /// The feed event it is (the first one, for an initiative throw of several events).
     pub seq: u64,
     pub kind: RollKind,
+    /// Multi-target spell cast. All saves share a throw, as do the damage packets.
+    /// Only the first of each has a moment. Every row keeps its own outcome and HP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area_cast: Option<u64>,
     /// The combatant rolling, when one is.
     pub roller: Option<String>,
     pub target: Option<String>,

@@ -249,6 +249,7 @@ fn scene_view(battle: &Value) -> Result<SceneView, String> {
         .map_err(|error| format!("footsteps: {error}"))?;
     Ok(SceneView {
         scene_id,
+        outdoors: read("/outdoors").and_then(Value::as_bool).unwrap_or(false),
         cutaway,
         tilt_shift,
         grade,

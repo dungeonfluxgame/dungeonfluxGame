@@ -50,6 +50,8 @@ impl Focus {
 pub struct Director {
     settings: FollowSettings,
     focus: Focus,
+    death_beat: bool,
+    introducing: bool,
     /// When a manual move or focus gives way to the follow again.
     resume_at_ms: Option<f64>,
     /// Target x, y, z, distance, yaw and pitch, while the director drives the camera.
@@ -68,6 +70,8 @@ impl Director {
                 Focus::Free
             },
             settings,
+            death_beat: false,
+            introducing: false,
             resume_at_ms: None,
             springs: None,
             last_ms: None,
@@ -107,7 +111,18 @@ impl Director {
                 at_ms: now_ms,
             });
         }
+        self.death_beat = reason == "death_beat";
+        self.introducing = reason == "intro";
         self.focus = focus;
+    }
+
+    /// A manual inspection of the same figure must restore the turn banner.
+    pub fn filming_fall(&self) -> bool {
+        self.death_beat
+    }
+
+    pub fn introducing(&self) -> bool {
+        self.introducing
     }
 
     pub fn focus(&self) -> &Focus {
@@ -132,6 +147,13 @@ impl Director {
             .then(|| now_ms + f64::from(self.settings.resume_s) * 1000.0);
     }
 
+    /// Stay on a manually selected cast portrait until another camera command.
+    pub fn hold_portrait(&mut self, id: String, now_ms: f64) {
+        self.take(Focus::Combatant(id), "cast", now_ms);
+        self.resume_at_ms = None;
+        self.cut(now_ms);
+    }
+
     /// A beat on combatant `id` from `now_ms` for `hold_s` (a death beat): only while the camera
     /// follows the fight, so a manual camera or a held focus stays as the user left it.
     pub fn beat(&mut self, id: &str, now_ms: f64, hold_s: f32) {
@@ -142,8 +164,22 @@ impl Director {
         self.resume_at_ms = Some(now_ms + f64::from(hold_s) * 1000.0);
     }
 
-    /// A turn started at `now_ms`: a held focus gives way to the follow (while it is on).
+    /// Release only an automatic insert when the result appears. An
+    /// operator who took control during the fall keeps their chosen shot.
+    pub fn finish_beat(&mut self, now_ms: f64) {
+        if self.death_beat {
+            self.resume_at_ms = None;
+            self.take(Focus::Follow, "victory", now_ms);
+        }
+    }
+
+    /// The next initiative entry can arrive before a slowing fall reaches
+    /// the floor. Let the insert finish within the new turn's setup.
     pub fn turn_started(&mut self, now_ms: f64) {
+        if self.death_beat && self.resume_at_ms.is_some_and(|end| end > now_ms) {
+            self.resume_at_ms = self.resume_at_ms.map(|end| end.min(now_ms + 1050.));
+            return;
+        }
         if self.settings.enabled && self.focus != Focus::Follow {
             self.resume_at_ms = None;
             self.take(Focus::Follow, "turn_start", now_ms);
@@ -159,10 +195,22 @@ impl Director {
         &self.focus
     }
 
+    /// Start a fresh shot without carrying the outgoing camera's velocity through the edit.
+    pub fn cut(&mut self, now_ms: f64) {
+        self.springs = None;
+        self.last_ms = Some(now_ms);
+    }
+
     /// Glides from the camera's pose `now` toward `goal` (none: leave the camera alone) at
     /// `now_ms`, turning the short way round. Returns the camera's new pose while the director
     /// drives it.
-    pub fn step(&mut self, goal: Option<Pose>, now: Pose, now_ms: f64) -> Option<Pose> {
+    pub fn step(
+        &mut self,
+        goal: Option<Pose>,
+        now: Pose,
+        now_ms: f64,
+        arrival: f32,
+    ) -> Option<Pose> {
         let elapsed_s = self
             .last_ms
             .replace(now_ms)
@@ -182,7 +230,10 @@ impl Director {
                 Spring::at(now.pitch),
             ]
         });
-        let glide_s = self.settings.glide_s;
+        // The crane already has a timed ease. Let the positional spring
+        // settle with the lens so the first lit tile is inside the frame.
+        let normal = self.settings.glide_s;
+        let glide_s = normal + (normal.min(0.105) - normal) * arrival.clamp(0., 1.);
         let target =
             std::array::from_fn(|axis| springs[axis].step(goal.target[axis], glide_s, elapsed_s));
         let distance_m = springs[3].step(goal.distance_m, glide_s, elapsed_s);

@@ -374,6 +374,525 @@
       "rig_task_id": "01a25735-8cd8-7294-b855-47c5b51368e4",
       "outcome": "ok",
       "took_s": 75
+    },
+    {
+      "stage": "mob_concept",
+      "id": "goblin",
+      "endpoint": "https://api.bfl.ai/v1/flux-2-pro",
+      "price_usd": 0.04,
+      "at": "2026-12-12T22:43:06+00:00",
+      "request_id": "7582c269-bfbf-4eb5-8cb6-8013861aea1d",
+      "outcome": "ok",
+      "took_s": 11.4,
+      "file": "assets/battle/models/concepts/goblin.png"
+    },
+    {
+      "stage": "mob_concept",
+      "id": "bandit",
+      "endpoint": "https://api.bfl.ai/v1/flux-2-pro",
+      "price_usd": 0.04,
+      "at": "2026-12-12T22:43:06+00:00",
+      "request_id": "cf557a15-6a95-4880-b632-8d1be4c207c5",
+      "outcome": "ok",
+      "took_s": 11.4,
+      "file": "assets/battle/models/concepts/bandit.png"
+    },
+    {
+      "stage": "mob_concept",
+      "id": "skeleton",
+      "endpoint": "https://api.bfl.ai/v1/flux-2-pro",
+      "price_usd": 0.04,
+      "at": "2026-12-12T22:43:06+00:00",
+      "request_id": "d066c18f-138c-4f99-b1d2-b13491c4f3d4",
+      "outcome": "ok",
+      "took_s": 11.4,
+      "file": "assets/battle/models/concepts/skeleton.png"
+    },
+    {
+      "stage": "mob_concept",
+      "id": "zombie",
+      "endpoint": "https://api.bfl.ai/v1/flux-2-pro",
+      "price_usd": 0.04,
+      "at": "2026-12-12T22:43:06+00:00",
+      "request_id": "b92e6491-db05-4cd4-8712-739de81757d3",
+      "outcome": "ok",
+      "took_s": 11.5,
+      "file": "assets/battle/models/concepts/zombie.png"
+    },
+    {
+      "stage": "mob_concept",
+      "id": "ogre",
+      "endpoint": "https://api.bfl.ai/v1/flux-2-pro",
+      "price_usd": 0.04,
+      "at": "2026-12-12T22:43:17+00:00",
+      "request_id": "69353f9b-354c-4130-a507-47f4cac675b9",
+      "outcome": "ok",
+      "took_s": 21.5,
+      "file": "assets/battle/models/concepts/ogre.png"
+    },
+    {
+      "id": "goblin",
+      "endpoint": "tripo3d/h3.5/image-to-3d",
+      "input": {
+        "texture": true,
+        "pbr": true,
+        "texture_quality": "detailed",
+        "geometry_quality": "detailed",
+        "face_limit": 50000
+      },
+      "source": "assets/battle/models/concepts/goblin.png",
+      "price_usd": 0.65,
+      "at": "2026-12-12T22:44:17+00:00",
+      "request_id": "01a26c6d-b94c-7a41-bad8-e89e71cbd70d",
+      "outcome": "ok",
+      "asset_key": "model_mesh",
+      "files": [
+        "assets/battle/models/goblin/goblin-tripo.glb"
+      ],
+      "took_s": 129.3
+    },
+    {
+      "id": "bandit",
+      "endpoint": "tripo3d/h3.5/image-to-3d",
+      "input": {
+        "texture": true,
+        "pbr": true,
+        "texture_quality": "detailed",
+        "geometry_quality": "detailed",
+        "face_limit": 50000
+      },
+      "source": "assets/battle/models/concepts/bandit.png",
+      "price_usd": 0.65,
+      "at": "2026-12-12T22:44:17+00:00",
+      "request_id": "01a26c6d-b9fc-7663-be05-e67ebad8c4f6",
+      "outcome": "ok",
+      "asset_key": "model_mesh",
+      "files": [
+        "assets/battle/models/bandit/bandit-tripo.glb"
+      ],
+      "took_s": 133.5
+    },
+    {
+      "id": "skeleton",
+      "endpoint": "tripo3d/h3.5/image-to-3d",
+      "input": {
+        "texture": true,
+        "pbr": true,
+        "texture_quality": "detailed",
+        "geometry_quality": "detailed",
+        "face_limit": 50000
+      },
+      "source": "assets/battle/models/concepts/skeleton.png",
+      "price_usd": 0.65,
+      "at": "2026-12-12T22:44:17+00:00",
+      "request_id": "01a26c6d-b991-7292-ae73-cec80af924ba",
+      "outcome": "ok",
+      "asset_key": "model_mesh",
+      "files": [
+        "assets/battle/models/skeleton/skeleton-tripo.glb"
+      ],
+      "took_s": 133.5
+    },
+    {
+      "id": "zombie",
+      "endpoint": "tripo3d/h3.5/image-to-3d",
+      "input": {
+        "texture": true,
+        "pbr": true,
+        "texture_quality": "detailed",
+        "geometry_quality": "detailed",
+        "face_limit": 50000
+      },
+      "source": "assets/battle/models/concepts/zombie.png",
+      "price_usd": 0.65,
+      "at": "2026-12-12T22:44:17+00:00",
+      "request_id": "01a26c6d-ba62-7583-a77c-23129136d0b3",
+      "outcome": "ok",
+      "asset_key": "model_mesh",
+      "files": [
+        "assets/battle/models/zombie/zombie-tripo.glb"
+      ],
+      "took_s": 135.2
+    },
+    {
+      "id": "ogre",
+      "endpoint": "tripo3d/h3.5/image-to-3d",
+      "input": {
+        "texture": true,
+        "pbr": true,
+        "texture_quality": "detailed",
+        "geometry_quality": "detailed",
+        "face_limit": 50000
+      },
+      "source": "assets/battle/models/concepts/ogre.png",
+      "price_usd": 0.65,
+      "at": "2026-12-12T22:44:17+00:00",
+      "request_id": "01a26c6d-ba7c-7252-9db7-d833be4f15f2",
+      "outcome": "ok",
+      "asset_key": "model_mesh",
+      "files": [
+        "assets/battle/models/ogre/ogre-tripo.glb"
+      ],
+      "took_s": 189.6
+    },
+    {
+      "id": "goblin",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.1,
+        "skeleton_template": "mixamo"
+      },
+      "source": "assets/battle/models/goblin/goblin-turned.glb",
+      "price_usd": 0.2,
+      "at": "2026-12-12T22:48:08+00:00",
+      "request_id": "01a26c71-8c39-78b1-ad92-06b9935504ef",
+      "outcome": "ok",
+      "rig_task_id": "01a26c71-a460-7229-9d2e-83c1fa32dc8a",
+      "files": [
+        "assets/battle/models/goblin/goblin-rigged.glb"
+      ],
+      "took_s": 110.0
+    },
+    {
+      "id": "bandit",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.75,
+        "skeleton_template": "mixamo"
+      },
+      "source": "assets/battle/models/bandit/bandit-turned.glb",
+      "price_usd": 0.2,
+      "at": "2026-12-12T22:52:38+00:00",
+      "request_id": "01a26c75-68c1-7c62-86fc-7c65f49874a8",
+      "outcome": "ok",
+      "rig_task_id": "01a26c75-8095-7224-852f-29cd79e043c6",
+      "files": [
+        "assets/battle/models/bandit/bandit-rigged.glb"
+      ],
+      "took_s": 97.5
+    },
+    {
+      "id": "skeleton",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.75,
+        "skeleton_template": "mixamo"
+      },
+      "source": "assets/battle/models/skeleton/skeleton-turned.glb",
+      "price_usd": 0.2,
+      "at": "2026-12-12T22:55:46+00:00",
+      "request_id": "01a26c78-4029-7c92-af94-285a9cc3c1ac",
+      "outcome": "ok",
+      "rig_task_id": "01a26c78-4703-74dd-b503-bb463e29ab77",
+      "files": [
+        "assets/battle/models/skeleton/skeleton-rigged.glb"
+      ],
+      "took_s": 70.5
+    },
+    {
+      "id": "zombie",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.75,
+        "skeleton_template": "mixamo"
+      },
+      "source": "assets/battle/models/zombie/zombie-turned.glb",
+      "price_usd": 0.2,
+      "at": "2026-12-12T22:58:33+00:00",
+      "request_id": "01a26c7a-cf0b-7fb0-8741-392bf8e612b4",
+      "outcome": "ok",
+      "rig_task_id": "01a26c7a-d105-73d9-98d5-29768f432365",
+      "files": [
+        "assets/battle/models/zombie/zombie-rigged.glb"
+      ],
+      "took_s": 58.4
+    },
+    {
+      "id": "ogre",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 2.8,
+        "skeleton_template": "mixamo"
+      },
+      "source": "assets/battle/models/ogre/ogre-turned.glb",
+      "price_usd": 0.2,
+      "at": "2026-12-12T23:01:02+00:00",
+      "request_id": "01a26c7d-152b-72d0-bfb7-ca223e6cdd12",
+      "outcome": "ok",
+      "rig_task_id": "01a26c7d-16d6-73fd-87ad-692c4aa6938a",
+      "files": [
+        "assets/battle/models/ogre/ogre-rigged.glb"
+      ],
+      "took_s": 58.9
+    },
+    {
+      "stage": "mob_concept",
+      "id": "cultist",
+      "endpoint": "https://api.bfl.ai/v1/flux-2-pro",
+      "price_usd": 0.04,
+      "at": "2026-12-12T23:13:25+00:00",
+      "request_id": "1296ae42-ba33-442d-9788-8df98661241d",
+      "outcome": "ok",
+      "took_s": 13.7,
+      "file": "assets/battle/models/concepts/cultist.png"
+    },
+    {
+      "id": "cultist",
+      "endpoint": "tripo3d/h3.5/image-to-3d",
+      "input": {
+        "texture": true,
+        "pbr": true,
+        "texture_quality": "extreme",
+        "geometry_quality": "detailed",
+        "texture_alignment": "original_image",
+        "face_limit": 50000
+      },
+      "source": "assets/battle/models/concepts/cultist.png",
+      "price_usd": 0.75,
+      "at": "2026-12-12T23:14:12+00:00",
+      "request_id": "01a26c89-1b90-7a01-a235-7f44c0a66bf1",
+      "outcome": "ok",
+      "asset_key": "model_mesh",
+      "files": [
+        "assets/battle/models/cultist/cultist-tripo.glb"
+      ],
+      "took_s": 157.6
+    },
+    {
+      "id": "cultist",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.75,
+        "skeleton_template": "mixamo"
+      },
+      "source": "assets/battle/models/cultist/cultist-turned.glb",
+      "price_usd": 0.2,
+      "at": "2026-12-12T23:17:34+00:00",
+      "request_id": "01a26c8c-37a4-7463-bbcd-9cbe5bb8f054",
+      "outcome": "failed",
+      "error": "HTTP Error 500: Internal Server Error"
+    },
+    {
+      "id": "cultist",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.75,
+        "skeleton_template": "mixamo"
+      },
+      "source": "assets/battle/models/cultist/cultist-turned.glb",
+      "price_usd": 0.2,
+      "at": "2026-12-12T23:18:48+00:00",
+      "request_id": "01a26c8d-5421-75d1-bafd-bde59df7e08f",
+      "outcome": "ok",
+      "rig_task_id": "01a26c8d-6812-7392-9172-491f3fb0e9b6",
+      "files": [
+        "assets/battle/models/cultist/cultist-rigged.glb"
+      ],
+      "took_s": 61.1
+    },
+    {
+      "stage": "mob_concept",
+      "id": "bandit_captain",
+      "endpoint": "https://api.bfl.ai/v1/flux-2-pro",
+      "price_usd": 0.04,
+      "at": "2026-12-12T23:20:37+00:00",
+      "request_id": "fe501cd7-6988-468f-bf42-1f6c2c64ff94",
+      "outcome": "ok",
+      "took_s": 14.0,
+      "file": "assets/battle/models/concepts/bandit_captain.png"
+    },
+    {
+      "id": "bandit_captain",
+      "endpoint": "tripo3d/h3.5/image-to-3d",
+      "input": {
+        "texture": true,
+        "pbr": true,
+        "texture_quality": "extreme",
+        "geometry_quality": "detailed",
+        "texture_alignment": "original_image",
+        "face_limit": 50000
+      },
+      "source": "assets/battle/models/concepts/bandit_captain.png",
+      "price_usd": 0.75,
+      "at": "2026-12-12T23:21:23+00:00",
+      "request_id": "01a26c8f-b0eb-7c71-82b9-07541f4f4fbf",
+      "outcome": "ok",
+      "asset_key": "model_mesh",
+      "files": [
+        "assets/battle/models/bandit_captain/bandit_captain-tripo.glb"
+      ],
+      "took_s": 187.2
+    },
+    {
+      "id": "bandit_captain",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.75,
+        "skeleton_template": "mixamo"
+      },
+      "source": "assets/battle/models/bandit_captain/bandit_captain-turned.glb",
+      "price_usd": 0.2,
+      "at": "2026-12-12T23:25:13+00:00",
+      "request_id": "01a26c93-3677-7bb1-8a39-70a1668b6eb5",
+      "outcome": "ok",
+      "rig_task_id": "01a26c93-7262-71cf-ac4d-6cb25767d5f2",
+      "files": [
+        "assets/battle/models/bandit_captain/bandit_captain-rigged.glb"
+      ],
+      "took_s": 61.5
+    },
+    {
+      "stage": "mob_concept",
+      "id": "assassin",
+      "endpoint": "https://api.bfl.ai/v1/flux-2-pro",
+      "price_usd": 0.04,
+      "at": "2026-12-12T23:26:54+00:00",
+      "request_id": "1cd6d3af-c482-4160-b358-375890fb9f20",
+      "outcome": "ok",
+      "took_s": 18.6,
+      "file": "assets/battle/models/concepts/assassin.png"
+    },
+    {
+      "id": "assassin",
+      "endpoint": "tripo3d/h3.5/image-to-3d",
+      "input": {
+        "texture": true,
+        "pbr": true,
+        "texture_quality": "extreme",
+        "geometry_quality": "detailed",
+        "texture_alignment": "original_image",
+        "face_limit": 50000
+      },
+      "source": "assets/battle/models/concepts/assassin.png",
+      "price_usd": 0.75,
+      "at": "2026-12-12T23:27:37+00:00",
+      "request_id": "01a26c95-6356-7ad0-a2ab-9d93e9c1d19a",
+      "outcome": "ok",
+      "asset_key": "model_mesh",
+      "files": [
+        "assets/battle/models/assassin/assassin-tripo.glb"
+      ],
+      "took_s": 221.3
+    },
+    {
+      "id": "assassin",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.75,
+        "skeleton_template": "mixamo"
+      },
+      "source": "assets/battle/models/assassin/assassin-turned.glb",
+      "price_usd": 0.2,
+      "at": "2026-12-12T23:32:06+00:00",
+      "request_id": "01a26c99-830a-7243-b2f8-b3819646fbfb",
+      "outcome": "ok",
+      "rig_task_id": "01a26c99-87a1-77d6-adac-e4a2994d3279",
+      "files": [
+        "assets/battle/models/assassin/assassin-rigged.glb"
+      ],
+      "took_s": 44.2
+    },
+    {
+      "stage": "mob_concept",
+      "id": "berserker",
+      "endpoint": "https://api.bfl.ai/v1/flux-2-pro",
+      "price_usd": 0.04,
+      "at": "2026-12-12T23:33:52+00:00",
+      "request_id": "1b8250e0-69bf-4b34-9f41-37d13a207a54",
+      "outcome": "ok",
+      "took_s": 18.2,
+      "file": "assets/battle/models/concepts/berserker.png"
+    },
+    {
+      "id": "berserker",
+      "endpoint": "tripo3d/h3.5/image-to-3d",
+      "input": {
+        "texture": true,
+        "pbr": true,
+        "texture_quality": "extreme",
+        "geometry_quality": "detailed",
+        "texture_alignment": "original_image",
+        "face_limit": 50000
+      },
+      "source": "assets/battle/models/concepts/berserker.png",
+      "price_usd": 0.75,
+      "at": "2026-12-12T23:34:37+00:00",
+      "request_id": "01a26c9b-cfb6-7623-ad1b-d29285e906f6",
+      "outcome": "ok",
+      "asset_key": "model_mesh",
+      "files": [
+        "assets/battle/models/berserker/berserker-tripo.glb"
+      ],
+      "took_s": 191.3
+    },
+    {
+      "id": "berserker",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.75,
+        "skeleton_template": "mixamo"
+      },
+      "source": "assets/battle/models/berserker/berserker-turned.glb",
+      "price_usd": 0.2,
+      "at": "2026-12-12T23:38:42+00:00",
+      "request_id": "01a26c9f-8b92-7830-8d8e-bfe29290218d",
+      "outcome": "ok",
+      "rig_task_id": "01a26c9f-8dcc-75c1-9b8b-b95a75fc26a2",
+      "files": [
+        "assets/battle/models/berserker/berserker-rigged.glb"
+      ],
+      "took_s": 44.5
+    },
+    {
+      "stage": "mob_concept",
+      "id": "knight",
+      "endpoint": "https://api.bfl.ai/v1/flux-2-pro",
+      "price_usd": 0.04,
+      "at": "2026-12-12T23:40:24+00:00",
+      "request_id": "37458be1-0e10-4086-98cd-d1a092471e03",
+      "outcome": "ok",
+      "took_s": 13.3,
+      "file": "assets/battle/models/concepts/knight.png"
+    },
+    {
+      "id": "knight",
+      "endpoint": "tripo3d/h3.5/image-to-3d",
+      "input": {
+        "texture": true,
+        "pbr": true,
+        "texture_quality": "extreme",
+        "geometry_quality": "detailed",
+        "texture_alignment": "original_image",
+        "face_limit": 50000
+      },
+      "source": "assets/battle/models/concepts/knight.png",
+      "price_usd": 0.75,
+      "at": "2026-12-12T23:41:19+00:00",
+      "request_id": "01a26ca1-ef08-78a2-a0ff-f809c4ff2600",
+      "outcome": "ok",
+      "asset_key": "model_mesh",
+      "files": [
+        "assets/battle/models/knight/knight-tripo.glb"
+      ],
+      "took_s": 157.7
+    },
+    {
+      "id": "knight",
+      "endpoint": "fal-ai/meshy/rigging",
+      "input": {
+        "height_meters": 1.75,
+        "skeleton_template": "mixamo"
+      },
+      "source": "assets/battle/models/knight/knight-turned.glb",
+      "price_usd": 0.2,
+      "at": "2026-12-12T23:45:05+00:00",
+      "request_id": "01a26ca5-67ce-7620-96da-2a1836022726",
+      "outcome": "ok",
+      "rig_task_id": "01a26ca5-7251-723f-a3dc-57db3dfd1c3b",
+      "files": [
+        "assets/battle/models/knight/knight-rigged.glb"
+      ],
+      "took_s": 53.3
     }
   ]
 }

@@ -7,6 +7,55 @@
 //! a lighter one, and a view from straight above none. `post.wgsl`'s `blur_amount` is the same
 //! sum as [`blur_weight`], and its `clear_of_figures` as [`clear_of_figures`].
 
+/// Camera-space depth of the ground where a splat has no opaque depth.
+/// Fit a local plane across neighbouring grid centres so crossing a tile
+/// boundary does not pull focus. Ignore missing squares and steep drops.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn floor_depth(
+    grid: Option<&crate::wire::GridView>,
+    target: [f32; 3],
+    eye: [f32; 3],
+    view: &[f32; 16],
+    projection: &[f32; 16],
+) -> [f32; 4] {
+    let [x, _, z] = target;
+    let sample = |x: f32, z: f32| {
+        let g = grid?;
+        let u = (x - g.origin_m[0]) / g.square_m - 0.5;
+        let v = (z - g.origin_m[2]) / g.square_m - 0.5;
+        let (mut sum, mut total) = (0., 0.);
+        for i in [u.floor(), u.floor() + 1.] {
+            for j in [v.floor(), v.floor() + 1.] {
+                if i >= 0.
+                    && j >= 0.
+                    && let Some(y) = g.height_m(i as u16, j as u16)
+                {
+                    let w = (1. - (i - u).abs()) * (1. - (j - v).abs());
+                    sum += w * y;
+                    total += w;
+                }
+            }
+        }
+        (total > 0.001).then(|| sum / total)
+    };
+    let floor = sample(x, z).unwrap_or_else(|| grid.map_or(target[1] - 0.9, |g| g.origin_m[1]));
+    let step = grid.map_or(1., |g| g.square_m.max(0.01)) * 0.5;
+    let slope = |a: Option<f32>, b: Option<f32>| {
+        let s = (b.unwrap_or(floor) - a.unwrap_or(floor)) / (step * 2.);
+        s * (2. - s.abs() / 0.3).clamp(0., 1.)
+    };
+    let dx = slope(sample(x - step, z), sample(x + step, z));
+    let dz = slope(sample(x, z - step), sample(x, z + step));
+    // Limit extrapolation past the sampled patch, especially at low angles.
+    let rise = dx * (eye[0] - x) + dz * (eye[2] - z);
+    let altitude = (eye[1] - floor).max(0.10);
+    let scale = (0.55 * altitude / rise.abs().max(0.0001)).min(1.);
+    let above = altitude - rise * scale;
+    let dot = |i: usize| (view[4 + i] - scale * (dx * view[i] + dz * view[8 + i])) / above;
+    // Coefficients of reciprocal optical depth, including camera roll.
+    [dot(2), -dot(0) / projection[0], dot(1) / projection[5], 0.]
+}
+
 /// The most figures kept sharp (the post pass's uniform holds this many boxes).
 pub const MAX_FIGURES: usize = 16;
 /// Room kept round a figure's box, as a share of the screen height.

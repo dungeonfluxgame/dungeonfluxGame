@@ -3055,7 +3055,7 @@ body:has(.tv-role) {
   position: fixed;
   top: 8px;
   right: 8px;
-  z-index: 900;
+  z-index: 15;
   max-width: min(92vw, 320px);
   background: rgba(16, 14, 24, 0.94);
   border: 1px solid rgba(212, 175, 110, 0.45);

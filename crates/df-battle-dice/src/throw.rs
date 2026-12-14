@@ -5,8 +5,8 @@
 use crate::playback::{Pose, pose_at};
 use crate::solids::Solid;
 use crate::wire::{
-    DIE_RADIUS_MM, DiceThrowView, DieKind, DieTrackView, QUATERNION_SCALE, TRAY_HALF_LENGTH_MM,
-    TRAY_HALF_WIDTH_MM,
+    DIE_RADIUS_MM, DiceThrowView, DieKind, DieTrackView, QUATERNION_SCALE, TRACK_FRAME_MS,
+    TRAY_HALF_LENGTH_MM, TRAY_HALF_WIDTH_MM,
 };
 
 /// Most dice in one tray: a fireball's 8d6 doubled by a critical hit would not fit, so a larger
@@ -43,8 +43,8 @@ pub struct Tumble {
     pub paths: Vec<Vec<Pose>>,
 }
 
-/// The physics port: tumbles launched dice in the tray until they rest. The Jolt adapter is
-/// [`crate::JoltTumbler`]; [`crate::FakeTumbler`] is its fake for tests.
+/// The physics port: tumbles launched dice in the tray until they rest. The Rapier adapter is
+/// [`crate::RapierTumbler`]; [`crate::FakeTumbler`] is its fake for tests.
 pub trait DiceTumble: Send + Sync {
     fn tumble(&self, launches: &[Launch]) -> Result<Tumble, TumbleError>;
 }
@@ -149,6 +149,23 @@ pub fn throw_dice(
     seed: u64,
     dice: &[DieRoll],
 ) -> Result<DiceThrowView, ThrowError> {
+    let solids = checked_solids(dice)?;
+    let mut attempt = 0;
+    loop {
+        let thrown = throw_once(tumbler, seed.wrapping_add(attempt), dice, &solids)?;
+        attempt += 1;
+        let cocked = thrown.dice.iter().zip(&solids).any(|(track, solid)| {
+            pose_at(track, f32::MAX)
+                .is_some_and(|rest| solid.flatness(rest.rotation) < MINIMUM_FLATNESS)
+        });
+        if !cocked || attempt == MAXIMUM_THROW_ATTEMPTS {
+            return Ok(thrown);
+        }
+    }
+}
+
+/// The solids of `dice`, once the count and every value are checked.
+fn checked_solids(dice: &[DieRoll]) -> Result<Vec<&'static Solid>, ThrowError> {
     if dice.is_empty() || dice.len() > MAXIMUM_DICE {
         return Err(ThrowError::InvalidCount(dice.len()));
     }
@@ -163,18 +180,7 @@ pub fn throw_dice(
             });
         }
     }
-    let mut attempt = 0;
-    loop {
-        let thrown = throw_once(tumbler, seed.wrapping_add(attempt), dice, &solids)?;
-        attempt += 1;
-        let cocked = thrown.dice.iter().zip(&solids).any(|(track, solid)| {
-            pose_at(track, f32::MAX)
-                .is_some_and(|rest| solid.flatness(rest.rotation) < MINIMUM_FLATNESS)
-        });
-        if !cocked || attempt == MAXIMUM_THROW_ATTEMPTS {
-            return Ok(thrown);
-        }
-    }
+    Ok(solids)
 }
 
 fn throw_once(
@@ -205,7 +211,85 @@ fn throw_once(
     Ok(DiceThrowView {
         dice: tracks,
         settle_ms: settle_ms.round() as u32,
+        seed: None,
     })
+}
+
+impl DiceThrowView {
+    /// A throw of `dice` the page tumbles itself from `seed`: each die's kind and value, no
+    /// tracks, and the time the page fits its tumble to ([`SEEDED_SETTLE_MS`] and
+    /// [`SEEDED_SETTLE_MS_PER_DIE`]), so the server paces the throw without any physics.
+    pub fn seeded(seed: u64, dice: &[DieRoll]) -> Result<Self, ThrowError> {
+        checked_solids(dice)?;
+        let extra_dice = u32::try_from(dice.len().saturating_sub(1)).unwrap_or(u32::MAX);
+        Ok(Self {
+            dice: dice
+                .iter()
+                .map(|die| DieTrackView {
+                    kind: die.kind,
+                    value: die.value,
+                    labels: Vec::new(),
+                    frames: Vec::new(),
+                })
+                .collect(),
+            settle_ms: SEEDED_SETTLE_MS + SEEDED_SETTLE_MS_PER_DIE.saturating_mul(extra_dice),
+            seed: Some(seed),
+        })
+    }
+
+    /// This throw with its tracks: a seeded throw ([`Self::needs_tumble`]) tumbled through
+    /// `tumbler` from its seed, played back faster or slower so its last die rests at its
+    /// [`Self::settle_ms`]; a throw that has its tracks, unchanged.
+    pub fn materialize_with(&self, tumbler: &dyn DiceTumble) -> Result<Self, ThrowError> {
+        let Some(seed) = self.seed.filter(|_| self.needs_tumble()) else {
+            return Ok(self.clone());
+        };
+        let dice: Vec<DieRoll> = self
+            .dice
+            .iter()
+            .map(|die| DieRoll {
+                kind: die.kind,
+                value: die.value,
+            })
+            .collect();
+        let tumbled = throw_dice(tumbler, seed, &dice)?;
+        if self.settle_ms == 0 || tumbled.settle_ms == 0 {
+            return Ok(Self {
+                seed: Some(seed),
+                ..tumbled
+            });
+        }
+        let pace = tumbled.settle_ms as f32 / self.settle_ms as f32;
+        Ok(Self {
+            dice: tumbled
+                .dice
+                .iter()
+                .map(|track| retimed(track, pace))
+                .collect(),
+            settle_ms: self.settle_ms,
+            seed: Some(seed),
+        })
+    }
+}
+
+/// How long a seeded throw of one die takes to rest, in milliseconds: about the median Rapier
+/// tumble, so most tumbles are played back near their own speed.
+pub const SEEDED_SETTLE_MS: u32 = 850;
+/// How much longer each further die of a seeded throw makes it, in milliseconds.
+pub const SEEDED_SETTLE_MS_PER_DIE: u32 = 50;
+
+/// `track` played `pace` times as fast, still one frame per [`TRACK_FRAME_MS`].
+fn retimed(track: &DieTrackView, pace: f32) -> DieTrackView {
+    let last = track.frames.len().saturating_sub(1) as f32;
+    let count = (last / pace).round() as usize + 1;
+    let frames = (0..count)
+        .filter_map(|frame| pose_at(track, frame as f32 * TRACK_FRAME_MS * pace))
+        .map(|pose| quantized(&pose))
+        .collect();
+    DieTrackView {
+        frames,
+        ..track.clone()
+    }
 }
 
 /// A die's track: its path up to when it rests, its numbers relabelled to read `value` there.

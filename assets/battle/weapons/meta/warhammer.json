@@ -1,0 +1,32 @@
+{
+  "id": "warhammer",
+  "class": "one_handed_hafted",
+  "length_m": 0.78,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.022232601,
+    0.020996157
+  ],
+  "handle_run_m": [
+    0.25029227,
+    0.18924537
+  ],
+  "tip_offset_m": [
+    0.00025015688,
+    0.46653745,
+    0.13571757
+  ],
+  "blade_base_m": [
+    0.0,
+    0.29158592,
+    0.0
+  ],
+  "grip_cant_deg": 0.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "left_hip"
+}

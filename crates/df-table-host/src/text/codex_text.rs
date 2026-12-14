@@ -117,15 +117,17 @@ pub enum GateClass {
 
 /// The kinds of operation (the part of an operation id before its `:`) that are background
 /// work: a persona's backfill and the privacy judge inside it, a looked-at thing's reference
-/// sheet and which known thing it is, the frame watch's judge, and finding who is where in a
-/// picture. Every other operation is one the player waits on.
-pub const BACKGROUND_OPERATIONS: [&str; 6] = [
+/// sheet and which known thing it is, the frame watch's judge, finding who is where in a
+/// picture, and the advice on a new hero model's skeleton (`creation::rig_fit`). Every other
+/// operation is one the player waits on.
+pub const BACKGROUND_OPERATIONS: [&str; 7] = [
     "backfill",
     "privacy",
     "story_item",
     "story_item_which",
     "frame",
     "identify",
+    "rig_fit",
 ];
 
 impl GateClass {

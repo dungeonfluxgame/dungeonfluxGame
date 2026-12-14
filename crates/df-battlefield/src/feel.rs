@@ -35,7 +35,7 @@ impl Default for FeelSettings {
         Self {
             enabled: true,
             intensity: 1.0,
-            hit_stop_ms: 110.0,
+            hit_stop_ms: 76.0,
         }
     }
 }
@@ -154,9 +154,9 @@ impl Default for FeelTuning {
             two_shot_out_ms: 1000.0,
             two_shot_lower_rad: 0.32,
             two_shot_margin_m: 0.9,
-            slow_motion_rate: 0.3,
+            slow_motion_rate: 0.44,
             slow_motion_in_ms: 90.0,
-            slow_motion_hold_ms: 330.0,
+            slow_motion_hold_ms: 245.0,
             slow_motion_out_ms: 160.0,
         }
     }
@@ -234,6 +234,18 @@ pub struct Feel {
 }
 
 impl Feel {
+    /// The event can be queued during a casualty insert but fire after the
+    /// next shot cuts in. Decide ownership on the sampling frame. Recoil and
+    /// other lens effects stay active under either camera.
+    pub fn for_camera(mut self, directed: bool, gate: f32) -> Self {
+        if directed {
+            self.shot = None;
+        } else if let Some(shot) = &mut self.shot {
+            shot.weight *= gate;
+        }
+        self
+    }
+
     pub const STILL: Self = Self {
         shift: [0.0; 2],
         roll: 0.0,

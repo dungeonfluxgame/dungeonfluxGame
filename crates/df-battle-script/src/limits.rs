@@ -7,6 +7,12 @@ pub(crate) const RELOAD_POLL: Duration = Duration::from_millis(250);
 /// Most events `battle.feed` keeps; older ones are dropped first.
 pub(crate) const FEED_EVENTS: usize = 64;
 
+/// Most motion cues one feed event carries (`host.motion.play`, `host.motion.stop`).
+pub(crate) const MAXIMUM_CUES_PER_EVENT: usize = 16;
+
+/// The longest a motion cue may wait after its event is shown, in milliseconds.
+pub(crate) const MAXIMUM_CUE_DELAY_MS: u32 = 60_000;
+
 /// Most `turns.tick()` calls one `step()` makes while waiting for the next combatant's turn.
 pub(crate) const MAXIMUM_TICKS_PER_STEP: u32 = 200;
 

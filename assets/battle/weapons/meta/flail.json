@@ -1,0 +1,32 @@
+{
+  "id": "flail",
+  "class": "one_handed_hafted",
+  "length_m": 0.76,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.016904246,
+    0.023616523
+  ],
+  "handle_run_m": [
+    0.17211092,
+    0.421375
+  ],
+  "tip_offset_m": [
+    0.00084690226,
+    0.5172749,
+    0.09337253
+  ],
+  "blade_base_m": [
+    0.0,
+    0.41562492,
+    0.0
+  ],
+  "grip_cant_deg": 0.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "left_hip"
+}

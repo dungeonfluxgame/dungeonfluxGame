@@ -19,14 +19,14 @@ use crate::wire::{BattleView, CombatantView, LevelEntry, NarrationView, Side};
 const PLATE_GAP_PX: f32 = 8.0;
 /// The size of the spot kept clear around each token's point, in CSS pixels, so no plate hides
 /// another token's point or the end of its leader.
-const PLATE_POINT_PX: f32 = 10.0;
+const PLATE_POINT_PX: f32 = 68.0;
 /// The space kept between two plates, and between a plate and the page's top, in CSS pixels.
 const PLATE_PAD_PX: f32 = 3.0;
-/// How many steps of half a plate's height a plate may rise to find room (two plates' height,
-/// so a tight group's plates never stack up into the banner); a downed token's plate rises less
-/// and never moves aside. A plate with no room within them hides, but the acting one's.
-const PLATE_MAX_LIFTS: u8 = 4;
-const PLATE_MAX_LIFTS_DOWN: u8 = 2;
+/// How many steps of half a plate's height a plate may rise to find room (enough for dense melee
+/// packs without stacking into the banner); a downed token's plate rises less. A plate with no
+/// room within them hides, except the acting one's.
+const PLATE_MAX_LIFTS: u8 = 8;
+const PLATE_MAX_LIFTS_DOWN: u8 = 4;
 /// A sideways move costs this much more than the same rise.
 const PLATE_SIDE_COST: f32 = 1.4;
 /// A plate keeps last frame's place while that place is free, unless a free place cheaper by more
@@ -37,13 +37,18 @@ const PLATE_SETTLE_FRAMES: u16 = 20;
 /// A new place must be free by this much more than [`PLATE_PAD_PX`], in CSS pixels, so a plate
 /// that moves does not have to move again on the next frame.
 const PLATE_ROOM_PX: f32 = 10.0;
-/// The page's panels (and the dice tray while it is up), which plates keep clear of, and how
-/// often their places are read again, in frames.
-const PANELS: &str = ".banner, .hud, .feed, .perf, .controls, .ladder, .dice-stage.shown";
+/// The page's panels (and the dice tray surround + opening banner while up), which plates keep
+/// clear of, and how often their places are read again, in frames.
+const PANELS: &str = ".banner, .hud, .feed, .perf, .controls, .ladder, .dice-stage.shown, \
+    .dice-stage.shown .dice-heading, .dice-stage.shown .dice-chips, \
+    .dice-stage.shown .dice-gauge, .dice-stage.shown .dice-value, \
+    .dice-stage.shown .dice-health, .intro, .intro-card";
 const PANELS_READ_EVERY: u32 = 15;
 /// Plates are laid out nearest the bottom of the screen first; a token's screen height counts
 /// for that order only once it moved this far, in CSS pixels, so the order does not flick.
 const PLATE_ORDER_PX: f32 = 24.0;
+/// The thin edge round the active combatant's target's plate: the battle's hostile red.
+const TARGET_EDGE: &str = "2px solid rgba(226, 92, 78, 0.9)";
 /// The page's keys and what each does, as the key list shows them. The roof cutaway's row is
 /// first: its text carries whether the cutaway is on.
 const KEYS: [(&str, &str); 21] = [
@@ -69,11 +74,6 @@ const KEYS: [(&str, &str); 21] = [
     ("Right-drag", "Pan"),
     ("Wheel", "Zoom"),
 ];
-/// A bar at or under this share of its hit points reads as wounded, and at or under the second
-/// as critical.
-const WOUNDED_SHARE: f64 = 0.5;
-const CRITICAL_SHARE: f64 = 0.25;
-
 /// A new `tag` element with `class`, not yet on the page.
 pub(crate) fn element(document: &Document, tag: &str, class: &str) -> Option<HtmlElement> {
     let created = document.create_element(tag).ok()?;
@@ -123,6 +123,7 @@ pub(crate) fn health_of(hit_points: i64, maximum: i64) -> (f64, &'static str) {
     } else {
         0.0
     };
+    use crate::hud_format::{CRITICAL_SHARE, WOUNDED_SHARE};
     let health = if share <= CRITICAL_SHARE {
         "critical"
     } else if share <= WOUNDED_SHARE {
@@ -198,8 +199,19 @@ impl Banner {
         })
     }
 
-    fn show(&self, battle: &BattleView, active: Option<&CombatantView>) {
-        let copy = banner_text(battle, active);
+    fn show(&self, battle: &BattleView, active: Option<&CombatantView>, arrivals: Option<usize>) {
+        let mut copy = banner_text(battle, active);
+        if let Some(count) = arrivals {
+            copy.tone = "enemies";
+            copy.main = match count {
+                1 => "One enemy joins the fight".to_owned(),
+                _ => format!("{count} enemies join the fight"),
+            };
+        }
+        let _ = self
+            .root
+            .toggle_attribute_with_force("data-arrivals", arrivals.is_some());
+        let active = active.filter(|_| arrivals.is_none());
         self.root.set_class_name(&format!("banner {}", copy.tone));
         let portrait_url = active
             .filter(|_| battle.phase == "running" && battle.winner.is_none())
@@ -237,6 +249,7 @@ impl Banner {
 pub struct Hud {
     document: Document,
     banner: Banner,
+    filming_fall: bool,
     creator: HtmlElement,
     /// A load problem (no fight, no effects), shown under the level's name.
     alert: HtmlElement,
@@ -336,6 +349,7 @@ impl Hud {
         Some(Self {
             document: document.clone(),
             banner,
+            filming_fall: false,
             creator,
             alert,
             stats,
@@ -381,9 +395,21 @@ impl Hud {
         self.creator.set_text_content(None);
     }
 
+    /// The rail stays live during the insert. Let the turn headline appear
+    /// with its actor, preserving its layout reservation throughout the cut.
+    pub fn frame_fall(&mut self, filming: bool) {
+        if filming != self.filming_fall {
+            self.filming_fall = filming;
+            let _ = self
+                .banner
+                .root
+                .toggle_attribute_with_force("data-fall", filming);
+        }
+    }
+
     /// Shows `battle`: a label per combatant (made, updated or removed), the banner, the turn and
     /// state lines, the errors and the feed.
-    pub fn set_battle(&mut self, battle: &BattleView) {
+    pub fn set_battle(&mut self, battle: &BattleView, arrivals: &[String]) {
         self.labels.retain(|id, plate| {
             let kept = battle
                 .combatants
@@ -400,9 +426,17 @@ impl Hud {
             let Some(plate) = self.label(&combatant.id) else {
                 continue;
             };
-            fill_label(&document, &plate.element, combatant, active);
+            let arriving = arrivals.contains(&combatant.id);
+            if arriving {
+                plate.element.set_class_name("token-label enemies arriving");
+                plate.element.set_text_content(Some(&combatant.name));
+            } else {
+                fill_label(&document, &plate.element, combatant, active);
+            }
             plate.size = None;
-            plate.rank = if active {
+            plate.rank = if arriving {
+                PlateRank::Target
+            } else if active {
                 PlateRank::Active
             } else if combatant.hit_points <= 0 {
                 PlateRank::Down
@@ -416,7 +450,13 @@ impl Hud {
                 .iter()
                 .find(|combatant| &combatant.id == id)
         });
-        self.banner.show(battle, active);
+        self.banner.show(
+            battle,
+            active,
+            (!arrivals.is_empty()).then_some(arrivals.len()),
+        );
+        // Refresh the banner exclusion zone on the turn change itself.
+        self.panels_age = PANELS_READ_EVERY;
         let grid = &battle.grid;
         self.turn.set_text_content(Some(&format!(
             "Grid {} by {} from {}",
@@ -525,8 +565,33 @@ impl Hud {
         self.labels.get_mut(id)
     }
 
-    /// Dims the plates of the figures `dimmed` names (they stand in the camera's way), and
-    /// shows every other whole (`data-in-the-way`).
+    /// Hides the plates of the figures `dimmed` names (they stand in the camera's way, faded:
+    /// a faint plate there reads as a ghost of another), and shows every other
+    /// (`data-in-the-way`).
+    /// Marks `target`'s plate (the active combatant's target this turn) as the target: it is laid
+    /// out right after the active plate's, never crowded out, and drawn with a thin target edge
+    /// (`data-target`); every other plate loses the mark.
+    pub fn set_target(&mut self, target: Option<&str>) {
+        for (id, plate) in &mut self.labels {
+            let marked = target == Some(id.as_str());
+            if marked == plate.target {
+                continue;
+            }
+            plate.target = marked;
+            // A refused attribute or style leaves the plate as it was.
+            let style = plate.element.style();
+            if marked {
+                let _ = plate.element.set_attribute("data-target", "");
+                let _ = style.set_property("outline", TARGET_EDGE);
+                let _ = style.set_property("outline-offset", "1px");
+            } else {
+                let _ = plate.element.remove_attribute("data-target");
+                let _ = style.remove_property("outline");
+                let _ = style.remove_property("outline-offset");
+            }
+        }
+    }
+
     pub fn dim_labels(&mut self, dimmed: &BTreeSet<&str>) {
         for (id, plate) in &mut self.labels {
             let dim = dimmed.contains(id.as_str());
@@ -538,6 +603,7 @@ impl Hud {
                 } else {
                     plate.element.remove_attribute("data-in-the-way")
                 };
+                plate.show_or_hide();
             }
         }
     }
@@ -551,7 +617,8 @@ impl Hud {
         css_width: f32,
         css_height: f32,
         anchors: &BTreeMap<String, [f32; 3]>,
-    ) {
+        route: &[[f32; 3]],
+    ) -> Vec<[f32; 4]> {
         // Sizes and the panels' places are read before any style is written this frame, so the
         // page lays out at most once for them, and only after a plate's text changed or every
         // few frames.
@@ -573,8 +640,16 @@ impl Hud {
             // The point already stands just over the head (`figures::label_over_head`,
             // `label_over_top`); the plate keeps its gap above it in pixels.
             let anchor = anchors.get(id).copied();
-            // A style the element refuses leaves the plate where it was.
-            match anchor.and_then(|anchor| frame.project(anchor, css_width, css_height)) {
+            // A style the element refuses leaves the plate where it was. A point off the screen
+            // hides its plate: a plate at the edge pointing at nothing reads as another's.
+            let on_screen = |[x, y]: &[f32; 2]| {
+                (css_width * 0.032..=css_width * 0.968).contains(x)
+                    && (0.0..=css_height).contains(y)
+            };
+            match anchor
+                .and_then(|anchor| frame.project(anchor, css_width, css_height))
+                .filter(on_screen)
+            {
                 Some([x, y]) => {
                     if !plate.shown {
                         let _ = style.set_property("display", "block");
@@ -591,7 +666,11 @@ impl Hud {
                             PlateBox {
                                 anchor: [x, y],
                                 size,
-                                rank: plate.rank,
+                                rank: if plate.target && plate.rank != PlateRank::Active {
+                                    PlateRank::Target
+                                } else {
+                                    plate.rank
+                                },
                                 order_y: plate.order_y,
                                 previous: plate.offset,
                                 waited: plate.waited,
@@ -608,8 +687,42 @@ impl Hud {
                 }
             }
         }
+        let paired = placed.iter().any(|(_, p)| p.rank == PlateRank::Target);
         let boxes: Vec<PlateBox> = placed.iter().map(|(_, plate_box)| *plate_box).collect();
-        let laid_out = lay_out(&boxes, &self.panels);
+        // A path coming toward the camera passes directly behind the
+        // moving actor's label. Prefer a lateral slot during its replay.
+        let trail: Vec<_> = route
+            .iter()
+            .rev()
+            .take(7)
+            .filter_map(|&p| frame.project(p, css_width, css_height))
+            .collect();
+        let mut laid_out = lay_out(&boxes, &self.panels, [css_width, css_height], &trail);
+        // On close two-shots, long background leaders otherwise cross the
+        // foreground names. The initiative rail still identifies every actor.
+        if paired {
+            for (b, spot) in boxes.iter().zip(&mut laid_out) {
+                if b.rank > PlateRank::Target
+                    && spot
+                        .offset
+                        .is_some_and(|[dx, dy]| dx.abs() > 1. || dy.abs() > b.size[1] * 0.6)
+                {
+                    spot.offset = None;
+                }
+            }
+        }
+        let mut occupied = self.panels.clone();
+        for (b, placed) in boxes.iter().zip(&laid_out) {
+            if let Some([dx, dy]) = placed.offset {
+                let [w, h] = b.size;
+                occupied.push([
+                    b.anchor[0] + dx - w * 0.5,
+                    b.anchor[1] + dy - h - PLATE_GAP_PX,
+                    w,
+                    h,
+                ]);
+            }
+        }
         let chosen: Vec<(String, PlateSpot)> = placed
             .iter()
             .zip(laid_out)
@@ -621,14 +734,17 @@ impl Hud {
                 plate.apply(spot.offset);
             }
         }
+        occupied
     }
 }
 
-/// How much a plate's place matters: the active token's first, then standing tokens, then the
-/// downed, whose plates give way and hide when there is no room.
+/// How much a plate's place matters: the active token's first, then its target's (neither ever
+/// hides), then standing tokens, then the downed, whose plates give way and hide when there is
+/// no room.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum PlateRank {
     Active,
+    Target,
     Standing,
     Down,
 }
@@ -651,6 +767,8 @@ struct Plate {
     shown: bool,
     /// Whether it is dimmed for standing in the camera's way (`dim_labels`).
     dimmed: bool,
+    /// Whether its token is the active combatant's target (`set_target`).
+    target: bool,
 }
 
 impl Plate {
@@ -666,7 +784,21 @@ impl Plate {
             crowded: false,
             shown: true,
             dimmed: false,
+            target: false,
         }
+    }
+
+    /// Hides the plate at once while it is crowded out or its figure stands in the camera's way
+    /// (no fading copy left behind where it was), still laid out so its size stays readable;
+    /// shows it otherwise.
+    fn show_or_hide(&self) {
+        let visibility = if self.crowded || self.dimmed {
+            "hidden"
+        } else {
+            "visible"
+        };
+        // A refused style leaves the plate as it was.
+        let _ = self.element.style().set_property("visibility", visibility);
     }
 
     /// Writes the plate's move (`--dx`, `--dy`; the page draws a leader line to the token while
@@ -682,6 +814,7 @@ impl Plate {
             } else {
                 self.element.remove_attribute("data-crowded")
             };
+            self.show_or_hide();
         }
         let Some(offset) = offset else {
             return;
@@ -724,35 +857,54 @@ struct PlateSpot {
     waited: u16,
 }
 
-/// The places of the page's shown panels (left, top, width, height in CSS pixels). The panels
-/// are fixed and untransformed, so their offsets are their places on the page.
+/// The places of the page's shown panels (left, top, width, height in CSS pixels) via
+/// `get_bounding_client_rect`, so child overlays like `.dice-chips` and `.dice-heading` report
+/// their true screen boxes.
 fn panel_areas(document: &Document) -> Vec<[f32; 4]> {
     let Ok(found) = document.query_selector_all(PANELS) else {
         return Vec::new();
     };
     (0..found.length())
         .filter_map(|index| found.item(index)?.dyn_into::<HtmlElement>().ok())
+        .filter(|panel| {
+            !panel.has_attribute("data-off")
+                && !panel.has_attribute("hidden")
+                && !panel.class_list().contains("hidden")
+        })
         .map(|panel| {
+            let rect = panel.get_bounding_client_rect();
+            // Include the animated rim and gleam outside the banner box.
+            let pad = if panel.class_list().contains("banner") && rect.width() > 0. {
+                12.
+            } else {
+                0.
+            };
             [
-                panel.offset_left() as f32,
-                panel.offset_top() as f32,
-                panel.offset_width() as f32,
-                panel.offset_height() as f32,
+                rect.left() as f32 - pad,
+                rect.top() as f32 - pad,
+                rect.width() as f32 + 2. * pad,
+                rect.height() as f32 + 2. * pad,
             ]
         })
         .filter(|&[_, _, width, height]| width > 0.0 && height > 0.0)
         .collect()
 }
 
-/// Lays name plates out so none covers another, a panel (`panels`) or another token's point: by
-/// rank, then nearest the bottom of the screen first, each plate takes a free place among its
-/// natural one (centred above its token), rises of half its height and moves to either side. It
-/// keeps last frame's place while that is free (see [`PLATE_KEEP_PX`]); otherwise it takes the
-/// cheapest place with room to spare ([`PLATE_ROOM_PX`]), or else the cheapest free one. A plate
-/// that finds no room is hidden, and comes back once a place with room stayed free for
-/// [`PLATE_SETTLE_FRAMES`] frames; the acting token's keeps its natural place. Answers each
+/// Lays name plates out so none covers another, a panel (`panels`), a viewport edge (`viewport`),
+/// or another token's point: by rank, then nearest the bottom of the screen first, each plate
+/// takes a free place among its natural one (centred above its token), rises of half its height
+/// and moves to either side. It keeps last frame's place while that is free (see
+/// [`PLATE_KEEP_PX`]); otherwise it takes the cheapest place with room to spare
+/// ([`PLATE_ROOM_PX`]), or else the cheapest free one. A plate that finds no room is hidden, and
+/// comes back once a place with room stayed free for [`PLATE_SETTLE_FRAMES`] frames; the acting
+/// token's clamps inside the viewport and falls back to its nearest free slot. Answers each
 /// plate's spot, in `plates`' order.
-fn lay_out(plates: &[PlateBox], panels: &[[f32; 4]]) -> Vec<PlateSpot> {
+fn lay_out(
+    plates: &[PlateBox],
+    panels: &[[f32; 4]],
+    viewport: [f32; 2],
+    trail: &[[f32; 2]],
+) -> Vec<PlateSpot> {
     let mut order: Vec<usize> = (0..plates.len()).collect();
     order.sort_by(|&a, &b| {
         plates[a].rank.cmp(&plates[b].rank).then(
@@ -769,9 +921,31 @@ fn lay_out(plates: &[PlateBox], panels: &[[f32; 4]]) -> Vec<PlateSpot> {
             plate.anchor[0] - PLATE_POINT_PX / 2.0,
             plate.anchor[1] - 2.0,
             PLATE_POINT_PX,
-            PLATE_POINT_PX,
+            PLATE_POINT_PX * 1.35,
         ]
     }));
+    let mut leaders: Vec<[[f32; 2]; 2]> = Vec::with_capacity(plates.len());
+    let mut labels = Vec::with_capacity(plates.len());
+    // Test the full leader, including the end that can touch a label on a diagonal.
+    let crosses = |[[x, y], [u, v]]: [[f32; 2]; 2], [l, t, w, h]: [f32; 4]| {
+        let mut lo = 0.0_f32;
+        let mut hi = 1.0_f32;
+        for (p, d, a, b) in [
+            (x, u - x, l - 3., l + w + 3.),
+            (y, v - y, t - 3., t + h + 3.),
+        ] {
+            if d.abs() < 0.001 {
+                if p < a || p > b {
+                    return false;
+                }
+            } else {
+                let (s, e) = ((a - p) / d, (b - p) / d);
+                lo = lo.max(s.min(e));
+                hi = hi.min(s.max(e));
+            }
+        }
+        lo <= hi
+    };
     let mut spots = vec![
         PlateSpot {
             offset: None,
@@ -779,9 +953,20 @@ fn lay_out(plates: &[PlateBox], panels: &[[f32; 4]]) -> Vec<PlateSpot> {
         };
         plates.len()
     ];
+    let [view_w, view_h] = viewport;
     for index in order {
         let plate = plates[index];
         let [width, height] = plate.size;
+        // A background name with a hidden subject reads as a label for the
+        // foreground character. Keep active and targeted names in view.
+        if plate.rank > PlateRank::Target
+            && panels.iter().any(|&[x, y, w, h]| {
+                let [ax, ay] = plate.anchor;
+                ax >= x && ax <= x + w && ay + height >= y && ay <= y + h
+            })
+        {
+            continue;
+        }
         let area = |[dx, dy]: [f32; 2]| {
             [
                 plate.anchor[0] + dx - width / 2.0,
@@ -790,9 +975,20 @@ fn lay_out(plates: &[PlateBox], panels: &[[f32; 4]]) -> Vec<PlateSpot> {
                 height,
             ]
         };
+        let line = |[dx, dy]: [f32; 2]| {
+            [
+                plate.anchor,
+                [plate.anchor[0] + dx, plate.anchor[1] + dy - PLATE_GAP_PX],
+            ]
+        };
         let free = |offset: [f32; 2], pad: f32| {
             let [left, top, width, height] = area(offset);
             top >= pad
+                && left >= pad
+                && left + width + pad <= view_w
+                && top + height + pad <= view_h
+                && leaders.iter().all(|&prior| !crosses(prior, area(offset)))
+                && labels.iter().all(|&prior| !crosses(line(offset), prior))
                 && taken
                     .iter()
                     .all(|&[other_left, other_top, other_width, other_height]| {
@@ -802,11 +998,30 @@ fn lay_out(plates: &[PlateBox], panels: &[[f32; 4]]) -> Vec<PlateSpot> {
                             || other_top + other_height + pad <= top
                     })
         };
-        let cost = |[dx, dy]: [f32; 2]| dy.abs() + dx.abs() * PLATE_SIDE_COST;
+        let obscures = |offset| {
+            trail
+                .windows(2)
+                .any(|p| crosses([p[0], p[1]], area(offset)))
+        };
+        let cost = |[dx, dy]: [f32; 2]| {
+            dy.abs() + dx.abs() * PLATE_SIDE_COST + if obscures([dx, dy]) { 220. } else { 0. }
+        };
         let (lifts, sides) = if plate.rank == PlateRank::Down {
-            (PLATE_MAX_LIFTS_DOWN, [0.0, 0.0, 0.0])
+            (
+                PLATE_MAX_LIFTS_DOWN,
+                [0.0, -width * 0.75, width * 0.75, 0.0, 0.0],
+            )
         } else {
-            (PLATE_MAX_LIFTS, [0.0, -width * 0.75, width * 0.75])
+            (
+                PLATE_MAX_LIFTS,
+                [
+                    0.0,
+                    -width * 0.75,
+                    width * 0.75,
+                    -width * 1.35,
+                    width * 1.35,
+                ],
+            )
         };
         let cheapest = |pad: f32| {
             let mut best: Option<[f32; 2]> = None;
@@ -843,7 +1058,9 @@ fn lay_out(plates: &[PlateBox], panels: &[[f32; 4]]) -> Vec<PlateSpot> {
             match roomy {
                 Some(better) if cost(better) + PLATE_KEEP_PX < cost(plate.previous) => {
                     let waited = plate.waited + 1;
-                    if waited >= PLATE_SETTLE_FRAMES {
+                    if waited >= PLATE_SETTLE_FRAMES
+                        || (obscures(plate.previous) && !obscures(better))
+                    {
                         PlateSpot {
                             offset: Some(better),
                             waited: 0,
@@ -863,12 +1080,14 @@ fn lay_out(plates: &[PlateBox], panels: &[[f32; 4]]) -> Vec<PlateSpot> {
         } else {
             let offset = match roomy.or_else(|| cheapest(PLATE_PAD_PX)) {
                 Some(offset) => Some(offset),
-                None if plate.rank != PlateRank::Active => None,
+                None if plate.rank > PlateRank::Target => None,
                 None => Some([0.0, 0.0]),
             };
             PlateSpot { offset, waited: 0 }
         };
         if let Some(offset) = spot.offset {
+            leaders.push(line(offset));
+            labels.push(area(offset));
             taken.push(area(offset));
         }
         spots[index] = spot;

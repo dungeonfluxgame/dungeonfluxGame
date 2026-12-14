@@ -57,10 +57,22 @@ pub mod path {
     /// GET: one file of the battle's weapon library (`assets/battle/weapons/`), by its path there:
     /// the manifest ([`super::WEAPON_MANIFEST_FILE`]) and the normalized `.glb` meshes it lists.
     pub const WEAPON_FILE: &str = "/battle/weapons/{*file}";
+    /// GET: one file of the battle's HDRI skybox library (`assets/battle/environments/`), by its
+    /// path there: the manifest ([`super::ENVIRONMENT_MANIFEST_FILE`]) and the `.hdr` panoramas it
+    /// lists.
+    pub const ENVIRONMENT_FILE: &str = "/battle/environments/{*file}";
     /// GET/POST: a custom `256x384` RGBA standee cutout for one combatant (`ALPHA-153`).
     pub const STANDEE: &str = "/battle/standee/{level}/{combatant}";
     /// GET/POST: a custom Mixamo-rigged 3D `.glb` model for one combatant (`ALPHA-154`).
     pub const CUSTOM_MODEL: &str = "/battle/model/{level}/{combatant}";
+    /// GET: the Character Creator & NeDO Cloth Sim demo page (`creator.html`).
+    pub const CREATOR_PAGE: &str = "/creator";
+    /// GET: lightweight splat stage list (floor point + look settings) for the Character Creator
+    /// without starting any battle gameplay arena.
+    pub const CREATOR_STAGE: &str = "/battle/creator/stage.json";
+    /// GET: one file of the NeDO cloth assets (`assets/battle/cloth/`): manifest and packed
+    /// WebGPU weights (`nedo-2026-12-08.bin`).
+    pub const CLOTH_FILE: &str = "/battle/cloth/{*file}";
 }
 
 /// The address of dev action `route` (one of [`path::RESET`], [`path::STEP`], [`path::PAUSE`])
@@ -97,6 +109,15 @@ pub fn model_file_address(file: &str) -> String {
     format!("/battle/models/{file}")
 }
 
+/// The HDRI skybox library's manifest (`assets/battle/environments/manifest.json`).
+pub const ENVIRONMENT_MANIFEST_FILE: &str = "manifest.json";
+
+/// The address of `file` (a path inside the environments folder, such as `manifest.json` or an
+/// `.hdr` skybox).
+pub fn environment_file_address(file: &str) -> String {
+    format!("/battle/environments/{file}")
+}
+
 /// The weapon library's manifest (`weapons::WeaponManifest`), the one file of it the page asks for
 /// by name: every starter mesh and SRD 5.2.1 weapon alias is found through it.
 pub const WEAPON_MANIFEST_FILE: &str = "manifest.json";
@@ -104,6 +125,35 @@ pub const WEAPON_MANIFEST_FILE: &str = "manifest.json";
 /// The address of `file` (a path inside the weapons folder, such as `manifest.json`).
 pub fn weapon_file_address(file: &str) -> String {
     format!("/battle/weapons/{file}")
+}
+
+/// The NeDO cloth assets manifest (`assets/battle/cloth/manifest.json`).
+pub const CLOTH_MANIFEST_FILE: &str = "manifest.json";
+
+/// Default converted NeDO WebGPU weight binary (`assets/battle/cloth/nedo-2026-12-08.bin`).
+pub const CLOTH_WEIGHTS_FILE: &str = "nedo-2026-12-08.bin";
+
+/// The address of `file` inside the cloth assets folder (`assets/battle/cloth/`).
+pub fn cloth_file_address(file: &str) -> String {
+    format!("/battle/cloth/{file}")
+}
+
+/// One Gaussian-splat stage entry for the Character Creator (no battle arena started).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreatorStageEntry {
+    pub level: LevelEntry,
+    /// Open floor centre `[x, y, z]` in world metres where the character stands.
+    pub stage_point: [f32; 3],
+    #[serde(default)]
+    pub grade: GradeSettings,
+    #[serde(default)]
+    pub patina: PatinaSettings,
+}
+
+/// Response payload for [`path::CREATOR_STAGE`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreatorStageList {
+    pub stages: Vec<CreatorStageEntry>,
 }
 
 /// The address of a custom `256x384` RGBA standee PNG for `combatant` on `level`.
@@ -589,6 +639,52 @@ pub struct FeedLine {
     /// What the event looks like on the battlefield (a spell, a missile, a blow, a summoning...),
     /// for the page's effects; `None` for an event with nothing to show.
     pub cue: Option<CueView>,
+    /// The motions the battle scripts cued for the event (`host.motion`), in their order. A
+    /// figure with a cue here plays it and not the act the page would read from the event.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub motions: Vec<MotionCueView>,
+}
+
+/// One motion the battle scripts cued for a figure (`host.motion.play` and `host.motion.stop`,
+/// planning/battle-lua.md "Motion cues"): a move of the motion database, chosen and checked on
+/// the server, so every screen plays the same take. The page plays it and decides nothing; times
+/// are milliseconds of its play clock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MotionCueView {
+    /// The cue's number, counting from 1 after each reset: a cue is played once.
+    pub id: u64,
+    /// The combatant that moves.
+    pub actor: String,
+    /// The move's key in the motion database (`strike_right_to_left`, `death_collapse`); `None`
+    /// on a stop.
+    #[serde(rename = "move", default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<String>,
+    /// The key of the weapon class the move was answered for (`one_handed_blade`); `None`
+    /// unarmed, and on a stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weapon_class: Option<String>,
+    /// The id of the database clip that answered, in the database's index: what to fetch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip: Option<String>,
+    /// Which take of the move plays, from 0.
+    pub variation: u64,
+    /// Whether the move plays round until a stop cue.
+    #[serde(rename = "loop")]
+    pub looped: bool,
+    /// Whether the cue ends the actor's looping move instead of starting one.
+    pub stop: bool,
+    /// How long after the event's own moment the move starts.
+    pub delay_ms: u32,
+    /// How long the move plays (one round of a looping one); 0 on a stop.
+    pub duration_ms: u32,
+    /// When the blow lands, the spell leaves or a defence's evasion peaks, from the move's
+    /// start; `None` for a move with no such moment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_ms: Option<u32>,
+    /// The combatant the move is aimed at, when the scripts named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 
 /// The facts of an event the page shows an effect for. The host reads them from the rules'
@@ -867,13 +963,23 @@ pub struct AreaView {
     pub shape: String,
     /// The point of origin's square, as (col, row).
     pub origin: [u16; 2],
-    /// The point of origin's height in metres above its square's floor.
+    /// World altitude in metres of the Lua area origin.
     pub origin_h_m: f32,
     pub size_ft: u32,
     /// The squares in the area, as (col, row).
     pub squares: Vec<[u16; 2]>,
     /// The damage type the area deals (`fire`, `cold`, ...), when it deals one.
     pub damage_type: Option<String>,
+}
+
+impl AreaView {
+    /// The rules count every occupied square, including the far side of a large body.
+    pub fn intersects(&self, body: &CombatantView) -> bool {
+        let span = body.size.squares();
+        self.squares
+            .iter()
+            .any(|&[x, y]| x.wrapping_sub(body.col) < span && y.wrapping_sub(body.row) < span)
+    }
 }
 
 /// One square of a battle seen from its active combatant, for the page's inspect mode.
@@ -969,6 +1075,25 @@ pub struct BattleView {
     /// Active multi-wave gauntlet wave & boss summary for the TV HUD; `None` outside a gauntlet.
     #[serde(default)]
     pub gauntlet: Option<GauntletHudView>,
+    /// Server-authoritative party line-of-sight & fog-of-war grid (`0` unexplored, `128` explored
+    /// out-of-LoS shroud, `255` live visible); `None` when fog-of-war is disabled or unavailable.
+    #[serde(default)]
+    pub visibility: Option<VisibilityView>,
+}
+
+/// Fog-of-war cell state constants shared between server LoS calculation and GPU shroud upload.
+pub const VIS_UNEXPLORED: u8 = 0;
+pub const VIS_EXPLORED: u8 = 128;
+pub const VIS_VISIBLE: u8 = 255;
+
+/// Server-authoritative per-square visibility grid (`cols * rows` bytes, row-major) matching
+/// [`GridView`]. Unseen enemies are omitted from [`BattleView`] before serialization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisibilityView {
+    pub cols: u16,
+    pub rows: u16,
+    pub cells: Vec<u8>,
 }
 
 /// Active gauntlet wave context shown on the TV battlefield banner.
@@ -1018,6 +1143,10 @@ pub struct DataFailureView {
 #[serde(deny_unknown_fields)]
 pub struct SceneView {
     pub scene_id: String,
+    /// Whether the encounter takes place outside. Unclassified scenes
+    /// stay quiet at initiative, including older replay data.
+    #[serde(default)]
+    pub outdoors: bool,
     pub cutaway: Option<CutawaySettings>,
     pub tilt_shift: Option<TiltShiftSettings>,
     /// The colour grade (`post.grade`).

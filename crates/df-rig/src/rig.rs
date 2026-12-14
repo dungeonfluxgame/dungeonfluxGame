@@ -68,6 +68,20 @@ pub struct SkinnedMesh {
     /// The material's metallic-roughness picture (roughness in green, metal in blue), when it
     /// has one.
     pub metallic_roughness: Option<Picture>,
+    /// glTF 2.0 `pbrMetallicRoughness.metallicFactor` (default `1.0`).
+    pub metallic_factor: f32,
+    /// glTF 2.0 `pbrMetallicRoughness.roughnessFactor` (default `1.0`).
+    pub roughness_factor: f32,
+    /// glTF 2.0 `normalTexture.scale` (default `1.0`).
+    pub normal_scale: f32,
+    /// Optional ambient occlusion picture (red channel).
+    pub occlusion_map: Option<Picture>,
+    /// glTF 2.0 `occlusionTexture.strength` (default `1.0`).
+    pub occlusion_strength: f32,
+    /// Optional sRGB emissive picture.
+    pub emissive_map: Option<Picture>,
+    /// glTF 2.0 `emissiveFactor` linear RGB (default `[0.0; 3]`).
+    pub emissive_factor: [f32; 3],
 }
 
 /// A static triangle mesh flattened across all mesh-bearing nodes of a GLB, with node world
@@ -90,6 +104,20 @@ pub struct RigidMesh {
     /// The material's metallic-roughness picture (roughness in green, metal in blue), when it
     /// has one.
     pub metallic_roughness: Option<Picture>,
+    /// glTF 2.0 `pbrMetallicRoughness.metallicFactor` (default `1.0`).
+    pub metallic_factor: f32,
+    /// glTF 2.0 `pbrMetallicRoughness.roughnessFactor` (default `1.0`).
+    pub roughness_factor: f32,
+    /// glTF 2.0 `normalTexture.scale` (default `1.0`).
+    pub normal_scale: f32,
+    /// Optional ambient occlusion picture (red channel).
+    pub occlusion_map: Option<Picture>,
+    /// glTF 2.0 `occlusionTexture.strength` (default `1.0`).
+    pub occlusion_strength: f32,
+    /// Optional sRGB emissive picture.
+    pub emissive_map: Option<Picture>,
+    /// glTF 2.0 `emissiveFactor` linear RGB (default `[0.0; 3]`).
+    pub emissive_factor: [f32; 3],
 }
 
 /// A rigged model: its rig, skin and mesh.
@@ -106,6 +134,8 @@ pub struct RigClip {
     rig: Rig,
     tracks: Vec<Track>,
     duration_s: f32,
+    /// The time between frames, when the file keys every node at one fixed step.
+    frame_s: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -354,6 +384,13 @@ impl RigidMesh {
             base_colour_factor: [1.0; 4],
             normal_map: None,
             metallic_roughness: None,
+            metallic_factor: 1.0,
+            roughness_factor: 1.0,
+            normal_scale: 1.0,
+            occlusion_map: None,
+            occlusion_strength: 1.0,
+            emissive_map: None,
+            emissive_factor: [0.0; 3],
         };
         let mut material_loaded = false;
 
@@ -502,9 +539,39 @@ fn append_rigid_primitive(
         merged.base_colour_factor = pbr
             .and_then(|pbr| pbr.base_color_factor)
             .unwrap_or([1.0; 4]);
-        merged.normal_map = picture(material.normal_texture.as_ref())?;
+        merged.normal_map = material
+            .normal_texture
+            .as_ref()
+            .map(|texture| read_picture(glb, texture.index))
+            .transpose()?;
+        merged.normal_scale = material
+            .normal_texture
+            .as_ref()
+            .and_then(|texture| texture.scale)
+            .unwrap_or(1.0);
         merged.metallic_roughness =
             picture(pbr.and_then(|pbr| pbr.metallic_roughness_texture.as_ref()))?;
+        merged.metallic_factor = pbr
+            .and_then(|pbr| pbr.metallic_factor)
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0);
+        merged.roughness_factor = pbr
+            .and_then(|pbr| pbr.roughness_factor)
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0);
+        merged.occlusion_map = material
+            .occlusion_texture
+            .as_ref()
+            .map(|texture| read_picture(glb, texture.index))
+            .transpose()?;
+        merged.occlusion_strength = material
+            .occlusion_texture
+            .as_ref()
+            .and_then(|texture| texture.strength)
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0);
+        merged.emissive_map = picture(material.emissive_texture.as_ref())?;
+        merged.emissive_factor = material.emissive_factor.unwrap_or([0.0; 3]);
         *material_loaded = true;
     }
     Ok(())
@@ -629,8 +696,36 @@ fn read_mesh(glb: &Glb<'_>, mesh: usize, joint_count: usize) -> Result<SkinnedMe
             .transpose()
     };
     let base_colour = picture(pbr.and_then(|pbr| pbr.base_color_texture.as_ref()))?;
-    let normal_map = picture(material.and_then(|material| material.normal_texture.as_ref()))?;
+    let normal_map = material
+        .and_then(|material| material.normal_texture.as_ref())
+        .map(|texture| read_picture(glb, texture.index))
+        .transpose()?;
+    let normal_scale = material
+        .and_then(|material| material.normal_texture.as_ref())
+        .and_then(|texture| texture.scale)
+        .unwrap_or(1.0);
     let metallic_roughness = picture(pbr.and_then(|pbr| pbr.metallic_roughness_texture.as_ref()))?;
+    let metallic_factor = pbr
+        .and_then(|pbr| pbr.metallic_factor)
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.0);
+    let roughness_factor = pbr
+        .and_then(|pbr| pbr.roughness_factor)
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.0);
+    let occlusion_map = material
+        .and_then(|material| material.occlusion_texture.as_ref())
+        .map(|texture| read_picture(glb, texture.index))
+        .transpose()?;
+    let occlusion_strength = material
+        .and_then(|material| material.occlusion_texture.as_ref())
+        .and_then(|texture| texture.strength)
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.0);
+    let emissive_map = picture(material.and_then(|material| material.emissive_texture.as_ref()))?;
+    let emissive_factor = material
+        .and_then(|material| material.emissive_factor)
+        .unwrap_or([0.0; 3]);
     Ok(SkinnedMesh {
         positions,
         normals,
@@ -645,6 +740,13 @@ fn read_mesh(glb: &Glb<'_>, mesh: usize, joint_count: usize) -> Result<SkinnedMe
             .unwrap_or([1.0; 4]),
         normal_map,
         metallic_roughness,
+        metallic_factor,
+        roughness_factor,
+        normal_scale,
+        occlusion_map,
+        occlusion_strength,
+        emissive_map,
+        emissive_factor,
     })
 }
 
@@ -755,7 +857,45 @@ impl RigClip {
             rig,
             tracks,
             duration_s,
+            frame_s: None,
         })
+    }
+
+    /// A clip of `rig` keyed every `frame_s` seconds from time 0, as a motion file of fixed
+    /// frames holds it: for each listed node its rotation, or its translation, in every frame.
+    /// A node outside `rig` and a node without frames are left at rest.
+    pub(crate) fn from_frames(
+        rig: Rig,
+        frame_s: f32,
+        rotations: Vec<(usize, Vec<Quat>)>,
+        translations: Vec<(usize, Vec<Vec3>)>,
+    ) -> Self {
+        let rotations = rotations
+            .into_iter()
+            .map(|(node, values)| (node, values.len(), TrackValues::Rotation(values)));
+        let translations = translations
+            .into_iter()
+            .map(|(node, values)| (node, values.len(), TrackValues::Translation(values)));
+        let tracks: Vec<Track> = rotations
+            .chain(translations)
+            .filter(|(node, frames, _)| *node < rig.len() && *frames > 0)
+            .map(|(node, frames, values)| Track {
+                node,
+                values,
+                times_s: (0..frames).map(|frame| frame as f32 * frame_s).collect(),
+                step: false,
+            })
+            .collect();
+        let duration_s = tracks
+            .iter()
+            .filter_map(|track| track.times_s.last().copied())
+            .fold(0.0, f32::max);
+        Self {
+            rig,
+            tracks,
+            duration_s,
+            frame_s: Some(frame_s),
+        }
     }
 
     /// The node tree the clip animates (the file's own; its rest pose is the source rig's).
@@ -765,6 +905,12 @@ impl RigClip {
 
     pub fn duration_s(&self) -> f32 {
         self.duration_s
+    }
+
+    /// The time between the clip's frames, in seconds, when its file keys every node at one
+    /// fixed step (a BVH); `None` for a GLB, whose tracks each keep their own key times.
+    pub fn frame_s(&self) -> Option<f32> {
+        self.frame_s
     }
 
     /// Each node's local place at `time_s` (held at either end), into `out`: animated tracks

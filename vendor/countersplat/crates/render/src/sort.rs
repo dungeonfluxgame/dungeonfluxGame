@@ -32,11 +32,11 @@ const DEPTH_RANGE_SRC: &str = include_str!("shaders/depth_range.wgsl");
 const DEPTH_RANGE_UNIFORM_SIZE: u64 = 80;
 
 /// WGSL depth uniform size, including alignment padding.
-const DEPTH_UNIFORM_SIZE: u64 = 384;
+const DEPTH_UNIFORM_SIZE: u64 = 640;
 /// Where the view cut's fields (`ViewCut`) sit in the depth uniform, after `group_cull` and its
 /// padding, and their size.
 const VIEW_CUT_OFFSET: u64 = 304;
-const VIEW_CUT_SIZE: usize = 80;
+const VIEW_CUT_SIZE: usize = 336;
 /// Where `fade_mode` sits in the depth uniform: after everything the cached order depends on.
 const FADE_MODE_OFFSET: usize = 288;
 /// Where `bounds_first` and `group_cull` sit in the depth uniform.
@@ -87,6 +87,9 @@ pub struct SplatTextures<'a> {
     pub scales: &'a wgpu::TextureView,
     /// The 256x1 RGBA32F SOG codebook; `.r` is the log scale.
     pub codebook: &'a wgpu::TextureView,
+    /// RGBA8 rotations (SOG: three components and the omitted one's index), for the view cut's
+    /// ground test.
+    pub quats: &'a wgpu::TextureView,
     pub width: u32,
 }
 
@@ -213,61 +216,75 @@ pub struct Cutout {
     pub splat_reach: f32,
 }
 
-/// A soft cut on the camera's side of its subjects, so nothing between the lens and them hides
-/// them. Its subjects are a capsule from `from` to `to` (world space) with radii `from_radius` and
-/// `to_radius` (metres). A splat is cut when it lies within the capsule's outline on screen and
-/// nearer than the capsule's depth there less `depth_margin`, unless it is lower than `floor_y`
-/// (world height): the floor stays. Every splat nearer than `near_clear` (view depth) is cut too,
-/// whatever its place on screen, unless it is under `floor_y`. The outline, the depth limit and the
-/// near clearing each fade over `edge` metres: a splat on an edge keeps the rest of its opacity
-/// (no stipple), and one larger than `big_splat` (its largest scale, metres) is cut wherever the
-/// cut reaches it. A splat's own size (three deviations) widens the outline when larger than
-/// `splat_reach`; both need the splat textures (the footprint cull), else `splat_reach` alone
-/// counts and no splat is big. `strength` (0 off, 1 whole) scales every share, for easing the cut
-/// in and out.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ViewCut {
-    pub from: [f32; 3],
-    pub from_radius: f32,
-    pub to: [f32; 3],
-    pub to_radius: f32,
-    pub near_clear: f32,
+/// How many peepholes a view cut opens at most.
+pub const MAX_HOLES: usize = 8;
+
+/// One peephole of a view cut: a figure's middle `centre` (world space), the hole's radius there
+/// (`radius`, metres), the world height of its floor (`floor_y`: nothing at or under it is cut) and
+/// how strongly it cuts (`strength`, 0 none to 1 whole).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CutHole {
+    pub centre: [f32; 3],
+    pub radius: f32,
     pub floor_y: f32,
-    pub depth_margin: f32,
-    /// How wide the cut's edges fade, in metres.
-    pub edge: f32,
-    /// How far a splat reaches past its centre at least (metres); near the camera that widens the
-    /// outline (see `Cutout`).
-    pub splat_reach: f32,
-    pub big_splat: f32,
     pub strength: f32,
 }
 
+/// A view cut of peepholes through the scan, one before each filmed figure (`holes`, the first
+/// `hole_count` of them): a cone from the eye to the figure, `near_cone_radius` wide at the eye and
+/// its radius at the figure, fading over `edge` metres. It stops `depth_margin`
+/// before the figure's middle along the sight line and fades over `depth_fade` before that. Beside,
+/// behind and outside the cones nothing is cut. A splat at or under its hole's floor stays, and so
+/// does one whose sight line from the eye (world height `eye_y`) lands on that floor before the
+/// figure when it lies flat (`ground_up`, `ground_flat`) or stands at most `low_rise` over it. A
+/// lens guard cuts splats closer than `lens_guard` metres in view depth (ground only
+/// nearer than `floor_guard`), fading over `guard_band`. A splat reaches `splat_reach` at most past
+/// its centre, and one larger than `big_splat` (its largest scale) is cut wherever the cut reaches
+/// it. Sizes and the ground test need the splat textures (the footprint cull); without them every
+/// splat is a point lying flat.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewCut {
+    pub holes: [CutHole; MAX_HOLES],
+    pub hole_count: u32,
+    pub eye_y: f32,
+    pub lens_guard: f32,
+    pub floor_guard: f32,
+    pub guard_band: f32,
+    pub depth_margin: f32,
+    pub depth_fade: f32,
+    pub near_cone_radius: f32,
+    pub edge: f32,
+    pub splat_reach: f32,
+    pub big_splat: f32,
+    pub low_rise: f32,
+    pub ground_up: f32,
+    pub ground_flat: f32,
+}
+
 /// `cut`'s fields as `depth_keys.wgsl`'s `view_cut_*` fields read them, for the camera's `view` and
-/// the scene's `model`; all zeros (strength 0, off) without a cut.
+/// the scene's `model`; all zeros (no holes, off) without a cut.
 fn pack_view_cut(cut: Option<(&ViewCut, &Mat4, &Mat4)>) -> [u8; VIEW_CUT_SIZE] {
     let mut bytes = [0; VIEW_CUT_SIZE];
     let Some((cut, view, model)) = cut else {
         return bytes;
     };
-    let from = crate::camera::transform_point(view, cut.from);
-    let to = crate::camera::transform_point(view, cut.to);
-    let values = [
-        from[0],
-        from[1],
-        from[2],
-        cut.from_radius,
-        to[0],
-        to[1],
-        to[2],
-        cut.to_radius,
-        cut.near_clear,
-        cut.floor_y,
+    let count = (cut.hole_count as usize).min(MAX_HOLES);
+    let mut values = vec![
+        count as f32,
+        cut.eye_y,
+        cut.lens_guard,
+        cut.floor_guard,
         cut.depth_margin,
-        cut.strength.clamp(0.0, 1.0),
-        cut.edge.max(0.01),
+        cut.depth_fade,
+        cut.near_cone_radius,
+        cut.edge,
         cut.splat_reach,
         cut.big_splat,
+        cut.guard_band,
+        cut.low_rise,
+        cut.ground_up,
+        cut.ground_flat,
+        0.0,
         0.0,
         // The model's world-height row: world y = dot(row.xyz, centre) + row.w.
         model[1],
@@ -275,6 +292,19 @@ fn pack_view_cut(cut: Option<(&ViewCut, &Mat4, &Mat4)>) -> [u8; VIEW_CUT_SIZE] {
         model[9],
         model[13],
     ];
+    for hole in &cut.holes {
+        let centre = crate::camera::transform_point(view, hole.centre);
+        values.extend([
+            centre[0],
+            centre[1],
+            centre[2],
+            hole.radius,
+            hole.floor_y,
+            hole.strength.clamp(0.0, 1.0),
+            0.0,
+            0.0,
+        ]);
+    }
     for (dst, value) in bytes.chunks_exact_mut(4).zip(values) {
         dst.copy_from_slice(&value.to_le_bytes());
     }
@@ -436,7 +466,7 @@ impl DepthSorter {
     /// (see `ViewCut`); `None` turns it off.
     pub fn set_view_cut(&self, cut: Option<(&ViewCut, &Mat4, &Mat4)>) {
         self.view_cut_on
-            .set(cut.is_some_and(|(cut, _, _)| cut.strength > 0.0));
+            .set(cut.is_some_and(|(cut, _, _)| cut.hole_count > 0));
         self.view_cut.set(pack_view_cut(cut));
     }
 
@@ -520,6 +550,7 @@ impl DepthSorter {
                 storage_entry(8, false),
                 texture_entry(9),
                 texture_entry(10),
+                texture_entry(11),
             ],
         );
         // Without the splats' textures the footprint cull stays off, and the key pass binds 1x1 stand-ins.
@@ -545,11 +576,12 @@ impl DepthSorter {
             (
                 texture("no splat scales", wgpu::TextureFormat::Rgba8Unorm),
                 texture("no scale codebook", wgpu::TextureFormat::Rgba32Float),
+                texture("no splat rotations", wgpu::TextureFormat::Rgba8Unorm),
             )
         });
-        let (scales_view, codebook_view) = match (&splat_textures, &stand_ins) {
-            (Some(textures), _) => (textures.scales, textures.codebook),
-            (None, Some((scales, codebook))) => (scales, codebook),
+        let (scales_view, codebook_view, quats_view) = match (&splat_textures, &stand_ins) {
+            (Some(textures), _) => (textures.scales, textures.codebook, textures.quats),
+            (None, Some((scales, codebook, quats))) => (scales, codebook, quats),
             (None, None) => unreachable!("stand-ins exist whenever textures do not"),
         };
         let visible = storage("visible splats", 4);
@@ -678,6 +710,7 @@ impl DepthSorter {
                 (8, values[(pass_count % 2) as usize].as_entire_binding()),
                 (9, wgpu::BindingResource::TextureView(scales_view)),
                 (10, wgpu::BindingResource::TextureView(codebook_view)),
+                (11, wgpu::BindingResource::TextureView(quats_view)),
             ],
         );
         let bounds_pipeline = pipeline(
@@ -2118,25 +2151,64 @@ mod uniform_tests {
     }
 
     #[test]
-    fn view_cut_culls_what_hides_its_subject_and_keeps_the_floor_and_the_backdrop() {
+    fn depth_keys_shader_is_valid_wgsl_and_its_view_cut_sits_where_it_is_packed() {
+        let module = naga::front::wgsl::parse_str(DEPTH_KEYS_SRC).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
+        let (_, uniforms) = module
+            .types
+            .iter()
+            .find(|(_, ty)| ty.name.as_deref() == Some("DepthUniforms"))
+            .expect("DepthUniforms");
+        assert_eq!(
+            u64::from(uniforms.inner.size(module.to_ctx())),
+            DEPTH_UNIFORM_SIZE
+        );
+        let naga::TypeInner::Struct { members, .. } = &uniforms.inner else {
+            panic!("DepthUniforms is a struct");
+        };
+        let offset = |name: &str| {
+            members
+                .iter()
+                .find(|member| member.name.as_deref() == Some(name))
+                .map(|member| u64::from(member.offset))
+                .expect(name)
+        };
+        assert_eq!(offset("view_cut_head"), VIEW_CUT_OFFSET);
+        assert_eq!(
+            offset("view_cut_holes") + 16 * 2 * MAX_HOLES as u64,
+            VIEW_CUT_OFFSET + VIEW_CUT_SIZE as u64
+        );
+    }
+
+    #[test]
+    fn view_cut_opens_a_peephole_before_each_figure_and_keeps_the_rest() {
         let Some((device, queue)) = crate::try_device() else {
             return;
         };
-        // The camera at the origin looks down -z (identity view and model); the subject stands 6 m
-        // ahead.
-        let points: [[f32; 3]; 6] = [
-            // Between the eye and the subject: cut.
+        // The camera at the origin looks down -z (identity view and model); one figure stands 6 m
+        // ahead, another 4 m to its right.
+        let points: [[f32; 3]; 8] = [
+            // Between the eye and the first figure: cut.
             [0.0, 0.0, -3.0],
-            // The floor under the subject, below the kept height: kept.
+            // The floor under it, below its hole's floor: kept.
             [0.0, -1.0, -5.5],
-            // Behind the subject: kept.
+            // Behind it: kept.
             [0.0, 0.0, -9.0],
-            // A metre from the lens, well off the subject's outline: cut.
-            [3.0, 2.0, -1.0],
-            // Beside the line of sight, off the outline and past the near clearing: kept.
-            [4.0, 0.0, -3.0],
-            // Halfway across the outline's edge: kept at half its opacity.
-            [0.875, 0.0, -3.0],
+            // A wall beside it, nearer the lens but off both sight lines: kept.
+            [-2.5, 0.0, -4.0],
+            // Halfway along the second figure's sight line: cut.
+            [2.0, 0.0, -3.0],
+            // Right on the lens, off every sight line: cut.
+            [3.0, 2.0, -0.15],
+            // On the first sight line, halfway through the fade before the figure: kept at half.
+            [0.0, 0.0, -5.475],
+            // A beam up and to the side before the figures: kept.
+            [-3.0, 2.0, -5.0],
         ];
         let count = points.len() as u32;
         let storage = |label: &str, size: u64, usage: wgpu::BufferUsages| {
@@ -2171,18 +2243,31 @@ mod uniform_tests {
         );
         let sorter = DepthSorter::new_for_direct_draw(&device, &queue, count, &centers, &fade);
         let matrix = crate::camera::IDENTITY;
-        let cut = ViewCut {
-            from: [0.0, 0.0, -6.0],
-            from_radius: 1.0,
-            to: [0.0, 0.0, -6.0],
-            to_radius: 1.0,
-            near_clear: 2.0,
+        let hole = |centre| CutHole {
+            centre,
+            radius: 1.0,
             floor_y: -0.75,
-            depth_margin: 0.6,
-            edge: 0.3,
-            splat_reach: 0.3,
-            big_splat: 0.15,
             strength: 1.0,
+        };
+        let mut holes = [CutHole::default(); MAX_HOLES];
+        holes[0] = hole([0.0, 0.0, -6.0]);
+        holes[1] = hole([4.0, 0.0, -6.0]);
+        let cut = ViewCut {
+            holes,
+            hole_count: 2,
+            eye_y: 0.0,
+            lens_guard: 0.55,
+            floor_guard: 0.3,
+            guard_band: 0.1,
+            depth_margin: 0.35,
+            depth_fade: 0.35,
+            near_cone_radius: 0.25,
+            edge: 0.45,
+            splat_reach: 0.45,
+            big_splat: 0.06,
+            low_rise: 0.35,
+            ground_up: 0.8,
+            ground_flat: 0.35,
         };
         sorter.set_view_cut(Some((&cut, &matrix, &matrix)));
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -2199,7 +2284,7 @@ mod uniform_tests {
             .chunks_exact(4)
             .map(|word| f32::from_le_bytes(word.try_into().unwrap()))
             .collect();
-        for (share, expected) in shares.iter().zip([0.0, 1.0, 1.0, 0.0, 1.0, 0.5]) {
+        for (share, expected) in shares.iter().zip([0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.5, 1.0]) {
             assert!((share - expected).abs() < 0.01, "{shares:?}");
         }
     }

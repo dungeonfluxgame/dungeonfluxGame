@@ -58,13 +58,14 @@ struct BaseOut {
     if (is_wisp) {
         // Upright, turned about the vertical to face the eye.
         let toward = camera.eye.xz - centre.xz;
-        let facing = select(vec2f(0.0, 1.0), normalize(toward), length(toward) > 1e-3);
+        let facing = select(vec2f(0.0, 1.0), toward / max(length(toward), 1e-3), length(toward) > 1e-3);
         let right = vec2f(facing.y, -facing.x) * corner.x * radius * WISP_WIDTH_SHARE;
         let up = corner.y * 0.5 + 0.5;
         position = centre + vec3f(right.x, FLOOR_LIFT_M + up * radius * WISP_HEIGHT_SHARE, right.y);
         out.local = vec2f(corner.x, up);
     }
-    let nearer = position + normalize(camera.eye.xyz - position) * camera.eye.w;
+    let delta = camera.eye.xyz - position;
+    let nearer = position + delta * (camera.eye.w / max(length(delta), 1e-5));
     out.position = camera.view_projection * vec4f(nearer, 1.0);
     out.tint = tint;
     out.look = vec4f(look, select(0.0, 1.0, is_wisp));
@@ -124,21 +125,41 @@ fn wisp(local: vec2f, clock: f32) -> f32 {
     let across = abs(local.x - sway) / (0.5 + 0.4 * up);
     let column = 1.0 - smoothstep(0.0, 1.0, across);
     let grain = smoke(vec2f(local.x * 1.6, up * 2.2 - clock * 0.22));
-    let rise = smoothstep(0.0, 0.15, up) * pow(1.0 - up, 1.6);
-    return column * grain * rise * WISP_SHARE;
+    let rise = smoothstep(0.0, 0.15, up) * pow(max(1.0 - up, 0.0), 1.6);
+    let feather = 1.0 - smoothstep(0.67, 1.0, abs(local.x));
+    return column * grain * rise * WISP_SHARE * feather;
+}
+
+// Filled by the side tint supplied by BaseLooks. On the acting figure
+// two slowly opposing slivers catch the light outside the standing ring.
+fn line(delta: f32, width: f32, pixel: f32) -> f32 {
+    let variance = width * width + 0.24 * pixel * pixel;
+    return exp(-delta * delta / variance) * width * inverseSqrt(variance);
 }
 
 @fragment fn fs_base(input: BaseOut) -> @location(0) vec4f {
     let clock = input.look.x;
     let acting = input.look.y;
+    let fallen = input.look.z;
+    let radius = length(input.local);
+    let pixel = fwidth(radius);
+    var trim = 0.0;
     var density: f32;
     if (input.look.w > 0.5) {
         density = wisp(input.local, clock);
     } else {
-        density = pool(input.local, clock, input.look.z);
+        density = 0.80 * pool(input.local, clock, fallen);
+        let axis = vec2f(cos(clock * 0.51), sin(clock * 0.51));
+        let arc = abs(dot(input.local, axis)) / max(radius, 1e-4);
+        let highlight = smoothstep(0.58, 0.94, arc);
+        let rim = line(radius - 0.805, 0.026, pixel);
+        let outer = line(radius - 0.903, 0.016, pixel) * highlight;
+        let halo = line(radius - 0.81, 0.091, pixel);
+        trim = (rim * (0.95 + acting * 0.36 * highlight) + 0.22 * halo + acting * outer)
+            * (1.0 - smoothstep(0.925, 1.0, radius)) * (1.0 - fallen);
     }
     let pulse = 1.0 + acting * (ACTING_GAIN + ACTING_PULSE * sin(fract(clock / PULSE_S) * TAU));
-    let alpha = clamp(input.tint.a * density * pulse, 0.0, 1.0);
-    let colour = input.tint.rgb * (0.85 + 0.3 * density) * (1.0 + 0.2 * acting);
+    let alpha = clamp(input.tint.a * (density + trim) * pulse, 0.0, 0.78);
+    let colour = input.tint.rgb * (0.85 + 0.3 * density + 0.52 * trim) * (1.0 + 0.2 * acting);
     return vec4f(colour, alpha);
 }

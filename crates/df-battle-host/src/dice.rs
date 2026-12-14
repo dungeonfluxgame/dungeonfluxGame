@@ -1,20 +1,19 @@
 //! The dice tray's rolls (`df_battlefield::dice_roll::RollView`): the newest rolls of the battle
 //! feed (attack rolls, damage, saving throws, ability checks, death saves and the opening's
-//! initiative), each explained in words from the rules' event payload and thrown with physics
-//! through a `df_battle_dice::DiceTumble` so the dice come to rest on the faces the rules rolled.
-//! Throwing never changes a value: the seeded rules dice decided them (planning/battle-lua.md).
+//! initiative), each explained in words from the rules' event payload and sent as a seeded throw
+//! (`df_battle_dice::wire::DiceThrowView::seeded`): the page tumbles the dice with physics so they
+//! come to rest on the faces the rules rolled. Throwing never changes a value: the seeded rules
+//! dice decided them (planning/battle-lua.md), and the server runs no physics.
 //!
 //! A throw's seed comes from its event (its sequence number, name and faces), so a replay of the
-//! same battle throws the same dice. Throws are remembered by seed: the page reads the view
-//! again every tick.
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+//! same battle throws the same dice.
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use df_battle_dice::wire::DiceThrowView;
-use df_battle_dice::{DiceTumble, DieRoll, MAXIMUM_DICE, dice_for, throw_dice};
+use df_battle_dice::{DieRoll, MAXIMUM_DICE, dice_for};
 use df_battle_script::FeedEvent;
 use df_battlefield::dice_moment::moment_ms;
 use df_battlefield::dice_roll::{
@@ -27,33 +26,24 @@ use crate::limits::HOLD_PAGE_LAG_MS;
 
 /// The newest feed events searched for rolls.
 const ROLL_WINDOW_EVENTS: usize = 48;
-/// Rolls the page is sent: the newest, more than one tick of a busy turn makes.
+/// Newest throws sent to the page. A shared area throw keeps all defender rows.
 pub const MOST_ROLLS: usize = 8;
-/// Throws remembered; all are forgotten when this many are held.
-const MOST_REMEMBERED_THROWS: usize = 96;
 
 fn record(line: String) {
     df_observe::record_audit_line("BATTLE", line);
 }
 
-/// Throws the rolls' dice and remembers the throws.
-pub struct DiceThrows {
-    tumbler: Arc<dyn DiceTumble>,
-    /// Each throw by its seed; `None` for a roll whose dice could not be thrown.
-    thrown: Mutex<HashMap<u64, Option<DiceThrowView>>>,
-}
+/// Sends the rolls' dice as seeded throws.
+#[derive(Debug, Default)]
+pub struct DiceThrows;
 
 impl DiceThrows {
-    pub fn new(tumbler: Arc<dyn DiceTumble>) -> Self {
-        Self {
-            tumbler,
-            thrown: Mutex::new(HashMap::new()),
-        }
+    pub fn new() -> Self {
+        Self
     }
 
-    /// The newest rolls of `feed` (at most [`MOST_ROLLS`]), explained with `name_of` (combatant
-    /// id to its shown name) and `health_of` (a combatant's Hit Point maximum), with their dice
-    /// thrown. Blocks for the physics of rolls not thrown before.
+    /// Seeded throws for the newest feed entries, keeping shared casts intact.
+    /// Show each combatant's name and maximum hit points beside the dice.
     pub fn rolls(
         &self,
         feed: &[FeedEvent],
@@ -62,80 +52,218 @@ impl DiceThrows {
     ) -> Vec<RollView> {
         let window = &feed[feed.len().saturating_sub(ROLL_WINDOW_EVENTS)..];
         let mut rolls = explained_rolls(window, name_of, maximum_of);
-        let first = rolls.len().saturating_sub(MOST_ROLLS);
+        group_area_rolls(&mut rolls, window, name_of);
+        // Count throws, not defenders. A large cast must never lose its first save.
+        let mut first = (0..rolls.len())
+            .rev()
+            .filter(|&i| starts_throw(&rolls, i))
+            .nth(MOST_ROLLS - 1)
+            .unwrap_or(0);
+        if let Some(cast) = rolls.get(first).and_then(|r| r.area_cast) {
+            while first > 0 && rolls[first - 1].area_cast == Some(cast) {
+                first -= 1;
+            }
+        }
         rolls.drain(..first);
-        for roll in &mut rolls {
-            self.throw(roll);
+        // Reserve the same linked attack and damage sequence that the page
+        // shows, so the old two-card hold cannot stall the following turn.
+        for i in 0..rolls.len() {
+            if !starts_throw(&rolls, i) {
+                continue;
+            }
+            throw(&mut rolls[i]);
+            let pace = df_battlefield::dice_moment::pace_in(&rolls, i);
+            rolls[i].moment_ms = df_battlefield::dice_moment::moment_times(pace, rolls[i].settle_ms)
+                .end_ms
+                .round() as u32;
         }
         rolls
     }
+}
 
-    fn throw(&self, roll: &mut RollView) {
-        let mut physical: Vec<DieRoll> = Vec::new();
-        for die in &mut roll.dice {
-            let Some(dice) = dice_for(die.sides, die.value) else {
-                continue;
+fn starts_throw(rolls: &[RollView], i: usize) -> bool {
+    let Some(cast) = rolls[i].area_cast else {
+        return true;
+    };
+    !rolls[..i]
+        .iter()
+        .rev()
+        .take_while(|r| r.area_cast == Some(cast))
+        .any(|r| r.kind == rolls[i].kind)
+}
+
+/// The rules emit save, damage, save, damage for a simultaneous spell. Keep each
+/// defender's event for reactions and HP, but throw all saves and the shared damage once.
+fn group_area_rolls(
+    rolls: &mut [RollView],
+    events: &[FeedEvent],
+    name_of: &dyn Fn(&str) -> String,
+) {
+    for (i, cast) in events.iter().enumerate() {
+        if cast.name != "spell_cast" || !cast.payload["area"].is_object() {
+            continue;
+        }
+        let (Some(source), Some(spell)) = (
+            cast.payload["caster"].as_str(),
+            cast.payload["spell"].as_str(),
+        ) else {
+            continue;
+        };
+        let start = rolls.partition_point(|r| r.seq <= cast.seq);
+        let mut count = 0;
+        let mut saved = Vec::new();
+        for event in &events[i + 1..] {
+            if matches!(
+                event.name.as_str(),
+                "spell_cast" | "turn_start" | "attack_roll"
+            ) {
+                break;
+            }
+            let Some(row) = rolls.get(start + count) else {
+                break;
             };
-            if physical.len() + dice.len() > MAXIMUM_DICE {
+            if row.seq != event.seq {
                 continue;
             }
-            die.tracks = (physical.len()..physical.len() + dice.len()).collect();
-            physical.extend(dice);
-        }
-        if physical.is_empty() {
-            roll.moment_ms = moment_ms(roll.kind, 0);
-            return;
-        }
-        let seed = seed_of(roll, &physical);
-        let remembered = self
-            .thrown
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&seed)
-            .cloned();
-        let thrown = remembered.unwrap_or_else(|| {
-            let started = Instant::now();
-            let thrown = match throw_dice(self.tumbler.as_ref(), seed, &physical) {
-                Ok(thrown) => {
-                    record(format!(
-                        "BATTLE dice thrown seq={} kind={} dice={} settle_ms={} took_us={}",
-                        roll.seq,
-                        roll.kind.key(),
-                        physical.len(),
-                        thrown.settle_ms,
-                        started.elapsed().as_micros(),
-                    ));
-                    Some(thrown)
-                }
-                Err(error) => {
-                    record(format!(
-                        "BATTLE dice throw_failed seq={} kind={} error={:?}",
-                        roll.seq,
-                        roll.kind.key(),
-                        error.to_string(),
-                    ));
-                    None
-                }
-            };
-            let mut remembered = self
-                .thrown
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if remembered.len() >= MOST_REMEMBERED_THROWS {
-                remembered.clear();
+            let payload = &event.payload;
+            if payload["source"] != source {
+                break;
             }
-            remembered.insert(seed, thrown.clone());
-            thrown
-        });
-        if thrown.is_none() {
-            for die in &mut roll.dice {
-                die.tracks.clear();
+            match row.kind {
+                RollKind::SavingThrow
+                    if payload["reason"] == spell || payload["spell"] == spell =>
+                {
+                    let Some(who) = row.roller.as_deref() else {
+                        break;
+                    };
+                    if saved.contains(&who) {
+                        break;
+                    }
+                    saved.push(who);
+                }
+                RollKind::Damage
+                    if payload["cause"] == "spell"
+                        && row.target.as_deref().is_some_and(|id| saved.contains(&id)) => {}
+                _ => break,
+            }
+            count += 1;
+        }
+        if saved.len() < 2 {
+            continue;
+        }
+        let group = &mut rolls[start..start + count];
+        let mut saves = Vec::new();
+        let mut damage = Vec::new();
+        let mut results = Vec::new();
+        let mut hp = Vec::new();
+        for row in group.iter_mut() {
+            row.area_cast = Some(cast.seq);
+            if row.kind == RollKind::SavingThrow {
+                let id = row.roller.as_deref().unwrap_or_default();
+                for mut die in row.dice.iter().cloned() {
+                    die.roller = row.roller.clone();
+                    die.total = Some(row.total);
+                    saves.push(die);
+                }
+                let verdict = row.outcome.map_or("", RollOutcome::words);
+                // The shared save has no single roll mode. Attribute the
+                // selected face to the defender whose roll it was.
+                let choice = match row.mode {
+                    RollMode::Advantage => Some("Adv"),
+                    RollMode::Disadvantage => Some("Dis"),
+                    RollMode::Normal => None,
+                }
+                .and_then(|mode| {
+                    let kept = row.dice.iter().find(|die| die.kept && die.sides == 20)?;
+                    Some(format!(" ({mode} {})", kept.value))
+                })
+                .unwrap_or_default();
+                results.push(format!("{}{choice} {} {verdict}", name_of(id), row.total));
+            } else {
+                // A spell rolls damage once for everyone, before individual defenses.
+                if !damage.contains(&row.dice) {
+                    damage.push(row.dice.clone());
+                }
+                if let Some(health) = &row.health {
+                    hp.push(note(format!(
+                        "{} {} → {} HP",
+                        health.name, health.before, health.after
+                    )));
+                } else if let Some(id) = &row.target {
+                    hp.push(note(format!("{} takes {}", name_of(id), row.total)));
+                }
             }
         }
-        roll.settle_ms = thrown.as_ref().map_or(0, |thrown| thrown.settle_ms);
-        roll.moment_ms = moment_ms(roll.kind, roll.settle_ms);
-        roll.throw = thrown;
+        if !damage.is_empty() {
+            // A save can prevent damage entirely. Preserve the absence of a
+            // damage roll and account for that defender on the shared card.
+            for defender in group.iter().filter(|r| r.kind == RollKind::SavingThrow) {
+                if let Some(id) = defender.roller.as_deref()
+                    && !group
+                        .iter()
+                        .any(|r| r.kind == RollKind::Damage && r.target.as_deref() == Some(id))
+                {
+                    hp.push(note(format!("{} · No damage", name_of(id))));
+                }
+            }
+        }
+        let name = cast.payload["name"].as_str().unwrap_or(spell);
+        let (save, rest) = group.split_first_mut().expect("two or more saves");
+        save.headline = format!("{name} · {} saves", results.len());
+        save.detail = save
+            .need
+            .as_ref()
+            .map(|n| format!("DC {} to save", n.number));
+        save.dice = saves;
+        save.chips.clear();
+        if let Some(hit) = rest.iter_mut().find(|r| r.kind == RollKind::Damage) {
+            hit.headline = format!("{name} · Damage");
+            hit.detail = Some(results.join(" · "));
+            hit.dice = damage.into_iter().flatten().collect();
+            hit.chips = hp;
+        } else {
+            save.chips = results.into_iter().map(note).collect();
+        }
     }
+}
+
+fn throw(roll: &mut RollView) {
+    let mut physical: Vec<DieRoll> = Vec::new();
+    for die in &mut roll.dice {
+        let Some(dice) = dice_for(die.sides, die.value) else {
+            continue;
+        };
+        if physical.len() + dice.len() > MAXIMUM_DICE {
+            continue;
+        }
+        die.tracks = (physical.len()..physical.len() + dice.len()).collect();
+        physical.extend(dice);
+    }
+    if physical.is_empty() {
+        roll.moment_ms = moment_ms(roll.kind, 0);
+        return;
+    }
+    let seed = seed_of(roll, &physical);
+    let thrown = match DiceThrowView::seeded(seed, &physical) {
+        Ok(thrown) => Some(thrown),
+        Err(error) => {
+            record(format!(
+                "BATTLE dice throw_failed seq={} kind={} error={:?}",
+                roll.seq,
+                roll.kind.key(),
+                error.to_string(),
+            ));
+            None
+        }
+    };
+    if thrown.is_none() {
+        for die in &mut roll.dice {
+            die.tracks.clear();
+        }
+    }
+    roll.settle_ms = thrown.as_ref().map_or(0, |thrown| thrown.settle_ms);
+    roll.moment_ms = moment_ms(roll.kind, roll.settle_ms);
+    roll.throw = thrown;
 }
 
 /// What [`DiceHold::poll`] (or another [`HoldClock`]'s poll) found.
@@ -268,15 +396,18 @@ impl DiceHold {
     /// from `now`; returns how many rolls and how many milliseconds it counted.
     pub fn note(&mut self, rolls: &[RollView], now: Instant) -> Option<(usize, u32)> {
         let newest = rolls.iter().map(|roll| roll.seq).max()?;
-        if newest < self.seen_seq {
-            // The battle began again: its sequence numbers start over.
-            self.seen_seq = 0;
+        // After a step or seek, the snapshot can end with a turn marker
+        // newer than its last die. Only reset/seek may rewind this cursor.
+        if newest <= self.seen_seq {
+            return None;
         }
         let seen = self.seen_seq;
         self.seen_seq = newest;
         let (count, ms) = rolls
             .iter()
-            .filter(|roll| roll.seq > seen && roll.kind != RollKind::Initiative)
+            .filter(|roll| {
+                roll.seq > seen && roll.kind != RollKind::Initiative && roll.moment_ms != 0
+            })
             .fold((0, 0u32), |(count, ms), roll| {
                 (count + 1, ms.saturating_add(roll.moment_ms))
             });
@@ -402,6 +533,7 @@ pub fn explained_rolls(
 ) -> Vec<RollView> {
     let mut rolls: Vec<RollView> = Vec::new();
     let mut previous_initiative = false;
+    let mut reaction = None;
     for event in events {
         let reader = Reader {
             payload: &event.payload,
@@ -409,7 +541,30 @@ pub fn explained_rolls(
         };
         let is_initiative = event.name == "initiative";
         let roll = match event.name.as_str() {
-            "attack_roll" => Some(attack(event.seq, &reader)),
+            "opportunity_attack" | "readied_attack" => {
+                reaction = Some(event);
+                None
+            }
+            "turn_start" | "turn_end" => {
+                reaction = None;
+                None
+            }
+            "attack_roll" => {
+                let mut row = attack(event.seq, &reader);
+                if let Some(marker) = reaction.take()
+                    && marker.payload["reactor"].as_str().is_some()
+                    && marker.payload["reactor"] == event.payload["attacker"]
+                    && marker.payload["target"] == event.payload["target"]
+                {
+                    let label = if marker.name == "opportunity_attack" {
+                        "Opportunity attack"
+                    } else {
+                        "Readied attack"
+                    };
+                    row.chips.insert(0, note(label.to_owned()));
+                }
+                Some(row)
+            }
             "damage" => damage(event.seq, &reader, maximum_of),
             "saving_throw" => Some(saving_throw(event.seq, &reader)),
             "ability_check" => Some(ability_check(event.seq, &reader)),
@@ -635,6 +790,7 @@ fn roll(seq: u64, kind: RollKind, headline: String) -> RollView {
         natural: None,
         outcome: None,
         margin: None,
+        area_cast: None,
         health: None,
         throw: None,
         settle_ms: 0,
@@ -653,7 +809,16 @@ fn attack(seq: u64, reader: &Reader<'_>) -> RollView {
         chips.push(signed_chip(to_hit, weapon.as_deref().unwrap_or("to hit")));
     }
     if let Some(features) = reader.number("bonus_features").filter(|bonus| *bonus != 0) {
-        chips.push(signed_chip(features, "features"));
+        // Only credit a named style when the roll reports it. Other bonuses
+        // (including equal bonuses from other sources) keep their own total.
+        let archery = reader.reasons("notes").iter().any(|s| s == "Archery");
+        if archery {
+            chips.push(signed_chip(2, "Archery"));
+        }
+        let remainder = features - if archery { 2 } else { 0 };
+        if remainder != 0 {
+            chips.push(signed_chip(remainder, "features"));
+        }
     }
     chips.extend(reader.d20_extras());
     chips.extend(reader.mode_chips());

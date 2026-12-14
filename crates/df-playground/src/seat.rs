@@ -209,6 +209,10 @@ pub enum SeatEvent {
     InspectHero(u64),
     /// Close the lobby hero profile inspector and return to the waiting table view.
     CloseHeroInspect,
+    /// Open a confirmation sheet in the seated lobby before leaving or authorizing session compute.
+    AskConfirm(crate::phone_kit::nav::MoreConfirm),
+    /// Dismiss any open lobby confirmation sheet without acting.
+    CancelConfirm,
 }
 
 /// What the page asks the host for in the current state.
@@ -245,6 +249,8 @@ pub struct SeatMachine {
     hero_panel: HeroPickerPanel,
     /// Hero id currently open in the lobby waiting screen's public profile inspector.
     inspecting_hero: Option<u64>,
+    /// High-stakes lobby action awaiting explicit confirmation (Leave or Compute Auth).
+    confirm: Option<crate::phone_kit::nav::MoreConfirm>,
 }
 
 impl Default for SeatMachine {
@@ -262,6 +268,7 @@ impl Default for SeatMachine {
             switching_hero: false,
             hero_panel: HeroPickerPanel::Browse,
             inspecting_hero: None,
+            confirm: None,
         }
     }
 }
@@ -310,6 +317,11 @@ impl SeatMachine {
     /// Whether the host menu shows the host's settings.
     pub fn settings(&self) -> bool {
         self.settings
+    }
+
+    /// Pending high-stakes confirmation sheet open in the lobby, if any.
+    pub fn confirm(&self) -> Option<crate::phone_kit::nav::MoreConfirm> {
+        self.confirm
     }
 
     /// The active sub-panel inside the `Your hero` picker.
@@ -533,6 +545,16 @@ impl SeatMachine {
                 self.inspecting_hero = Some(hero_id);
                 true
             }
+            (SeatState::Seated { .. }, SeatEvent::AskConfirm(kind)) => {
+                self.confirm = Some(kind);
+                true
+            }
+            (SeatState::Seated { .. }, SeatEvent::CancelConfirm | SeatEvent::Back)
+                if self.confirm.is_some() =>
+            {
+                self.confirm = None;
+                true
+            }
             (SeatState::Seated { .. }, SeatEvent::CloseHeroInspect | SeatEvent::Back)
                 if self.inspecting_hero.is_some() =>
             {
@@ -544,6 +566,7 @@ impl SeatMachine {
                 let playing = view.stage == wire::TableStage::Playing || view.story.is_some();
                 if playing {
                     self.inspecting_hero = None;
+                    self.confirm = None;
                 } else if let Some(hero_id) = self.inspecting_hero
                     && !view
                         .party_profiles
@@ -562,6 +585,7 @@ impl SeatMachine {
                 SeatIntentReply::Left => {
                     self.returning = None;
                     self.switching_hero = false;
+                    self.confirm = None;
                     self.go(SeatState::WhoAreYou)
                 }
                 SeatIntentReply::Declined { reason } => {

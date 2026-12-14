@@ -15,8 +15,8 @@ use df_protocol::battle::battle_service_client::BattleServiceClient;
 use df_rpc_bridge::BrowserConnection;
 
 use crate::draw::{
-    self, DO_ACT, DO_CLAIM, DO_HERO, DO_HEROES, DO_NEXT_WAVE, DO_RELEASE, DO_ROLL, DO_SQUARE, body,
-    header, hero_list, patch,
+    self, DO_ACT, DO_CLAIM, DO_END_ASK, DO_END_CANCEL, DO_HERO, DO_HEROES, DO_NEXT_WAVE,
+    DO_RELEASE, DO_ROLL, DO_SQUARE, body, header, hero_list, patch, turn_dock,
 };
 use crate::fetch::{self, FetchError};
 use crate::wire::{
@@ -57,6 +57,7 @@ struct App {
     document: Document,
     head: Element,
     main: Element,
+    dock: Element,
     note: Element,
     level: Option<String>,
     hero: Option<String>,
@@ -64,6 +65,8 @@ struct App {
     /// Raw JSON of the last stream snapshot applied to `view`, used to skip redundant parses.
     last_stream_json: Vec<u8>,
     selected: Option<[u16; 2]>,
+    /// True while the inline End Turn confirmation prompt is open in the pinned bottom dock.
+    confirming_end: bool,
     /// A claim, release or choice is on its way; taps wait for its answer.
     busy: bool,
     /// Counts notes, so an older note's timer does not clear a newer one.
@@ -98,6 +101,7 @@ pub fn start() -> Result<(), JsValue> {
     note.set_attribute("hidden", "")?;
     let head = draw::element(&document, "div", "bh-head-slot")?;
     let main = draw::element(&document, "div", "bh-main-slot")?;
+    let dock = draw::element(&document, "div", "bh-dock-slot")?;
     draw::add(
         &main,
         &draw::message(&document, "Finding the battle", "One moment.")?,
@@ -105,18 +109,21 @@ pub fn start() -> Result<(), JsValue> {
     draw::add(&root, &head)?;
     draw::add(&root, &note)?;
     draw::add(&root, &main)?;
+    draw::add(&root, &dock)?;
     let reconnect_wake = Rc::new(Cell::new(false));
     let tab_boot_ms = js_sys::Date::now().max(0.0) as u64;
     let app = Rc::new(RefCell::new(App {
         document: document.clone(),
         head,
         main,
+        dock,
         note,
         level: query.get("level").filter(|level| !level.is_empty()),
         hero: query.get("hero").filter(|hero| !hero.is_empty()),
         view: None,
         last_stream_json: Vec::new(),
         selected: None,
+        confirming_end: false,
         busy: false,
         note_serial: 0,
         roll_seen: None,
@@ -386,6 +393,7 @@ impl App {
     fn show_message(&self, title: &str, words: &str) {
         self.head.set_text_content(None);
         self.main.set_text_content(None);
+        self.dock.set_text_content(None);
         if let Ok(message) = draw::message(&self.document, title, words) {
             // The slot was built by this page and is in the document.
             let _ = self.main.append_child(&message);
@@ -408,17 +416,29 @@ impl App {
                     self.selected,
                     self.busy,
                     roll_shown,
+                    self.confirming_end,
                 )?;
-                Ok((Some(head), main))
+                let dock = turn_dock(
+                    &self.document,
+                    view,
+                    sheet,
+                    self.selected,
+                    self.confirming_end,
+                )?;
+                Ok((Some(head), main, dock))
             }),
-            _ => hero_list(&self.document, &view.heroes).map(|list| (None, list)),
+            _ => hero_list(&self.document, &view.heroes).map(|list| (None, list, None)),
         };
-        let patched = drawn.and_then(|(head, main)| {
+        let patched = drawn.and_then(|(head, main, dock)| {
             match head {
                 Some(head) => patch(&self.head, &[head.into()])?,
                 None => patch(&self.head, &[])?,
             }
-            patch(&self.main, &[main.into()])
+            patch(&self.main, &[main.into()])?;
+            match dock {
+                Some(dock) => patch(&self.dock, &[dock.into()]),
+                None => patch(&self.dock, &[]),
+            }
         });
         if patched.is_err() {
             self.show_message("The page failed", "Reload the page.");
@@ -446,8 +466,19 @@ fn on_click(app: &Rc<RefCell<App>>, event: &Event) {
             if let (Some(col), Some(row)) = (number("data-col"), number("data-row")) {
                 let mut state = app.borrow_mut();
                 state.selected = Some([col, row]);
+                state.confirming_end = false;
                 state.draw();
             }
+        }
+        DO_END_ASK => {
+            let mut state = app.borrow_mut();
+            state.confirming_end = true;
+            state.draw();
+        }
+        DO_END_CANCEL => {
+            let mut state = app.borrow_mut();
+            state.confirming_end = false;
+            state.draw();
         }
         DO_HERO => navigate(control.get_attribute("data-hero").as_deref()),
         DO_HEROES => navigate(None),
@@ -458,6 +489,7 @@ fn on_click(app: &Rc<RefCell<App>>, event: &Event) {
                 .get_attribute("data-option")
                 .and_then(|id| id.parse::<OptionId>().ok());
             if let Some(option) = option {
+                app.borrow_mut().confirming_end = false;
                 spawn_local(act(Rc::clone(app), option));
             }
         }

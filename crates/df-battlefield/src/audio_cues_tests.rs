@@ -151,6 +151,7 @@ fn line(
             .collect(),
         area: None,
         cue,
+        motions: Vec::new(),
     }
 }
 
@@ -208,7 +209,9 @@ fn effects_of(director: &mut CueDirector, seq: u64) -> Vec<(String, f64)> {
     director
         .due(1.0e9, 0.0)
         .into_iter()
-        .filter(|play| play.seq == Some(seq) && !["effort", "pain"].contains(&play.cause))
+        .filter(|play| {
+            play.seq == Some(seq) && !["effort", "pain", "retort", "snarl"].contains(&play.cause)
+        })
         .map(|play| (play.sound, play.at_ms))
         .collect()
 }
@@ -317,6 +320,36 @@ fn a_bite_bites() {
     )]);
     let heard = heard(&mut director);
     assert!(heard.contains(&("bite".to_owned(), 500.0)), "{heard:?}");
+}
+
+#[test]
+fn three_darts_share_impact_energy_without_delaying_any_landing() {
+    let mut director = director();
+    let volley = line(
+        41,
+        "spell",
+        "hero-1",
+        Some(cue(CueKind::Ranged, None, Some("magic_missile"), "force")),
+        &[("goblin_1", true); 3],
+    );
+    director.read(&[&volley], &party(), 0.);
+    let times = [480., 570., 660.];
+    director
+        .landings(&times.map(|at| landing(41, LandingKind::Strike, "goblin_1", at, true, false)));
+    let impacts: Vec<_> = director
+        .due(700., 0.)
+        .into_iter()
+        .filter(|play| play.cause == "strike")
+        .collect();
+    assert_eq!(
+        impacts.iter().map(|play| play.at_ms).collect::<Vec<_>>(),
+        times
+    );
+    let power: f32 = impacts
+        .iter()
+        .map(|play| 10f32.powf(play.gain_db / 10.))
+        .sum();
+    assert!((power - 1.).abs() < 0.01, "combined energy {power}");
 }
 
 #[test]
@@ -530,6 +563,46 @@ fn a_death_falls_after_the_blow_that_felled_it_and_without_one_shortly_after_the
 }
 
 #[test]
+fn a_boot_plays_once_on_the_actual_landing_frame() {
+    let mut director = director();
+    let contacts = [106., 398., 619., 1008.];
+    let mut material = None;
+    for (index, ms) in contacts.into_iter().enumerate() {
+        let point = [index as f32, 0., 1.];
+        director.plant("hero-1", 0., ms, index % 2 == 1, point);
+        let beats: Vec<_> = director
+            .due(ms, 0.)
+            .into_iter()
+            .filter(|play| play.cause == "step")
+            .collect();
+        assert_eq!(beats.len(), 1);
+        assert_eq!(beats[0].at_ms, ms);
+        assert_eq!(beats[0].anchor, crate::audio_cues::Anchor::Point(point));
+        assert_eq!(
+            &beats[0].sound,
+            material.get_or_insert_with(|| beats[0].sound.clone())
+        );
+        assert!(beats[0].visual);
+        assert!(director.due(ms, 0.).iter().all(|p| p.cause != "step"));
+    }
+    director.finish_steps("hero-1", 0., 1100., true);
+    director.finish_steps("hero-1", 0., 1100., true);
+    let gear: Vec<_> = director
+        .due(2000., 0.)
+        .into_iter()
+        .filter(|p| p.cause == "gear" || p.cause == "step")
+        .collect();
+    assert_eq!(gear.len(), 1);
+    assert_eq!(gear[0].sound, "gear_settle");
+    assert_eq!(gear[0].at_ms, 1183.);
+    for ms in [2110., 2400., 2700.] {
+        director.plant("hero-1", 2000., ms, false, [0.; 3]);
+    }
+    director.finish_steps("hero-1", 2000., 2800., false);
+    assert!(director.due(3100., 0.).iter().all(|p| p.cause != "gear"));
+}
+
+#[test]
 fn turns_rounds_and_walks_have_their_sounds() {
     let mut director = director();
     let round = line(8, "round_start", "hero-1", None, &[]);
@@ -625,6 +698,20 @@ fn variants_never_repeat_back_to_back() {
     }
     assert!(seen.iter().all(|seen| *seen), "every variant comes round");
     assert_eq!(variants.pick("single", 1, &mut shuffle), 0);
+}
+
+#[test]
+fn overlapping_damage_rolls_share_one_felt_tumble_without_muting_their_contacts() {
+    let mut limit = VoiceLimit::default();
+    assert!(limit.admit(Bus::Sfx, "felt_roll", 0., 240.).is_ok());
+    for at in [90., 180.] {
+        assert_eq!(
+            limit.admit(Bus::Sfx, "felt_roll", at, at + 240.),
+            Err(DropReason::TooSoon)
+        );
+        assert!(limit.admit(Bus::Sfx, "force_thrum", at, at + 680.).is_ok());
+    }
+    assert!(limit.admit(Bus::Sfx, "felt_roll", 241., 481.).is_ok());
 }
 
 #[test]
@@ -759,4 +846,75 @@ fn a_death_never_sounds_before_the_damage_die_that_decides_it_lands() {
         heard.contains(&("body_fall".to_owned(), after)),
         "{heard:?}"
     );
+}
+
+#[test]
+fn long_strides_have_two_footfalls_and_a_light_stop() {
+    let mut d = director();
+    d.read(&[], &party(), 0.);
+    d.walk("hero-1", 10., 2, 900.);
+    let due = d.due(2000., 0.);
+    assert_eq!(
+        due.iter()
+            .filter(|p| p.cause == "step")
+            .map(|p| p.at_ms)
+            .collect::<Vec<_>>(),
+        [10., 460., 910., 1360.]
+    );
+    assert_eq!(due.iter().filter(|p| p.cause == "gear").count(), 1);
+}
+
+#[test]
+fn bows_draw_release_and_pass_in_order_then_a_miss_can_be_answered_once() {
+    let mut d = director();
+    let attack = line(
+        3,
+        "attack_roll",
+        "hero-1",
+        Some(cue(CueKind::Ranged, Some("longbow"), None, "piercing")),
+        &[("goblin_1", false)],
+    );
+    d.read(&[&attack], &party(), 0.);
+    d.landings(&[landing(
+        3,
+        LandingKind::Strike,
+        "goblin_1",
+        1600.,
+        false,
+        false,
+    )]);
+    d.parts(&[part(3, "missile", 1200., Some(false))]);
+    let due = d.due(2500., 0.);
+    assert_eq!(
+        due.iter()
+            .filter(|p| matches!(p.cause, "draw" | "missile" | "flight" | "strike"))
+            .map(|p| p.sound.as_str())
+            .collect::<Vec<_>>(),
+        ["bow_draw", "bow_release", "arrow_flight", "arrow_miss"]
+    );
+    let answer = due.iter().find(|p| p.cause == "retort").unwrap();
+    assert!(matches!(
+        answer.sound.as_str(),
+        "goblin_cackle" | "taunt_small"
+    ));
+    assert_eq!(answer.anchor, Anchor::Combatant("goblin_1".into()));
+    assert!(answer.at_ms > 1600.);
+    d.landings(&[landing(
+        3,
+        LandingKind::Strike,
+        "hero-1",
+        3900.,
+        false,
+        false,
+    )]);
+    assert!(d.due(5000., 0.).iter().all(|p| p.cause != "retort"));
+}
+
+#[test]
+fn only_substantial_downward_contacts_make_a_die_tap() {
+    use crate::audio_cues::die_contact;
+    assert_eq!(die_contact([367, 267, 305]), Some(1.));
+    assert_eq!(die_contact([301, 298, 300]), None);
+    assert_eq!(die_contact([491, 416, 448]), None);
+    assert_eq!(die_contact([356, 320, 302]), None);
 }

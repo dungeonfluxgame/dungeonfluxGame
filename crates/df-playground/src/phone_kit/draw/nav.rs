@@ -13,14 +13,22 @@ use web_sys::{Document, Element};
 use crate::dom::{append, clear, element, js_message, set_action, text_element};
 #[cfg(debug_assertions)]
 use crate::phone_kit::draw::ensure_style;
+use crate::phone_kit::draw::glyph;
 use crate::phone_kit::draw::{body, screen, shell};
-use crate::phone_kit::nav::{CLOSE_MORE_ACTION, NavAction, PhoneNav, page_action};
-use crate::phone_kit::shell::{EmptyState, MoreControlGroup, MoreLink, TabBar, TabKey};
+use crate::phone_kit::glyph::PhoneGlyph;
+use crate::phone_kit::nav::{
+    CANCEL_CONFIRM_ACTION, CLOSE_MORE_ACTION, MoreConfirm, NavAction, PhoneNav, page_action,
+};
+use crate::phone_kit::shell::{
+    ButtonKind, ButtonSpec, EmptyState, MoreControlGroup, MoreLink, MoreSection, TabBar, TabKey,
+};
 use crate::phone_kit::{AutoNext, PhonePanels, PhoneScreen};
+use crate::seat::screen::SeatTap;
+use crate::seat::wire::LobbyStep;
 use crate::timeline::ErrorSource;
 
-/// The page the demo and the live phone open on.
-const FIRST_PAGE: &str = "story";
+/// The page the demo and the live phone open on: Act, where the player answers the table.
+const FIRST_PAGE: &str = "act";
 /// The class of the demo's page, which `on_action` looks for to know it redraws the demo.
 const DEMO_ROOT_CLASS: &str = "ph-demo-root";
 
@@ -42,23 +50,31 @@ enum Bar {
 fn more_links(bar: Bar) -> Vec<MoreLink> {
     match bar {
         Bar::Live => {
-            crate::pages::screens::live_more_links(crate::pages::screens::LiveMoreInputs {
-                has_paintings: crate::app::pages::has_paintings(),
-                sound_on: crate::app::sound::is_sound_on(),
-                is_host: crate::app::seat::is_host(),
-                in_game: crate::app::seat::in_game(),
-                session_pool_micro_usd: crate::app::seat::session_pool_micro_usd(),
-            })
+            let mut links =
+                crate::pages::screens::live_more_links(crate::pages::screens::LiveMoreInputs {
+                    has_paintings: crate::app::pages::has_paintings(),
+                    sound_on: crate::app::sound::is_sound_on(),
+                    is_host: crate::app::seat::is_host(),
+                    in_game: crate::app::seat::in_game(),
+                    battle_active: crate::app::seat::battle_active(),
+                    session_pool_micro_usd: crate::app::seat::session_pool_micro_usd(),
+                });
+            links.extend(crate::app::seat::host_seat_more_links());
+            links
         }
         Bar::Demo => [
-            ("Make a hero", "create"),
-            ("Look studio", "studio"),
-            ("Battle mode", "battle"),
+            ("Make a hero", "create", PhoneGlyph::Hero),
+            ("Look studio", "studio", PhoneGlyph::Look),
+            ("Battle mode", "battle", PhoneGlyph::Roll),
         ]
         .into_iter()
-        .map(|(label, page)| MoreLink {
+        .map(|(label, page, icon)| MoreLink {
             label: label.to_owned(),
             action: page_action(page),
+            section: MoreSection::Pages,
+            glyph: Some(icon),
+            state: None,
+            danger: false,
         })
         .collect(),
     }
@@ -125,11 +141,157 @@ pub fn live_tabs() -> TabBar {
     tabs_for(&current(), Bar::Live)
 }
 
-/// The scrim under the open "more" sheet: a tap on it closes the sheet.
+/// The scrim under the open "more" sheet or confirm sheet: a tap on it closes the sheet.
 fn scrim(document: &Document) -> Result<Element, JsValue> {
     let scrim = element(document, "div", "ph-more-scrim")?;
     set_action(&scrim, CLOSE_MORE_ACTION)?;
     Ok(scrim)
+}
+
+/// The scrim under an open confirm sheet (sits above the bottom tab bar so tabs never peek).
+fn confirm_scrim(document: &Document) -> Result<Element, JsValue> {
+    let scrim = element(document, "div", "ph-confirm-scrim")?;
+    set_action(&scrim, CANCEL_CONFIRM_ACTION)?;
+    Ok(scrim)
+}
+
+/// An explicit confirmation bottom sheet for high-stakes actions (Leave the table or Shared
+/// Session Compute Authorization), shared by the More sheet and the Lobby.
+pub fn confirm_sheet(
+    document: &Document,
+    kind: MoreConfirm,
+    balance_micro_usd: u64,
+    cap_micro_usd: u64,
+    cancel_action: &str,
+) -> Result<Element, JsValue> {
+    let sheet = element(document, "section", "ph-confirm-sheet")?;
+    sheet.set_attribute("role", "dialog")?;
+    sheet.set_attribute("aria-modal", "true")?;
+    match kind {
+        MoreConfirm::ComputeAuth => {
+            let model = crate::pages::screens::compute_confirm_model(
+                crate::pages::screens::SESSION_COMPUTE_AUTH_CENTS,
+                balance_micro_usd,
+                cap_micro_usd,
+            );
+            append(
+                &sheet,
+                &text_element(
+                    document,
+                    "h2",
+                    "ph-confirm-title",
+                    "Shared Session Compute Authorization",
+                )?,
+            )?;
+            append(
+                &sheet,
+                &text_element(
+                    document,
+                    "p",
+                    "ph-confirm-copy",
+                    &format!(
+                        "Authorize {} of prepaid closed-loop compute credits for this table's \
+                         shared AI narration and imagery. Credits are non-transferable and never \
+                         expire.",
+                        model.amount_text
+                    ),
+                )?,
+            )?;
+            let facts = element(document, "dl", "ph-confirm-facts")?;
+            for (label, value) in [
+                ("Authorization", model.amount_text.as_str()),
+                ("Current session balance", model.balance_text.as_str()),
+                ("Per-session cap", model.cap_text.as_str()),
+            ] {
+                let row = element(document, "div", "ph-confirm-fact")?;
+                append(&row, &text_element(document, "dt", "ph-confirm-dt", label)?)?;
+                append(&row, &text_element(document, "dd", "ph-confirm-dd", value)?)?;
+                append(&facts, &row)?;
+            }
+            append(&sheet, &facts)?;
+            if let Some(reason) = &model.disabled_reason {
+                append(
+                    &sheet,
+                    &text_element(document, "p", "ph-confirm-warn", reason)?,
+                )?;
+            }
+            let actions = element(document, "div", "ph-confirm-actions")?;
+            append(
+                &actions,
+                &shell::button(
+                    document,
+                    &ButtonSpec {
+                        label: "Cancel".to_owned(),
+                        kind: ButtonKind::Secondary,
+                        enabled: true,
+                        reason: None,
+                        action: Some(cancel_action.to_owned()),
+                    },
+                )?,
+            )?;
+            append(
+                &actions,
+                &shell::button(
+                    document,
+                    &ButtonSpec {
+                        label: model.authorize_label,
+                        kind: ButtonKind::Primary,
+                        enabled: model.can_authorize,
+                        reason: None,
+                        action: model
+                            .can_authorize
+                            .then(|| SeatTap::ContributePool(model.amount_cents).action()),
+                    },
+                )?,
+            )?;
+            append(&sheet, &actions)?;
+        }
+        MoreConfirm::Leave => {
+            append(
+                &sheet,
+                &text_element(document, "h2", "ph-confirm-title", "Leave the table?")?,
+            )?;
+            append(
+                &sheet,
+                &text_element(
+                    document,
+                    "p",
+                    "ph-confirm-copy",
+                    "Your hero and progress stay saved with the host. You can rejoin any time \
+                     with the room code.",
+                )?,
+            )?;
+            let actions = element(document, "div", "ph-confirm-actions")?;
+            append(
+                &actions,
+                &shell::button(
+                    document,
+                    &ButtonSpec {
+                        label: "Stay".to_owned(),
+                        kind: ButtonKind::Secondary,
+                        enabled: true,
+                        reason: None,
+                        action: Some(cancel_action.to_owned()),
+                    },
+                )?,
+            )?;
+            append(
+                &actions,
+                &shell::button(
+                    document,
+                    &ButtonSpec {
+                        label: "Leave the table".to_owned(),
+                        kind: ButtonKind::Danger,
+                        enabled: true,
+                        reason: None,
+                        action: Some(SeatTap::Act(LobbyStep::Leave).action()),
+                    },
+                )?,
+            )?;
+            append(&sheet, &actions)?;
+        }
+    }
+    Ok(sheet)
 }
 
 fn schedule(auto: AutoNext, from: String) {
@@ -221,15 +383,80 @@ pub fn paint_live(document: &Document, screen: &Element) -> Result<(), JsValue> 
         let line = element(document, "button", "ph-wait-banner")?;
         line.set_attribute("type", "button")?;
         line.set_attribute("title", &banner.text)?;
+        if let Some((who, media, crop)) = crate::app::pages::resolve_live_portrait(&banner.text) {
+            append(
+                &line,
+                &crate::phone_kit::draw::talk::mini_avatar(
+                    document,
+                    Some(&media),
+                    crop,
+                    &who,
+                    false,
+                )?,
+            )?;
+        }
         append(
             &line,
             &text_element(document, "span", "ph-wait-banner-text", &banner.text)?,
         )?;
+        append(
+            &line,
+            &glyph(document, PhoneGlyph::ChevronRight, "ph-wait-banner-chevron")?,
+        )?;
         set_action(&line, &banner.action)?;
         dock.insert_before(&line, dock.first_child().as_ref())?;
     }
+    if let Some(old) = screen.query_selector(".ph-confirm-scrim")? {
+        old.remove();
+    }
+    if let Some(old) = screen.query_selector(".ph-confirm-sheet")? {
+        old.remove();
+    }
+    if let Some(old) = screen.query_selector(".ph-roll-dock-cta")? {
+        old.remove();
+    }
+    // On Roll, pin a thumb-zone one-tap CTA for any active called check right above the tab bar.
+    if nav.page == crate::pages::sheet::ROLL_PAGE
+        && let Some(view) = crate::app::seat::seat_view()
+        && let Some(called) = view.pending_roll.as_deref()
+        && let Some(dock) = screen.query_selector(".ph-dock")?
+    {
+        let bar = element(document, "div", "ph-roll-dock-cta")?;
+        let mut label = format!("Roll {}", called.title.trim_end_matches(" check"));
+        if let Some(target) = &called.target {
+            label.push_str(&format!(" · {} {}", target.label, target.value));
+        }
+        append(
+            &bar,
+            &shell::button(
+                document,
+                &ButtonSpec {
+                    label,
+                    kind: ButtonKind::Primary,
+                    enabled: true,
+                    reason: None,
+                    action: Some(SeatTap::Roll.action()),
+                },
+            )?,
+        )?;
+        dock.insert_before(&bar, dock.first_child().as_ref())?;
+    }
     if nav.more_open {
         append(screen, &scrim(document)?)?;
+    }
+    if let Some(confirm) = nav.confirm {
+        let balance = crate::app::seat::session_pool_micro_usd().unwrap_or(0);
+        append(screen, &confirm_scrim(document)?)?;
+        append(
+            screen,
+            &confirm_sheet(
+                document,
+                confirm,
+                balance,
+                crate::pages::screens::SESSION_COMPUTE_CAP_MICRO_USD,
+                CANCEL_CONFIRM_ACTION,
+            )?,
+        )?;
     }
     if let Some(old_modal) = screen.query_selector(".ph-clue-gallery-modal")? {
         old_modal.remove();
@@ -274,17 +501,18 @@ pub fn paint_live(document: &Document, screen: &Element) -> Result<(), JsValue> 
                 while let Some(child) = drawn.first_element_child() {
                     append(&sample, &child)?;
                 }
-                // Roll places the one-tap "Roll Initiative" CTA (and any last-roll card above it)
-                // right at the top of the checks panel (`ALPHA-129`).
+                // On Roll, the called check and any last-roll card lead the page; the optional
+                // "Roll Initiative" combat launcher sits after them so it never pushes a called
+                // check below the fold (`ALPHA-129`).
                 if nav.page == crate::pages::sheet::ROLL_PAGE {
-                    if let Some(initiative) = crate::app::seat::roll_initiative_card() {
-                        let banner =
-                            crate::phone_kit::draw::roll::initiative_card(document, &initiative)?;
-                        sample.insert_before(&banner, sample.first_child().as_ref())?;
-                    }
                     if let Some(roll) = crate::app::pages::last_roll() {
                         let card = crate::view::roll::phone_card(document, &roll)?;
                         sample.insert_before(&card, sample.first_child().as_ref())?;
+                    }
+                    if let Some(initiative) = crate::app::seat::roll_initiative_card() {
+                        let banner =
+                            crate::phone_kit::draw::roll::initiative_card(document, &initiative)?;
+                        append(&sample, &banner)?;
                     }
                 }
                 sample.remove_attribute("hidden")?;

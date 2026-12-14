@@ -1,0 +1,37 @@
+{
+  "id": "pike",
+  "class": "polearm",
+  "length_m": 2.5,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "secondary_grip_m": -0.546875,
+  "primary_handle_half_m": [
+    0.053937584,
+    0.045166943
+  ],
+  "secondary_handle_half_m": [
+    0.05550886,
+    0.044558953
+  ],
+  "handle_run_m": [
+    1.3087245,
+    0.48833007
+  ],
+  "tip_offset_m": [
+    -0.018485108,
+    1.1914064,
+    0.00043172666
+  ],
+  "blade_base_m": [
+    0.0,
+    0.6552735,
+    0.0
+  ],
+  "grip_cant_deg": 18.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "back_diagonal"
+}

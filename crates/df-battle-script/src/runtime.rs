@@ -17,6 +17,7 @@ use crate::{
     checkpoint::BattleCheckpoint,
     grid::BattleGrid,
     limits::{COMMAND_QUEUE_CAPACITY, RELOAD_POLL},
+    motion::BattleMotions,
     snapshot::{BattleSnapshot, CONFIG_RESOURCE, PARTY_RESOURCE},
     sync::{HeroBattleState, extract_hero_states},
     trace::{DiceRoll, TickTrace},
@@ -142,7 +143,18 @@ pub struct BattleRuntime {
 impl BattleRuntime {
     /// Loads `scripts/turns.lua` and `scripts/encounter.lua` and starts the battle. A script that
     /// fails does not stop the runtime: its error is in the snapshot and the next tick tries again.
+    /// The battle has no motion database: `host.motion.play` answers `nil, "no_database"`.
     pub fn new(config: BattleConfig) -> Result<Self, BattleError> {
+        Self::start(config, None)
+    }
+
+    /// [`BattleRuntime::new`] with the motion database and weapons data `host.motion` answers
+    /// from, so the scripts' motion cues reach the feed.
+    pub fn with_motions(config: BattleConfig, motions: BattleMotions) -> Result<Self, BattleError> {
+        Self::start(config, Some(motions))
+    }
+
+    fn start(config: BattleConfig, motions: Option<BattleMotions>) -> Result<Self, BattleError> {
         if !config.assets_root.is_dir() {
             return Err(BattleError::InvalidAssetsRoot {
                 path: config.assets_root,
@@ -152,7 +164,7 @@ impl BattleRuntime {
         let (started, started_receiver) = mpsc::channel();
         let owner = std::thread::Builder::new()
             .name("df-battle-script".to_owned())
-            .spawn(move || run_owner(config, receiver, started))
+            .spawn(move || run_owner(config, motions, receiver, started))
             .map_err(|error| BattleError::Start {
                 message: error.to_string(),
             })?;
@@ -279,6 +291,7 @@ impl Drop for BattleRuntime {
 
 fn run_owner(
     config: BattleConfig,
+    motions: Option<BattleMotions>,
     commands: Receiver<Command>,
     started: Sender<Result<(), BattleError>>,
 ) {
@@ -299,6 +312,7 @@ fn run_owner(
         config.seed,
         config.grid,
         reset_resources,
+        motions,
     ) {
         Ok(battle) => battle,
         Err(error) => {

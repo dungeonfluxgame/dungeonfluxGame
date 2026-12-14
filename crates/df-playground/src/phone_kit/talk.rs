@@ -36,13 +36,21 @@ pub struct ThreadLine {
     #[serde(default)]
     pub voice: BubbleTone,
     pub text: String,
+    #[serde(default)]
+    pub portrait: Option<String>,
+    /// The cut of `portrait` showing this speaker's face from a room plate. Never read from
+    /// samples.
+    #[serde(skip)]
+    pub crop: Option<PortraitCrop>,
 }
 
-/// A run of lines by one speaker, so the name stands once above them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A run of lines by one speaker, so the name and portrait stand once above them.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Turn<'a> {
     pub speaker: &'a str,
     pub voice: BubbleTone,
+    pub portrait: Option<&'a str>,
+    pub crop: Option<PortraitCrop>,
     pub lines: Vec<&'a str>,
 }
 
@@ -89,11 +97,24 @@ impl TalkPanel {
         for line in &self.thread {
             match turns.last_mut() {
                 Some(turn) if turn.speaker == line.speaker => turn.lines.push(&line.text),
-                _ => turns.push(Turn {
-                    speaker: &line.speaker,
-                    voice: line.voice,
-                    lines: vec![&line.text],
-                }),
+                _ => {
+                    let matched = self
+                        .cast
+                        .iter()
+                        .find(|member| member.name.eq_ignore_ascii_case(&line.speaker));
+                    let portrait = line
+                        .portrait
+                        .as_deref()
+                        .or_else(|| matched.and_then(|member| member.portrait.as_deref()));
+                    let crop = line.crop.or_else(|| matched.and_then(|member| member.crop));
+                    turns.push(Turn {
+                        speaker: &line.speaker,
+                        voice: line.voice,
+                        portrait,
+                        crop,
+                        lines: vec![&line.text],
+                    });
+                }
             }
         }
         turns

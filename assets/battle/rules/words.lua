@@ -177,6 +177,7 @@ M.TEMPLATES = {
     stunning_strike = "{who} tries a Stunning Strike on {target}",
     stunning_strike_refused = "{who} can't use Stunning Strike[: {reason}]",
     summon_ended = "{who} vanishes[: {reason}]",
+    reinforcement = "{who} joins the enemy ranks from the east",
     summoned = "{summoner} summons {who}",
     superior_defense = "{who} takes up Superior Defense",
     superior_hunters_defense = "{who} uses Superior Hunter's Defense",

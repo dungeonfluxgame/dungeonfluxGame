@@ -7,6 +7,9 @@
 
 use std::collections::HashMap;
 
+mod arrival;
+pub use arrival::{ArrivalFrame, Arrivals, joined_heights, pulse_tiles};
+
 use crate::wire::{DRAPE_POINTS, GridView};
 
 /// The ripple that reveals a new grid spreads from its centre this long.
@@ -52,7 +55,7 @@ pub enum Hold {
 }
 
 /// One transition, for the effect log: `recipe` is `grid:reveal`, `grid:dip`, `grid:dim`,
-/// `grid:return`, `grid:fade_out` or `grid:highlight`.
+/// `grid:return`, `grid:fade_out`, `grid:arrival` or `grid:highlight`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GlowEvent {
     pub recipe: &'static str,
@@ -115,6 +118,7 @@ pub struct GridGlow {
     focus_ms: f64,
     /// The latest move's or area's highlight.
     highlight: Option<Highlight>,
+    pub arrivals: Arrivals,
 }
 
 /// A circle of squares lit for `HIGHLIGHT_MS` from `start_ms`.
@@ -139,6 +143,7 @@ impl Default for GridGlow {
             is_focused: false,
             focus_ms: 0.0,
             highlight: None,
+            arrivals: Arrivals::default(),
         }
     }
 }
@@ -150,6 +155,7 @@ impl GridGlow {
             f32::from(grid.cols) * grid.square_m,
             f32::from(grid.rows) * grid.square_m,
         );
+        self.arrivals.clear();
         self.origin = [
             grid.origin_m[0] + width * 0.5,
             grid.origin_m[2] + depth * 0.5,

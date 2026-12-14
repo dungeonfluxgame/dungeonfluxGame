@@ -1,0 +1,32 @@
+{
+  "id": "light_crossbow",
+  "class": "crossbow",
+  "length_m": 0.78,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "secondary_grip_m": 0.24374999,
+  "primary_handle_half_m": [
+    0.021262744,
+    0.034368426
+  ],
+  "secondary_handle_half_m": [
+    0.018263543,
+    0.02545011
+  ],
+  "handle_run_m": [
+    0.16308202,
+    0.17516217
+  ],
+  "tip_offset_m": [
+    0.0,
+    -0.01286231,
+    0.57890624
+  ],
+  "grip_cant_deg": 0.0,
+  "clamp_offhand_ik": true,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "back_diagonal"
+}

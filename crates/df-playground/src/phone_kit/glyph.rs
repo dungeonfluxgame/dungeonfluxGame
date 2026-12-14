@@ -24,6 +24,20 @@ pub enum PhoneGlyph {
     Warning,
     Wifi,
     Inbox,
+    SoundOn,
+    SoundOff,
+    Compute,
+    Pause,
+    Leave,
+    Credits,
+    Look,
+    ChevronRight,
+    Mic,
+    Send,
+    Check,
+    Trash,
+    Expand,
+    Overflow,
 }
 
 impl PhoneGlyph {
@@ -79,6 +93,77 @@ impl PhoneGlyph {
             }
             Self::Inbox => {
                 r#"<path d="M3 13l3-8h12l3 8v6H3z"/><path d="M3 13h5l1.5 2.5h5L16 13h5"/>"#
+            }
+            Self::SoundOn => {
+                concat!(
+                    r#"<path d="M11 5L6 9H3v6h3l5 4z"/>"#,
+                    r#"<path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>"#,
+                )
+            }
+            Self::SoundOff => {
+                concat!(
+                    r#"<path d="M11 5L6 9H3v6h3l5 4z"/>"#,
+                    r#"<path d="M16 9l5 6M21 9l-5 6"/>"#,
+                )
+            }
+            Self::Compute => {
+                concat!(
+                    r#"<circle cx="12" cy="12" r="8.5"/>"#,
+                    r#"<path d="M12 7v10M9.5 9.8c0-1 1.1-1.8 2.5-1.8s2.5.7 2.5 1.8"#,
+                    r#"c0 2.2-5 1.7-5 4.2 0 1.1 1.1 2 2.5 2s2.5-.8 2.5-2"/>"#,
+                )
+            }
+            Self::Pause => {
+                concat!(
+                    r#"<rect x="6" y="4.5" width="4" height="15" rx="1"/>"#,
+                    r#"<rect x="14" y="4.5" width="4" height="15" rx="1"/>"#,
+                )
+            }
+            Self::Leave => {
+                concat!(
+                    r#"<path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5"/>"#,
+                    r#"<path d="M15 8l4 4-4 4M9 12h10"/>"#,
+                )
+            }
+            Self::Credits => {
+                concat!(
+                    r#"<path d="M6 3h9l4 4v14H6z"/>"#,
+                    r#"<path d="M14 3v5h5M9 12h6M9 16h4"/>"#,
+                )
+            }
+            Self::Look => {
+                concat!(
+                    r#"<path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12z"/>"#,
+                    r#"<circle cx="12" cy="12" r="2.8"/>"#,
+                )
+            }
+            Self::ChevronRight => r#"<path d="M9 6l6 6-6 6"/>"#,
+            Self::Mic => {
+                concat!(
+                    r#"<rect x="9" y="3" width="6" height="11" rx="3"/>"#,
+                    r#"<path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5M9 21.5h6"/>"#,
+                )
+            }
+            Self::Send => r#"<path d="M21 3L10 14M21 3l-7 18-4-7-7-4z"/>"#,
+            Self::Check => r#"<path d="M5 12.5l4.5 4.5L19 7.5"/>"#,
+            Self::Trash => {
+                concat!(
+                    r#"<path d="M4 7h16M9.5 7V4.5h5V7"/>"#,
+                    r#"<path d="M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/>"#,
+                )
+            }
+            Self::Expand => {
+                concat!(
+                    r#"<path d="M15 4h5v5M9 20H4v-5"/>"#,
+                    r#"<path d="M20 4l-6 6M4 20l6-6"/>"#,
+                )
+            }
+            Self::Overflow => {
+                concat!(
+                    r#"<circle cx="12" cy="5.5" r="1.4"/>"#,
+                    r#"<circle cx="12" cy="12" r="1.4"/>"#,
+                    r#"<circle cx="12" cy="18.5" r="1.4"/>"#,
+                )
             }
         }
     }

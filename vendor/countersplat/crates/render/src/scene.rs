@@ -545,6 +545,7 @@ fn assemble(
         Some(crate::sort::SplatTextures {
             scales: &views["scales"],
             codebook: &views["sogCodebook"],
+            quats: &views["quats"],
             width: splat_width,
         }),
     );

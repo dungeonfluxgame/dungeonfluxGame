@@ -1,0 +1,27 @@
+{
+  "id": "wand",
+  "class": "wand",
+  "length_m": 0.38,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.009675504,
+    0.010127839
+  ],
+  "handle_run_m": [
+    0.05046875,
+    0.26421875
+  ],
+  "tip_offset_m": [
+    -0.002322559,
+    0.32953125,
+    0.00062681554
+  ],
+  "grip_cant_deg": 22.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "right_hip"
+}

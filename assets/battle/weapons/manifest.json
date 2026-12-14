@@ -1,31 +1,40 @@
 {
   "meshes": {
-    "battleaxe": {
-      "file": "battleaxe.glb",
+    "club": {
+      "file": "club.glb",
       "meta": {
-        "id": "battleaxe",
+        "id": "club",
         "class": "one_handed_hafted",
-        "length_m": 0.8,
+        "length_m": 0.58,
         "primary_grip_m": [
           0.0,
           0.0,
           0.0
         ],
+        "primary_handle_half_m": [
+          0.027023481,
+          0.02689432
+        ],
+        "handle_run_m": [
+          0.13145968,
+          0.2402539
+        ],
         "tip_offset_m": [
-          -0.000015015124,
-          0.46749994,
-          0.15438655
+          0.002228804,
+          0.3947625,
+          0.0900066
         ],
         "blade_base_m": [
           0.0,
-          0.29218748,
+          0.24672656,
           0.0
         ],
         "grip_cant_deg": 0.0,
         "clamp_offhand_ik": false,
         "default_active_socket": "right_hand",
         "default_stow_socket": "left_hip"
-      }
+      },
+      "high_poly_file": "high/club.glb"
     },
     "dagger": {
       "file": "dagger.glb",
@@ -38,105 +47,71 @@
           0.0,
           0.0
         ],
+        "primary_handle_half_m": [
+          0.013637839,
+          0.012794569
+        ],
+        "handle_run_m": [
+          0.09288713,
+          0.05348047
+        ],
         "tip_offset_m": [
-          -0.002216973,
-          0.30093753,
-          -0.00032832575
+          -0.0020337063,
+          0.2671875,
+          -0.002718986
         ],
         "blade_base_m": [
           0.0,
-          0.073125005,
+          0.04500001,
           0.0
         ],
         "grip_cant_deg": 10.0,
         "clamp_offhand_ik": false,
         "default_active_socket": "right_hand",
         "default_stow_socket": "right_hip"
-      }
+      },
+      "high_poly_file": "high/dagger.glb"
     },
-    "greataxe": {
-      "file": "greataxe.glb",
+    "greatclub": {
+      "file": "greatclub.glb",
       "meta": {
-        "id": "greataxe",
+        "id": "greatclub",
         "class": "two_handed_hafted",
-        "length_m": 1.38,
+        "length_m": 1.25,
         "primary_grip_m": [
           0.0,
           0.0,
           0.0
         ],
-        "secondary_grip_m": -0.36,
+        "secondary_grip_m": -0.3515625,
+        "primary_handle_half_m": [
+          0.029076342,
+          0.030826807
+        ],
+        "secondary_handle_half_m": [
+          0.034279346,
+          0.043693326
+        ],
+        "handle_run_m": [
+          0.4752685,
+          0.10669293
+        ],
         "tip_offset_m": [
-          -0.0022996217,
-          0.48386243,
-          0.33498353
+          0.010712933,
+          0.59296876,
+          0.099128895
         ],
         "blade_base_m": [
           0.0,
-          0.30241403,
+          0.37060547,
           0.0
         ],
         "grip_cant_deg": 0.0,
         "clamp_offhand_ik": false,
         "default_active_socket": "right_hand",
         "default_stow_socket": "back_diagonal"
-      }
-    },
-    "greatsword": {
-      "file": "greatsword.glb",
-      "meta": {
-        "id": "greatsword",
-        "class": "two_handed_blade",
-        "length_m": 1.42,
-        "primary_grip_m": [
-          0.0,
-          0.0,
-          0.0
-        ],
-        "secondary_grip_m": -0.18,
-        "tip_offset_m": [
-          -0.0031212955,
-          1.2092187,
-          0.00056797726
-        ],
-        "blade_base_m": [
-          0.0,
-          0.17749996,
-          0.0
-        ],
-        "grip_cant_deg": 12.0,
-        "clamp_offhand_ik": true,
-        "default_active_socket": "right_hand",
-        "default_stow_socket": "back_diagonal"
-      }
-    },
-    "halberd": {
-      "file": "halberd.glb",
-      "meta": {
-        "id": "halberd",
-        "class": "polearm",
-        "length_m": 2.2,
-        "primary_grip_m": [
-          0.0,
-          0.0,
-          0.0
-        ],
-        "secondary_grip_m": -0.616,
-        "tip_offset_m": [
-          0.005372302,
-          0.7390626,
-          -0.022544418
-        ],
-        "blade_base_m": [
-          0.0,
-          0.4468751,
-          0.0
-        ],
-        "grip_cant_deg": 18.0,
-        "clamp_offhand_ik": false,
-        "default_active_socket": "right_hand",
-        "default_stow_socket": "back_diagonal"
-      }
+      },
+      "high_poly_file": "high/greatclub.glb"
     },
     "handaxe": {
       "file": "handaxe.glb",
@@ -149,108 +124,106 @@
           0.0,
           0.0
         ],
+        "primary_handle_half_m": [
+          0.015927842,
+          0.018276569
+        ],
+        "handle_run_m": [
+          0.09267107,
+          0.18853769
+        ],
         "tip_offset_m": [
-          -0.0025045539,
-          0.26276252,
-          0.08564711
+          -1.2149425e-05,
+          0.2858625,
+          0.066595696
         ],
         "blade_base_m": [
           0.0,
-          0.18375002,
+          0.17866407,
           0.0
         ],
         "grip_cant_deg": 0.0,
         "clamp_offhand_ik": false,
         "default_active_socket": "right_hand",
         "default_stow_socket": "left_hip"
-      }
+      },
+      "high_poly_file": "high/handaxe.glb"
     },
-    "light_crossbow": {
-      "file": "light_crossbow.glb",
+    "javelin": {
+      "file": "javelin.glb",
       "meta": {
-        "id": "light_crossbow",
-        "class": "crossbow",
-        "length_m": 0.78,
+        "id": "javelin",
+        "class": "thrown",
+        "length_m": 1.2,
         "primary_grip_m": [
           0.0,
           0.0,
           0.0
         ],
-        "secondary_grip_m": 0.22,
-        "tip_offset_m": [
-          0.0,
-          0.01625547,
-          0.6398437
+        "primary_handle_half_m": [
+          0.017991208,
+          0.018119376
         ],
-        "grip_cant_deg": 0.0,
-        "clamp_offhand_ik": true,
-        "default_active_socket": "right_hand",
-        "default_stow_socket": "back_diagonal"
-      }
-    },
-    "longbow": {
-      "file": "longbow.glb",
-      "meta": {
-        "id": "longbow",
-        "class": "bow",
-        "length_m": 1.68,
-        "primary_grip_m": [
-          0.0,
-          0.0,
-          0.0
+        "handle_run_m": [
+          0.3092621,
+          0.32800525
         ],
         "tip_offset_m": [
-          0.0,
-          0.04,
-          0.06
-        ],
-        "bowstring_top_m": [
-          0.027777515,
-          0.6813917,
-          -0.116846174
-        ],
-        "bowstring_bottom_m": [
-          0.02472548,
-          -0.83850986,
-          -0.11632588
-        ],
-        "bowstring_nock_m": [
-          0.026251499,
-          -0.07855907,
-          -0.11658603
-        ],
-        "grip_cant_deg": 0.0,
-        "clamp_offhand_ik": false,
-        "default_active_socket": "left_hand",
-        "default_stow_socket": "back_center"
-      }
-    },
-    "longsword": {
-      "file": "longsword.glb",
-      "meta": {
-        "id": "longsword",
-        "class": "one_handed_blade",
-        "length_m": 1.04,
-        "primary_grip_m": [
-          0.0,
-          0.0,
-          0.0
-        ],
-        "tip_offset_m": [
-          -0.0010965149,
-          0.85312486,
-          0.0021433756
+          0.003601259,
+          0.89062494,
+          -0.0007581231
         ],
         "blade_base_m": [
           0.0,
-          0.11374998,
+          0.28,
           0.0
         ],
-        "grip_cant_deg": 14.0,
+        "grip_cant_deg": 8.0,
         "clamp_offhand_ik": false,
         "default_active_socket": "right_hand",
         "default_stow_socket": "left_hip"
-      }
+      },
+      "high_poly_file": "high/javelin.glb",
+      "girth": [
+        0.5,
+        0.5
+      ]
+    },
+    "light_hammer": {
+      "file": "light_hammer.glb",
+      "meta": {
+        "id": "light_hammer",
+        "class": "one_handed_hafted",
+        "length_m": 0.38,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.015993334,
+          0.012425439
+        ],
+        "handle_run_m": [
+          0.085897215,
+          0.16290851
+        ],
+        "tip_offset_m": [
+          -0.00012001279,
+          0.2586375,
+          0.051230516
+        ],
+        "blade_base_m": [
+          0.0,
+          0.16164844,
+          0.0
+        ],
+        "grip_cant_deg": 0.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "left_hip"
+      },
+      "high_poly_file": "high/light_hammer.glb"
     },
     "mace": {
       "file": "mace.glb",
@@ -263,49 +236,30 @@
           0.0,
           0.0
         ],
+        "primary_handle_half_m": [
+          0.017586604,
+          0.017479423
+        ],
+        "handle_run_m": [
+          0.090485334,
+          0.111776
+        ],
         "tip_offset_m": [
-          0.0010733358,
-          0.45347506,
-          0.13853143
+          0.0007260435,
+          0.472175,
+          0.1255665
         ],
         "blade_base_m": [
           0.0,
-          0.32937503,
+          0.2951094,
           0.0
         ],
         "grip_cant_deg": 0.0,
         "clamp_offhand_ik": false,
         "default_active_socket": "right_hand",
         "default_stow_socket": "left_hip"
-      }
-    },
-    "maul": {
-      "file": "maul.glb",
-      "meta": {
-        "id": "maul",
-        "class": "two_handed_hafted",
-        "length_m": 1.35,
-        "primary_grip_m": [
-          0.0,
-          0.0,
-          0.0
-        ],
-        "secondary_grip_m": -0.36,
-        "tip_offset_m": [
-          0.0032350975,
-          0.5847187,
-          0.2751822
-        ],
-        "blade_base_m": [
-          0.0,
-          0.3796875,
-          0.0
-        ],
-        "grip_cant_deg": 0.0,
-        "clamp_offhand_ik": false,
-        "default_active_socket": "right_hand",
-        "default_stow_socket": "back_diagonal"
-      }
+      },
+      "high_poly_file": "high/mace.glb"
     },
     "quarterstaff": {
       "file": "quarterstaff.glb",
@@ -318,17 +272,708 @@
           0.0,
           0.0
         ],
-        "secondary_grip_m": -0.42,
+        "secondary_grip_m": -0.41015622,
+        "primary_handle_half_m": [
+          0.040676318,
+          0.04317595
+        ],
+        "secondary_handle_half_m": [
+          0.025985893,
+          0.027138561
+        ],
+        "handle_run_m": [
+          0.8338343,
+          0.7518178
+        ],
         "tip_offset_m": [
-          0.0034658685,
-          0.7246094,
-          0.032072086
+          -0.002771999,
+          0.8339843,
+          -0.0017045868
         ],
         "grip_cant_deg": 6.0,
         "clamp_offhand_ik": false,
         "default_active_socket": "right_hand",
         "default_stow_socket": "back_diagonal"
-      }
+      },
+      "high_poly_file": "high/quarterstaff.glb",
+      "girth": [
+        0.42,
+        0.28
+      ]
+    },
+    "sickle": {
+      "file": "sickle.glb",
+      "meta": {
+        "id": "sickle",
+        "class": "one_handed_blade",
+        "length_m": 0.44,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.020251237,
+          0.016896054
+        ],
+        "handle_run_m": [
+          0.113479964,
+          0.23039871
+        ],
+        "tip_offset_m": [
+          0.0010832193,
+          0.3265625,
+          -0.005517246
+        ],
+        "blade_base_m": [
+          0.0,
+          0.082499996,
+          0.0
+        ],
+        "grip_cant_deg": 14.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "left_hip"
+      },
+      "high_poly_file": "high/sickle.glb"
+    },
+    "spear": {
+      "file": "spear.glb",
+      "meta": {
+        "id": "spear",
+        "class": "polearm",
+        "length_m": 1.9,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "secondary_grip_m": -0.5640625,
+        "primary_handle_half_m": [
+          0.04592783,
+          0.038276497
+        ],
+        "secondary_handle_half_m": [
+          0.04180678,
+          0.038281944
+        ],
+        "handle_run_m": [
+          1.0264902,
+          0.2529034
+        ],
+        "tip_offset_m": [
+          0.0012521249,
+          0.8757812,
+          -0.005109598
+        ],
+        "blade_base_m": [
+          0.0,
+          0.23,
+          0.0
+        ],
+        "grip_cant_deg": 18.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "back_diagonal"
+      },
+      "high_poly_file": "high/spear.glb",
+      "girth": [
+        0.28,
+        0.3
+      ]
+    },
+    "dart": {
+      "file": "dart.glb",
+      "meta": {
+        "id": "dart",
+        "class": "thrown",
+        "length_m": 0.26,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.018657971,
+          0.025346806
+        ],
+        "handle_run_m": [
+          0.06701132,
+          0.19291137
+        ],
+        "tip_offset_m": [
+          -0.0015062544,
+          0.19296874,
+          -0.0020620953
+        ],
+        "blade_base_m": [
+          0.0,
+          0.13507812,
+          0.0
+        ],
+        "grip_cant_deg": 8.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "left_hip"
+      },
+      "high_poly_file": "high/dart.glb"
+    },
+    "light_crossbow": {
+      "file": "light_crossbow.glb",
+      "meta": {
+        "id": "light_crossbow",
+        "class": "crossbow",
+        "length_m": 0.78,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "secondary_grip_m": 0.24374999,
+        "primary_handle_half_m": [
+          0.021262744,
+          0.034368426
+        ],
+        "secondary_handle_half_m": [
+          0.018263543,
+          0.02545011
+        ],
+        "handle_run_m": [
+          0.16308202,
+          0.17516217
+        ],
+        "tip_offset_m": [
+          0.0,
+          -0.01286231,
+          0.57890624
+        ],
+        "grip_cant_deg": 0.0,
+        "clamp_offhand_ik": true,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "back_diagonal"
+      },
+      "high_poly_file": "high/light_crossbow.glb"
+    },
+    "shortbow": {
+      "file": "shortbow.glb",
+      "meta": {
+        "id": "shortbow",
+        "class": "bow",
+        "length_m": 1.2,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.040858053,
+          0.044466753
+        ],
+        "handle_run_m": [
+          0.61008745,
+          0.59131557
+        ],
+        "tip_offset_m": [
+          0.0,
+          0.04,
+          0.06
+        ],
+        "bowstring_top_m": [
+          -0.028842874,
+          0.5261006,
+          -0.040423833
+        ],
+        "bowstring_bottom_m": [
+          -0.023083622,
+          -0.5411735,
+          -0.03748743
+        ],
+        "bowstring_nock_m": [
+          -0.025963247,
+          -0.007536471,
+          -0.03895563
+        ],
+        "grip_cant_deg": 0.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "left_hand",
+        "default_stow_socket": "back_center"
+      },
+      "high_poly_file": "high/shortbow.glb"
+    },
+    "sling": {
+      "file": "sling.glb",
+      "meta": {
+        "id": "sling",
+        "class": "thrown",
+        "length_m": 0.32,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.0074583534,
+          0.010102959
+        ],
+        "handle_run_m": [
+          0.077470034,
+          0.052479703
+        ],
+        "tip_offset_m": [
+          -0.0019366158,
+          0.24250002,
+          -0.0017065324
+        ],
+        "blade_base_m": [
+          0.0,
+          0.16975002,
+          0.0
+        ],
+        "grip_cant_deg": 8.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "left_hip"
+      },
+      "high_poly_file": "high/sling.glb"
+    },
+    "battleaxe": {
+      "file": "battleaxe.glb",
+      "meta": {
+        "id": "battleaxe",
+        "class": "one_handed_hafted",
+        "length_m": 0.8,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.023092642,
+          0.023767991
+        ],
+        "handle_run_m": [
+          0.17440751,
+          0.34280097
+        ],
+        "tip_offset_m": [
+          -5.203895e-05,
+          0.5445,
+          0.12252166
+        ],
+        "blade_base_m": [
+          0.0,
+          0.34031248,
+          0.0
+        ],
+        "grip_cant_deg": 0.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "left_hip"
+      },
+      "high_poly_file": "high/battleaxe.glb"
+    },
+    "flail": {
+      "file": "flail.glb",
+      "meta": {
+        "id": "flail",
+        "class": "one_handed_hafted",
+        "length_m": 0.76,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.016904246,
+          0.023616523
+        ],
+        "handle_run_m": [
+          0.17211092,
+          0.421375
+        ],
+        "tip_offset_m": [
+          0.00084690226,
+          0.5172749,
+          0.09337253
+        ],
+        "blade_base_m": [
+          0.0,
+          0.41562492,
+          0.0
+        ],
+        "grip_cant_deg": 0.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "left_hip"
+      },
+      "high_poly_file": "high/flail.glb"
+    },
+    "glaive": {
+      "file": "glaive.glb",
+      "meta": {
+        "id": "glaive",
+        "class": "polearm",
+        "length_m": 2.15,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "secondary_grip_m": -0.5375,
+        "primary_handle_half_m": [
+          0.040493272,
+          0.040878937
+        ],
+        "secondary_handle_half_m": [
+          0.04589212,
+          0.044271745
+        ],
+        "handle_run_m": [
+          0.65507394,
+          0.050390303
+        ],
+        "tip_offset_m": [
+          -0.010831792,
+          1.494922,
+          -0.063643634
+        ],
+        "blade_base_m": [
+          0.0,
+          0.9742188,
+          0.0
+        ],
+        "grip_cant_deg": 18.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "back_diagonal"
+      },
+      "high_poly_file": "high/glaive.glb"
+    },
+    "greataxe": {
+      "file": "greataxe.glb",
+      "meta": {
+        "id": "greataxe",
+        "class": "two_handed_hafted",
+        "length_m": 1.38,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "secondary_grip_m": -0.36656255,
+        "primary_handle_half_m": [
+          0.027556825,
+          0.029091442
+        ],
+        "secondary_handle_half_m": [
+          0.04029022,
+          0.04067395
+        ],
+        "handle_run_m": [
+          0.5711217,
+          0.053879403
+        ],
+        "tip_offset_m": [
+          0.0025878237,
+          0.7651868462562561,
+          0.3050962
+        ],
+        "blade_base_m": [
+          0.0,
+          0.42100787,
+          0.0
+        ],
+        "grip_cant_deg": 0.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "back_diagonal"
+      },
+      "high_poly_file": "high/greataxe.glb",
+      "girth": [
+        0.5,
+        0.48
+      ]
+    },
+    "greatsword": {
+      "file": "greatsword.glb",
+      "meta": {
+        "id": "greatsword",
+        "class": "two_handed_blade",
+        "length_m": 1.42,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "secondary_grip_m": -0.17749998,
+        "primary_handle_half_m": [
+          0.031247243,
+          0.029009264
+        ],
+        "secondary_handle_half_m": [
+          0.031721156,
+          0.027575195
+        ],
+        "handle_run_m": [
+          0.23331815,
+          0.05555194
+        ],
+        "tip_offset_m": [
+          0.0020577025,
+          1.0760937,
+          -0.0024634837
+        ],
+        "blade_base_m": [
+          0.0,
+          0.13312498,
+          0.0
+        ],
+        "grip_cant_deg": 12.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "back_diagonal"
+      },
+      "high_poly_file": "high/greatsword.glb"
+    },
+    "halberd": {
+      "file": "halberd.glb",
+      "meta": {
+        "id": "halberd",
+        "class": "polearm",
+        "length_m": 2.2,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "secondary_grip_m": -0.54999995,
+        "primary_handle_half_m": [
+          0.057691783,
+          0.035844162
+        ],
+        "secondary_handle_half_m": [
+          0.045007452,
+          0.030886043
+        ],
+        "handle_run_m": [
+          1.113169,
+          0.085628375
+        ],
+        "tip_offset_m": [
+          -0.0018785415,
+          1.0828124,
+          -0.017892834
+        ],
+        "blade_base_m": [
+          0.0,
+          0.59554684,
+          0.0
+        ],
+        "grip_cant_deg": 18.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "back_diagonal"
+      },
+      "high_poly_file": "high/halberd.glb",
+      "girth": [
+        0.55,
+        0.65
+      ]
+    },
+    "lance": {
+      "file": "lance.glb",
+      "meta": {
+        "id": "lance",
+        "class": "polearm",
+        "length_m": 2.45,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "secondary_grip_m": -0.5359375,
+        "primary_handle_half_m": [
+          0.068580754,
+          0.068905696
+        ],
+        "secondary_handle_half_m": [
+          0.06426565,
+          0.06513833
+        ],
+        "handle_run_m": [
+          1.3208238,
+          0.17228137
+        ],
+        "tip_offset_m": [
+          -0.017183341,
+          1.1292969,
+          0.003407364
+        ],
+        "blade_base_m": [
+          0.0,
+          0.6211133,
+          0.0
+        ],
+        "grip_cant_deg": 18.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "back_diagonal"
+      },
+      "high_poly_file": "high/lance.glb"
+    },
+    "longsword": {
+      "file": "longsword.glb",
+      "meta": {
+        "id": "longsword",
+        "class": "one_handed_blade",
+        "length_m": 1.04,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.026175503,
+          0.026819192
+        ],
+        "handle_run_m": [
+          0.15426919,
+          0.05683602
+        ],
+        "tip_offset_m": [
+          0.00622351,
+          0.82062495,
+          0.00092201354
+        ],
+        "blade_base_m": [
+          0.0,
+          0.113749996,
+          0.0
+        ],
+        "grip_cant_deg": 14.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "left_hip"
+      },
+      "high_poly_file": "high/longsword.glb"
+    },
+    "maul": {
+      "file": "maul.glb",
+      "meta": {
+        "id": "maul",
+        "class": "two_handed_hafted",
+        "length_m": 1.35,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "secondary_grip_m": -0.3585938,
+        "primary_handle_half_m": [
+          0.04173289,
+          0.041376013
+        ],
+        "secondary_handle_half_m": [
+          0.038455546,
+          0.036213182
+        ],
+        "handle_run_m": [
+          0.60123855,
+          0.13712458
+        ],
+        "tip_offset_m": [
+          0.003082583,
+          0.5475938,
+          0.19021513
+        ],
+        "blade_base_m": [
+          0.0,
+          0.34224612,
+          0.0
+        ],
+        "grip_cant_deg": 0.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "back_diagonal"
+      },
+      "high_poly_file": "high/maul.glb"
+    },
+    "morningstar": {
+      "file": "morningstar.glb",
+      "meta": {
+        "id": "morningstar",
+        "class": "one_handed_hafted",
+        "length_m": 0.78,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.020509167,
+          0.020357845
+        ],
+        "handle_run_m": [
+          0.11644115,
+          0.28803864
+        ],
+        "tip_offset_m": [
+          0.0006284284,
+          0.5308875,
+          0.094111115
+        ],
+        "blade_base_m": [
+          0.0,
+          0.3318047,
+          0.0
+        ],
+        "grip_cant_deg": 0.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "left_hip"
+      },
+      "high_poly_file": "high/morningstar.glb"
+    },
+    "pike": {
+      "file": "pike.glb",
+      "meta": {
+        "id": "pike",
+        "class": "polearm",
+        "length_m": 2.5,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "secondary_grip_m": -0.546875,
+        "primary_handle_half_m": [
+          0.053937584,
+          0.045166943
+        ],
+        "secondary_handle_half_m": [
+          0.05550886,
+          0.044558953
+        ],
+        "handle_run_m": [
+          1.3087245,
+          0.48833007
+        ],
+        "tip_offset_m": [
+          -0.018485108,
+          1.1914064,
+          0.00043172666
+        ],
+        "blade_base_m": [
+          0.0,
+          0.6552735,
+          0.0
+        ],
+        "grip_cant_deg": 18.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "back_diagonal"
+      },
+      "high_poly_file": "high/pike.glb"
     },
     "rapier": {
       "file": "rapier.glb",
@@ -341,21 +986,30 @@
           0.0,
           0.0
         ],
+        "primary_handle_half_m": [
+          0.025832009,
+          0.026127601
+        ],
+        "handle_run_m": [
+          0.09070343,
+          0.057720363
+        ],
         "tip_offset_m": [
-          -0.00039885278,
-          0.9357812,
-          0.0012103649
+          -0.004161352,
+          0.8695312,
+          -0.029169574
         ],
         "blade_base_m": [
           0.0,
-          0.23187499,
+          0.099375024,
           0.0
         ],
         "grip_cant_deg": 14.0,
         "clamp_offhand_ik": false,
         "default_active_socket": "right_hand",
         "default_stow_socket": "left_hip"
-      }
+      },
+      "high_poly_file": "high/rapier.glb"
     },
     "scimitar": {
       "file": "scimitar.glb",
@@ -368,21 +1022,440 @@
           0.0,
           0.0
         ],
+        "primary_handle_half_m": [
+          0.02650709,
+          0.034119897
+        ],
+        "handle_run_m": [
+          0.19260162,
+          0.046490047
+        ],
         "tip_offset_m": [
-          0.003922628,
-          0.6651563,
-          0.10140286
+          0.005749971,
+          0.66515625,
+          -0.030782083
         ],
         "blade_base_m": [
           0.0,
-          0.06718753,
+          0.1075,
           0.0
         ],
         "grip_cant_deg": 14.0,
         "clamp_offhand_ik": false,
         "default_active_socket": "right_hand",
         "default_stow_socket": "left_hip"
-      }
+      },
+      "high_poly_file": "high/scimitar.glb"
+    },
+    "shortsword": {
+      "file": "shortsword.glb",
+      "meta": {
+        "id": "shortsword",
+        "class": "one_handed_blade",
+        "length_m": 0.68,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.027790746,
+          0.025773924
+        ],
+        "handle_run_m": [
+          0.14347759,
+          0.047825865
+        ],
+        "tip_offset_m": [
+          0.004743485,
+          0.53656256,
+          -0.0014700992
+        ],
+        "blade_base_m": [
+          0.0,
+          0.08500002,
+          0.0
+        ],
+        "grip_cant_deg": 14.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "left_hip"
+      },
+      "high_poly_file": "high/shortsword.glb"
+    },
+    "trident": {
+      "file": "trident.glb",
+      "meta": {
+        "id": "trident",
+        "class": "polearm",
+        "length_m": 1.95,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "secondary_grip_m": -0.54843754,
+        "primary_handle_half_m": [
+          0.035354912,
+          0.036021356
+        ],
+        "secondary_handle_half_m": [
+          0.039318606,
+          0.042318054
+        ],
+        "handle_run_m": [
+          0.99027866,
+          0.13711551
+        ],
+        "tip_offset_m": [
+          -0.0006278289,
+          0.9597656,
+          -0.01757682
+        ],
+        "blade_base_m": [
+          0.0,
+          0.5278711,
+          0.0
+        ],
+        "grip_cant_deg": 18.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "back_diagonal"
+      },
+      "high_poly_file": "high/trident.glb"
+    },
+    "warhammer": {
+      "file": "warhammer.glb",
+      "meta": {
+        "id": "warhammer",
+        "class": "one_handed_hafted",
+        "length_m": 0.78,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.022232601,
+          0.020996157
+        ],
+        "handle_run_m": [
+          0.25029227,
+          0.18924537
+        ],
+        "tip_offset_m": [
+          0.00025015688,
+          0.46653745,
+          0.13571757
+        ],
+        "blade_base_m": [
+          0.0,
+          0.29158592,
+          0.0
+        ],
+        "grip_cant_deg": 0.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "left_hip"
+      },
+      "high_poly_file": "high/warhammer.glb"
+    },
+    "war_pick": {
+      "file": "war_pick.glb",
+      "meta": {
+        "id": "war_pick",
+        "class": "one_handed_hafted",
+        "length_m": 0.74,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.022737019,
+          0.018701663
+        ],
+        "handle_run_m": [
+          0.12161938,
+          0.28377855
+        ],
+        "tip_offset_m": [
+          -0.0015351181,
+          0.5036625,
+          0.014810331
+        ],
+        "blade_base_m": [
+          0.0,
+          0.3147891,
+          0.0
+        ],
+        "grip_cant_deg": 0.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "left_hip"
+      },
+      "high_poly_file": "high/war_pick.glb"
+    },
+    "whip": {
+      "file": "whip.glb",
+      "meta": {
+        "id": "whip",
+        "class": "one_handed_blade",
+        "length_m": 0.36,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.024938887,
+          0.05444419
+        ],
+        "handle_run_m": [
+          0.09288726,
+          0.26740274
+        ],
+        "tip_offset_m": [
+          0.007743118,
+          0.2671875,
+          0.022240164
+        ],
+        "blade_base_m": [
+          0.0,
+          0.061875008,
+          0.0
+        ],
+        "grip_cant_deg": 14.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "left_hip"
+      },
+      "high_poly_file": "high/whip.glb"
+    },
+    "blowgun": {
+      "file": "blowgun.glb",
+      "meta": {
+        "id": "blowgun",
+        "class": "wand",
+        "length_m": 0.7,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.028510228,
+          0.029425481
+        ],
+        "handle_run_m": [
+          0.09291357,
+          0.6066709
+        ],
+        "tip_offset_m": [
+          -0.0005226996,
+          0.6070313,
+          -0.0018711687
+        ],
+        "grip_cant_deg": 22.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "right_hip"
+      },
+      "high_poly_file": "high/blowgun.glb"
+    },
+    "hand_crossbow": {
+      "file": "hand_crossbow.glb",
+      "meta": {
+        "id": "hand_crossbow",
+        "class": "crossbow",
+        "length_m": 0.42,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "secondary_grip_m": 0.14437501,
+        "primary_handle_half_m": [
+          0.01974953,
+          0.036702715
+        ],
+        "secondary_handle_half_m": [
+          0.030355021,
+          0.028573949
+        ],
+        "handle_run_m": [
+          0.16742179,
+          0.18711847
+        ],
+        "tip_offset_m": [
+          0.0,
+          -0.06537627,
+          0.25265628
+        ],
+        "grip_cant_deg": 0.0,
+        "clamp_offhand_ik": true,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "back_diagonal"
+      },
+      "high_poly_file": "high/hand_crossbow.glb"
+    },
+    "heavy_crossbow": {
+      "file": "heavy_crossbow.glb",
+      "meta": {
+        "id": "heavy_crossbow",
+        "class": "crossbow",
+        "length_m": 0.92,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "secondary_grip_m": 0.21562502,
+        "primary_handle_half_m": [
+          0.02194313,
+          0.04494933
+        ],
+        "secondary_handle_half_m": [
+          0.02316205,
+          0.036456276
+        ],
+        "handle_run_m": [
+          0.2371583,
+          0.06467953
+        ],
+        "tip_offset_m": [
+          0.0,
+          0.040989734,
+          0.6828126
+        ],
+        "grip_cant_deg": 0.0,
+        "clamp_offhand_ik": true,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "back_diagonal"
+      },
+      "high_poly_file": "high/heavy_crossbow.glb"
+    },
+    "longbow": {
+      "file": "longbow.glb",
+      "meta": {
+        "id": "longbow",
+        "class": "bow",
+        "length_m": 1.68,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.043455802,
+          0.042902507
+        ],
+        "handle_run_m": [
+          0.800625,
+          0.87937504
+        ],
+        "tip_offset_m": [
+          0.0,
+          0.04,
+          0.06
+        ],
+        "bowstring_top_m": [
+          0.00050947256,
+          0.8793750405311584,
+          -0.085069224
+        ],
+        "bowstring_bottom_m": [
+          -0.004674073,
+          -0.8006249666213989,
+          -0.10498319
+        ],
+        "bowstring_nock_m": [
+          -0.0020823001,
+          0.041594148,
+          -0.09502621
+        ],
+        "grip_cant_deg": 0.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "left_hand",
+        "default_stow_socket": "back_center"
+      },
+      "high_poly_file": "high/longbow.glb",
+      "girth": [
+        0.26,
+        0.3
+      ]
+    },
+    "musket": {
+      "file": "musket.glb",
+      "meta": {
+        "id": "musket",
+        "class": "crossbow",
+        "length_m": 1.18,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "secondary_grip_m": 0.22125006,
+        "primary_handle_half_m": [
+          0.038295835,
+          0.04261944
+        ],
+        "secondary_handle_half_m": [
+          0.056499794,
+          0.048412457
+        ],
+        "handle_run_m": [
+          0.32231525,
+          0.8564377
+        ],
+        "tip_offset_m": [
+          0.0,
+          -0.009560828,
+          0.857344
+        ],
+        "grip_cant_deg": 0.0,
+        "clamp_offhand_ik": true,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "back_diagonal"
+      },
+      "high_poly_file": "high/musket.glb"
+    },
+    "pistol": {
+      "file": "pistol.glb",
+      "meta": {
+        "id": "pistol",
+        "class": "crossbow",
+        "length_m": 0.34,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "secondary_grip_m": 0.19656251,
+        "primary_handle_half_m": [
+          0.01722842,
+          0.02263593
+        ],
+        "secondary_handle_half_m": [
+          0.009886356,
+          0.014886401
+        ],
+        "handle_run_m": [
+          0.09275162,
+          0.2464543
+        ],
+        "tip_offset_m": [
+          0.0,
+          -0.021128776,
+          0.24703129
+        ],
+        "grip_cant_deg": 0.0,
+        "clamp_offhand_ik": true,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "back_diagonal"
+      },
+      "high_poly_file": "high/pistol.glb"
     },
     "shield": {
       "file": "shield.glb",
@@ -398,68 +1471,272 @@
         "tip_offset_m": [
           0.0,
           0.0,
-          0.11221885
+          0.12575859
         ],
         "grip_cant_deg": 0.0,
         "clamp_offhand_ik": false,
         "default_active_socket": "left_forearm",
         "default_stow_socket": "back_center"
-      }
+      },
+      "high_poly_file": "high/shield.glb"
     },
-    "shortsword": {
-      "file": "shortsword.glb",
+    "wand": {
+      "file": "wand.glb",
       "meta": {
-        "id": "shortsword",
-        "class": "one_handed_blade",
-        "length_m": 0.68,
+        "id": "wand",
+        "class": "wand",
+        "length_m": 0.38,
         "primary_grip_m": [
           0.0,
           0.0,
           0.0
         ],
+        "primary_handle_half_m": [
+          0.009675504,
+          0.010127839
+        ],
+        "handle_run_m": [
+          0.05046875,
+          0.26421875
+        ],
         "tip_offset_m": [
-          -0.0021034388,
-          0.5684376,
-          0.0056110225
+          -0.002322559,
+          0.32953125,
+          0.00062681554
         ],
-        "blade_base_m": [
-          0.0,
-          0.12750003,
-          0.0
-        ],
-        "grip_cant_deg": 14.0,
+        "grip_cant_deg": 22.0,
         "clamp_offhand_ik": false,
         "default_active_socket": "right_hand",
-        "default_stow_socket": "left_hip"
-      }
+        "default_stow_socket": "right_hip"
+      },
+      "high_poly_file": "high/wand.glb"
     },
-    "spear": {
-      "file": "spear.glb",
+    "arcane_focus_staff": {
+      "file": "arcane_focus_staff.glb",
       "meta": {
-        "id": "spear",
-        "class": "polearm",
-        "length_m": 1.9,
+        "id": "arcane_focus_staff",
+        "class": "staff",
+        "length_m": 1.75,
         "primary_grip_m": [
           0.0,
           0.0,
           0.0
         ],
-        "secondary_grip_m": -0.532,
+        "secondary_grip_m": -0.41015625,
+        "primary_handle_half_m": [
+          0.028331757,
+          0.02990321
+        ],
+        "secondary_handle_half_m": [
+          0.02588899,
+          0.027478948
+        ],
+        "handle_run_m": [
+          0.8046076,
+          0.34093544
+        ],
         "tip_offset_m": [
-          -0.0022805736,
-          1.0835936,
-          -0.007879281
+          0.007076654,
+          0.94335943,
+          -0.00017904
         ],
-        "blade_base_m": [
-          0.0,
-          0.68281233,
-          0.0
-        ],
-        "grip_cant_deg": 18.0,
+        "grip_cant_deg": 6.0,
         "clamp_offhand_ik": false,
         "default_active_socket": "right_hand",
         "default_stow_socket": "back_diagonal"
-      }
+      },
+      "high_poly_file": "high/arcane_focus_staff.glb"
+    },
+    "druidic_focus_wooden_staff": {
+      "file": "druidic_focus_wooden_staff.glb",
+      "meta": {
+        "id": "druidic_focus_wooden_staff",
+        "class": "staff",
+        "length_m": 1.75,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "secondary_grip_m": -0.41015625,
+        "primary_handle_half_m": [
+          0.054815665,
+          0.045172915
+        ],
+        "secondary_handle_half_m": [
+          0.05425127,
+          0.03479096
+        ],
+        "handle_run_m": [
+          0.782194,
+          0.26073134
+        ],
+        "tip_offset_m": [
+          -0.1121848,
+          0.8339844,
+          -0.007346139
+        ],
+        "grip_cant_deg": 6.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "back_diagonal"
+      },
+      "high_poly_file": "high/druidic_focus_wooden_staff.glb"
+    },
+    "arcane_focus_rod": {
+      "file": "arcane_focus_rod.glb",
+      "meta": {
+        "id": "arcane_focus_rod",
+        "class": "wand",
+        "length_m": 0.42,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.018137176,
+          0.02014089
+        ],
+        "handle_run_m": [
+          0.055334758,
+          0.36130342
+        ],
+        "tip_offset_m": [
+          4.785906e-05,
+          0.3642187,
+          0.000113340895
+        ],
+        "grip_cant_deg": 22.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "right_hip"
+      },
+      "high_poly_file": "high/arcane_focus_rod.glb"
+    },
+    "arcane_focus_crystal": {
+      "file": "arcane_focus_crystal.glb",
+      "meta": {
+        "id": "arcane_focus_crystal",
+        "class": "wand",
+        "length_m": 0.24,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.006954149,
+          0.0069986554
+        ],
+        "handle_run_m": [
+          0.05074481,
+          0.03570931
+        ],
+        "tip_offset_m": [
+          -0.0005543828,
+          0.18937498,
+          0.00011982431
+        ],
+        "grip_cant_deg": 22.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "right_hip"
+      },
+      "high_poly_file": "high/arcane_focus_crystal.glb"
+    },
+    "arcane_focus_orb": {
+      "file": "arcane_focus_orb.glb",
+      "meta": {
+        "id": "arcane_focus_orb",
+        "class": "wand",
+        "length_m": 0.24,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.01203181,
+          0.012262869
+        ],
+        "handle_run_m": [
+          0.031874254,
+          0.06937338
+        ],
+        "tip_offset_m": [
+          -0.0014333515,
+          0.208125,
+          0.0027229213
+        ],
+        "grip_cant_deg": 22.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "right_hip"
+      },
+      "high_poly_file": "high/arcane_focus_orb.glb"
+    },
+    "holy_symbol_reliquary": {
+      "file": "holy_symbol_reliquary.glb",
+      "meta": {
+        "id": "holy_symbol_reliquary",
+        "class": "wand",
+        "length_m": 0.24,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.0046452945,
+          0.0076302085
+        ],
+        "handle_run_m": [
+          0.03180383,
+          0.065478474
+        ],
+        "tip_offset_m": [
+          2.6598938e-05,
+          0.20812498,
+          -0.00016084743
+        ],
+        "grip_cant_deg": 22.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "right_hip"
+      },
+      "high_poly_file": "high/holy_symbol_reliquary.glb"
+    },
+    "druidic_focus_sprig_of_mistletoe": {
+      "file": "druidic_focus_sprig_of_mistletoe.glb",
+      "meta": {
+        "id": "druidic_focus_sprig_of_mistletoe",
+        "class": "wand",
+        "length_m": 0.26,
+        "primary_grip_m": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "primary_handle_half_m": [
+          0.009341283,
+          0.009036062
+        ],
+        "handle_run_m": [
+          0.03449901,
+          0.066968665
+        ],
+        "tip_offset_m": [
+          -0.0032696575,
+          0.22546872,
+          0.006330994
+        ],
+        "grip_cant_deg": 22.0,
+        "clamp_offhand_ik": false,
+        "default_active_socket": "right_hand",
+        "default_stow_socket": "right_hip"
+      },
+      "high_poly_file": "high/druidic_focus_sprig_of_mistletoe.glb"
     },
     "spellbook": {
       "file": "spellbook.glb",
@@ -475,110 +1752,19 @@
         "tip_offset_m": [
           0.0,
           0.0,
-          0.09980534
+          0.112620816
         ],
         "grip_cant_deg": 0.0,
         "clamp_offhand_ik": false,
         "default_active_socket": "left_forearm",
         "default_stow_socket": "back_center"
-      }
-    },
-    "wand": {
-      "file": "wand.glb",
-      "meta": {
-        "id": "wand",
-        "class": "wand",
-        "length_m": 0.38,
-        "primary_grip_m": [
-          0.0,
-          0.0,
-          0.0
-        ],
-        "tip_offset_m": [
-          0.00045477733,
-          0.35328123,
-          0.0014290451
-        ],
-        "grip_cant_deg": 22.0,
-        "clamp_offhand_ik": false,
-        "default_active_socket": "right_hand",
-        "default_stow_socket": "right_hip"
-      }
-    },
-    "warhammer": {
-      "file": "warhammer.glb",
-      "meta": {
-        "id": "warhammer",
-        "class": "one_handed_hafted",
-        "length_m": 0.78,
-        "primary_grip_m": [
-          0.0,
-          0.0,
-          0.0
-        ],
-        "tip_offset_m": [
-          0.0005154174,
-          0.43436247,
-          0.27783367
-        ],
-        "blade_base_m": [
-          0.0,
-          0.3290625,
-          0.0
-        ],
-        "grip_cant_deg": 0.0,
-        "clamp_offhand_ik": false,
-        "default_active_socket": "right_hand",
-        "default_stow_socket": "left_hip"
-      }
+      },
+      "high_poly_file": "high/spellbook.glb"
     }
   },
   "aliases": {
-    "arcane_focus_crystal": {
-      "mesh": "wand",
-      "class": "wand",
-      "length_m": 0.24,
-      "grip_cant_deg": 22.0
-    },
-    "arcane_focus_orb": {
-      "mesh": "wand",
-      "class": "wand",
-      "length_m": 0.24,
-      "grip_cant_deg": 22.0
-    },
-    "arcane_focus_rod": {
-      "mesh": "wand",
-      "class": "wand",
-      "length_m": 0.42,
-      "grip_cant_deg": 22.0
-    },
-    "arcane_focus_staff": {
-      "mesh": "quarterstaff",
-      "class": "staff",
-      "length_m": 1.75,
-      "grip_cant_deg": 6.0,
-      "secondary_grip_m": -0.42
-    },
-    "arcane_focus_wand": {
-      "mesh": "wand",
-      "class": "wand",
-      "length_m": 0.38,
-      "grip_cant_deg": 22.0
-    },
-    "battleaxe": {
-      "mesh": "battleaxe",
-      "class": "one_handed_hafted",
-      "length_m": 0.8,
-      "grip_cant_deg": 0.0
-    },
-    "blowgun": {
-      "mesh": "wand",
-      "class": "wand",
-      "length_m": 0.7,
-      "grip_cant_deg": 22.0
-    },
     "club": {
-      "mesh": "mace",
+      "mesh": "club",
       "class": "one_handed_hafted",
       "length_m": 0.58,
       "grip_cant_deg": 0.0
@@ -589,78 +1775,12 @@
       "length_m": 0.36,
       "grip_cant_deg": 10.0
     },
-    "dart": {
-      "mesh": "dagger",
-      "class": "thrown",
-      "length_m": 0.26,
-      "grip_cant_deg": 8.0
-    },
-    "druidic_focus_sprig_of_mistletoe": {
-      "mesh": "wand",
-      "class": "wand",
-      "length_m": 0.26,
-      "grip_cant_deg": 22.0
-    },
-    "druidic_focus_wooden_staff": {
-      "mesh": "quarterstaff",
-      "class": "staff",
-      "length_m": 1.75,
-      "grip_cant_deg": 6.0,
-      "secondary_grip_m": -0.42
-    },
-    "druidic_focus_yew_wand": {
-      "mesh": "wand",
-      "class": "wand",
-      "length_m": 0.38,
-      "grip_cant_deg": 22.0
-    },
-    "flail": {
-      "mesh": "mace",
-      "class": "one_handed_hafted",
-      "length_m": 0.76,
-      "grip_cant_deg": 0.0
-    },
-    "glaive": {
-      "mesh": "halberd",
-      "class": "polearm",
-      "length_m": 2.15,
-      "grip_cant_deg": 18.0,
-      "secondary_grip_m": -0.55
-    },
-    "greataxe": {
-      "mesh": "greataxe",
-      "class": "two_handed_hafted",
-      "length_m": 1.38,
-      "grip_cant_deg": 0.0,
-      "secondary_grip_m": -0.36
-    },
     "greatclub": {
-      "mesh": "maul",
+      "mesh": "greatclub",
       "class": "two_handed_hafted",
       "length_m": 1.25,
       "grip_cant_deg": 0.0,
-      "secondary_grip_m": -0.36
-    },
-    "greatsword": {
-      "mesh": "greatsword",
-      "class": "two_handed_blade",
-      "length_m": 1.42,
-      "grip_cant_deg": 12.0,
-      "secondary_grip_m": -0.18
-    },
-    "halberd": {
-      "mesh": "halberd",
-      "class": "polearm",
-      "length_m": 2.2,
-      "grip_cant_deg": 18.0,
-      "secondary_grip_m": -0.55
-    },
-    "hand_crossbow": {
-      "mesh": "light_crossbow",
-      "class": "crossbow",
-      "length_m": 0.42,
-      "grip_cant_deg": 0.0,
-      "secondary_grip_m": 0.22
+      "secondary_grip_m": -0.3515625
     },
     "handaxe": {
       "mesh": "handaxe",
@@ -668,68 +1788,17 @@
       "length_m": 0.42,
       "grip_cant_deg": 0.0
     },
-    "heavy_crossbow": {
-      "mesh": "light_crossbow",
-      "class": "crossbow",
-      "length_m": 0.92,
-      "grip_cant_deg": 0.0,
-      "secondary_grip_m": 0.22
-    },
-    "holy_symbol_amulet": {
-      "mesh": "wand",
-      "class": "wand",
-      "length_m": 0.24,
-      "grip_cant_deg": 22.0
-    },
-    "holy_symbol_emblem": {
-      "mesh": "wand",
-      "class": "wand",
-      "length_m": 0.24,
-      "grip_cant_deg": 22.0
-    },
-    "holy_symbol_reliquary": {
-      "mesh": "wand",
-      "class": "wand",
-      "length_m": 0.24,
-      "grip_cant_deg": 22.0
-    },
     "javelin": {
-      "mesh": "spear",
+      "mesh": "javelin",
       "class": "thrown",
-      "length_m": 1.5,
+      "length_m": 1.2,
       "grip_cant_deg": 8.0
     },
-    "lance": {
-      "mesh": "spear",
-      "class": "polearm",
-      "length_m": 2.45,
-      "grip_cant_deg": 18.0,
-      "secondary_grip_m": -0.55
-    },
-    "light_crossbow": {
-      "mesh": "light_crossbow",
-      "class": "crossbow",
-      "length_m": 0.78,
-      "grip_cant_deg": 0.0,
-      "secondary_grip_m": 0.22
-    },
     "light_hammer": {
-      "mesh": "warhammer",
+      "mesh": "light_hammer",
       "class": "one_handed_hafted",
       "length_m": 0.38,
       "grip_cant_deg": 0.0
-    },
-    "longbow": {
-      "mesh": "longbow",
-      "class": "bow",
-      "length_m": 1.68,
-      "grip_cant_deg": 0.0
-    },
-    "longsword": {
-      "mesh": "longsword",
-      "class": "one_handed_blade",
-      "length_m": 1.04,
-      "grip_cant_deg": 14.0
     },
     "mace": {
       "mesh": "mace",
@@ -737,46 +1806,123 @@
       "length_m": 0.68,
       "grip_cant_deg": 0.0
     },
-    "maul": {
-      "mesh": "maul",
-      "class": "two_handed_hafted",
-      "length_m": 1.35,
-      "grip_cant_deg": 0.0,
-      "secondary_grip_m": -0.36
-    },
-    "morningstar": {
-      "mesh": "mace",
-      "class": "one_handed_hafted",
-      "length_m": 0.78,
-      "grip_cant_deg": 0.0
-    },
-    "musket": {
-      "mesh": "light_crossbow",
-      "class": "crossbow",
-      "length_m": 1.18,
-      "grip_cant_deg": 0.0,
-      "secondary_grip_m": 0.22
-    },
-    "pike": {
-      "mesh": "spear",
-      "class": "polearm",
-      "length_m": 2.5,
-      "grip_cant_deg": 18.0,
-      "secondary_grip_m": -0.55
-    },
-    "pistol": {
-      "mesh": "light_crossbow",
-      "class": "crossbow",
-      "length_m": 0.34,
-      "grip_cant_deg": 0.0,
-      "secondary_grip_m": 0.22
-    },
     "quarterstaff": {
       "mesh": "quarterstaff",
       "class": "staff",
       "length_m": 1.75,
       "grip_cant_deg": 6.0,
-      "secondary_grip_m": -0.42
+      "secondary_grip_m": -0.41015622
+    },
+    "sickle": {
+      "mesh": "sickle",
+      "class": "one_handed_blade",
+      "length_m": 0.44,
+      "grip_cant_deg": 14.0
+    },
+    "spear": {
+      "mesh": "spear",
+      "class": "polearm",
+      "length_m": 1.9,
+      "grip_cant_deg": 18.0,
+      "secondary_grip_m": -0.5640625
+    },
+    "dart": {
+      "mesh": "dart",
+      "class": "thrown",
+      "length_m": 0.26,
+      "grip_cant_deg": 8.0
+    },
+    "light_crossbow": {
+      "mesh": "light_crossbow",
+      "class": "crossbow",
+      "length_m": 0.78,
+      "grip_cant_deg": 0.0,
+      "secondary_grip_m": 0.24374999
+    },
+    "shortbow": {
+      "mesh": "shortbow",
+      "class": "bow",
+      "length_m": 1.2,
+      "grip_cant_deg": 0.0
+    },
+    "sling": {
+      "mesh": "sling",
+      "class": "thrown",
+      "length_m": 0.32,
+      "grip_cant_deg": 8.0
+    },
+    "battleaxe": {
+      "mesh": "battleaxe",
+      "class": "one_handed_hafted",
+      "length_m": 0.8,
+      "grip_cant_deg": 0.0
+    },
+    "flail": {
+      "mesh": "flail",
+      "class": "one_handed_hafted",
+      "length_m": 0.76,
+      "grip_cant_deg": 0.0
+    },
+    "glaive": {
+      "mesh": "glaive",
+      "class": "polearm",
+      "length_m": 2.15,
+      "grip_cant_deg": 18.0,
+      "secondary_grip_m": -0.5375
+    },
+    "greataxe": {
+      "mesh": "greataxe",
+      "class": "two_handed_hafted",
+      "length_m": 1.38,
+      "grip_cant_deg": 0.0,
+      "secondary_grip_m": -0.36656255
+    },
+    "greatsword": {
+      "mesh": "greatsword",
+      "class": "two_handed_blade",
+      "length_m": 1.42,
+      "grip_cant_deg": 12.0,
+      "secondary_grip_m": -0.17749998
+    },
+    "halberd": {
+      "mesh": "halberd",
+      "class": "polearm",
+      "length_m": 2.2,
+      "grip_cant_deg": 18.0,
+      "secondary_grip_m": -0.54999995
+    },
+    "lance": {
+      "mesh": "lance",
+      "class": "polearm",
+      "length_m": 2.45,
+      "grip_cant_deg": 18.0,
+      "secondary_grip_m": -0.5359375
+    },
+    "longsword": {
+      "mesh": "longsword",
+      "class": "one_handed_blade",
+      "length_m": 1.04,
+      "grip_cant_deg": 14.0
+    },
+    "maul": {
+      "mesh": "maul",
+      "class": "two_handed_hafted",
+      "length_m": 1.35,
+      "grip_cant_deg": 0.0,
+      "secondary_grip_m": -0.3585938
+    },
+    "morningstar": {
+      "mesh": "morningstar",
+      "class": "one_handed_hafted",
+      "length_m": 0.78,
+      "grip_cant_deg": 0.0
+    },
+    "pike": {
+      "mesh": "pike",
+      "class": "polearm",
+      "length_m": 2.5,
+      "grip_cant_deg": 18.0,
+      "secondary_grip_m": -0.546875
     },
     "rapier": {
       "mesh": "rapier",
@@ -790,67 +1936,18 @@
       "length_m": 0.86,
       "grip_cant_deg": 14.0
     },
-    "shield": {
-      "mesh": "shield",
-      "class": "shield",
-      "length_m": 0.76,
-      "grip_cant_deg": 0.0
-    },
-    "shortbow": {
-      "mesh": "longbow",
-      "class": "bow",
-      "length_m": 1.2,
-      "grip_cant_deg": 0.0
-    },
     "shortsword": {
       "mesh": "shortsword",
       "class": "one_handed_blade",
       "length_m": 0.68,
       "grip_cant_deg": 14.0
     },
-    "sickle": {
-      "mesh": "scimitar",
-      "class": "one_handed_blade",
-      "length_m": 0.44,
-      "grip_cant_deg": 14.0
-    },
-    "sling": {
-      "mesh": "wand",
-      "class": "thrown",
-      "length_m": 0.32,
-      "grip_cant_deg": 8.0
-    },
-    "spear": {
-      "mesh": "spear",
-      "class": "polearm",
-      "length_m": 1.9,
-      "grip_cant_deg": 18.0,
-      "secondary_grip_m": -0.55
-    },
-    "spellbook": {
-      "mesh": "spellbook",
-      "class": "shield",
-      "length_m": 0.3,
-      "grip_cant_deg": 0.0
-    },
     "trident": {
-      "mesh": "spear",
+      "mesh": "trident",
       "class": "polearm",
       "length_m": 1.95,
       "grip_cant_deg": 18.0,
-      "secondary_grip_m": -0.55
-    },
-    "wand": {
-      "mesh": "wand",
-      "class": "wand",
-      "length_m": 0.38,
-      "grip_cant_deg": 22.0
-    },
-    "war_pick": {
-      "mesh": "battleaxe",
-      "class": "one_handed_hafted",
-      "length_m": 0.74,
-      "grip_cant_deg": 0.0
+      "secondary_grip_m": -0.54843754
     },
     "warhammer": {
       "mesh": "warhammer",
@@ -858,11 +1955,143 @@
       "length_m": 0.78,
       "grip_cant_deg": 0.0
     },
+    "war_pick": {
+      "mesh": "war_pick",
+      "class": "one_handed_hafted",
+      "length_m": 0.74,
+      "grip_cant_deg": 0.0
+    },
     "whip": {
-      "mesh": "rapier",
+      "mesh": "whip",
       "class": "one_handed_blade",
-      "length_m": 0.95,
+      "length_m": 0.36,
       "grip_cant_deg": 14.0
+    },
+    "blowgun": {
+      "mesh": "blowgun",
+      "class": "wand",
+      "length_m": 0.7,
+      "grip_cant_deg": 22.0
+    },
+    "hand_crossbow": {
+      "mesh": "hand_crossbow",
+      "class": "crossbow",
+      "length_m": 0.42,
+      "grip_cant_deg": 0.0,
+      "secondary_grip_m": 0.14437501
+    },
+    "heavy_crossbow": {
+      "mesh": "heavy_crossbow",
+      "class": "crossbow",
+      "length_m": 0.92,
+      "grip_cant_deg": 0.0,
+      "secondary_grip_m": 0.21562502
+    },
+    "longbow": {
+      "mesh": "longbow",
+      "class": "bow",
+      "length_m": 1.68,
+      "grip_cant_deg": 0.0
+    },
+    "musket": {
+      "mesh": "musket",
+      "class": "crossbow",
+      "length_m": 1.18,
+      "grip_cant_deg": 0.0,
+      "secondary_grip_m": 0.22125006
+    },
+    "pistol": {
+      "mesh": "pistol",
+      "class": "crossbow",
+      "length_m": 0.34,
+      "grip_cant_deg": 0.0,
+      "secondary_grip_m": 0.19656251
+    },
+    "shield": {
+      "mesh": "shield",
+      "class": "shield",
+      "length_m": 0.76,
+      "grip_cant_deg": 0.0
+    },
+    "wand": {
+      "mesh": "wand",
+      "class": "wand",
+      "length_m": 0.38,
+      "grip_cant_deg": 22.0
+    },
+    "arcane_focus_staff": {
+      "mesh": "arcane_focus_staff",
+      "class": "staff",
+      "length_m": 1.75,
+      "grip_cant_deg": 6.0,
+      "secondary_grip_m": -0.41015625
+    },
+    "druidic_focus_wooden_staff": {
+      "mesh": "druidic_focus_wooden_staff",
+      "class": "staff",
+      "length_m": 1.75,
+      "grip_cant_deg": 6.0,
+      "secondary_grip_m": -0.41015625
+    },
+    "arcane_focus_wand": {
+      "mesh": "wand",
+      "class": "wand",
+      "length_m": 0.38,
+      "grip_cant_deg": 22.0
+    },
+    "druidic_focus_yew_wand": {
+      "mesh": "wand",
+      "class": "wand",
+      "length_m": 0.38,
+      "grip_cant_deg": 22.0
+    },
+    "arcane_focus_rod": {
+      "mesh": "arcane_focus_rod",
+      "class": "wand",
+      "length_m": 0.42,
+      "grip_cant_deg": 22.0
+    },
+    "arcane_focus_crystal": {
+      "mesh": "arcane_focus_crystal",
+      "class": "wand",
+      "length_m": 0.24,
+      "grip_cant_deg": 22.0
+    },
+    "arcane_focus_orb": {
+      "mesh": "arcane_focus_orb",
+      "class": "wand",
+      "length_m": 0.24,
+      "grip_cant_deg": 22.0
+    },
+    "holy_symbol_reliquary": {
+      "mesh": "holy_symbol_reliquary",
+      "class": "wand",
+      "length_m": 0.24,
+      "grip_cant_deg": 22.0
+    },
+    "holy_symbol_amulet": {
+      "mesh": "holy_symbol_reliquary",
+      "class": "wand",
+      "length_m": 0.24,
+      "grip_cant_deg": 22.0
+    },
+    "holy_symbol_emblem": {
+      "mesh": "holy_symbol_reliquary",
+      "class": "wand",
+      "length_m": 0.24,
+      "grip_cant_deg": 22.0
+    },
+    "druidic_focus_sprig_of_mistletoe": {
+      "mesh": "druidic_focus_sprig_of_mistletoe",
+      "class": "wand",
+      "length_m": 0.26,
+      "grip_cant_deg": 22.0
+    },
+    "spellbook": {
+      "mesh": "spellbook",
+      "class": "shield",
+      "length_m": 0.3,
+      "grip_cant_deg": 0.0
     }
   }
 }

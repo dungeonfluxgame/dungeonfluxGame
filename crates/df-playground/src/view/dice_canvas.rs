@@ -1,9 +1,10 @@
-//! 3D Jolt Physics dice tray renderer on an HTML5 `<canvas>` inside `.kit-roll-tray`.
+//! 3D dice tray renderer on an HTML5 `<canvas>` inside `.kit-roll-tray`.
 //!
-//! Plays back server-simulated [`df_battle_dice::wire::DiceThrowView`] trajectories using
-//! [`df_battle_dice::playback::pose_at`] and [`df_battle_dice::solids::Solid`] geometry with
-//! perspective projection, dynamic height-aware felt shadows, directional shading, metallic gold
-//! beveled edges, and 3D-oriented face numerals.
+//! Tumbles the server's seeded [`df_battle_dice::wire::DiceThrowView`] once on the page with
+//! [`df_battle_dice::RapierTumbler`] (the server decides every value and sends only the seed), then
+//! plays the trajectories back using [`df_battle_dice::playback::pose_at`] and
+//! [`df_battle_dice::solids::Solid`] geometry with perspective projection, dynamic height-aware
+//! felt shadows, directional shading, metallic gold beveled edges, and 3D-oriented face numerals.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -12,9 +13,13 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, Document, Element, HtmlCanvasElement};
 
+use df_battle_dice::RapierTumbler;
 use df_battle_dice::playback::{Pose, pose_at};
 use df_battle_dice::solids::Solid;
 use df_battle_dice::wire::{DIE_RADIUS_MM, DiceThrowView, DieKind, DieTrackView};
+
+use crate::page_log::note_error;
+use crate::timeline::ErrorSource;
 
 /// Die radius in tray metres (`DIE_RADIUS_MM / 1000`).
 const DIE_RADIUS_M: f32 = DIE_RADIUS_MM / 1000.0;
@@ -29,6 +34,46 @@ const CAM_TARGET: [f32; 3] = [0.0, 0.05, 0.05];
 const FOCAL: f32 = 1.62;
 /// Key light direction (normalized at use site).
 const KEY_LIGHT: [f32; 3] = [-0.38, 0.86, 0.34];
+
+/// Seeded throws tumbled on this page, kept so a re-drawn roll card tumbles its throw once.
+const MOST_TUMBLED: usize = 8;
+
+thread_local! {
+    /// Each seeded throw as the server sent it, beside its tumble.
+    static TUMBLED: RefCell<Vec<(DiceThrowView, DiceThrowView)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// `physics` with its tracks: a seeded throw is tumbled once with Rapier (and remembered), a throw
+/// sent with its tracks plays as sent. A throw that cannot be tumbled is noted in the page's log
+/// and shows no dice.
+fn tumbled(physics: DiceThrowView) -> DiceThrowView {
+    if !physics.needs_tumble() {
+        return physics;
+    }
+    TUMBLED.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((_, done)) = cache.iter().find(|(seeded, _)| *seeded == physics) {
+            return done.clone();
+        }
+        match physics.materialize_with(&RapierTumbler::new()) {
+            Ok(done) => {
+                if cache.len() >= MOST_TUMBLED {
+                    cache.remove(0);
+                }
+                cache.push((physics, done.clone()));
+                done
+            }
+            Err(error) => {
+                note_error(
+                    ErrorSource::Draw,
+                    &format!("could not tumble the dice: {error}"),
+                );
+                physics
+            }
+        }
+    })
+}
 
 /// Creates a `<canvas class="kit-roll-canvas">` and starts its `requestAnimationFrame` playback
 /// loop for `physics`, starting at `delay_ms` after insertion (minus `age_ms` if already underway).
@@ -49,6 +94,7 @@ pub fn mount(
         .ok_or_else(|| JsValue::from_str("2d canvas context unavailable"))?
         .dyn_into()?;
 
+    let physics = tumbled(physics);
     let solids: Vec<Solid> = physics
         .dice
         .iter()

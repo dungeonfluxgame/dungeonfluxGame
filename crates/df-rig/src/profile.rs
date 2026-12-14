@@ -9,9 +9,24 @@
 //! `A` the bone's rest-aligned bind rotation (its bind rotation turned so the bone points along
 //! the standard rest direction). Its local rotation is the posed parent's inverse times that,
 //! which for a mapped parent is `bind × correction × change × correction⁻¹` with
-//! `correction = A⁻¹` (planning/battle-models.md). Computing it through the world rotations also
-//! covers nodes outside the standard set between two bones (they keep their bind rotation) and
-//! standard bones a rig lacks (their change is carried by the next bone down the chain).
+//! `correction = A⁻¹` (planning/battle-models.md).
+//!
+//! `A = Q⁻¹ × bind`, where `Q` is the bone's anatomical frame turn: the full three-axis turn
+//! taking the standard rest frame of the bone (its rest direction, and its anatomical reference
+//! square to it) onto its bind frame (the direction to the bone it points at, and the same
+//! reference measured on the bind skeleton). The reference is the body's side axis (left, +X in
+//! the standard frame) for the spine, head and legs (the knee's hinge), and the body's front
+//! (+Z) for the shoulders, arms and hands (the elbow's crease and the palm's thumb side), both
+//! taken from the bind skeleton's hips and legs. A swing-only `Q` (the shortest turn between
+//! the two directions) leaves the bind's roll about the bone in the standard frame, so an
+//! I-pose rig and a T-pose rig would read the same clip with differently twisted elbows and
+//! wrists; the anatomical frame makes every humanoid share one twist. The shoulders are the
+//! exception: a collarbone's bind direction is where the rigger placed its two joints (one rig's
+//! sits level, another's 20 deg back), not a pose, so a shoulder's `Q` is the body's frame
+//! alone and its clip change is a turn from its own bind; the arms below stay absolute.
+//! Computing it through the world rotations also covers nodes outside the standard set between
+//! two bones (they keep their bind rotation) and standard bones a rig lacks (their change is
+//! carried by the next bone down the chain).
 use crate::convention::Convention;
 use crate::error::RigError;
 use crate::math::{Mat4, Quat, Transform, Vec3};
@@ -25,6 +40,86 @@ use crate::socket::{
 
 /// Stack buffer capacity for per-frame node rotation evaluation before falling back to the heap.
 const STACK_NODES: usize = 128;
+/// Below this length the anatomical reference left square to a bone (its sine to the bone) is
+/// too short to fix the bone's roll, and the frame falls back to the shortest swing.
+const LEAST_REFERENCE_SINE: f32 = 0.35;
+
+/// The body's side axis (its left, from the right hip to the left) and front, on the floor
+/// plane, from a bind skeleton; the standard frame's +X and +Z when the legs are missing.
+fn body_axes(
+    nodes: &[Option<usize>; BONE_COUNT],
+    position: impl Fn(usize) -> Vec3,
+) -> (Vec3, Vec3) {
+    let pairs = [
+        (StandardBone::LeftUpperLeg, StandardBone::RightUpperLeg),
+        (StandardBone::LeftUpperArm, StandardBone::RightUpperArm),
+    ];
+    let side = pairs
+        .into_iter()
+        .find_map(|(left, right)| {
+            let across = position(nodes[left.index()]?) - position(nodes[right.index()]?);
+            Vec3::new(across.x, 0.0, across.z).normalized()
+        })
+        .unwrap_or(Vec3::new(1.0, 0.0, 0.0));
+    (side, side.cross(Vec3::UP))
+}
+
+/// Whether `bone`'s roll is fixed by the body's front (shoulders, arms, hands) rather than its
+/// side (spine, head, legs, feet).
+fn rolls_by_front(bone: StandardBone) -> bool {
+    matches!(
+        bone,
+        StandardBone::LeftShoulder
+            | StandardBone::LeftUpperArm
+            | StandardBone::LeftLowerArm
+            | StandardBone::LeftHand
+            | StandardBone::RightShoulder
+            | StandardBone::RightUpperArm
+            | StandardBone::RightLowerArm
+            | StandardBone::RightHand
+    )
+}
+
+/// The orthonormal right-handed frame of a bone along `along` rolled to `reference`: `along`,
+/// the part of `reference` square to it, and their cross; `None` when `reference` lies too near
+/// the bone to fix its roll.
+fn bone_frame(along: Vec3, reference: Vec3) -> Option<Quat> {
+    let along = along.normalized()?;
+    let square = reference - along * reference.dot(along);
+    if square.length() < LEAST_REFERENCE_SINE {
+        return None;
+    }
+    let square = square.normalized()?;
+    Some(Quat::from_basis(along, square, along.cross(square)))
+}
+
+/// The anatomical frame turn `Q` taking `bone`'s standard rest frame onto its bind frame, whose
+/// direction is `bind_direction` and whose body front and side are `front` and `side` (see the
+/// module); the shortest swing when the reference cannot fix the roll. A shoulder's is the
+/// body's frame alone, so its bind collarbone is its standard rest.
+fn frame_turn(bone: StandardBone, bind_direction: Vec3, side: Vec3, front: Vec3) -> Quat {
+    if matches!(
+        bone,
+        StandardBone::LeftShoulder | StandardBone::RightShoulder
+    ) {
+        // Where a rigger puts the collarbone's joints is the rig's build, not a pose: the
+        // shoulder reads and plays its turn from its own bind, in the body's frame.
+        return Quat::from_basis(side, Vec3::UP, front);
+    }
+    let swing = Quat::from_to(bone.rest_direction(), bind_direction);
+    let (standard_reference, bind_reference) = if rolls_by_front(bone) {
+        (Vec3::new(0.0, 0.0, 1.0), front)
+    } else {
+        (Vec3::new(1.0, 0.0, 0.0), side)
+    };
+    match (
+        bone_frame(bone.rest_direction(), standard_reference),
+        bone_frame(bind_direction, bind_reference),
+    ) {
+        (Some(standard), Some(bind)) => (bind * standard.inverse()).normalized(),
+        _ => swing,
+    }
+}
 
 /// A rig's profile (see the module).
 #[derive(Debug, Clone, PartialEq)]
@@ -33,7 +128,8 @@ pub struct RigProfile {
     nodes: [Option<usize>; BONE_COUNT],
     /// The standard bone each node plays, by node.
     bones: Vec<Option<StandardBone>>,
-    /// Each mapped bone's rest-aligned bind world rotation `A`.
+    /// Each mapped bone's rest-aligned bind world rotation `A` (its anatomical frame turn's
+    /// inverse times its bind rotation; see the module).
     aligned: [Quat; BONE_COUNT],
     hips_rest_position: Vec3,
     hip_height_m: f32,
@@ -73,6 +169,7 @@ impl RigProfile {
         let mut rotations = Vec::new();
         rig.world_rotations(&rig.rest, &mut rotations);
         let position = |node: usize| worlds[node].translation();
+        let (side, front) = body_axes(&nodes, position);
         let aligned = StandardBone::ALL.map(|bone| {
             let Some(node) = nodes[bone.index()] else {
                 return Quat::IDENTITY;
@@ -85,12 +182,12 @@ impl RigProfile {
                         .iter()
                         .find_map(|name| rig.find(name))
                 });
-            let swing = pointed
+            let frame = pointed
                 .and_then(|target| (position(target) - position(node)).normalized())
                 .map_or(Quat::IDENTITY, |direction| {
-                    Quat::from_to(bone.rest_direction(), direction)
+                    frame_turn(bone, direction, side, front)
                 });
-            swing.inverse() * rotations[node]
+            frame.inverse() * rotations[node]
         });
         let hips = nodes[StandardBone::Hips.index()].ok_or(RigError::MissingBones {
             bones: vec![StandardBone::Hips],
@@ -199,6 +296,19 @@ impl RigProfile {
     ) -> [Option<SocketFrame>; SOCKET_COUNT] {
         WeaponSocket::ALL
             .map(|socket| self.socket_frame(socket, worlds, figure_placed, figure_rotation))
+    }
+
+    /// The standard bone node `node` plays, when it plays one.
+    pub(crate) fn bone_of(&self, node: usize) -> Option<StandardBone> {
+        self.bones.get(node).copied().flatten()
+    }
+
+    /// Which way `bone`'s standard front (`+Z`, the body's forward in the rest pose) faces in the
+    /// rig's posed world matrices `worlds`; `None` when the rig lacks the bone.
+    pub fn bone_front(&self, bone: StandardBone, worlds: &[Mat4]) -> Option<Vec3> {
+        let world = worlds.get(self.node(bone)?)?;
+        let standard_turn = world.rotation_quat() * self.aligned_rotation(bone).inverse();
+        Some(standard_turn.rotate(Vec3::new(0.0, 0.0, 1.0)))
     }
 
     pub(crate) fn aligned_rotation(&self, bone: StandardBone) -> Quat {

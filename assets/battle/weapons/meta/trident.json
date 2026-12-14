@@ -1,0 +1,37 @@
+{
+  "id": "trident",
+  "class": "polearm",
+  "length_m": 1.95,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "secondary_grip_m": -0.54843754,
+  "primary_handle_half_m": [
+    0.035354912,
+    0.036021356
+  ],
+  "secondary_handle_half_m": [
+    0.039318606,
+    0.042318054
+  ],
+  "handle_run_m": [
+    0.99027866,
+    0.13711551
+  ],
+  "tip_offset_m": [
+    -0.0006278289,
+    0.9597656,
+    -0.01757682
+  ],
+  "blade_base_m": [
+    0.0,
+    0.5278711,
+    0.0
+  ],
+  "grip_cant_deg": 18.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "back_diagonal"
+}

@@ -1,5 +1,61 @@
 use crate::focus::{Band, FigureBox, band_of, blur_weight, strength};
 
+#[test]
+fn missing_depth_follows_the_local_slope_across_cells_and_roll() {
+    use crate::wire::{GridSource, GridView};
+    let mut grid = GridView {
+        origin_m: [0., -3., 0.],
+        cols: 4,
+        rows: 4,
+        square_m: 1.,
+        heights: (0..16).map(|i| Some(0.2 * (i % 4) as f32)).collect(),
+        source: GridSource::Voxels,
+        walls: vec![],
+        drape_cm: vec![],
+    };
+    let mut projection = [0.; 16];
+    projection[0] = 1.5;
+    projection[5] = 2.;
+    let pitch = 0.5f32;
+    let (s, c) = pitch.sin_cos();
+    for roll in [0.0f32, -0.08, 0.15] {
+        let (r, t) = roll.sin_cos();
+        let view = [
+            t,
+            r,
+            0.,
+            0.,
+            -r * c,
+            t * c,
+            s,
+            0.,
+            r * s,
+            -t * s,
+            c,
+            0.,
+            0.,
+            0.,
+            0.,
+            1.,
+        ];
+        let eye = [2., 0.3 + 4. * s, 2. + 4. * c];
+        for x in [1.9999, 2.0, 2.0001] {
+            let [a, b, d, _] =
+                crate::focus::floor_depth(Some(&grid), [x, 0.3, 2.], eye, &view, &projection);
+            assert!((a - 0.25).abs() < 0.0001);
+            for (u, v) in [(-0.4, 0.25), (0., 0.), (0.3, -0.08)] {
+                let z = (a + b * u + d * v).recip();
+                let hit_x = eye[0] + z * (t * u / 1.5 - r * v / 2.);
+                let hit_y = eye[1] + z * (-s - r * c * u / 1.5 - t * c * v / 2.);
+                assert!((hit_y - (hit_x - 0.5) * 0.2).abs() < 0.0001);
+            }
+        }
+    }
+    grid.heights.fill(None);
+    let empty = crate::focus::floor_depth(Some(&grid), [0.; 3], [0.; 3], &[0.; 16], &projection);
+    assert!(empty.into_iter().all(f32::is_finite));
+}
+
 const ASPECT: f32 = 16.0 / 9.0;
 /// The church scene's tilt-shift: a band 0.22 high, feathered over 0.15.
 const LEAST_HALF: f32 = 0.11;

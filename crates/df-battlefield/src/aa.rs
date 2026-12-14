@@ -129,8 +129,8 @@ pub const RECT_MARGIN_PX: f32 = 2.0;
 
 /// The rectangle of a `size` screen (x, y, width, height in pixels, y down) that holds every one
 /// of `spheres` (a world centre and radius in metres) seen through the column-major
-/// `view_projection`; the whole screen when one reaches behind the eye, `None` when none is on
-/// it. The composite draws only inside it.
+/// `view_projection`. A sphere crossing the eye may cover the entire screen.
+/// Reject whole spheres outside the viewing pyramid before projecting corners.
 pub fn screen_rect(
     view_projection: &[f32; 16],
     spheres: impl IntoIterator<Item = ([f32; 3], f32)>,
@@ -139,7 +139,28 @@ pub fn screen_rect(
     let screen = [size[0] as f32, size[1] as f32];
     let mut low = [f32::INFINITY; 2];
     let mut high = [f32::NEG_INFINITY; 2];
+    if size.contains(&0) {
+        return None;
+    }
+    // An off-axis fighter behind a travelling lens used to request a
+    // full-screen pass and cloth simulation when any box corner had w <= 0.
+    // Test in world space so this also handles a sphere straddling w = 0.
+    let m = view_projection;
+    let planes = [0, 1].map(|axis| {
+        let pad = 1. + 2. * RECT_MARGIN_PX / screen[axis];
+        [-1., 1.].map(|side| {
+            let p: [f32; 4] = std::array::from_fn(|i| pad * m[4 * i + 3] + side * m[4 * i + axis]);
+            let length = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+            (p, length)
+        })
+    });
     for (centre, radius) in spheres {
+        if planes.iter().flatten().any(|(p, length)| {
+            let distance = p[0] * centre[0] + p[1] * centre[1] + p[2] * centre[2] + p[3];
+            distance < -radius * length - 1e-4
+        }) {
+            continue;
+        }
         for corner in 0..8 {
             let point: [f32; 3] = std::array::from_fn(|axis| {
                 let side = if corner & (1 << axis) == 0 { -1.0 } else { 1.0 };

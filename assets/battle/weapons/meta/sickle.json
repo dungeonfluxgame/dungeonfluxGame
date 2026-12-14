@@ -1,0 +1,32 @@
+{
+  "id": "sickle",
+  "class": "one_handed_blade",
+  "length_m": 0.44,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.020251237,
+    0.016896054
+  ],
+  "handle_run_m": [
+    0.113479964,
+    0.23039871
+  ],
+  "tip_offset_m": [
+    0.0010832193,
+    0.3265625,
+    -0.005517246
+  ],
+  "blade_base_m": [
+    0.0,
+    0.082499996,
+    0.0
+  ],
+  "grip_cant_deg": 14.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "left_hip"
+}

@@ -92,9 +92,12 @@ enough to retarget every frame on the page, so no per-character baking is stored
   character's `species` and `size`; the heights are `assets/battle/data/heights.json`, see
   "Scale"), so a Medium dwarf stays short.
 - **Pace.** A modelled figure walks at its clip's speed: its time over a square is the square
-  width over (planted speed x its hip height), held to `square_ms` [450, 900] ms, and the clip
-  plays faster or slower by the clamp so its feet do not skate; it does not hop. A move of three
-  or more squares runs. Sprites keep 150 ms a square and their hop. Footsteps follow the same
+  width over (planted speed x its hip height), held to `square_ms` [360, 1200] ms, and the clip
+  plays faster or slower by the clamp so its feet do not skate; it does not hop. A clip's
+  planted speed is measured over the frames a foot is planted, never over a run's flight. A move of three
+  or more squares runs. Over the next four squares the speed target rises smoothly from
+  89% to 112% of the species-adjusted run speed. Both ends apply the same time limits.
+  Sprites keep 150 ms a square and their hop. Footsteps follow the same
   step time. Moves therefore take several times longer for modelled figures than for sprites.
   One function times a move for both ends (`animator::move_pace`, with `Pace::walk_ms` and the
   figure's `hip_height_m`): the page walks by it and the host holds by it.
@@ -128,14 +131,12 @@ enough to retarget every frame on the page, so no per-character baking is stored
   moments play in the tray before the outcome and are held separately; they are not tied to
   the swing. The six-character sheet at the stance, each hit frame, the hurt and the fall's end:
   `artifacts/tmp/df-rig/clips-{front,side,three-quarter}.png`.
-- **Grounding** (`animator::ground_lift`). A clip from another rig bends this rig's legs a little
-  more or less than its hips sink, so a standing figure is raised or lowered until its lowest foot
-  joint is where its bind pose's is, and a figure fallen by a clip, raised or lowered, until its
-  lowest joint for its thickness rests on the base (a torso joint the back's depth up, a limb
-  joint a foot joint's height up), so a body whose root stayed up does not float with its legs
-  in the air. The procedural lying places itself. A held fall stays the figure's pose while it is
-  down, dead or prone (healed but lying), and it gets up over a 0.6 s blend of the fall's last
-  pose into its stance (`GET_UP_MS`; no get-up clip yet).
+- **Grounding** (`animator::ground_lift`, `sole_contact::fit`). Each boot has its own set of
+  weighted mesh samples around the ankle and toes. The page checks the terrain below each
+  sample, translates the root to the supporting tread and bends the leg on the higher tread.
+  Swing clearance fades that leg out of the root correction. Large height discontinuities
+  are discounted to keep walls in a scanned level from lifting the figure. A fallen figure
+  uses the full body support samples and the physical fall path described below.
 - **Facing.** Between actions each standing figure (model or sprite) turns at 9 radians a second
   toward its nearest living foe on the grid (`motion::nearest_foe`: squares apart with a diagonal
   counting one, then straight distance, then id; foes at 0 hit points, unconscious or dead do not
@@ -241,6 +242,16 @@ enough to retarget every frame on the page, so no per-character baking is stored
   screen. One log clock: every page `BATTLE vfx` line's `at_ms` is the page's (wall) clock and a
   part the battle's clock timed adds `play_ms=` (dice, figures, effects, captions). The logged
   `interval-us` is a smoothed average, so a short hitch lowers the chip but barely the log.
+- **Directed battle shots (2026-12-12).** The follow camera selects a repeatable
+  lens and angle for each action (`follow/take.rs`). It checks both subjects against
+  the HUD, the scenery and other figures before choosing the direction of the move.
+  A wide lens follows movement or establishes an area. Duels use a profile, reverse
+  or shoulder view. The camera moves inward on the stage clock and pulls focus from
+  the acting figure to the opposing upper body around contact. A cut clears motion
+  history. Landing and victory have separate framing and the winners get a slow push.
+  The optical lens reads scene depth and retains sharp world dice. The graphic tilt
+  band still spares all figures. The battlefield exposes the chosen take, lens in mm,
+  aperture and focus in metres on the camera status attributes.
 - **The TV camera, layout and focus (2026-12-08).** The follow films the acting figure, not the
   party: `follow::compose` frames it at a third to a half of the view's height (aiming at 0.42)
   from about 29° down (43° for an area spell), turning only for a two-shot, which it sees from
@@ -400,6 +411,15 @@ enough to retarget every frame on the page, so no per-character baking is stored
   opaque over 1.6 s, its rings fading. Each figure runs its own clock (offset from its id), and
   fades with it when it stands in the camera's way. One instanced draw in the marks pass,
   procedural noise only.
+- **Directed takes.** The follow camera selects a lens and a path for each shot
+  (`follow/take.rs`). Ranged actions with room for two shots use the release and
+  impact times to cut from the draw to the receiving figure. An insert shows its
+  subject alone, and a critical melee shot keeps both participants. The models
+  continue to animate during a cut. Camera visibility leaves the combat grid,
+  roll and hit times unchanged. The quiet grid and selection rings clear on
+  close shots. Use L for full lines or I for inspection. A die stays on its
+  original patch of floor across the edit. Its repeated face label hides if it
+  would cover the result card.
 - **View cutaway (2026-12-08).** The close follow's lens sat in grass, rubble and walls, which
   filled the frame with blur. A cut through the scan clears what stands between the camera and
   what it films: a capsule round the acting figure and its two-shot target, a walker's way ahead
@@ -502,6 +522,10 @@ parts (weapons, hair, fingers) and on their glossy highlights.
   alpha) inside the figures' screen rectangle only (`aa::screen_rect`, a sphere of 1.25 heights
   round each figure's middle). The multisampled targets are discarded after the resolve and
   dropped while anti-aliasing is off.
+- **Scene edges** (`post.wgsl`). The compositor smooths high-contrast diagonals along
+  their edges in the resolved scene. It leaves depth, velocity, straight edges and the text
+  overlay alone. Use the Scene edges slider or `?edges=0` to compare with it disabled.
+  The default strength is 0.8 and the range is 0–1. Figure multisampling is independent.
 - **Specular anti-aliasing** (`aa::widened_alpha2`, Tokuyoshi and Kaplanyan's screen-space
   normal variance): alpha squared gains `2 * 0.25 * (|d n|^2 + |d m|^2)` across a pixel (vertex
   normal `n`, normal-map vector `m`), at most 0.18, and the peak is scaled by the power ratio
@@ -637,6 +661,424 @@ about $6.40. Two cheaper routes: Meshy's own API applies up to ten library clips
 rig per request (3 credits a clip; needs a Meshy Pro account), and Mixamo's free library uses the
 same `mixamo` skeleton (needs an Adobe account; clips download as FBX, so a converter step).
 Quadruped clips (the wolf: 1257 wolf_run_fight_forward, 1250 wolf_dead) are only on Meshy's API.
+
+## Battle animation TODOs
+
+### Next combat review
+
+1. **Verify planted feet through attack and recovery.** Recheck melee, shots, throws,
+   casts, interrupts and the handoff to guard at 30 Hz on flat ground, ramps and stairs.
+   Keep the skinned sole drift tests on both IK backends.
+2. **Review every weapon grip immediately after footwork.** Enumerate the live weapon
+   manifest, including aliases, versatile grips in both modes, left-hand items, shields,
+   bow draw and release, crossbows, throws, staves, foci and unarmed transitions. Review
+   both wrists and elbows from front, side and rear through idle, approach, windup,
+   contact, parry, recoil, recovery, swap and drop. Measure local bend, twist, sudden
+   rotation changes, hinge inversion, support-hand slip and palm-to-handle alignment.
+   Check each rig and randomly generated proportions. Record failing frames and add
+   regression cases to the shared solver. Keep the visual review open until the
+   rendered fingers, sleeves and silhouettes agree with the numerical checks.
+   - [x] Builds 256–258. Fit stowed props and ground contacts to the
+     measured body. Test fall framing at three aspect ratios. In the tower
+     replay (seed 32), compare events 72, 77, 82 and 83. The engine started
+     four distinct moves. Vary the path at contact as well as the clip.
+   - [x] Build 259. Reproduced the two dagger strikes at events 77 and
+     84 of seed 87839033. The hinge passed while the elbow rolled above
+     the shoulder-to-contact line. Guide the elbow relative to the torso.
+     Six takes across five rigs reduced high-elbow samples from 389 to
+     zero. Keep the two original clearance checks and check angled grips
+     against the measured hand, including take 3 of the thrust.
+   - [ ] Inspect both arms through the handoff to the unarmed combo,
+     left-handed and newly generated proportions, and sparse frames.
+   - [ ] Recheck recovery silhouettes, overlaps, first-use spell loads
+     and the transition from a stagger into a cast. Inspect timing across
+     action types with uneven frames and at the 30 fps target.
+   - [x] Build 255, tower, seed 32. Use pelvis-local support for the
+     belt sash and contact with the posed legs. Test the bend at 0.93,
+     1.72 and 2.86 m. Resolve the cape against the floor with compression
+     under the body and contact shading. Compare 254 frame 69 to 255
+     frame 40 and 254 frame 90 to 255 frame 60. The long loop beneath
+     the jaw is gone. Both hands stayed on the handle in 69 logged
+     poses at 0.01 mm reporting precision. 274 focused checks passed,
+     including 3,744 catalog fits on 18 rigs and 52 equipment entries.
+     On 204 action frames the median was 36.5 ms, p95 37.2 ms, peak
+     72.9 ms. The 33.3 ms target remains open.
+   - [ ] Opus 5.5 requested revision on build 255. Check the sash from
+     the side in the deepest bend (50 and 54), the cape at the thigh
+     and shoulder, and the sling against the body and terrain. The
+     dropped sword can balance on its edge. Review the shadow and the
+     rectangular patch near Bram's leg in 71, the margin on the fallen
+     figure, the first d20 near the shin in 92, and faded casters with
+     solid shadows as the turn order comes back in 143.
+   - [x] Builds 250 to 254, tower, seed 32. On a confirmed melee hit,
+     rotate a raised blade clear of the chest before recoil. A two-hand
+     guard uses the shoulder axis to preserve both arm chains. The last
+     pre-contact projection placed Harl's guard base 72 px below the
+     chest, up from 15 px on build 249 at 1280 x 720. Keep real parries.
+     Check the falling sword separately from the last gripped frame.
+   - [x] The camera leaves the tracking hold when the attack starts.
+     Both heavy shots check the release and closing lens for the d20s.
+     Fit damage against the current roll even on a same-frame handoff.
+     Six frames of advantage dice crossed the TV margins on build 251.
+     All 175 throw and result samples on build 254 have every die centre
+     inside those margins. At the first damage reveal the three centres
+     span 81 px, up from 10 px on build 252. These are centre projections,
+     not a test of corner, boot or HUD occlusion.
+   - [x] Build 254 shows damage at full opacity starting on the attack
+     reveal frames 162 and 274. The damage result and reaction share
+     frames 168 and 279. Carry the kept and dropped d20 faces through
+     the cut. Use the same health colours as the HUD. Track reaction
+     labels by combatant ID and posed head. The 219 frames across
+     shoulder, landing and second cut had median 36.4 ms, p95 36.8 ms
+     and peak 72.8 ms in the private capture. All 273 focused tests
+     passed. Web Clippy and formatting checks passed.
+   - [ ] Build 254, Opus 5.5 requests revision. Prioritise the flat
+     cape on the fallen knight (capture 90) and the thin blue loop by
+     the attacker during the bend (59 to 90). Compare isolated layers
+     and an orthogonal view before changing geometry. Verify separation
+     of the dropped sword, stowed crossbow and fall. Review contact shadows.
+     Check the first d12 sample against the defender's moving boot (130).
+     Check full dice paths and silhouettes, distinguish 6 from 9, separate
+     touching dice, and source modifier names from rules where available.
+     Review projected face and shin overlaps, hit strength in the two
+     reactions, and the occasional ground smear on the return shot.
+   - [x] Builds 248 and 249, tower, seed 32. Follow the original two-hand
+     motion below the strike instead of retargeting the chest on recoil.
+     Keep the measured palms on the same shaft. Reserve the handle behind
+     the support hand and clear the torso and floor with the loaded mesh
+     bounds. No character IDs or fixed world-space reach in the correction.
+     The greataxe and maul tests sample 108 combinations of the heavy,
+     charge and return takes across 16 built-in rigs and two target height
+     variations. In 2,700 poses the minimum shaft distance from the torso
+     axis went from 0.002 to 0.383 shoulder spans. Below-floor samples
+     went from 38 to zero. The worst impact error was 3.8 mm. Separate
+     catalogue coverage includes 3,744 fits on 18 rigs including two
+     unregistered local GLBs, and 1,168 moving grips on 16 built-in rigs.
+     These checks cannot rule out contact with arbitrary costume geometry.
+   - [x] Build 249, second shot has more room above the overhead motion.
+     All 70 sampled grips stayed centred at 0.01 mm logging precision.
+     Damage starts with the reveal on frames 472 and 582. The results
+     and reactions appear on frames 479 and 588. Captured 212 frames
+     between the two shots at 35.3 ms median, 36.4 ms p95, 89.2 ms peak.
+   - [ ] Opus 5.5 requests revision on build 249. Separate Harl's guard
+     from the flash so the killing hit reads as a body shot. Check
+     Corvin's boots against the projected d20 pair in the return shot
+     (frames 101 and 115 of the capture). The Impact landing window
+     penalizes horizontal movement outside 50 to 56 percent of the view.
+     Check the whole throw and the moving camera before changing it.
+     Keep the trail inside the top matte, the stowed bow off the face,
+     and the reaction text tied to the moving head. Review the dark
+     armour and flat cape against the landing shadow. The ground streaks
+     also occur with motion blur disabled. Check splat detail and grading
+     before attributing them to post processing. Review the long frame.
+   - [x] Build 247, tower, seed 32. Sashes and scarves no longer get
+     cloak clearance. The shoulder view keeps the weapon core visible
+     in motion. All 218 logged primary prop samples had a ready mesh.
+     Both hands were centred in 70 two-hand measurements. Damage starts
+     on frames 184 and 293 as the d20 reveals. The damage result and
+     reaction appear together on frames 189 and 299. Median frame time
+     35.5 ms, 95th percentile 36.6 ms, peak 71.3 ms in the two shots.
+   - [ ] Build 247, Opus 5.5 requests revision. At frames 37 to 41 the
+     raised axe blends into rubble. Separate the edge with grazing light,
+     check projection through the overhead lift, and reserve space under
+     the matte for the tip trail. Compare the second cut return at 119
+     and 125 to the first follow-through using the actual motion clip.
+     Review ground streaks with the shutter disabled, the fallen shadow,
+     face washout on Corvin, sash and rage attachment during the bend,
+     the fading rail, and separation of dice, card and boots. Check other
+     body scales before adjusting the shared solver. The changed lens
+     angle and animated matte are intentional.
+   - [x] Builds 241 to 243, tower, seed 32. The swing history follows
+     the world path of the rendered edge. Impact lights use the first
+     contact. The second push waits for the raised blade to descend.
+     Both damage rolls start on the attack reveal frame (199 and 308).
+     The HP strip preserves the kept d20, the mixed die sizes and Frenzy.
+     All 70 recorded two-hand samples have both grip centres on the handle
+     at 0.01 mm precision. The stow audit passed 22 character setups.
+     The full catalog passed 3,744 size and hand variations across 18 rigs
+     including two custom GLBs. The motion test covered 1,168 hand and
+     item combinations on 16 rigs, 78 frames each. These checks cover
+     joint limits and placement. They cannot prove finger visibility.
+   - [ ] Opus 5.5, build 243. Investigate the lost axe silhouette at
+     frame 40, the bow gap above the shoulders at 64, and near-edge-on
+     wind-up at 106 to 110. Check cloak versus sash spacing, fall notice
+     timing, the rail fade and the second dice throw near the boots.
+     Check distant sky detail and corner blur against the source scan.
+   - [x] Build 240, tower seed 32. Measure the closed fingers in hand
+     bone space through the final elbow pass. All 36 greataxe and maul
+     cases on the 16 rigs pass. At events 128 and 135 the 72 acting
+     samples have both centres on the handle to 0.01 mm log precision.
+     The second swing now clears the face in the raised pose. Both
+     attack results hand off to damage on the same frame (228 and 338).
+   - [ ] Review the same events from the far side at contact and through
+     recovery. Separate visible overlap of hands and blades from real
+     surface penetration. Check the edge-on wind-up, sash silhouette,
+     cape under the fallen figure, glove visibility during the hunch,
+     ground contact shadows and the location of the bright arc and sparks.
+     Keep die values legible through rolls and identify the retained d20
+     and source of bonus dice without adding a delay. Recheck the top
+     matte fade, attack card over boots, ground smear and distant horizon.
+     Opus 5.5 still requests revision. Median capture interval 35.3 ms.
+   - [ ] Build 234, tower seed 32, events 128 and 135. In the second
+     wind-up the axe covers Bram's face. The support glove disappears
+     behind his torso in profile. Check the skinned palm on the shaft
+     from a reverse angle through recovery before changing the solve.
+     Review the stowed gear silhouette, trail contact, amber foot glow,
+     dice shadows and tags, floating defeat label, terrain streaks and
+     face lighting across the cut. Check the turn-order resize and the
+     first legible attack card frame. Opus 5.5 still asks for revision.
+   - [ ] The live idle check passes 64 combinations. The separate stateless
+     idle audit still flags 78 greataxe turns and seven ogre longsword
+     translations. Check the unsmoothed placement path without removing
+     either test or relaxing the thresholds.
+   - [ ] Build 230, tower seed 32, events 128 and 135. Compare the
+     shoulder and counter angles with a reverse view of the support glove.
+     At frame 277 Harl's sword tip is 44.6 cm off the line between the
+     torsos but aligns with Bram's face on screen. Log the full segment
+     against the attacker's head before changing the grip. Both axe blows
+     read as thrusts. Check edge orientation through the swing, the spark
+     against the surface hit, the bright bow straps and the red thigh haze.
+     Check the stiff landing and cape at event 134 and scale the next
+     flinch against the actual HP loss and remaining health.
+   - [ ] For seed 32 on 2828afe4, replay Bram versus Harl at events 128–134
+     from the opposite side. Check the axe at the face, the sword at the
+     shoulder, the lower-left result card over the follow-through and the
+     rear boot against the ground through the fall. Measure actual depth
+     before treating overlapping silhouettes as penetration.
+   - [ ] In the build 210 replay the first hit and Frenzy share frame 187.
+     Check the support glove against the tunic during recovery from a
+     second angle. Check the open hand in Corvin’s flinch at event 136.
+     Repeat with generated proportions and transitions between held items.
+   - [ ] Review the settling boots, cape and stowed gear during Harl’s fall.
+     Measure time balanced on end for the dropped prop. Check focus on the
+     landing, the disappearing dice at the cut and the floating HP text.
+     Check the maximum HP in the result strip at both 720p and 1080p so
+     20 → 13 of 52 is unambiguous even for a long generated name.
+   - [ ] Build 211 TV capture, seed 32, frames 187–196. Follow Bram’s
+     support glove behind the tunic on recovery. Inspect the head turn
+     during the 117 ms gap after contact. Check the dropped sword against
+     Bram’s shin in depth, then Corvin’s blade against the axe at frame 282.
+     Separate an overlap in projection from an actual mesh intersection.
+     The critic also flagged a stiff cape, a soft face at the cut to Harl,
+     the bright foot aura and a missing defeat caption after the HP strip.
+   - [ ] Repeat the boot contact review on a step edge and during a
+     recoverable fall. The build 211 correction covers the death pose only.
+     Test the transition through sleep and a terrain change on a settled body.
+     Compare a second camera angle before attributing a gap to the animation.
+     Check the terrain mesh against the splat where the contact shadow lands.
+
+3. **Film hits, damage and death in widescreen.** Fade the turn order and turn strip
+   on confirmed hits by either side. Keep the bars up through damage numbers, recoil,
+   passive damage, splash and the final fall insert. Check that no HUD flash separates
+   the hit and death, and the bars never cover a result. Retest misses, combinations,
+   pause, restart and reduced motion on TV.
+
+4. **Review timing for every action on TV.** Keep a separate open case for each Lua
+   action and alias in `rules.actions.HANDLERS`, turn action, reaction, feature and
+   monster ability, every attack mode, spell, status and every motion take. Rebuild
+   the inventory as content changes. Include runtime-generated combinations, fallback
+   clips and actions that never appear in the default 10v10. A missing cue or
+   unreachable action stays open with its reason. A representative clip cannot
+   clear the rest of a group.
+   - [ ] Export a local TV timeline for each run with
+     `python crates/df-battlefield/review_battle.py <host.log> <timeline.csv> --actions <actions.csv>`.
+     The actions sheet gives each rule event its own row. Group by span to see a
+     cast and each target together. Compare the attack reveal frame with the damage
+     start frame, then check damage reveal against the HP change and reaction. A
+     blank means no matching record. For area effects, follow `area_cast_seq` to the
+     cast and `shared_roll_seq` to the single owner of the save or damage throw.
+     The other targets keep their own results. A missing or ambiguous throw has
+     no owner. Dice counts use projected centres only. Check
+     the footage for occlusion. Lens and workload samples follow every submitted
+     frame. Compare visible figures, active cloth and CPU figure placement with
+     GPU timing samples in the perf channel. The model count is separate from
+     the rule sequence. A `stale_snapshot` records a discarded rollback within
+     the same music epoch.
+     For moving and acting figures inspect `rig_pose` after the final arm fit.
+     Negative bend indicates a reversed hinge. Elbow and forearm distances use
+     shoulder widths from the trunk axis as a clipping check. Verify mesh contact
+     in the footage. Compare sole positions in world metres only for the same
+     actor, side and probe index during support. Ignore the swing and toe-off.
+     During an advance, `arc` gives the planned lift of that foot in metres.
+     `gap` gives the height of the lowest world-space probe above the floor
+     at that probe. On a slope another probe may be closer to its local floor.
+     The native slope tests check all probes against their local floor.
+     For active death falls, inspect `fall_pose`. Its `left` and `right` fields
+     are the minimum signed clearances in metres across each boot’s weighted
+     probes, sampled after the final pose correction against the local floor.
+     Negative means below the surface. An airborne foot should have positive
+     clearance. The trace stops when the renderer reuses a settled pose.
+     `support` and `close` report the off-hand IK and finger closure weights
+     for the held item. Both rows carry the same values. Review the actual
+     palm and handle in profile even when the weights are one.
+     Use one TV per test host. Group by page session, reset epoch, action span and
+     sequence. Compare the original `action_selected`, `action_span` and `rule_event`
+     entries with the TV receipt. Host events are ordered by the rules. Their
+     display anchor is the first receipt on the page, never a measured server time.
+     Check all warnings and the log tail before reviewing a take.
+   - [ ] Follow `roll`, `verdict`, `exchange`, `landing` and `motion` plans into
+     dice and effects start/reveal/end, actual motion cues, `shown` HUD changes,
+     audio offsets and the enclosing `frame` records. The page clock runs during
+     pauses. The play clock pauses. The stage clock also slows for reactions.
+     Use the stage column on frames for comparisons with stage targets. Audio
+     offsets use Web Audio latency estimates. Check the recording for actual sync.
+     A frame records submission, not a measurement at the TV panel. Baselines
+     describe already-resolved history. A closed page can lose its final batch.
+     Local TV capture is automatic on loopback. Use `review=0` for overhead checks.
+   - [ ] Record the level, seed, event sequence, participants, rig sizes, loadout,
+     move, clip variant and replay time. Inspect the TV replay at actual speed
+     and frame by frame. Record frame times at 30 fps, including skips and stalls.
+   - [ ] Compare host events, the stage clock and what the viewer actually sees and
+     hears. Mark anticipation, foot plants, hand contact, launch, travel, intercept,
+     contact, hit stop, reaction, recovery and the next action. Check camera motion,
+     focus, cuts, bars, HUD, sound effects and music against those same frames.
+   - [ ] Recheck the Broken Tower, seed 32, round 7, events 936–940. On the
+     recorded 30 fps TV run the hit and damage start map to frame 900. Both d8
+     centres stayed outside the shot through all 16 rolling samples and returned
+     on frame 916 with impact, recoil, HP text and the damage reveal. Inspect the
+     camera handoff, d20 face versus kept roll, HUD fade, bar drain, string hand,
+     actual contact and ground shadows at full frame rate. Compare the hit sound
+     against submission and recorded playback. The sampled stills cannot prove
+     contact or audio sync. Keep this case open until the roll reads on TV.
+   - [ ] Verify initiative, approach, walk through sprint, stops, turning, equip,
+     stow, multiattack, interruptions, opportunity and readied reactions, parry,
+     block, dodge, cast, summons, teleport, reinforcements, healing, knockdown,
+     saves, death, recovery, turn handoff and victory. Include overlapping actions.
+   - [ ] Check hit, miss, critical, advantage, disadvantage and saves. Confirm the
+     damage roll starts as soon as a hit resolves. Check every target of a burst,
+     chained attacks, passive damage, status ticks and expiry separately. Keep the
+     camera on the right participant and the letterbox through damage and the fall.
+   - [ ] Retest cold and warm loads, crowded and sparse scenes, slow motion, pause,
+     resume and replay. Record early or late offsets, duplicate cues, dead air,
+     clipping and any missing feedback. Fix, replay the same case and retain the
+     before and after evidence before closing it.
+
+### Motion coverage
+
+The 2026-12-13 inventory of `assets/battle/models/motions.json` contains 468 clips.
+Of 224 move and weapon class combinations, 93 have just one take.
+
+The database includes procedural `equip` and `stow` for every weapon class.
+Long thrown items use a second take for the back sling. The release marker
+times the handoff. The renderer mirrors off-hand props, keeps feet on their
+current gait and yields immediately to a fall or combat action. To regenerate
+these takes, run `cargo run -p df-anim --example build_motion_database -- --equipment assets/battle/models`.
+The regular database build also generates them.
+
+The local TV demo accepts `rev=latest` to request fresh renderer and stylesheet
+URLs on each load. Numbered revisions are cache keys. The dev host polls the Lua
+sources as play advances. A changed Rust move key requires rebuilding the host
+and renderer together because both validate the motion index.
+
+- [ ] **Prioritize getting up.** Review the five face-up and five face-down takes already
+  indexed. Check which ones play after a knockdown, stabilization and revival. Fill gaps
+  for side falls, kneeling, injured rises, quick recoveries and getting up with occupied
+  hands. Match the start to the actual grounded pose and finish in the equipped stance.
+- [ ] **Expand the motion database.** Audit missing moves, unusable takes and single-take
+  combinations by body type and equipment. Add distinct left and right reactions, parries,
+  dodges and recovery variants. Track which clips ship and which the engine selects.
+- [ ] **Smooth the blends.** Add transition clips where the source poses or velocities
+  do not match. Cover fall to prone, prone to rise, rise to guard, guard to locomotion,
+  gait changes and attacks interrupted by hits. Preserve planted feet, grip and facing.
+- [ ] **Verify in battle.** Replay transitions on different body sizes and loadouts at
+  normal speed and frame by frame. Check for sliding, snapped joints, repeated takes,
+  clipping and movement between grid cells. Record remaining gaps and fallback use.
+
+## The motion engine (owner request, 2026-12-12)
+
+The page can drive a rigged figure with `df-anim`'s `MotionMachine` over the motion database
+instead of the manifest's clips. `manifest.json` names it:
+
+```json
+"motions": { "index": "motions.json", "driver": "engine" }
+```
+
+`driver` is `engine` (the default) or `clips` (the page never fetches the database and every
+figure plays the manifest's clips as before). With no `motions` entry there is no engine.
+
+- **Behind `Animator`.** `Animator::attach_engine(machine, weapon_class, square_m)` gives a figure
+  its machine. While it stands, the machine poses it: the stance, walking and running at the
+  figure's real pace over the ground (`set_speed`), and cued moves, with the weapon class set so it
+  carries its weapon. The table's state machine keeps the state and the times (weapon placement, a
+  thrown weapon's release and the camera read them). A figure with no machine, lying, or playing
+  an act no cue replaced is posed exactly as before; the two poses change over in 200 ms
+  (`HANDOVER_MS`), and moves inside the machine are eased by the machine alone.
+- **Stance and weapon shown.** The machine is the one for the class of the weapon shown in the
+  figure's hand. The shown weapon changes when a feed line is read (ahead of its act); on the
+  next frame the figure stands ready the machine is changed with it
+  (`Animator::attach_engine` on a figure that has one), the cues waiting on it stay, and the
+  figure eases from the old stance into the new one in the same 200 ms, never through the
+  manifest's clips. Only a cued move that plays is first let end (`Animator::engine_mid_move`).
+- **Arms and weapons** (`weapon_hold`). While the machine has any of the pose
+  (`Animator::arms_by_hold`: its share over 0, the figure standing and not a ragdoll), the page
+  runs none of its older arm and weapon corrections: the low guard, the bow draw, the striking
+  reach and the thrown point solved toward tuned offsets, the two-handed chord hold with its
+  weapon-hand pull, guard levelling and settling, the aim arcs and the body clearance of a held
+  weapon. In their place it holds each weapon with `df_rig::hold`, in this order each frame:
+  machine pose, feet, then `FigureHolds::pose` (the weapon in the hand its loadout socket names,
+  measured once per character as `FigureHands`; `WeaponHold::aim` with the play clock's step;
+  `steady_off_hand` for a weapon in both hands; `ShieldStrap::face_out` for a shield), then the
+  skin. One hold per figure and loadout slot is kept across frames and made again only when the
+  weapon, its hand, its size or its number of hands changes. The weapon is drawn at the frame
+  the hold returns, at the hold's own girth (a bow keeps its mesh's, which its limbs and string
+  ends are shaped at). The fingers close on the handle on the figure's own copy of its model's
+  positions and normals (`finger_closing`, `closed_skin`), written again when the closing
+  changes by a fiftieth. A bow's string runs to the string hand while the shot's draw is on and
+  that hand is behind the string within 0.6 bow lengths (`held_bow_string`). During the draw,
+  `HeldPose::sight_bow` turns the spine and both hands together to put the nock and arrow rest
+  on the line to the target chest. It preserves planted feet and the tracked gaze. The last
+  drawn nock determines the flight origin (`VfxPlay::align_arrow`). The action clock
+  leads the short authored release with a gradual lift of the arms. The shaft
+  follows the moving torso during the impact effect. A stagger keeps the legs
+  near the planted guard and lets the chest and head carry the reaction.
+  A strapped shield adds its
+  guard to the left arm while the main hand keeps its own stance. On a measured, continuous
+  staff or polearm handle, the supporting hand can slide toward the other hand as it reaches
+  or the shaft passes behind the chest. A hand that cannot be measured, a book or other shield-class thing carried
+  in a hand, and everything stowed keep the socket placement. A figure the manifest's clips
+  pose (driver `clips`, no machine, an act no cue replaced once the hand-over is done, the
+  ragdoll) is posed and armed exactly as before.
+- **Cues.** A feed line's `motions` (`wire::MotionCueView`, `planning/battle-lua.md`, "Motion
+  cues") name a move for a figure. The cue takes the place of the figure's act on that line and is
+  fitted to the act's time (`motion_driver::fit_cue`). A move plays at its own pace, never slower:
+  an actor's move waits in its stance and starts so its release falls where the act's does, so
+  dice, projectiles and contact keep their moments; a move whose release comes later than the
+  act's is hurried by a quarter at most. The move can start up to 120 ms early when the
+  feed has enough lead time and no explicit delay. The log records any remaining lateness. For a scripted parry or dodge, `after_defence_ms` delays the attacking act and
+  its effects together if the defender needs more time to reach the peak at contact. A defence
+  uses the same hurry limit. Other cues start `delay_ms` after the figure's moment. The table's act keeps the
+  feed's clock whenever the move starts. A cue with no act (a cheer, a stop) plays when its line
+  is shown. Each cue id plays once.
+- **Falls and recovery.** The rules change of condition starts the selected whole-body
+  knockdown or collapse alongside the ragdoll. Over the first 320 ms it hands the body to
+  physics. An already fallen figure that dies releases its defensive reflex without replaying
+  the fall. To stand, `RagdollRecovery::plan` picks the front or back get-up from the settled
+  chest orientation, aligns the hips to the selected take and blends back to the live mover.
+  Missing clips leave the physics fall and synthesized recovery available.
+- **Falling back.** A cue the machine cannot play is played as the act it replaces, as before the
+  engine, and logged with why: `no_machine` (the figure has none: a figure not drawn as a rigged
+  model, such as the wolf, plays nothing and is logged the same), `not_loaded` (its clips had not
+  arrived by its moment), `not_standing`, `refused`, `fall` (no physical transition for the
+  cue), or the database's reason (`unknown_move`,
+  `no_motion`, ...). Every cue the host sends leaves a log entry on the page.
+- **Fetching.** The database is 36 MB, never fetched whole. After the manifest: the index
+  (`motions.json`), then victory, fall and recovery takes and their required rest poses.
+  Per drawn figure: its stance, gaits and its weapon class's own moves
+  (`MotionLibrary::missing_for_figure`), once per file. Any other clip on the first cue that
+  names it; a cue waits for its clips until its moment, then falls back. The host serves the
+  database's clip files from the models route (`/battle/models/motions/<id>.clip.json`), only
+  those the index lists.
+- **Logs** (the page's effect log, `motion_driver::motion_entry`): recipe
+  `motion:<figure>:<move>`, part `cue:<id>/take:<n>/driver:<engine|ragdoll|clips>/why:<why>`.
+  Physical cues log a start with reason `physical`. Machine moves record a start and
+  an end with `at_ms` and `duration_ms`. A machine's start adds its fit:
+  `/rate:<pace>/start:<ms after the figure's moment>/late:<ms its key moment falls after the
+  feed's>`. Start whys: `cued`, `looped`, or a fall-back reason above. End whys: `finished`, `stopped`, `interrupted`, `down`. A figure given its machine logs
+  `motion:<figure>:engine` with `class:<class|none>`.
+
+The choreography checks the creature's body before assigning a humanoid move. The wolf
+keeps the page's quadruped animation. Missiles without a live string still use the act's
+release pose for their starting point.
 
 ## Costs (fal, 2026-12-08)
 

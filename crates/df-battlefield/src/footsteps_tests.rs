@@ -13,7 +13,29 @@ fn walker(id: &str, base: [f32; 3]) -> Walker<'_> {
         base,
         size: CreatureSize::Medium,
         pose: Pose::Standing,
+        measured_since: None,
     }
+}
+
+#[test]
+fn measured_run_counts_only_the_reported_landings() {
+    let mut steps = Footsteps::default();
+    for i in 0..=8 {
+        let mut w = walker("runner", [0., 0.13, i as f32 * 0.3]);
+        w.measured_since = Some(0.);
+        let ms = f64::from(i) * FRAME_MS;
+        assert!(steps.follow(&[w], ms).is_empty());
+        if [1, 4, 7].contains(&i) {
+            steps.plant(&w, 0., true, ms);
+        }
+    }
+    assert_eq!(steps.puffs().count(), 3);
+    let log = steps.follow(&[walker("runner", [0., 0.13, 2.4])], 9. * FRAME_MS);
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].recipe, FOOTSTEPS_RECIPE);
+    assert!(log[0].part.contains("/steps:3/"));
+    steps.clear();
+    assert_eq!(steps.puffs().count(), 0);
 }
 
 /// Walks `id` along +X from x 0 at `speed_mps` for `metres`, a frame at a time, then stands a

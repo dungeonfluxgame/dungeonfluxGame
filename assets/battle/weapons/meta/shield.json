@@ -1,0 +1,19 @@
+{
+  "id": "shield",
+  "class": "shield",
+  "length_m": 0.76,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "tip_offset_m": [
+    0.0,
+    0.0,
+    0.12575859
+  ],
+  "grip_cant_deg": 0.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "left_forearm",
+  "default_stow_socket": "back_center"
+}

@@ -123,6 +123,7 @@ impl GalleryEntry {
             },
             area,
             cue: Some(cue),
+            motions: Vec::new(),
         }
     }
 

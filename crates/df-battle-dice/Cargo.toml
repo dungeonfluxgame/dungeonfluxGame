@@ -4,11 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "Battle dice: the server's physically simulated throws (Jolt Physics behind the DiceTumble port) and their wire tracks"
+description = "Battle dice: seeded throws of the server's rolls, tumbled with Rapier physics behind the DiceTumble port on the host or in the page, and their wire tracks"
 
 [dependencies]
+# Pure Rust physics: the same throw on the native host and in the page's WebAssembly.
+rapier3d = { version = "=0.36.1", default-features = false, features = ["dim3", "f32", "std", "enhanced-determinism"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 
-# Jolt Physics (C++ through JoltC) is built by CMake on the native host only; the page never links it.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-joltc-sys = "=0.3.1"
+[dev-dependencies]
+serde_json = "=1.0.151"

@@ -180,6 +180,32 @@ fn turned_off_the_feel_keeps_the_camera_still_and_the_clock_true() {
 }
 
 #[test]
+fn a_pending_midpoint_dolly_cannot_pull_a_long_lens_off_the_next_archer() {
+    let mut feel = CameraFeel::new(FeelSettings::default());
+    feel.advance(0.);
+    feel.add(
+        100.,
+        Kick::TwoShot {
+            from: [-11., 1.2, 0.],
+            to: [2., 1.0, 7.5],
+            hold_ms: 1800.,
+        },
+    );
+    for i in 1..=105 {
+        let now = i as f64 * 1000. / 30.;
+        feel.advance(now);
+        let mut sample = feel.feel(now);
+        sample.roll = 0.02;
+        let shot = sample.for_camera(true, 1.);
+        assert_eq!(shot.shot, None);
+        assert_eq!(shot.roll, 0.02);
+        if (800.0..1200.).contains(&now) {
+            assert!(sample.for_camera(false, 0.5).shot.unwrap().weight > 0.49);
+        }
+    }
+}
+
+#[test]
 fn a_two_shot_eases_in_holds_through_the_blow_and_eases_back_without_a_cut() {
     let mut feel = CameraFeel::new(FeelSettings::default());
     feel.advance(0.0);

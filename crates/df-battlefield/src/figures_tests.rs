@@ -73,6 +73,30 @@ fn screen_y(eye: [f32; 3], point: [f32; 3]) -> f32 {
 }
 
 #[test]
+fn a_model_taller_than_its_size_keeps_its_plate_over_its_own_crown() {
+    use crate::figures::{label_over_head, label_over_top, modelled_label};
+    let eye = [0.0, 1.2, 0.0];
+    let base = [8.0, 0.0, 0.0];
+    let by_size = label_over_top(base, CreatureSize::Medium, Pose::Standing);
+    // A hooded captain a quarter metre taller than a medium figure: its plate stays over its
+    // crown, at least 4 px over it on the screen.
+    let crown = [8.0, height_m(CreatureSize::Medium) + 0.25, 0.0];
+    let head = [8.0, crown[1] - 0.47, 0.0];
+    let plate = modelled_label(label_over_head(head, crown[1] - head[1]), by_size);
+    assert!(
+        screen_y(eye, crown) - screen_y(eye, plate) >= 4.0,
+        "{plate:?} sits on the crown {crown:?}"
+    );
+    // A crown read a metre too high does not float the plate.
+    let misread = label_over_head(head, 1.5);
+    let plate = modelled_label(misread, by_size);
+    assert!(
+        plate[1] < misread[1] && plate[1] <= by_size[1] + 0.4,
+        "{plate:?}"
+    );
+}
+
+#[test]
 fn a_name_plate_points_just_over_its_own_head_not_metres_above_it() {
     use crate::figures::{label_over_head, label_over_top};
     // A side view from 8 m away at chest height, as the evaluator's camera saw Kaelen.

@@ -258,3 +258,31 @@ fn a_passive_score_has_no_dice_and_its_base_among_the_sources() {
     assert_eq!(sources, [("Base", 10), ("Wisdom", 1), ("Proficiency", 2)]);
     assert_eq!((view.total, view.outcome), (13, None));
 }
+
+#[test]
+fn a_roll_sends_a_seeded_throw_of_its_values_for_the_page_to_tumble() {
+    let die = |sides, face| df_playground::fixture::RollDie {
+        sides,
+        face,
+        role: ViewRole::Test,
+        kept: true,
+    };
+    let thrown = super::view::seeded_throw(&[die(20, 17), die(100, 42)]).unwrap();
+    assert!(thrown.needs_tumble());
+    assert!(thrown.seed.is_some());
+    let shown: Vec<(df_battle_dice::wire::DieKind, u8)> = thrown
+        .dice
+        .iter()
+        .map(|track| (track.kind, track.value))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (df_battle_dice::wire::DieKind::D20, 17),
+            (df_battle_dice::wire::DieKind::Percentile, 4),
+            (df_battle_dice::wire::DieKind::D10, 2),
+        ]
+    );
+    assert!(thrown.dice.iter().all(|track| track.frames.is_empty()));
+    assert_eq!(super::view::seeded_throw(&[die(3, 2)]), None);
+}

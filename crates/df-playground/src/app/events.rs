@@ -53,6 +53,22 @@ pub fn on_input(event: &Event) {
     if sound::on_input(event) {
         return;
     }
+    if let Some(target) = event
+        .target()
+        .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+        && target.id() == crate::pages::screens::TALK_FIELD_ID
+        && let Some(send) = web_sys::window().and_then(|w| w.document()).and_then(|d| {
+            d.query_selector(".composer-talk .composer-send")
+                .ok()
+                .flatten()
+        })
+    {
+        if target.value().trim().is_empty() {
+            let _ = send.set_attribute("disabled", "");
+        } else {
+            let _ = send.remove_attribute("disabled");
+        }
+    }
     voice::on_input(event);
 }
 

@@ -57,8 +57,9 @@ fn record(line: String) {
     df_observe::record_audit_line("BATTLE", line);
 }
 
-/// GET `wire::path::MODEL_FILE`: a file of the models folder, when its manifest lists it. The
-/// manifest revalidates via `ETag`; static models, clips, and skeleton tables are cached.
+/// GET `wire::path::MODEL_FILE`: a file of the models folder, when its manifest lists it or the
+/// motion database it names does (a database clip). The manifest revalidates via `ETag`; static
+/// models, clips, and skeleton tables are cached.
 pub async fn file(
     State(host): State<Arc<BattleHost>>,
     Path(file): Path<String>,
@@ -67,12 +68,14 @@ pub async fn file(
     let assets = host.assets_directory().to_owned();
     let listed = tokio::task::spawn_blocking(move || {
         read_manifest(&assets).map(|manifest| {
-            let listed = model_files(&manifest).contains(&file.as_str());
-            (manifest.characters.len(), file, listed)
+            let listed = model_files(&manifest).contains(&file.as_str())
+                || crate::motions::is_motion_clip(&assets, &manifest, &file);
+            let index = manifest.motions.as_ref().is_some_and(|m| m.index == file);
+            (manifest.characters.len(), file, listed, index)
         })
     })
     .await;
-    let (characters, file, listed) = match listed {
+    let (characters, file, listed, index) = match listed {
         Ok(Ok(read)) => read,
         Ok(Err(error)) => {
             record(format!("BATTLE models manifest_unreadable error={error}"));
@@ -92,7 +95,7 @@ pub async fn file(
             "BATTLE models manifest served characters={characters}"
         ));
     }
-    let policy = if file == MODELS_MANIFEST_FILE {
+    let policy = if file == MODELS_MANIFEST_FILE || index {
         CachePolicy::Revalidate
     } else {
         CachePolicy::StaticAsset
@@ -164,9 +167,12 @@ impl ModelTiming {
                     .map_err(|error| error.to_string())?;
                 let profile =
                     RigProfile::new(&model.rig, convention).map_err(|error| error.to_string())?;
-                let height_m = entry
-                    .height_m()
-                    .ok_or_else(|| format!("no height for species {}", entry.species))?;
+                let height_m = entry.height_m().ok_or_else(|| {
+                    format!(
+                        "no height for species {}",
+                        entry.species.as_deref().unwrap_or("<size>")
+                    )
+                })?;
                 Ok(hip_height_m(&profile, &footing(&model, &profile), height_m))
             });
             match hip_height {
@@ -189,9 +195,12 @@ impl ModelTiming {
 
     /// The hips' height and manifest character id of `combatant`'s built-in model, if drawn as one.
     fn built_in_character(&self, combatant: &CombatantView) -> Option<(&str, f32)> {
-        let art = self
-            .sprites
-            .art_for(&combatant.id, &combatant.kind, combatant.size)?;
+        let art = df_battlefield::models::battle_art(
+            &combatant.id,
+            &combatant.kind,
+            self.sprites
+                .art_for(&combatant.id, &combatant.kind, combatant.size),
+        )?;
         let character = self.manifest.character_for_art(art)?;
         Some((character, *self.hip_heights.get(character)?))
     }
@@ -234,11 +243,20 @@ impl ModelTiming {
         if has_custom_2d {
             return None;
         }
+        if (combatant.kind == "fighter_longbow" || combatant.id == "hero_archer")
+            && profile.anim_style.is_none()
+        {
+            profile.anim_style = Some("archer".into());
+        }
         let (character, hip_height) = self.built_in_character(combatant)?;
         if profile.species_id.is_none()
-            && let Some(entry) = self.manifest.characters.get(character)
+            && let Some(species) = self
+                .manifest
+                .characters
+                .get(character)
+                .and_then(|entry| entry.species.as_deref())
         {
-            profile = profile.with_species_fallback(&entry.species);
+            profile = profile.with_species_fallback(species);
         }
         Some((hip_height, profile))
     }
@@ -288,6 +306,8 @@ impl ModelTiming {
                 shots: Vec::new(),
                 area: None,
                 cue: cue_of(&event.name, &event.payload, &shown[index + 1..]),
+                // The page fits a cued motion to the act's own time, so the cues change no sum.
+                motions: Vec::new(),
             };
             if let Some(actor) = &line.actor
                 && !line.path.is_empty()
@@ -303,7 +323,26 @@ impl ModelTiming {
             {
                 let (squares, ms) = acted.entry(actor.clone()).or_default();
                 *squares += line.path.len();
-                *ms += pace.walk_ms(line.path.len());
+                // A diagonal covers more ground even if it costs the
+                // same movement points. Match Walk::travel_on_grid.
+                let start = event.payload.get("from").and_then(|from| {
+                    Some([
+                        u16::try_from(from.get("col")?.as_u64()?).ok()?,
+                        u16::try_from(from.get("row")?.as_u64()?).ok()?,
+                    ])
+                });
+                let mut previous = start;
+                let mut units = 0.;
+                for &at in &line.path {
+                    units += previous.map_or(1., |[x, z]| {
+                        f64::from(x.abs_diff(at[0])).hypot(f64::from(z.abs_diff(at[1])))
+                    });
+                    previous = Some(at);
+                }
+                let mut timed = pace;
+                timed.step_ms *=
+                    (units / line.path.len() as f64).clamp(1., std::f64::consts::SQRT_2);
+                *ms += timed.walk_ms(line.path.len());
             }
             for act in feed_acts(&line) {
                 if act.role == Role::Actor

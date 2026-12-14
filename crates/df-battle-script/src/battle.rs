@@ -17,6 +17,7 @@ use crate::{
     grid::BattleGrid,
     host_api::{HAND_RESOURCE, HeldTick, PendingDraw, write_line},
     limits::MAXIMUM_TICKS_PER_STEP,
+    motion::BattleMotions,
     snapshot::{self, BattleSnapshot, GridSnapshot, ReloadStatus, STATE_RESOURCE, TURN_RESOURCE},
     sync::{HeroBattleState, apply_hero_states_to_world},
     trace::{DiceRoll, TickTrace},
@@ -44,9 +45,10 @@ impl Battle {
         seed: u64,
         grid: Arc<dyn BattleGrid>,
         reset_resources: Vec<(&'static str, Value)>,
+        motions: Option<BattleMotions>,
     ) -> Result<Self, BattleError> {
         let grid_snapshot = GridSnapshot::of(grid.as_ref());
-        let engine = Engine::new(root, seed, grid, reset_resources)
+        let engine = Engine::new(root, seed, grid, reset_resources, motions)
             .map_err(|message| BattleError::Start { message })?;
         let mut battle = Self {
             engine,

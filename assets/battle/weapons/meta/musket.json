@@ -1,0 +1,32 @@
+{
+  "id": "musket",
+  "class": "crossbow",
+  "length_m": 1.18,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "secondary_grip_m": 0.22125006,
+  "primary_handle_half_m": [
+    0.038295835,
+    0.04261944
+  ],
+  "secondary_handle_half_m": [
+    0.056499794,
+    0.048412457
+  ],
+  "handle_run_m": [
+    0.32231525,
+    0.8564377
+  ],
+  "tip_offset_m": [
+    0.0,
+    -0.009560828,
+    0.857344
+  ],
+  "grip_cant_deg": 0.0,
+  "clamp_offhand_ik": true,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "back_diagonal"
+}

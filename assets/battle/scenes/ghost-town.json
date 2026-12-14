@@ -11,8 +11,12 @@
     },
     "battle": {
       "scene_id": "ghost_town",
+      "outdoors": true,
       "level_id": "fb3b5ed5",
       "title": "Nelson Ghost Town",
+      "audio": {
+        "ambience": "ghost_town"
+      },
       "grid": {
         "cols": 12,
         "rows": 12,

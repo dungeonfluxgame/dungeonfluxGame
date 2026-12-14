@@ -509,6 +509,7 @@ async fn a_run_the_player_waits_on_passes_the_gate_before_waiting_background_run
         GateClass::of_operation("identify:0123abcd"),
         GateClass::Background
     );
+    assert_eq!(GateClass::of_operation("rig_fit:3"), GateClass::Background);
     for players in ["story_next:3", "say:85", "story_names:4", "coverage:2", "x"] {
         assert_eq!(GateClass::of_operation(players), GateClass::Player);
     }

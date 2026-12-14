@@ -1,0 +1,27 @@
+{
+  "id": "holy_symbol_reliquary",
+  "class": "wand",
+  "length_m": 0.24,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.0046452945,
+    0.0076302085
+  ],
+  "handle_run_m": [
+    0.03180383,
+    0.065478474
+  ],
+  "tip_offset_m": [
+    0.000026598938,
+    0.20812498,
+    -0.00016084743
+  ],
+  "grip_cant_deg": 22.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "right_hip"
+}

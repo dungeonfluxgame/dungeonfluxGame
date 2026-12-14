@@ -95,7 +95,15 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
         .iter()
         .filter(|event| !HIDDEN_EVENTS.contains(&event.name.as_str()))
         .collect();
-    let first = shown.len().saturating_sub(FEED_LINES);
+    // A single area cast can resolve more saves, injuries and reactions
+    // than the reading window holds. Keep the start of the cut turn so
+    // the TV receives the cast and its motion even on the next turn.
+    // The script snapshot already bounds the history.
+    let cut = shown.len().saturating_sub(FEED_LINES);
+    let first = shown
+        .get(..=cut)
+        .and_then(|prefix| prefix.iter().rposition(|event| event.name == "turn_start"))
+        .unwrap_or(cut);
     let feed: Vec<FeedLine> = {
         let names: BTreeMap<&str, &str> = combatants
             .iter()
@@ -106,6 +114,7 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
                 .get(id)
                 .map_or_else(|| id.to_owned(), |name| (*name).to_owned())
         };
+        let mut motions = crate::motions::cues_by_line(&snapshot.feed);
         shown[first..]
             .iter()
             .enumerate()
@@ -119,6 +128,7 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
                 shots: shots(&event.name, &event.payload, &shown[first + index + 1..]),
                 area: area_of(&event.payload),
                 cue: cue_of(&event.name, &event.payload, &shown[first + index + 1..]),
+                motions: motions.remove(&event.seq).unwrap_or_default(),
             })
             .collect()
     };
@@ -167,7 +177,99 @@ pub fn battle_view(snapshot: &BattleSnapshot, context: ViewContext<'_>) -> Battl
         // The arena fills in the DM's line while it plays (`Arena::narration`).
         narration: None,
         gauntlet: None,
+        visibility: None,
     }
+}
+
+/// Applies server-authoritative League-of-Legends-style party line-of-sight & fog of war to `view`:
+/// computes the party's combined 3D visibility grid from living friendly heroes, updates `explored`
+/// persistently, and removes any unseen enemies from `combatants`, `initiative`, `turn_order`,
+/// `active`, and unseen-only feed lines so hidden foes never cross the wire.
+pub fn apply_party_visibility(floor: &FloorGrid, explored: &mut Vec<u8>, view: &mut BattleView) {
+    use std::collections::BTreeSet;
+
+    use crate::sight::{DEFAULT_VISION_SQUARES, SightObserver};
+
+    if view.phase == "ended" {
+        view.visibility = None;
+        return;
+    }
+
+    let living_heroes: Vec<SightObserver> = view
+        .combatants
+        .iter()
+        .filter(|c| c.side == Side::Heroes && c.hit_points > 0)
+        .map(|c| SightObserver {
+            col: c.col,
+            row: c.row,
+            eye_m: height_m(c.size) * EYE_SHARE,
+            radius_squares: DEFAULT_VISION_SQUARES,
+        })
+        .collect();
+    let observers = if living_heroes.is_empty() {
+        let downed_heroes: Vec<SightObserver> = view
+            .combatants
+            .iter()
+            .filter(|c| c.side == Side::Heroes)
+            .map(|c| SightObserver {
+                col: c.col,
+                row: c.row,
+                eye_m: 0.45,
+                radius_squares: 2,
+            })
+            .collect();
+        if downed_heroes.is_empty() {
+            view.visibility = None;
+            return;
+        }
+        downed_heroes
+    } else {
+        living_heroes
+    };
+
+    let vis = floor.party_visibility(&observers, explored);
+    let mut visible_ids: BTreeSet<String> = BTreeSet::new();
+    for c in &view.combatants {
+        let seen = match c.side {
+            Side::Heroes => true,
+            Side::Enemies => floor.combatant_visible_to_party(
+                &observers,
+                c.col,
+                c.row,
+                c.size.squares(),
+                height_m(c.size) * EYE_SHARE,
+            ),
+        };
+        if seen {
+            visible_ids.insert(c.id.clone());
+        }
+    }
+
+    view.combatants.retain(|c| visible_ids.contains(&c.id));
+    view.initiative.retain(|id| visible_ids.contains(id));
+    view.turn_order
+        .retain(|slot| visible_ids.contains(&slot.id));
+    if let Some(active) = &view.active
+        && !visible_ids.contains(active)
+    {
+        view.active = None;
+    }
+    view.feed.retain(|line| {
+        let actor_ok = line
+            .actor
+            .as_deref()
+            .is_none_or(|id| visible_ids.contains(id));
+        let target_visible = line
+            .target
+            .as_deref()
+            .is_some_and(|id| visible_ids.contains(id));
+        actor_ok || target_visible
+    });
+    // A figure the party cannot see has no motion to show.
+    for line in &mut view.feed {
+        line.motions.retain(|cue| visible_ids.contains(&cue.actor));
+    }
+    view.visibility = Some(vis);
 }
 
 /// Superseded by [`inspected`] (`Arena::inspect`, the rules' answer); `routes.rs` still calls it.
@@ -349,7 +451,11 @@ pub(crate) fn combatant_view(combatant: &CombatantSnapshot) -> Result<CombatantV
 /// Extracts a closed SRD 5.2.1 [`WeaponLoadout`] from a combatant's Lua `Stats` component
 /// (`attacks[*].weapon`, `shield`, `focus`), returning `None` for unarmed/natural-weapon creatures.
 fn loadout_from_stats(combatant: &CombatantSnapshot) -> Option<WeaponLoadout> {
-    let stats = combatant.components.get("Stats")?;
+    loadout_of(combatant.components.get("Stats")?)
+}
+
+/// [`loadout_from_stats`] of a `Stats` component alone.
+pub(crate) fn loadout_of(stats: &Value) -> Option<WeaponLoadout> {
     let attack_ids: Vec<&str> = stats
         .get("attacks")
         .and_then(Value::as_array)

@@ -1,0 +1,37 @@
+{
+  "id": "maul",
+  "class": "two_handed_hafted",
+  "length_m": 1.35,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "secondary_grip_m": -0.3585938,
+  "primary_handle_half_m": [
+    0.04173289,
+    0.041376013
+  ],
+  "secondary_handle_half_m": [
+    0.038455546,
+    0.036213182
+  ],
+  "handle_run_m": [
+    0.60123855,
+    0.13712458
+  ],
+  "tip_offset_m": [
+    0.003082583,
+    0.5475938,
+    0.19021513
+  ],
+  "blade_base_m": [
+    0.0,
+    0.34224612,
+    0.0
+  ],
+  "grip_cant_deg": 0.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "back_diagonal"
+}

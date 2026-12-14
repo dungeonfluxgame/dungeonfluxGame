@@ -1,0 +1,32 @@
+{
+  "id": "club",
+  "class": "one_handed_hafted",
+  "length_m": 0.58,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.027023481,
+    0.02689432
+  ],
+  "handle_run_m": [
+    0.13145968,
+    0.2402539
+  ],
+  "tip_offset_m": [
+    0.002228804,
+    0.3947625,
+    0.0900066
+  ],
+  "blade_base_m": [
+    0.0,
+    0.24672656,
+    0.0
+  ],
+  "grip_cant_deg": 0.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "left_hip"
+}

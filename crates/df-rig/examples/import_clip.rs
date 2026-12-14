@@ -1,13 +1,16 @@
-//! Turns a rig's clip GLB into a standard clip file (planning/battle-models.md, "Standard
-//! clips"): `cargo run -p df-rig --example import_clip -- <skeletons.json> <convention>
-//! <clip.glb> <clip id> <out.clip.json>`. The clip is read through the profile of its own node
-//! tree under the named convention and sampled 30 times a second.
+//! Turns a rig's clip GLB, or a motion model's BVH, into a standard clip file
+//! (planning/battle-models.md, "Standard clips"): `cargo run -p df-rig --example import_clip --
+//! <skeletons.json> <convention> <clip.glb or clip.bvh> <clip id> <out.clip.json>`. The clip is
+//! read through the profile of its own node tree under the named convention and sampled 30
+//! times a second. A file named `.bvh` is read as a BVH, whose convention also gives its unit
+//! and rest pose (the motion models' table is `assets/battle/models/motion-skeletons.json`).
+use std::path::Path;
 use std::process::ExitCode;
 
 use df_rig::{Conventions, RigClip, RigProfile, StandardClip};
 
-const USAGE: &str =
-    "usage: import_clip <skeletons.json> <convention> <clip.glb> <clip id> <out.clip.json>";
+const USAGE: &str = "usage: import_clip <skeletons.json> <convention> <clip.glb or clip.bvh> \
+                     <clip id> <out.clip.json>";
 const FRAME_S: f32 = 1.0 / 30.0;
 
 fn run(arguments: &[String]) -> Result<String, String> {
@@ -17,10 +20,19 @@ fn run(arguments: &[String]) -> Result<String, String> {
     let read = |path: &str| std::fs::read(path).map_err(|error| format!("{path}: {error}"));
     let conventions =
         Conventions::from_json(&read(skeletons)?).map_err(|error| error.to_string())?;
-    let clip_file = RigClip::from_glb(&read(clip)?).map_err(|error| format!("{clip}: {error}"))?;
     let convention = conventions
         .get(convention)
         .map_err(|error| error.to_string())?;
+    let is_bvh = Path::new(clip)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("bvh"));
+    let clip_file = if is_bvh {
+        let text = std::fs::read_to_string(clip).map_err(|error| format!("{clip}: {error}"))?;
+        RigClip::from_bvh(&text, convention)
+    } else {
+        RigClip::from_glb(&read(clip)?)
+    }
+    .map_err(|error| format!("{clip}: {error}"))?;
     let profile =
         RigProfile::new(clip_file.rig(), convention).map_err(|error| format!("{clip}: {error}"))?;
     let standard = StandardClip::import(id, &clip_file, &profile, FRAME_S);

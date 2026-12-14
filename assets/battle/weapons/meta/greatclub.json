@@ -1,0 +1,37 @@
+{
+  "id": "greatclub",
+  "class": "two_handed_hafted",
+  "length_m": 1.25,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "secondary_grip_m": -0.3515625,
+  "primary_handle_half_m": [
+    0.029076342,
+    0.030826807
+  ],
+  "secondary_handle_half_m": [
+    0.034279346,
+    0.043693326
+  ],
+  "handle_run_m": [
+    0.4752685,
+    0.10669293
+  ],
+  "tip_offset_m": [
+    0.010712933,
+    0.59296876,
+    0.099128895
+  ],
+  "blade_base_m": [
+    0.0,
+    0.37060547,
+    0.0
+  ],
+  "grip_cant_deg": 0.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "back_diagonal"
+}

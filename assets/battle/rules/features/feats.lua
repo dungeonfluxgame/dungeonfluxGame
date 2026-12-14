@@ -59,7 +59,10 @@ features.define("fighting_style_archery", {
     name = "Archery", page = 87,
     attack_roll = function(ctx, me)
         local weapon = ctx.entry and ctx.entry.weapon and weapons[ctx.entry.weapon]
-        if ctx.attacker.id == me.id and weapon and weapon.kind == "ranged" then ctx.bonus = ctx.bonus + 2 end
+        if ctx.attacker.id == me.id and weapon and weapon.kind == "ranged" then
+            ctx.bonus = ctx.bonus + 2
+            ctx.notes[#ctx.notes + 1] = "archery"
+        end
     end,
 })
 

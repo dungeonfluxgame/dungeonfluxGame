@@ -30,7 +30,7 @@ local LIGHTING = { bright = true, dim = true, darkness = true, sunlight = true }
 -- reload.
 local STAT_SOURCES = "battle.stat_sources"
 -- The spawn entry's fields that choose the stat block.
-local SOURCE_FIELDS = { "id", "sheet", "class", "build", "level", "kind", "in_lair", "ac", "hp", "summoner", "ally" }
+local SOURCE_FIELDS = { "id", "sheet", "class", "build", "level", "kind", "in_lair", "ac", "hp", "summoner", "ally", "duel_spell", "kit" }
 
 local function running()
     local battle = ecs.get_resource("battle.state")
@@ -51,11 +51,13 @@ local function build(entry, side)
         assert(built, "hero " .. entry.id .. ": " .. tostring(reason))
         combatant_stats, hp, start = built.stats, built.hp, built.resources
         kind, level = combatant_stats.class, combatant_stats.level
-    elseif side == "heroes" and not entry.summoner and not entry.ally then
+    elseif (side == "heroes" or entry.class and not entry.kind) and not entry.summoner and not entry.ally then
+        -- A rival adventurer uses a class build. Player control still
+        -- comes solely from its side in spawn(), including on reload.
         local class = entry.class or "fighter"
         local build_id = entry.build or heroes.default_build[class]
         local build, class_data
-        combatant_stats, build, class_data = stats.hero(class, build_id, entry.level or 1)
+        combatant_stats, build, class_data = stats.hero(class, build_id, entry.level or 1, entry.kit)
         hp = build.hp[combatant_stats.level]
         kind, level = class, combatant_stats.level
         start = stats.starting_resources(combatant_stats, build, class_data, nil)
@@ -68,6 +70,16 @@ local function build(entry, side)
         if entry.ac then combatant_stats.ac, combatant_stats.base_ac = entry.ac, entry.ac end
         hp = entry.hp or hp
         start = stats.starting_resources(combatant_stats, nil, nil, monsters[entry.kind])
+    end
+    -- An exhibition duelist has one innate spell, on either team. Preserve the underlying
+    -- creature's defences, equipment and normal actions if no safe cast is offered.
+    if entry.duel_spell then
+        hp = 80
+        combatant_stats.duel_spell = entry.duel_spell
+        combatant_stats.spellcasting = stats.innate_casting({
+            spellcasting = { ability = "int", attack = 8, dc = 16, at_will = { entry.duel_spell } },
+        }, combatant_stats.abilities, combatant_stats.proficiency)
+        start.slots = {}
     end
     return combatant_stats, hp, kind, level, start
 end
@@ -110,6 +122,7 @@ function M.begin(encounter)
     assert(LIGHTING[lighting], "unknown lighting " .. tostring(lighting))
     for _, entity in ipairs(ecs.query({ "Combatant" })) do ecs.despawn(entity) end
     ecs.set_resource(STAT_SOURCES, {})
+    ecs.set_resource("battle.reinforcements", encounter.reinforcements or {})
     local index, ids, seen = {}, {}, {}
     local function add(list, side, label)
         for _, given in ipairs(list or {}) do

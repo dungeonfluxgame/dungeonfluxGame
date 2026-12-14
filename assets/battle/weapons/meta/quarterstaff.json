@@ -1,0 +1,32 @@
+{
+  "id": "quarterstaff",
+  "class": "staff",
+  "length_m": 1.75,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "secondary_grip_m": -0.41015622,
+  "primary_handle_half_m": [
+    0.040676318,
+    0.04317595
+  ],
+  "secondary_handle_half_m": [
+    0.025985893,
+    0.027138561
+  ],
+  "handle_run_m": [
+    0.8338343,
+    0.7518178
+  ],
+  "tip_offset_m": [
+    -0.002771999,
+    0.8339843,
+    -0.0017045868
+  ],
+  "grip_cant_deg": 6.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "back_diagonal"
+}

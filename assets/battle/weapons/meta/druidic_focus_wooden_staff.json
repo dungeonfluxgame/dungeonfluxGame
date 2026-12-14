@@ -1,0 +1,32 @@
+{
+  "id": "druidic_focus_wooden_staff",
+  "class": "staff",
+  "length_m": 1.75,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "secondary_grip_m": -0.41015625,
+  "primary_handle_half_m": [
+    0.054815665,
+    0.045172915
+  ],
+  "secondary_handle_half_m": [
+    0.05425127,
+    0.03479096
+  ],
+  "handle_run_m": [
+    0.782194,
+    0.26073134
+  ],
+  "tip_offset_m": [
+    -0.1121848,
+    0.8339844,
+    -0.007346139
+  ],
+  "grip_cant_deg": 6.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "back_diagonal"
+}

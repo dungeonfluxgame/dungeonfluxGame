@@ -86,55 +86,81 @@ pub fn act_block(
         return Ok(None);
     }
     let block = element(document, "section", "ph-seat-ask")?;
-    // The roll the dungeon master calls for comes first, as the shared screen calls it.
+    // The roll the storyteller calls for comes first, compacted to a single-row card with caller
+    // portrait and shared chamfered brass Roll CTA so >= 3 choices remain above the fold.
     if let Some(call) = &act.pending_roll {
-        append(&block, &roll_call(document, call)?)?;
+        let caller_hint = act.prompt.as_deref().or(act.notice.as_deref());
+        append(&block, &roll_call(document, call, caller_hint)?)?;
     }
     // The seat's last roll: the shared screen's own card, by the same renderer, while it is the
-    // moment's; a line after the question once the table has moved on.
-    let roll_line = match &act.last_roll {
+    // moment's; a compact context line ABOVE the question once the table has moved on.
+    match &act.last_roll {
         Some(roll) if crate::pages::sheet::roll_card_up(act.prompt.is_some(), roll, tv_roll) => {
             append(&block, &super::roll::phone_card(document, roll)?)?;
-            None
         }
-        Some(roll) => Some(roll_summary_line(document, roll)?),
-        None => None,
-    };
-    // A word from the table comes first, above what it asks (or alone while it asks nothing).
+        Some(roll) => {
+            append(&block, &roll_summary_line(document, roll)?)?;
+        }
+        None => {}
+    }
+    // A word from the table rendered as a clean left-accented context line (with portrait when
+    // attributed).
     if let Some(notice) = &act.notice {
-        let pill = Pill {
-            text: notice.clone(),
-            tone: PillTone::Neutral,
-            glyph: None,
-        };
-        append(&block, &kit_shell::status(document, &pill)?)?;
+        if let Some((who, media, crop)) = crate::app::pages::resolve_live_portrait(notice) {
+            let row = element(document, "div", "ph-scene-note ph-scene-note-attributed")?;
+            append(
+                &row,
+                &crate::phone_kit::draw::talk::mini_avatar(
+                    document,
+                    Some(&media),
+                    crop,
+                    &who,
+                    false,
+                )?,
+            )?;
+            append(
+                &row,
+                &text_element(document, "span", "ph-scene-note-copy", notice)?,
+            )?;
+            append(&block, &row)?;
+        } else {
+            append(
+                &block,
+                &text_element(document, "p", "ph-scene-note", notice)?,
+            )?;
+        }
     }
     let Some(prompt) = &act.prompt else {
-        if let Some(line) = roll_line {
-            append(&block, &line)?;
-        }
         return Ok(Some(block));
     };
-    append(
-        &block,
-        &text_element(document, "h2", "ph-join-heading", prompt)?,
-    )?;
+    if let Some((who, media, crop)) = crate::app::pages::resolve_live_portrait(prompt) {
+        let ask_head = element(document, "div", "ph-ask-head")?;
+        append(
+            &ask_head,
+            &crate::phone_kit::draw::talk::mini_avatar(document, Some(&media), crop, &who, false)?,
+        )?;
+        append(
+            &ask_head,
+            &text_element(document, "h2", "ph-join-heading", prompt)?,
+        )?;
+        append(&block, &ask_head)?;
+    } else {
+        append(
+            &block,
+            &text_element(document, "h2", "ph-join-heading", prompt)?,
+        )?;
+    }
     if let Some(note) = &act.note {
-        let pill = Pill {
-            text: note.clone(),
-            tone: PillTone::Warn,
-            glyph: None,
-        };
-        append(&block, &kit_shell::status(document, &pill)?)?;
+        append(
+            &block,
+            &text_element(document, "p", "ph-scene-note ph-scene-note-warn", note)?,
+        )?;
     }
     let cards = element(document, "div", "ph-cards ph-join-cards")?;
     for item in &act.cards {
         append(&cards, &card(document, item)?)?;
     }
     append(&block, &cards)?;
-    if let Some(line) = roll_line {
-        append(&block, &line)?;
-    }
     Ok(Some(block))
 }
 
@@ -158,40 +184,55 @@ fn roll_summary_line(
     Ok(line)
 }
 
-/// The call of a roll as the shared screen shows it (the kind, the title, advantage or
-/// disadvantage, the difficulty) with a big Roll button that answers it.
+/// Compact single-row called-check card on Act: caller portrait attribution, check title + DC +
+/// mode metadata, and the shared chamfered brass Roll CTA so >= 3 choices remain above the fold.
 fn roll_call(
     document: &Document,
     call: &crate::seat::wire::PendingRoll,
+    caller_hint: Option<&str>,
 ) -> Result<Element, JsValue> {
     let card = element(document, "div", "ph-roll-call")?;
+    let caller = caller_hint.and_then(crate::app::pages::resolve_live_portrait);
+    let (caller_name, caller_media, caller_crop, is_narrator) = match caller {
+        Some((who, media, crop)) => (who, Some(media), crop, false),
+        None => ("Storyteller".to_owned(), None, None, true),
+    };
     append(
         &card,
-        &text_element(
+        &crate::phone_kit::draw::talk::mini_avatar(
             document,
-            "span",
-            "ph-roll-call-kicker",
-            &call.kind.replace('_', " "),
+            caller_media.as_deref(),
+            caller_crop,
+            &caller_name,
+            is_narrator,
         )?,
     )?;
+
+    let copy = element(document, "div", "ph-roll-call-copy")?;
     append(
-        &card,
+        &copy,
         &text_element(document, "h2", "ph-roll-call-title", &call.title)?,
     )?;
-    if let Some(mode) = crate::kit::roll_card::mode_word(call.mode) {
-        append(
-            &card,
-            &text_element(document, "span", "ph-roll-call-mode", mode)?,
-        )?;
-    }
+    let mut meta = Vec::new();
+    meta.push(format!("Called by {caller_name}"));
     if let Some(target) = &call.target {
-        let text = format!("{} {}", target.label.trim(), target.value);
-        append(
-            &card,
-            &text_element(document, "span", "ph-roll-call-target", &text)?,
-        )?;
+        meta.push(format!("{} {}", target.label.trim(), target.value));
     }
-    let button = element(document, "button", "ph-roll-call-button")?;
+    if let Some(mode) = crate::kit::roll_card::mode_word(call.mode) {
+        meta.push(mode.to_owned());
+    }
+    append(
+        &copy,
+        &text_element(document, "span", "ph-roll-call-meta", &meta.join(" · "))?,
+    )?;
+    append(&card, &copy)?;
+
+    let button = element(
+        document,
+        "button",
+        "ph-btn ph-btn-primary ph-roll-call-button",
+    )?;
+    button.set_attribute("type", "button")?;
     button.set_text_content(Some("Roll"));
     set_action(&button, &SeatTap::Roll.action())?;
     append(&card, &button)?;
@@ -313,12 +354,7 @@ fn showcase(document: &Document, hero: &Showcase) -> Result<Element, JsValue> {
     };
     append(&caption, &kit_shell::pill(document, &pill)?)?;
     if let Some(tap) = hero.inspect {
-        let inspect = text_element(
-            document,
-            "button",
-            "ph-btn ph-btn-secondary ph-btn-small",
-            "View sheet",
-        )?;
+        let inspect = text_element(document, "button", "ph-inline-link", "View sheet ›")?;
         inspect.set_attribute("type", "button")?;
         inspect.set_attribute("aria-label", &format!("Inspect {}", hero.name))?;
         set_action(&inspect, &tap.action())?;
@@ -466,23 +502,87 @@ fn body(document: &Document, screen: &JoinScreen) -> Result<Element, JsValue> {
     Ok(body)
 }
 
+/// Whether a lobby button is a host-only management control tucked into the collapsible Host
+/// controls drawer so the pinned bottom dock stays compact above the fold.
+fn is_lobby_host_management(tap: SeatTap) -> bool {
+    matches!(
+        tap,
+        SeatTap::Host(_) | SeatTap::RoomPrivacy(_) | SeatTap::HostKick(_)
+    )
+}
+
 /// One join screen, in the kit's regions (`phone_kit::draw::regions`).
 pub fn build(document: &Document, screen: &JoinScreen) -> Result<Element, JsValue> {
+    let body_el = body(document, screen)?;
+    let (host_buttons, rest_buttons): (Vec<&JoinButton>, Vec<&JoinButton>) = screen
+        .buttons
+        .iter()
+        .partition(|spec| screen.showcase.is_some() && is_lobby_host_management(spec.tap));
+    // Never place destructive "Leave the table" as a full-width primary-sized button 8px above
+    // "I'm ready" in the lobby dock: render it as a subtle danger link inside the scrollable body.
+    let (leave_buttons, dock_buttons): (Vec<&JoinButton>, Vec<&JoinButton>) = rest_buttons
+        .into_iter()
+        .partition(|spec| screen.showcase.is_some() && matches!(spec.tap, SeatTap::AskLeave));
+    if !host_buttons.is_empty() {
+        let drawer = element(document, "details", "ph-lobby-host-drawer")?;
+        append(
+            &drawer,
+            &text_element(
+                document,
+                "summary",
+                "ph-lobby-host-summary",
+                "Host controls & manage seats",
+            )?,
+        )?;
+        let grid = element(document, "div", "ph-lobby-host-grid")?;
+        for spec in host_buttons {
+            append(&grid, &button(document, spec)?)?;
+        }
+        append(&drawer, &grid)?;
+        append(&body_el, &drawer)?;
+    }
+    for spec in leave_buttons {
+        let link = text_element(document, "button", "ph-lobby-leave-link", &spec.label)?;
+        link.set_attribute("type", "button")?;
+        set_action(&link, &spec.tap.action())?;
+        append(&body_el, &link)?;
+    }
     let dock = element(document, "div", "ph-dock ph-join-dock")?;
-    for spec in &screen.buttons {
+    for spec in dock_buttons {
         append(&dock, &button(document, spec)?)?;
     }
+    // When the hero showcase card is shown, it already displays the Ready / Not ready pill.
+    let top_status = if screen.showcase.is_some() {
+        None
+    } else {
+        screen.status.as_ref()
+    };
     let drawn = regions(
         document,
         "ph-live ph-join",
-        false,
+        screen.link_down,
         screen.header.as_ref(),
-        screen.status.as_ref(),
-        &body(document, screen)?,
+        top_status,
+        &body_el,
         &dock,
     )?;
     if let Some(open) = &screen.viewer {
         append(&drawn, &crate::view::look::viewer(document, open)?)?;
+    }
+    if let Some(confirm) = screen.confirm {
+        let scrim = element(document, "div", "ph-confirm-scrim")?;
+        set_action(&scrim, &SeatTap::CancelConfirm.action())?;
+        append(&drawn, &scrim)?;
+        append(
+            &drawn,
+            &crate::phone_kit::draw::nav::confirm_sheet(
+                document,
+                confirm,
+                screen.session_pool_micro_usd.unwrap_or(0),
+                crate::pages::screens::SESSION_COMPUTE_CAP_MICRO_USD,
+                &SeatTap::CancelConfirm.action(),
+            )?,
+        )?;
     }
     Ok(drawn)
 }

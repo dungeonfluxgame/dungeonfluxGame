@@ -34,8 +34,11 @@ const CALL_AFTER_MS: f64 = 400.0;
 /// How often an attacker grunts with a blow, a hit creature cries out, and a creature calls on
 /// its turn, as shares.
 const EFFORT_SHARE: f32 = 0.45;
-const PAIN_SHARE: f32 = 0.7;
-const CALL_SHARE: f32 = 0.35;
+const PAIN_SHARE: f32 = 0.84;
+const CALL_SHARE: f32 = 0.5;
+/// Keep extended calls well apart, on the clock that stops with gameplay.
+const BANTER_GAP_MS: f64 = 12_000.0;
+const REPLY_DELAY_MS: f64 = 340.0;
 /// A miss of a spell's impact plays this much quieter, in decibels.
 const MISSED_SPELL_DB: f32 = -6.0;
 /// Footsteps wander this much in gain, in decibels.
@@ -184,11 +187,9 @@ impl VoiceLimit {
         end_ms: f64,
     ) -> Result<(), DropReason> {
         self.playing.retain(|(_, _, _, end)| *end > start_ms);
-        if self
-            .playing
-            .iter()
-            .any(|(_, id, start, _)| id == sound && (start_ms - start).abs() < SAME_SOUND_GAP_MS)
-        {
+        if self.playing.iter().any(|(_, id, start, _)| {
+            id == sound && (sound == "felt_roll" || (start_ms - start).abs() < SAME_SOUND_GAP_MS)
+        }) {
             return Err(DropReason::TooSoon);
         }
         let on_bus = self.playing.iter().filter(|(on, ..)| *on == bus).count();
@@ -217,7 +218,7 @@ pub struct AmbienceClock {
 
 /// The least time between two ambience one-shots, so the scene's life stays sparse, in
 /// milliseconds.
-pub const AMBIENCE_GAP_MS: f64 = 15_000.0;
+pub const AMBIENCE_GAP_MS: f64 = 8_000.0;
 
 /// The widest stereo place an ambience one-shot takes, either side of the middle.
 const AMBIENCE_PAN_SPREAD: f32 = 0.9;
@@ -245,7 +246,13 @@ impl AmbienceClock {
             let wait_ms =
                 |shuffle: &mut Shuffle| f64::from(shuffle.between(shortest_s, longest_s)) * 1000.0;
             let Some(at_ms) = *next else {
-                *next = Some(now_ms + wait_ms(shuffle) * f64::from(shuffle.share()));
+                // Let the first birds arrive during the opening panorama.
+                let delay = if pool.sound == "bird_chirp" {
+                    f64::from(shuffle.between(1.6, 3.8)) * 1000.
+                } else {
+                    wait_ms(shuffle) * f64::from(shuffle.between(0.3, 1.0))
+                };
+                *next = Some(now_ms + delay);
                 continue;
             };
             if at_ms > now_ms {
@@ -289,6 +296,8 @@ struct LineFacts {
     actor: Option<String>,
     /// Whether its casting sound played (an area's glow, or its bolt's launch).
     cast_played: bool,
+    /// Split the impact power between the overlapping darts of a single volley.
+    volley_db: f32,
     /// Whether its dice moment sounded the critical, so its strike does not sound it again.
     critical_sounded: bool,
     /// Sounds that wait for a strike on a creature: (creature, sound, cause, and the reveal of
@@ -310,8 +319,14 @@ pub struct CueDirector {
     effects: VfxManifest,
     lines: BTreeMap<u64, LineFacts>,
     pending: Vec<Play>,
+    /// One floor material per measured route, indexed by actor and start time.
+    boot_routes: BTreeMap<String, (f64, String, u32)>,
     /// When each creature's cry ends, by id.
     crying_until: BTreeMap<String, f64>,
+    /// One speaker across the board for taunts and extended creature calls.
+    next_banter_ms: f64,
+    /// Keep a dying or unconscious creature from calling on its next turn.
+    silent: std::collections::BTreeSet<String>,
     /// Each combatant's kind and side, from the last read.
     combatants: BTreeMap<String, (String, Side)>,
     ambience_id: Option<String>,
@@ -330,7 +345,10 @@ impl CueDirector {
             effects,
             lines: BTreeMap::new(),
             pending: Vec::new(),
+            boot_routes: BTreeMap::new(),
             crying_until: BTreeMap::new(),
+            next_banter_ms: 0.,
+            silent: Default::default(),
             combatants: BTreeMap::new(),
             ambience_id: None,
             ambience: None,
@@ -369,13 +387,28 @@ impl CueDirector {
     pub fn clear(&mut self) {
         self.lines.clear();
         self.pending.clear();
+        self.boot_routes.clear();
         self.crying_until.clear();
+        self.next_banter_ms = 0.;
+        self.silent.clear();
+        self.landed.clear();
     }
 
     /// Reads `fresh`, the feed lines new since the last read, with the battle's `combatants`, at
     /// `now_ms`: remembers each cue's facts for its parts and landings and queues the feed's own
     /// beats.
     pub fn read(&mut self, fresh: &[&FeedLine], combatants: &[CombatantView], now_ms: f64) {
+        self.silent = combatants
+            .iter()
+            .filter(|actor| {
+                actor.hit_points <= 0
+                    || actor
+                        .conditions
+                        .iter()
+                        .any(|c| matches!(c.as_str(), "unconscious" | "dead"))
+            })
+            .map(|actor| actor.id.clone())
+            .collect();
         self.combatants = combatants
             .iter()
             .map(|combatant| {
@@ -410,6 +443,7 @@ impl CueDirector {
                         weapon_family,
                         actor: line.actor.clone(),
                         cast_played: false,
+                        volley_db: -10. * (line.shots.len().clamp(1, 6) as f32).log10(),
                         critical_sounded: false,
                         after_strike: Vec::new(),
                     },
@@ -445,13 +479,7 @@ impl CueDirector {
                 if let Some((id, call)) = call
                     && self.shuffle.share() < CALL_SHARE
                 {
-                    self.cry(
-                        &id,
-                        &call,
-                        now_ms + CALL_AFTER_MS,
-                        Some(line.seq),
-                        TURN_EVENT,
-                    );
+                    self.banter(&id, &call, now_ms + CALL_AFTER_MS, line.seq, "call");
                 }
             }
             ROUND_EVENT => {
@@ -462,6 +490,14 @@ impl CueDirector {
                     line,
                     ROUND_EVENT,
                 );
+            }
+            "healed" => {
+                if let Some(id) = line.target.as_ref().or(actor.as_ref()) {
+                    let at = outcome_at(&self.landed, line.seq)
+                        .unwrap_or(now_ms)
+                        .max(now_ms);
+                    self.cry(id, "heal_breath", at + 230., Some(line.seq), "relief");
+                }
             }
             DEATH_SAVE_EVENT => {
                 let anchor = actor.map_or(Anchor::Pan(0.0), Anchor::Combatant);
@@ -608,6 +644,28 @@ impl CueDirector {
                 cause: part_cause(&entry.part),
                 visual: true,
             });
+            // The brief flyby follows the string, before the target's impact.
+            if facts.is_weapon()
+                && facts
+                    .attack
+                    .as_ref()
+                    .and_then(|id| self.manifest.ranged.get(id))
+                    .is_some_and(|kind| matches!(kind.as_str(), "bow" | "crossbow"))
+                && matches!(entry.part.as_str(), "missile" | "projectile")
+            {
+                self.push(Play {
+                    sound: "arrow_flight".into(),
+                    at_ms: entry.timed_ms() + (entry.duration_ms * 0.35).clamp(40., 160.),
+                    anchor: facts
+                        .actor
+                        .clone()
+                        .map_or(Anchor::Pan(0.), Anchor::Combatant),
+                    gain_db: 0.,
+                    seq: Some(entry.seq),
+                    cause: "flight",
+                    visual: true,
+                });
+            }
             let swings = matches!(entry.part.as_str(), "blow" | "missile" | "projectile");
             if swings && facts.is_weapon() && self.shuffle.share() < EFFORT_SHARE {
                 let effort = facts
@@ -652,6 +710,27 @@ impl CueDirector {
 
     fn strike(&mut self, facts: &LineFacts, landing: &Landing) {
         let missed = landing.hit == Some(false);
+        // Landings are scheduled before the first animation frame, so a draw
+        // can precede the release even while a previous roll is resolving.
+        if facts.is_weapon()
+            && facts.kind == CueKind::Ranged
+            && facts
+                .attack
+                .as_ref()
+                .and_then(|a| self.manifest.ranged.get(a))
+                .is_some_and(|c| c == "bow")
+            && let Some(actor) = &facts.actor
+        {
+            self.push(Play {
+                sound: "bow_draw".into(),
+                at_ms: landing.at_ms - 1_030.,
+                anchor: Anchor::Combatant(actor.clone()),
+                gain_db: 0.,
+                seq: Some(landing.seq),
+                cause: "draw",
+                visual: true,
+            });
+        }
         let anchor = Anchor::Point(landing.point);
         let (sound, gain_db) = if facts.is_weapon() && facts.kind == CueKind::Melee {
             let Some(melee) = self
@@ -685,7 +764,7 @@ impl CueDirector {
                 return;
             };
             let gain_db = if missed { MISSED_SPELL_DB } else { 0.0 };
-            (family.impact.clone(), gain_db)
+            (family.impact.clone(), gain_db + facts.volley_db)
         };
         // An area's burst sounded at its release; its touch on each creature adds no second one.
         if facts.kind != CueKind::Area {
@@ -719,6 +798,9 @@ impl CueDirector {
         if let Some(remembered) = self.lines.get_mut(&landing.seq) {
             remembered.after_strike.retain(|(id, ..)| id != target);
         }
+        if missed && facts.is_weapon() && !falls {
+            self.reply_to_miss(target, landing);
+        }
         if !missed
             && !falls
             && self.shuffle.share() < PAIN_SHARE
@@ -727,6 +809,54 @@ impl CueDirector {
             let at_ms = landing.at_ms + PAIN_AFTER_MS;
             self.cry(&target.clone(), &pain, at_ms, Some(landing.seq), "pain");
         }
+    }
+
+    fn reply_to_miss(&mut self, target: &str, landing: &Landing) {
+        let Some(voice) = self.voice_of(target).cloned() else {
+            return;
+        };
+        let reply = match voice.effort.as_str() {
+            "voice_male_effort" => "taunt_male",
+            "voice_female_effort" => "taunt_female",
+            "voice_humanoid_effort" => "taunt_rough",
+            "voice_small_effort" if self.shuffle.share() < 0.45 => "goblin_cackle",
+            "voice_small_effort" => "taunt_small",
+            "voice_beast_effort" => {
+                self.cry(
+                    target,
+                    "voice_beast_effort",
+                    landing.at_ms + REPLY_DELAY_MS,
+                    Some(landing.seq),
+                    "snarl",
+                );
+                return;
+            }
+            "voice_undead_effort" => "undead_moan",
+            _ => return,
+        };
+        self.banter(
+            target,
+            reply,
+            landing.at_ms + REPLY_DELAY_MS,
+            landing.seq,
+            "retort",
+        );
+    }
+
+    fn banter(&mut self, id: &str, sound: &str, at_ms: f64, seq: u64, cause: &'static str) {
+        if at_ms < self.next_banter_ms
+            || self.silent.contains(id)
+            || self
+                .crying_until
+                .get(id)
+                .is_some_and(|until| *until > at_ms)
+            || !self.manifest.sounds.contains_key(sound)
+        {
+            return;
+        }
+        self.cry(id, sound, at_ms, Some(seq), cause);
+        self.crying_until.insert(id.to_owned(), at_ms + 1_750.);
+        self.next_banter_ms = at_ms + BANTER_GAP_MS;
     }
 
     fn landed(
@@ -748,26 +878,78 @@ impl CueDirector {
         });
     }
 
-    /// A walk by `id` from `started_ms` over `squares` squares, `step_ms` a square: one footstep a
-    /// square, on one of the scene's floor surfaces.
-    pub fn walk(&mut self, id: &str, started_ms: f64, squares: usize, step_ms: f64) {
-        let Some(set) = self.ambience.as_ref().map(AmbienceClock::set) else {
+    /// A rendered contact. This arrives on the frame the boot actually
+    /// lands, so never enqueue a second beat for the other foot here.
+    pub fn plant(&mut self, id: &str, start: f64, now_ms: f64, right: bool, at: [f32; 3]) {
+        if self
+            .boot_routes
+            .get(id)
+            .is_none_or(|(time, _, _)| *time != start)
+        {
+            let Some(sound) = self.floor_sound() else {
+                return;
+            };
+            self.boot_routes.insert(id.to_owned(), (start, sound, 0));
+        }
+        let Some((_, sound, count)) = self.boot_routes.get_mut(id) else {
             return;
         };
+        *count += 1;
+        let sound = sound.clone();
+        let gain_db = self.shuffle.between(-STEP_GAIN_SPREAD_DB, 0.) - if right { 1.4 } else { 0. };
+        self.push(Play {
+            sound,
+            at_ms: now_ms,
+            anchor: Anchor::Point(at),
+            gain_db,
+            seq: None,
+            cause: "step",
+            visual: true,
+        });
+    }
+
+    pub fn finish_steps(&mut self, id: &str, start: f64, now_ms: f64, standing: bool) {
+        if let Some((time, _, count)) = self.boot_routes.remove(id)
+            && time == start
+            && standing
+            && count >= 3
+        {
+            self.settle(id, now_ms);
+        }
+    }
+
+    fn floor_sound(&mut self) -> Option<String> {
+        let set = self.ambience.as_ref()?.set();
         let picked = self.shuffle.below(set.footsteps.len());
-        let Some(sound) = set
+        self.manifest
             .footsteps
-            .get(picked)
-            .and_then(|surface| self.manifest.footsteps.get(surface))
+            .get(set.footsteps.get(picked)?)
             .cloned()
-        else {
+    }
+
+    /// A walk by `id` starts at `started_ms` and takes `step_ms` per square. Use both feet on
+    /// a long stride and keep one floor surface for the whole move.
+    pub fn walk(&mut self, id: &str, started_ms: f64, squares: usize, step_ms: f64) {
+        let Some(sound) = self.floor_sound() else {
             return;
         };
-        for step in 0..squares.min(MOST_STEPS) {
-            let gain_db = self.shuffle.between(-STEP_GAIN_SPREAD_DB, 0.0);
+        let beast = self
+            .voice_of(id)
+            .is_some_and(|voice| voice.effort == "voice_beast_effort");
+        let sound = if beast && self.manifest.sounds.contains_key("paw_step") {
+            "paw_step".to_owned()
+        } else {
+            sound
+        };
+        let beats = if step_ms >= 600. { 2 } else { 1 };
+        let interval = step_ms / f64::from(beats);
+        let count = squares.saturating_mul(beats as usize).min(MOST_STEPS);
+        for step in 0..count {
+            let gain_db = self.shuffle.between(-STEP_GAIN_SPREAD_DB, 0.0)
+                - if step % 2 == 1 { 1.4 } else { 0. };
             self.push(Play {
                 sound: sound.clone(),
-                at_ms: started_ms + step as f64 * step_ms,
+                at_ms: started_ms + step as f64 * interval,
                 anchor: Anchor::Combatant(id.to_owned()),
                 gain_db,
                 seq: None,
@@ -775,6 +957,22 @@ impl CueDirector {
                 visual: true,
             });
         }
+        // A loose buckle as a runner slows, kept well under the last boot.
+        if !beast && count >= 3 {
+            self.settle(id, started_ms + (count - 1) as f64 * interval);
+        }
+    }
+
+    fn settle(&mut self, id: &str, at_ms: f64) {
+        self.push(Play {
+            sound: "gear_settle".into(),
+            at_ms: at_ms + 83.,
+            anchor: Anchor::Combatant(id.to_owned()),
+            gain_db: 0.,
+            seq: None,
+            cause: "gear",
+            visual: true,
+        });
     }
 
     /// The sound of dice moment beat `cue` of roll `seq`, shown at `now_ms`, in the middle: for
@@ -805,6 +1003,12 @@ impl CueDirector {
             cause: "dice",
             visual: true,
         }
+    }
+
+    /// Schedule the opening's positional calls alongside the rest of the scene.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn scatter(&mut self, calls: Vec<Play>) {
+        self.pending.extend(calls);
     }
 
     /// The sounds due by `now_ms` plus `ahead_ms`, oldest first, with the ambience one-shots due.
@@ -890,4 +1094,13 @@ fn part_cause(part: &str) -> &'static str {
         "summon" => "summon",
         _ => "part",
     }
+}
+
+/// A local minimum in a rigid-body die track near the floor. Tiny edge rolls
+/// below 0.6 m/s are already in the continuous tumble recording.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn die_contact(y_mm: [i16; 3]) -> Option<f32> {
+    let [before, here, after] = y_mm.map(f32::from);
+    let drop = before - here;
+    (drop >= 10. && here <= 360. && after >= here).then_some((drop / 70.).min(1.))
 }

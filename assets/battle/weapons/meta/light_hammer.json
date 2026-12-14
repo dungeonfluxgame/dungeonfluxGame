@@ -1,0 +1,32 @@
+{
+  "id": "light_hammer",
+  "class": "one_handed_hafted",
+  "length_m": 0.38,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.015993334,
+    0.012425439
+  ],
+  "handle_run_m": [
+    0.085897215,
+    0.16290851
+  ],
+  "tip_offset_m": [
+    -0.00012001279,
+    0.2586375,
+    0.051230516
+  ],
+  "blade_base_m": [
+    0.0,
+    0.16164844,
+    0.0
+  ],
+  "grip_cant_deg": 0.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "left_hip"
+}

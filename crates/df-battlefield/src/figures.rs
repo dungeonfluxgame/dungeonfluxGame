@@ -134,9 +134,9 @@ pub fn height_m(size: CreatureSize) -> f32 {
 }
 
 /// A sprite's or stand-in's name plate points this far above its top, in metres.
-const LABEL_ABOVE_TOP_M: f32 = 0.15;
+const LABEL_ABOVE_TOP_M: f32 = 0.05;
 /// A model's name plate points this far above its crown, in metres.
-const LABEL_ABOVE_CROWN_M: f32 = 0.1;
+const LABEL_ABOVE_CROWN_M: f32 = 0.05;
 
 /// Where the name plate of a figure drawn as its picture (a sprite or stand-in) standing at `base`
 /// points: just over its top, `size` tall standing, low when fallen. The plate's own gap above the
@@ -157,6 +157,22 @@ pub fn label_over_head(head: [f32; 3], crown_over_head_m: f32) -> [f32; 3] {
         head[0],
         head[1] + crown_over_head_m + LABEL_ABOVE_CROWN_M,
         head[2],
+    ]
+}
+
+/// A model may stand this much taller than its size's top (metres) and keep its plate over its
+/// own crown; a crown read higher still is taken as a misreading.
+const MODEL_TALLER_M: f32 = 0.35;
+
+/// Where a modelled figure's name plate points: its model's point `plate` (just over its crown,
+/// [`label_over_head`]), never more than [`MODEL_TALLER_M`] over its size's point `by_size`
+/// ([`label_over_top`]), so a crown read too high never floats the plate while a model taller
+/// than its size never has its plate pulled down onto its own head.
+pub fn modelled_label(plate: [f32; 3], by_size: [f32; 3]) -> [f32; 3] {
+    [
+        plate[0],
+        plate[1].min(by_size[1] + MODEL_TALLER_M),
+        plate[2],
     ]
 }
 

@@ -115,10 +115,10 @@ fn actions_toggle(
         "ph-btn ph-btn-secondary ph-look-toggle"
     };
     let label = match (compact_label, open) {
-        (true, false) => "More \u{25b4}",
-        (true, true) => "More \u{25be}",
-        (false, false) => "Actions \u{25b4}",
-        (false, true) => "Actions \u{25be}",
+        (true, false) => "\u{22ef}",
+        (true, true) => "\u{00d7}",
+        (false, false) => "Options",
+        (false, true) => "Close",
     };
     let button = text_element(document, "button", class, label)?;
     button.set_attribute("type", "button")?;

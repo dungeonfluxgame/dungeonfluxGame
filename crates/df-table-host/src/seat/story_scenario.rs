@@ -295,9 +295,6 @@ mod tests {
     use super::{StoryHero, beats_of, plates_key};
     use crate::persona::story::Story;
 
-    const SHIPPED_SAMPLER: &str =
-        include_str!("../../../../assets/playground/stories/the-bell-before-dusk.json");
-
     /// A stored story of two places, a townsman and one seated hero.
     fn story() -> Story {
         serde_json::from_value(serde_json::json!({
@@ -399,15 +396,7 @@ mod tests {
 
     #[test]
     fn the_shipped_sampler_makes_beats_for_each_of_its_places_and_characters() {
-        // The sampler as the chooser keeps it: the host adds `new` to each character. Its ways
-        // are read by the story's own parser and are no part of the beats.
-        let mut sampler: serde_json::Value =
-            serde_json::from_str(SHIPPED_SAMPLER).expect("the sampler is JSON");
-        sampler["ways"] = serde_json::json!([]);
-        for character in sampler["characters"].as_array_mut().into_iter().flatten() {
-            character["new"] = serde_json::json!(false);
-        }
-        let story: Story = serde_json::from_value(sampler).expect("the sampler reads");
+        let story = crate::persona::story::shipped_sampler();
         let beats = beats_of(&story, "story-00000000").expect("the sampler has places");
         let count = |directive: &str| {
             beats

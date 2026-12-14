@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -32,6 +31,56 @@ fn no_maximum(_: &str) -> Option<i64> {
     None
 }
 
+#[test]
+fn an_interrupt_marks_only_its_own_attack_and_keeps_the_lower_face() {
+    let mut strike = advantage_attack(7);
+    strike.payload["roll_mode"] = json!("disadvantage");
+    strike.payload["advantage"] = json!([]);
+    strike.payload["disadvantage"] = json!(["poisoned"]);
+    strike.payload["kept"] = json!(4);
+    strike.payload["total"] = json!(11);
+    strike.payload["critical"] = json!(false);
+    strike.payload["hit"] = json!(false);
+    let events = [
+        event(
+            5,
+            "opportunity_attack",
+            json!({"reactor":"vex", "target":"goblin_2"}),
+        ),
+        event(6, "draw", json!({})),
+        strike,
+        advantage_attack(8),
+    ];
+    let rolls = DiceThrows::new().rolls(&events, &name_of, &no_maximum);
+    assert_eq!(rolls[0].mode, RollMode::Disadvantage);
+    assert_eq!(rolls[0].throw.as_ref().unwrap().dice.len(), 2);
+    assert!(rolls[0].dice[0].kept && !rolls[0].dice[1].kept);
+    assert_eq!(rolls[0].chips[0].text, "Opportunity attack");
+    assert!(
+        rolls[1]
+            .chips
+            .iter()
+            .all(|c| c.text != "Opportunity attack")
+    );
+}
+
+#[test]
+fn mixed_save_modes_keep_the_two_faces_together_and_one_shared_impact() {
+    let mut feed = acid_splash();
+    feed[1].payload["mode"] = json!("advantage");
+    feed[1].payload["faces"] = json!([3, 16]);
+    feed[2].payload["mode"] = json!("disadvantage");
+    feed[2].payload["faces"] = json!([8, 19]);
+    let rolls = DiceThrows::new().rolls(&feed, &name_of, &no_maximum);
+    assert_eq!(rolls[0].dice.len(), 5);
+    assert_eq!(rolls.iter().filter(|r| r.moment_ms > 0).count(), 2);
+    let detail = rolls[2].detail.as_deref().unwrap();
+    assert!(
+        detail.contains("Adv 16") && detail.contains("Dis 8"),
+        "{detail}"
+    );
+}
+
 fn advantage_attack(seq: u64) -> FeedEvent {
     event(
         seq,
@@ -45,6 +94,20 @@ fn advantage_attack(seq: u64) -> FeedEvent {
             "hit": true, "critical": true, "bonus_features": 0
         }),
     )
+}
+
+#[test]
+fn a_named_style_comes_from_the_reported_feature_not_the_amount() {
+    for (notes, expected) in [
+        (json!(["archery"]), "+2 Archery"),
+        (json!([]), "+2 features"),
+    ] {
+        let mut event = advantage_attack(7);
+        event.payload["notes"] = notes;
+        event.payload["bonus_features"] = json!(2);
+        let rolls = explained_rolls(&[event], &name_of, &no_maximum);
+        assert_eq!(rolls[0].chips[1].text, expected);
+    }
 }
 
 #[test]
@@ -164,14 +227,19 @@ fn an_opening_initiative_is_one_throw_with_a_die_per_roller() {
 
 #[test]
 fn thrown_rolls_rest_on_their_values_and_carry_their_timing() {
-    let throws = DiceThrows::new(Arc::new(FakeTumbler));
+    let throws = DiceThrows::new();
     let feed: Vec<FeedEvent> = (1..=12).map(advantage_attack).collect();
     let rolls = throws.rolls(&feed, &name_of, &no_maximum);
     assert_eq!(rolls.len(), MOST_ROLLS);
     assert_eq!(rolls[0].seq, 5);
     let roll = &rolls[0];
-    let thrown = roll.throw.as_ref().unwrap();
-    assert_eq!(thrown.dice.len(), 2);
+    let seeded = roll.throw.as_ref().unwrap();
+    assert_eq!(seeded.dice.len(), 2);
+    // The server sends no tracks: the page tumbles the seeded throw itself.
+    assert!(seeded.needs_tumble());
+    assert!(seeded.dice.iter().all(|die| die.frames.is_empty()));
+    let thrown = &seeded.materialize_with(&FakeTumbler).unwrap();
+    assert_eq!(thrown.settle_ms, seeded.settle_ms);
     for die in &roll.dice {
         let track = &thrown.dice[die.tracks[0]];
         let rest = pose_at(track, f32::MAX).unwrap();
@@ -191,6 +259,194 @@ fn thrown_attack(seq: u64, moment_ms: u32) -> df_battlefield::dice_roll::RollVie
     let mut roll = explained_rolls(&[advantage_attack(seq)], &name_of, &no_maximum).remove(0);
     roll.moment_ms = moment_ms;
     roll
+}
+
+#[test]
+fn a_linked_hit_does_not_hold_the_turn_for_two_full_cards() {
+    let rolls = DiceThrows::new().rolls(
+        &[
+            advantage_attack(3),
+            event(
+                5,
+                "damage",
+                json!({
+                    "target":"goblin_2","source":"vex","critical":true,"total":9,
+                    "hp_before":11,"hp_after":2,"max":11,
+                    "parts":[{"dice":"1d6","faces":[6],"bonus":3,"total":9,
+                        "type":"piercing","taken":9,"doubled":true}]
+                }),
+            ),
+        ],
+        &name_of,
+        &no_maximum,
+    );
+    assert_eq!(rolls.len(), 2);
+    let legacy = rolls
+        .iter()
+        .map(|r| moment_ms(r.kind, r.settle_ms))
+        .sum::<u32>();
+    let (count, ms) = DiceHold::default().note(&rolls, Instant::now()).unwrap();
+    assert_eq!(count, 2);
+    assert!(ms + 2000 < legacy, "{ms} vs {legacy}");
+}
+
+fn acid_splash() -> Vec<FeedEvent> {
+    let save = |seq, who: &str, face: i64, bonus: i64| {
+        event(
+            seq,
+            "saving_throw",
+            json!({
+                "source":"sable", "reason":"acid_splash", "who":who, "dc":16, "ability":"dex",
+                "faces":[face], "kept":face, "bonus":bonus, "total":face+bonus,
+                "success":face+bonus>=16
+            }),
+        )
+    };
+    let hit = |seq, target: &str, before: i64| {
+        event(
+            seq,
+            "damage",
+            json!({
+                "source":"sable", "target":target, "cause":"spell", "total":5,
+                "hp_before":before,"hp_after":before-5,
+                "parts":[{"dice":"1d6","faces":[5],"type":"acid"}]
+            }),
+        )
+    };
+    vec![
+        event(
+            44,
+            "spell_cast",
+            json!({
+                "caster":"sable", "name":"Acid Splash", "spell":"acid_splash",
+                "area":{"shape":"sphere"}
+            }),
+        ),
+        save(45, "Kaelen", 16, 0),
+        save(46, "Wren", 8, -1),
+        hit(47, "Wren", 38),
+        save(48, "Maren", 4, 2),
+        hit(49, "Maren", 80),
+    ]
+}
+
+#[test]
+fn acid_splash_reveals_both_defenders_damage_at_the_same_contact() {
+    use df_battlefield::dice_moment::{DicePace, DiceQueue, outcome_at};
+
+    let rolls = DiceThrows::new().rolls(&acid_splash(), &name_of, &no_maximum);
+    assert_eq!(rolls.len(), 5);
+    assert!(rolls.iter().all(|r| r.area_cast == Some(44)));
+    assert_eq!(
+        rolls[0]
+            .dice
+            .iter()
+            .map(|die| die.value)
+            .collect::<Vec<_>>(),
+        [16, 8, 4]
+    );
+    assert!(rolls[2].chips.iter().any(|c| c.text.contains("No damage")));
+    assert_eq!(rolls[0].outcome, Some(RollOutcome::Saved));
+    assert_eq!(rolls[2].dice.len(), 1);
+    assert_eq!(rolls[2].dice[0].value, 5);
+    for (i, who, after) in [(2, "Wren", 33), (4, "Maren", 75)] {
+        assert_eq!(rolls[i].target.as_deref(), Some(who));
+        assert_eq!(rolls[i].health.as_ref().unwrap().after, after);
+    }
+    let now = Instant::now();
+    let mut hold = DiceHold::default();
+    let (count, ms) = hold.note(&rolls, now).unwrap();
+    assert_eq!(count, 2);
+    assert_eq!(ms, rolls[0].moment_ms + rolls[2].moment_ms);
+    assert!(ms < 4000);
+    assert_eq!(hold.note(&rolls, now), None);
+
+    let mut queue = DiceQueue::default();
+    queue.offer(&rolls, 0.);
+    queue.offer(&rolls, 20.);
+    assert_eq!(queue.waiting(), 2);
+    queue.advance(30., &|_| None);
+    let save = queue.playing().unwrap();
+    assert_eq!(save.pace, DicePace::Hit);
+    let verdict = save.started_ms + f64::from(save.times.reveal_ms);
+    let impact = verdict + 510.;
+    queue.land_damage(44, true, impact - 120.);
+    queue.land_damage(44, false, impact);
+    queue.land_damage(44, true, impact - 120.);
+    for seq in [47, 49] {
+        assert_eq!(outcome_at(&queue.reveals(30.), seq), Some(impact));
+    }
+    queue.advance(verdict + 12., &|_| None);
+    let damage = queue.playing().unwrap();
+    assert_eq!(damage.pace, DicePace::AreaDamage);
+    assert_eq!(damage.started_ms, verdict);
+    assert_eq!(damage.times.throw_ms, 0.);
+    assert_eq!(
+        damage.started_ms + f64::from(damage.times.reveal_ms),
+        impact
+    );
+    assert_eq!(queue.waiting(), 0);
+
+    queue.restart(impact);
+    queue.offer_first(&rolls, &|_| false, impact);
+    queue.offer(&rolls, impact + 1.);
+    assert_eq!(queue.waiting(), 0);
+}
+
+#[test]
+fn acid_splash_preserves_neighbouring_rolls_on_a_late_poll() {
+    use df_battlefield::dice_moment::{DicePace, DiceQueue, pace_in};
+    let mut feed = (39..44).map(advantage_attack).collect::<Vec<_>>();
+    feed.extend(acid_splash());
+    feed.push(advantage_attack(50));
+    let rolls = DiceThrows::new().rolls(&feed, &name_of, &no_maximum);
+    assert_eq!(rolls.first().unwrap().seq, 39);
+    assert_eq!(rolls.last().unwrap().seq, 50);
+    assert_eq!(rolls.iter().filter(|r| r.moment_ms > 0).count(), MOST_ROLLS);
+    let mut queue = DiceQueue::default();
+    queue.offer_first(&rolls[..5], &|_| false, 0.);
+    queue.offer(&rolls, 10.);
+    assert_eq!(queue.waiting(), 3);
+    let verdict = queue.reveals(10.)[0].1;
+    queue.land_damage(44, true, verdict);
+    queue.land_damage(44, false, verdict + 120.);
+    assert_eq!(queue.reveals(10.)[1], (47, verdict + 120.));
+    assert_eq!(queue.reveals(10.)[2].0, 50);
+    assert_eq!(pace_in(&rolls, rolls.len() - 1), DicePace::Full);
+
+    // A single target keeps its existing save-to-damage pair.
+    let mut single = acid_splash();
+    single.remove(1);
+    single.truncate(3);
+    let rolls = DiceThrows::new().rolls(&single, &name_of, &no_maximum);
+    assert!(rolls.iter().all(|r| r.area_cast.is_none()));
+    assert_eq!(pace_in(&rolls, 0), DicePace::Hit);
+    assert!(matches!(
+        pace_in(&rolls, 1),
+        DicePace::DamageAfterHit { .. }
+    ));
+}
+
+#[test]
+fn acid_splash_keeps_unrelated_saves_separate_and_never_invents_damage() {
+    let mut feed = acid_splash();
+    feed.truncate(3);
+    feed[2].payload["success"] = json!(true);
+    feed[2].payload["total"] = json!(17);
+    let rolls = DiceThrows::new().rolls(&feed, &name_of, &no_maximum);
+    assert_eq!(rolls[0].dice.len(), 2);
+    assert_eq!(rolls[1].moment_ms, 0);
+    assert_eq!(
+        rolls[0].moment_ms,
+        moment_ms(RollKind::SavingThrow, rolls[0].settle_ms)
+    );
+    feed[2].payload["source"] = json!("other");
+    let rolls = DiceThrows::new().rolls(&feed, &name_of, &no_maximum);
+    assert!(
+        rolls
+            .iter()
+            .all(|r| r.area_cast.is_none() && r.moment_ms > 0)
+    );
 }
 
 #[test]
@@ -226,6 +482,19 @@ fn a_tick_without_new_rolls_does_not_hold() {
     // A restarted battle numbers its rolls from the start again.
     hold.clear();
     assert!(hold.note(&rolls, start).is_some());
+}
+
+#[test]
+fn resuming_after_a_turn_marker_never_recounts_old_rolls() {
+    let mut hold = DiceHold::default();
+    let start = Instant::now();
+    hold.clear_to(213);
+    let old = thrown_attack(209, 3000);
+    assert_eq!(hold.note(std::slice::from_ref(&old), start), None);
+    assert_eq!(
+        hold.note(&[old, thrown_attack(215, 1500)], start),
+        Some((1, 1500))
+    );
 }
 
 #[test]

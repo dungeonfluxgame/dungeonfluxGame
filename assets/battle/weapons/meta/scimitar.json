@@ -1,0 +1,32 @@
+{
+  "id": "scimitar",
+  "class": "one_handed_blade",
+  "length_m": 0.86,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.02650709,
+    0.034119897
+  ],
+  "handle_run_m": [
+    0.19260162,
+    0.046490047
+  ],
+  "tip_offset_m": [
+    0.005749971,
+    0.66515625,
+    -0.030782083
+  ],
+  "blade_base_m": [
+    0.0,
+    0.1075,
+    0.0
+  ],
+  "grip_cant_deg": 14.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "left_hip"
+}

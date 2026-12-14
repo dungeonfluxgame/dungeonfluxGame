@@ -71,6 +71,7 @@ pub(crate) fn battle(combatants: Vec<CombatantView>, active: Option<&str>) -> Ba
         dice_rolls: Vec::new(),
         narration: None,
         gauntlet: None,
+        visibility: None,
     }
 }
 
@@ -108,12 +109,12 @@ fn the_next_two_living_combatants_are_marked_next() {
         marks,
         [
             RowMark::Active,
-            RowMark::Later,
             RowMark::Next,
-            RowMark::Next
+            RowMark::Next,
+            RowMark::Later
         ]
     );
-    assert!(rows[1].dead && rows[1].down);
+    assert!(rows[3].dead && rows[3].down);
 }
 
 #[test]
@@ -162,6 +163,41 @@ fn twenty_combatants_fit_the_ladder() {
     let (rows, _) = ladder(&battle(combatants, Some("c0")));
     assert_eq!(rows.len(), 20);
     assert!(rows.iter().all(|row| row.height_vh >= 3.0));
+}
+
+#[test]
+fn tv_rows_fill_the_rail_after_fallen_foes_leave_and_reinforcements_arrive() {
+    use crate::turn_order::{DIVIDER_VH, tv_ladder};
+    for count in [15, 20, 25] {
+        for active in [None, Some("c0"), Some("c7")] {
+            let mut actors: Vec<_> = (0..25)
+                .map(|n| combatant(&format!("c{n}"), Side::Heroes, "fighter"))
+                .collect();
+            for actor in &mut actors[count..] {
+                actor.hit_points = 0;
+                actor.conditions.push("dead".to_owned());
+            }
+            // A downed hero still takes a turn for death saves.
+            actors[3].hit_points = 0;
+            let (rows, divider) = tv_ladder(&battle(actors, active));
+            assert_eq!(rows.len(), count);
+            assert!(rows.iter().all(|row| !row.dead));
+            assert!(rows.iter().any(|row| row.ids == ["c3"] && row.down));
+            assert_eq!(divider.is_some(), active == Some("c7"));
+            let mut bottom = 0.;
+            for row in rows {
+                if divider.is_some_and(|d| (d.top_vh - bottom).abs() < 0.001) {
+                    bottom += DIVIDER_VH;
+                }
+                assert!((row.top_vh - bottom).abs() < 0.001);
+                bottom += row.height_vh;
+            }
+            assert!(
+                (85.9..=86.1).contains(&bottom),
+                "{count} rows ended at {bottom}vh"
+            );
+        }
+    }
 }
 
 #[test]
@@ -400,7 +436,7 @@ fn a_row_carries_its_states_and_a_dead_row_none() {
     combatants[1].hit_points = 0;
     let (rows, _) = ladder(&battle(combatants, Some("a")));
     assert_eq!(rows[0].states, ["blessed", "prone"]);
-    assert!(rows[1].dead && rows[1].states.is_empty());
+    assert!(rows[3].dead && rows[3].states.is_empty());
     assert!(rows[2].states.is_empty());
 }
 

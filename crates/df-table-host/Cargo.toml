@@ -51,7 +51,7 @@ axum = { version = "=0.8.9", features = ["ws"] }
 futures.workspace = true
 tonic = { workspace = true, features = ["transport", "router"] }
 hyper = { version = "=1.11.1", default-features = false, features = ["server", "http1"] }
-hyper-util = { version = "=0.1.21", default-features = false, features = ["http1", "server-graceful", "service", "tokio"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["service", "tokio"] }
 base64 = "=0.22.1"
 png = { version = "=0.18.1", default-features = false }
 prost.workspace = true

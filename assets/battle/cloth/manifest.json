@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "default_weights": "nedo-2026-12-08.bin",
+  "weights": {
+    "nedo_2026_12_08": {
+      "file": "nedo-2026-12-08.bin",
+      "source": "vendor/nedo/checkpoints/2026-12-08.pt (Apache-2.0, Jingyu Zhou et al., 2026)",
+      "width": 96,
+      "depth": 1,
+      "initial_scale": 0.0001,
+      "body_u32_count": 57320,
+      "total_bytes": 229312,
+      "parity_max_direction_error": 0.00076,
+      "parity_max_scale_error": 0.003631
+    }
+  }
+}

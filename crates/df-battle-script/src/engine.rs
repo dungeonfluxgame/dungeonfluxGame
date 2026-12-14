@@ -23,6 +23,7 @@ use crate::{
     },
     limits::{INSTRUCTION_BUDGET, MEMORY_LIMIT_BYTES},
     modules::{MODULE_PATHS, find_module},
+    motion::BattleMotions,
     snapshot::Feed,
     trace::Tape,
 };
@@ -77,12 +78,14 @@ pub(crate) struct Engine {
 
 impl Engine {
     /// A VM with every module unloaded and an empty world. `reset_resources` are written into the
-    /// world after each reset, before the battle starts.
+    /// world after each reset, before the battle starts. `motions` is what `host.motion` answers
+    /// from (`None`: the battle runs without a motion database).
     pub(crate) fn new(
         root: &Path,
         seed: u64,
         grid: Arc<dyn BattleGrid>,
         reset_resources: Vec<(&'static str, Value)>,
+        motions: Option<BattleMotions>,
     ) -> Result<Self, String> {
         let state = Rc::new(HostState {
             world: RefCell::new(World::new()),
@@ -93,6 +96,8 @@ impl Engine {
             grid: RefCell::new(grid),
             sight_lines: RefCell::new(SightLines::default()),
             held: RefCell::new(None),
+            motions: RefCell::new(motions),
+            motion_seed: seed,
         });
         let options = ScriptOptions {
             memory_limit_bytes: Some(MEMORY_LIMIT_BYTES),
@@ -254,6 +259,12 @@ impl Engine {
     pub(crate) fn replace_grid(&self, grid: Arc<dyn BattleGrid>) {
         *self.state.grid.borrow_mut() = grid;
         *self.state.sight_lines.borrow_mut() = SightLines::default();
+    }
+
+    /// The Lua test runner's `t.motions`.
+    #[cfg(test)]
+    pub(crate) fn replace_motions(&self, motions: BattleMotions) {
+        *self.state.motions.borrow_mut() = Some(motions);
     }
 
     /// Calls a Lua function with a fresh instruction budget.

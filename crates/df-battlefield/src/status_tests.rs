@@ -73,6 +73,25 @@ fn a_look_draws_its_shape_on_its_figure_in_its_family() {
 }
 
 #[test]
+fn rage_leaves_the_contact_shadow_and_boot_clear_at_different_scales() {
+    assert_eq!(Status::of_condition("raging"), Some(Status::Raging));
+    for height_m in [1.1, 1.75, 2.8] {
+        let body = Bearer { height_m, ..BEARER };
+        let mut aura = vec![];
+        let mut flames = vec![];
+        add_status(&mut aura, Status::Raging, 1, &body, 0);
+        add_status(&mut flames, Status::Burning, 1, &body, 0);
+        assert_eq!(aura.len(), 6);
+        for (a, b) in aura.iter().zip(flames) {
+            assert!(a[1] >= body.base[1] + height_m * 0.10);
+            assert!(a[1] + a[6] < body.base[1] + height_m * 0.85);
+            assert!(a[15] > 0. && a[15] < b[15] * 0.5);
+            assert_eq!(b[1], body.base[1]);
+        }
+    }
+}
+
+#[test]
 fn looks_change_the_picture_and_combine() {
     let invisible = Status::Invisible.picture();
     assert!(invisible.fade < 0.5 && invisible.shimmer > 0.5);
@@ -157,4 +176,44 @@ fn a_modelled_figure_wears_its_conditions_on_its_body_in_their_family_colour() {
     assert_eq!(slots[BodyLook::Veins.index()], [0.2, 0.9, 0.1, 1.0]);
     let worn = slots.iter().filter(|slot| slot[3] > 0.0).count();
     assert_eq!(worn, 1, "a condition with no body look wears none");
+}
+
+#[test]
+fn a_look_over_the_head_reaches_over_it_and_the_plate_keeps_clear_of_it() {
+    use crate::status::reach_over_head_m;
+    let conditions = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        reach_over_head_m(&conditions(&["bleeding", "concentrating"]), 1.8),
+        0.0
+    );
+    // A hunter's mark over the head reaches as high as its pieces stand.
+    let marked = reach_over_head_m(&conditions(&["hunters_mark", "bleeding"]), BEARER.height_m);
+    let mut mark = Vec::new();
+    add_status(&mut mark, Status::Marked, 2, &BEARER, 0);
+    let centre = mark.iter().map(|vertex| vertex[1]).fold(f32::MIN, f32::max);
+    assert!(
+        marked > centre - (BEARER.base[1] + BEARER.height_m),
+        "{marked}"
+    );
+}
+
+#[test]
+fn embers_hold_their_world_paths_when_paused_and_follow_the_body() {
+    let embers = |base, clock| {
+        let mut out = Vec::new();
+        crate::status::add_embers(&mut out, 1, &Bearer { base, ..BEARER }, "barbarian", clock);
+        out
+    };
+    let first = embers(BEARER.base, 1510.);
+    assert_eq!(first, embers(BEARER.base, 1510.));
+    assert_ne!(first, embers(BEARER.base, 1543.));
+    assert_eq!(masks(&first), vec![Mask::Cinder as u32]);
+    assert!(first.len() <= 15 * 6);
+    for (a, b) in first.iter().zip(embers(BEARER.base.map(|v| v + 1.), 1510.)) {
+        assert!(a.iter().all(|v| v.is_finite()));
+        for axis in 0..3 {
+            assert!((b[axis] - a[axis] - 1.).abs() < 1e-5);
+        }
+        assert!(a[1] > BEARER.base[1]);
+    }
 }

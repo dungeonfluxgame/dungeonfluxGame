@@ -8,6 +8,9 @@ use std::collections::BTreeSet;
 
 use crate::wire::MusicView;
 
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) mod percussion;
+
 /// A stinger older than this when the page reads it is skipped, in milliseconds.
 pub const STALE_STINGER_MS: u64 = 1_500;
 /// The most stingers of one epoch remembered as played.

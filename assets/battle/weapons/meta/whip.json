@@ -1,0 +1,32 @@
+{
+  "id": "whip",
+  "class": "one_handed_blade",
+  "length_m": 0.36,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.024938887,
+    0.05444419
+  ],
+  "handle_run_m": [
+    0.09288726,
+    0.26740274
+  ],
+  "tip_offset_m": [
+    0.007743118,
+    0.2671875,
+    0.022240164
+  ],
+  "blade_base_m": [
+    0.0,
+    0.061875008,
+    0.0
+  ],
+  "grip_cant_deg": 14.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "left_hip"
+}

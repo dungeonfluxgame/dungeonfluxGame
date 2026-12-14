@@ -1,0 +1,32 @@
+{
+  "id": "shortsword",
+  "class": "one_handed_blade",
+  "length_m": 0.68,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.027790746,
+    0.025773924
+  ],
+  "handle_run_m": [
+    0.14347759,
+    0.047825865
+  ],
+  "tip_offset_m": [
+    0.004743485,
+    0.53656256,
+    -0.0014700992
+  ],
+  "blade_base_m": [
+    0.0,
+    0.08500002,
+    0.0
+  ],
+  "grip_cant_deg": 14.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "left_hip"
+}

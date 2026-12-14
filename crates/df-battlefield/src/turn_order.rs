@@ -28,13 +28,13 @@ pub struct TurnSlot {
 
 /// How many rows the ladder shows before alike foes in a row share one.
 pub const GROUP_ABOVE_ROWS: usize = 10;
-/// The ladder's rows: the active row's height, a row's height at most and at least, a round
+/// The ladder's rows: the active row's height, a row's maximum height, a round
 /// divider's height and the height they share, in shares of the screen height (`vh`).
 pub const ACTIVE_ROW_VH: f32 = 9.0;
-pub const ROW_VH_MOST: f32 = 5.8;
-pub const ROW_VH_LEAST: f32 = 3.2;
+pub const ROW_VH_MOST: f32 = 7.0;
 pub const DIVIDER_VH: f32 = 2.8;
-pub const LADDER_VH: f32 = 70.0;
+/// The heading takes another 4vh. Together they occupy 90% of the TV.
+pub const LADDER_VH: f32 = 86.0;
 /// How many combatants after the active one are marked "next".
 pub const NEXT_MARKED: usize = 2;
 /// The condition key of a dead combatant.
@@ -88,6 +88,16 @@ pub struct Divider {
 /// The ladder for `battle`: its rows from the active combatant on, and the divider before the
 /// first row of the next round, when there is one.
 pub fn ladder(battle: &BattleView) -> (Vec<LadderRow>, Option<Divider>) {
+    layout(battle, true)
+}
+
+/// The TV shows only combatants who can still take a turn. Exclude dead
+/// figures before grouping and allocating height. Keep those making saves.
+pub fn tv_ladder(battle: &BattleView) -> (Vec<LadderRow>, Option<Divider>) {
+    layout(battle, false)
+}
+
+fn layout(battle: &BattleView, include_dead: bool) -> (Vec<LadderRow>, Option<Divider>) {
     let combatants: Vec<&CombatantView> = battle
         .initiative
         .iter()
@@ -116,6 +126,9 @@ pub fn ladder(battle: &BattleView) -> (Vec<LadderRow>, Option<Divider>) {
             .conditions
             .iter()
             .any(|condition| condition == DEAD);
+        if dead && !include_dead {
+            continue;
+        }
         let mark = if step == 0 && battle.active.is_some() {
             RowMark::Active
         } else if !dead && next_marked < NEXT_MARKED {
@@ -148,6 +161,8 @@ pub fn ladder(battle: &BattleView) -> (Vec<LadderRow>, Option<Divider>) {
             height_vh: 0.0,
         });
     }
+    // Fallen combatants stay available for inspection, below all upcoming turns.
+    rows.sort_by_key(|row| row.dead);
     if rows.len() > GROUP_ABOVE_ROWS {
         rows = grouped(rows);
     }
@@ -189,9 +204,11 @@ fn grouped(rows: Vec<LadderRow>) -> Vec<LadderRow> {
 /// the round divider before the first row of the next round.
 fn place(rows: &mut [LadderRow], round: u32) -> Option<Divider> {
     let wraps = rows.iter().any(|row| row.next_round);
-    let others = rows.len().saturating_sub(1).max(1) as f32;
-    let room_vh = LADDER_VH - ACTIVE_ROW_VH - if wraps { DIVIDER_VH } else { 0.0 };
-    let row_vh = (room_vh / others).clamp(ROW_VH_LEAST, ROW_VH_MOST);
+    let active = rows.iter().any(|row| row.mark == RowMark::Active);
+    let others = rows.len().saturating_sub(usize::from(active)).max(1) as f32;
+    let room_vh =
+        LADDER_VH - if active { ACTIVE_ROW_VH } else { 0.0 } - if wraps { DIVIDER_VH } else { 0.0 };
+    let row_vh = (room_vh / others).min(ROW_VH_MOST);
     let mut top_vh = 0.0;
     let mut divider = None;
     for row in rows.iter_mut() {

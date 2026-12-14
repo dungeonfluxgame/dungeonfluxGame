@@ -86,8 +86,26 @@ local function tick()
     local world = tactics.read_world()
     local action = tactics.choose(id, legal, world, state)
     local played = hand.controls(id)
+    -- Pair this decision with the exact emitted interval reported by motions.tick.
+    -- Keep review data out of ECS, dice, replays and the player's feed.
+    local function key(value)
+        if type(value) == "string" or type(value) == "number" then return value end
+    end
+    local review = {
+        actor = id, round = turn.round, step = state.steps, kind = action.kind,
+        reaction = reacting, player = played, choices = #legal,
+        target = key(action.target), spell = key(action.spell), attack = key(action.attack),
+        weapon = key(action.weapon), feature = key(action.feature), option = key(action.option),
+    }
+    -- The opening feed predates the first choreography bookmark.
+    if not ecs.get_resource("battle.motions") then
+        local opening = ecs.get_resource("battle.feed") or {}
+        review.after_seq = opening[#opening] and opening[#opening].seq or 0
+    end
+    host.log("action_selected", review)
     if reacting then
         local ok, result = rules.apply(id, action)
+        review.result = ok and "applied" or (played and "refused" or "decline_fallback")
         if not ok then
             host.log("action_refused", { id = id, kind = action.kind, reason = tostring(result) })
             if played then
@@ -96,15 +114,17 @@ local function tick()
                 rules.apply(id, { kind = "decline" })
             end
         end
-        return "running"
+        return "running", review
     end
     if action.kind == "end_turn" and state.steps == 1 then
         host.log("turn_idle", { id = id, round = turn.round, why = action.reason or "no reason given" })
     end
     if action.kind == "end_turn" or state.steps > ACTIONS_PER_TURN_CAP then
+        review.result = action.kind == "end_turn" and "ended" or "step_cap"
         end_turn(rules, state, id, action.kind == "end_turn" and "done" or "step cap")
     else
         local ok, result = rules.apply(id, action)
+        review.result = ok and "applied" or (played and "refused" or "refused_end")
         if not ok and played then
             host.log("action_refused", { id = id, kind = action.kind, reason = tostring(result) })
             hand.refuse(id, result)
@@ -137,15 +157,19 @@ local function tick()
         end
     end
     ecs.set_resource("battle.driver", state)
-    return "running"
+    return "running", review
 end
 
 --- One tick: one action (or one end of turn) for the active combatant. Returns the battle phase,
 --- or "waiting" while a hero played from a phone waits for its player (scripts/hand.lua). The
---- rules publish what the page shows of each combatant after it (rules.publish).
+--- rules publish what the page shows of each combatant after it (rules.publish), and the
+--- choreography cues the motions of the tick's events (scripts/motions.lua): motion only shows
+--- what the rules decided, so a choreography error is logged and the battle goes on.
 function M.tick()
-    local phase = tick()
+    local phase, review = tick()
     require("rules").publish()
+    local shown, problem = pcall(require("motions").tick, review)
+    if not shown then host.log("motion_error", { error = tostring(problem) }) end
     return phase
 end
 

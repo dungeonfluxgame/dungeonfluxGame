@@ -169,16 +169,34 @@ def keep_motion_only(path):
                      + struct.pack("<II", len(blob), 0x004E4942) + bytes(blob))
 
 
+def select_mesh_asset(result):
+    """Prefer explicit PBR GLB outputs when a provider returns both plain and PBR meshes."""
+    for candidate in (
+        result.get("pbr_model"),
+        (result.get("model_urls") or {}).get("pbr_model"),
+        result.get("model_mesh"),
+        (result.get("model_urls") or {}).get("model"),
+        result.get("base_model"),
+    ):
+        if isinstance(candidate, dict) and candidate.get("url"):
+            return candidate
+        if isinstance(candidate, str) and candidate:
+            return {"url": candidate, "file_name": "model.glb"}
+    raise KeyError("no PBR or mesh GLB URL in fal response")
+
+
 def mesh(args):
+    mesh_input = {**MESH_INPUT, "texture_quality": args.texture_quality}
+
     def save(result, folder):
-        model = result["model_mesh"]
+        model = select_mesh_asset(result)
         suffix = Path(model.get("file_name") or "model.glb").suffix or ".glb"
         file = download(model["url"], folder / f"{args.id}-tripo{suffix}")
         return {"files": [file], "model_url": model["url"], "task_id": result.get("task_id")}
 
-    entry = {"id": args.id, "endpoint": MESH_ENDPOINT, "input": MESH_INPUT,
+    entry = {"id": args.id, "endpoint": MESH_ENDPOINT, "input": mesh_input,
              "source": args.source, "price_usd": MESH_PRICE_USD}
-    run(entry, MESH_ENDPOINT, {"image_url": data_uri(args.image, "image/png"), **MESH_INPUT}, save)
+    run(entry, MESH_ENDPOINT, {"image_url": data_uri(args.image, "image/png"), **mesh_input}, save)
 
 
 def rig(args):
@@ -220,6 +238,12 @@ def main():
     mesh_step.add_argument("--id", required=True)
     mesh_step.add_argument("--image", required=True, type=Path)
     mesh_step.add_argument("--source", required=True, help="where the image came from, for the ledger")
+    mesh_step.add_argument(
+        "--texture-quality",
+        choices=("standard", "detailed"),
+        default="standard",
+        help="Tripo PBR texture tier (default: standard 2K PBR; detailed for HD PBR)",
+    )
     mesh_step.add_argument("--max-usd", required=True, type=float)
     rig_step = steps.add_parser("rig")
     rig_step.add_argument("--id", required=True)

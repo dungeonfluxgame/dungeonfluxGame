@@ -17,9 +17,11 @@
 pub mod arena;
 pub mod audio;
 pub mod catalog;
+pub mod cloth;
 pub mod custom_model;
 pub mod dice;
 pub mod encounter;
+pub mod environments;
 pub mod feed;
 mod feed_words;
 pub mod finisher;
@@ -32,6 +34,7 @@ pub mod level;
 pub mod limits;
 pub mod mcp;
 pub mod models;
+pub mod motions;
 pub mod narration;
 pub mod narration_facts;
 pub mod options;
@@ -72,6 +75,8 @@ mod intro_tests;
 mod mcp_tests;
 #[cfg(test)]
 mod models_tests;
+#[cfg(test)]
+mod motions_tests;
 #[cfg(test)]
 mod narration_facts_tests;
 #[cfg(test)]

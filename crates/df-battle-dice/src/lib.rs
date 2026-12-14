@@ -1,34 +1,29 @@
-//! Battle dice: the server throws its own dice in a tray with real physics so the page can show
-//! them tumbling, and every die comes to rest showing the number the server already rolled
-//! (planning/battle-lua.md; the rules' seeded `host.roll` and `host.request_draw` decide every
-//! value, and replays depend on them).
+//! Battle dice: the server rolls every die (planning/battle-lua.md; the rules' seeded
+//! `host.roll` and `host.request_draw` decide every value, and replays depend on them) and sends a
+//! seeded throw; the page tumbles the dice in a tray with real physics so every die comes to rest
+//! showing the number the server already rolled.
 //!
-//! - [`wire`]: what the page is sent (each die's kind, numbers and frames), on every target.
+//! - [`wire`]: what the page is sent (each die's kind and number, a seed or frames).
 //! - [`solids`]: the dice's shapes and printed numbers, shared by the physics and the page.
 //! - [`playback`]: a track's pose at any moment, for the page.
-//! - [`throw_dice`] (native only): launches from a seed, the [`DiceTumble`] port, the relabel.
-//!   [`JoltTumbler`] is its Jolt Physics adapter (C++, built by CMake, never in the page's
-//!   module) and [`FakeTumbler`] its fake.
+//! - [`throw_dice`]: launches from a seed, the [`DiceTumble`] port, the relabel.
+//!   [`RapierTumbler`] is its Rapier adapter (pure Rust, on the native host and in the page's
+//!   WebAssembly alike) and [`FakeTumbler`] its fake.
 
 pub mod playback;
 pub mod solids;
 pub mod wire;
 
-#[cfg(not(target_arch = "wasm32"))]
 mod fake;
-#[cfg(not(target_arch = "wasm32"))]
-mod jolt;
-#[cfg(not(target_arch = "wasm32"))]
+mod rapier;
 mod throw;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub use fake::{FAKE_TUMBLE_FRAMES, FakeTumbler};
-#[cfg(not(target_arch = "wasm32"))]
-pub use jolt::JoltTumbler;
-#[cfg(not(target_arch = "wasm32"))]
+pub use rapier::RapierTumbler;
 pub use throw::{
-    DiceTumble, DieRoll, Launch, MAXIMUM_DICE, MAXIMUM_TRACK_FRAMES, ThrowError, Tumble,
-    TumbleError, dice_for, launches, relabelled, throw_dice,
+    DiceTumble, DieRoll, Launch, MAXIMUM_DICE, MAXIMUM_TRACK_FRAMES, SEEDED_SETTLE_MS,
+    SEEDED_SETTLE_MS_PER_DIE, ThrowError, Tumble, TumbleError, dice_for, launches, relabelled,
+    throw_dice,
 };
 
 #[cfg(test)]

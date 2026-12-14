@@ -1,11 +1,15 @@
 use crate::clip::StandardClip;
 use crate::error::RigError;
 use crate::fixtures::{
-    LEG_SCALE, TEST_CONVENTION, clip, conventions, direction, maren, pointed_nodes, second_rig,
+    LEG_SCALE, PARTY, TEST_CONVENTION, clip, conventions, direction, maren, pointed_nodes, present,
+    read, second_rig,
 };
-use crate::math::{Mat4, Transform};
+use std::f32::consts::FRAC_PI_2;
+
+use crate::math::{Mat4, Quat, Transform, Vec3};
+use crate::pose::StandardPose;
 use crate::profile::RigProfile;
-use crate::rig::{Rig, RigClip};
+use crate::rig::{Rig, RigClip, RiggedModel};
 use crate::skeleton::StandardBone;
 
 const WALK: &str = "maren/maren-walking.glb";
@@ -241,4 +245,205 @@ fn an_unknown_convention_is_a_typed_error() {
             name: "vrm".to_owned()
         })
     );
+}
+
+/// Maren's rig with its left arm swung `degrees` forward about the body's side axis in its bind
+/// (a shoulder flexed rest pose, as some auto-rigged I-poses hang).
+fn arm_swung_forward(degrees: f32) -> Rig {
+    let mut rig = maren().rig;
+    let node = rig.find("mixamorig:LeftArm").expect("Maren has a left arm");
+    let parent = rig.parent(node).expect("the arm has a shoulder");
+    let mut rotations = Vec::new();
+    rig.world_rotations(&rig.rest.clone(), &mut rotations);
+    let parent_world = rotations[parent];
+    // Swinging the hanging arm forward turns it about the body's -X (its side axis).
+    let swing = Quat::from_axis_angle(Vec3::new(-1.0, 0.0, 0.0), degrees.to_radians());
+    rig.rest[node].rotation =
+        (parent_world.inverse() * swing * parent_world * rig.rest[node].rotation).normalized();
+    rig
+}
+
+#[test]
+fn an_arm_keeps_its_crease_forward_whatever_way_the_bind_arm_hangs() {
+    let flexed = {
+        let mut pose = StandardPose::REST;
+        // The standard elbow hinge of the left arm (T-pose, palm down) is -Y: it brings the
+        // forearm forward (+Z).
+        pose.set_rotation(
+            StandardBone::LeftLowerArm,
+            Quat::from_axis_angle(Vec3::new(0.0, -1.0, 0.0), FRAC_PI_2),
+        );
+        pose
+    };
+    for degrees in [0.0, 35.0, 60.0, -30.0] {
+        let rig = arm_swung_forward(degrees);
+        let profile = mixamo_profile(&rig);
+        let mut bind_rotations = Vec::new();
+        rig.world_rotations(&rig.rest, &mut bind_rotations);
+        let bind = worlds(&rig, &rig.rest);
+        for pose in [StandardPose::REST, flexed.clone()] {
+            let mut locals = Vec::new();
+            profile.pose_locals(&rig, &pose, &mut locals);
+            let mut posed_rotations = Vec::new();
+            rig.world_rotations(&locals, &mut posed_rotations);
+            let posed = worlds(&rig, &locals);
+            for (bone, tail) in [
+                ("mixamorig:LeftArm", "mixamorig:LeftForeArm"),
+                ("mixamorig:LeftForeArm", "mixamorig:LeftHand"),
+            ] {
+                let node = rig.find(bone).expect("the arm");
+                let tail = rig.find(tail).expect("the arm");
+                let along = (bind[tail].translation() - bind[node].translation())
+                    .normalized()
+                    .expect("the bone has length");
+                // The bind crease: the body's front, square to the bone; the bone carries it.
+                let front = Vec3::new(0.0, 0.0, 1.0);
+                let crease = (front - along * front.dot(along))
+                    .normalized()
+                    .expect("the arm is not pointing forward");
+                let carried =
+                    (posed_rotations[node] * bind_rotations[node].inverse()).rotate(crease);
+                let posed_along = (posed[tail].translation() - posed[node].translation())
+                    .normalized()
+                    .expect("the bone has length");
+                // In the standard frame the upper arm's crease faces forward; the forearm's,
+                // flexed forward, faces the shoulder's side (-X) as the forearm points ahead.
+                let wanted = if posed_along.z > 0.9 {
+                    Vec3::new(-1.0, 0.0, 0.0)
+                } else {
+                    front
+                };
+                assert!(
+                    carried.dot(wanted) > 0.985,
+                    "bind arm {degrees} deg forward, {bone}: crease {carried:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn every_bone_frame_is_a_proper_rotation_carrying_its_rest_direction_onto_its_bind_bone() {
+    for rig in [maren().rig, arm_swung_forward(40.0), second_rig()] {
+        let convention_name = if rig.find("mixamorig:Hips").is_some() {
+            "mixamo"
+        } else {
+            TEST_CONVENTION
+        };
+        let table = conventions();
+        let profile = RigProfile::new(&rig, table.get(convention_name).expect("the convention"))
+            .expect("the rig matches");
+        let mut rotations = Vec::new();
+        rig.world_rotations(&rig.rest, &mut rotations);
+        let bind = worlds(&rig, &rig.rest);
+        for (bone, pointed) in
+            StandardBone::ALL
+                .into_iter()
+                .zip(pointed_nodes(&rig, &table, convention_name))
+        {
+            let Some((node, _)) = pointed else { continue };
+            let aligned = profile.aligned_rotation(bone);
+            assert!((aligned.dot(aligned) - 1.0).abs() < 1e-4, "{bone:?}");
+            // The frame turn Q = R_bind * A^-1 takes the standard rest direction onto the bone;
+            // a shoulder's is the upright body frame, so its bind collarbone is its rest.
+            let frame = rotations[node] * aligned.inverse();
+            if matches!(
+                bone,
+                StandardBone::LeftShoulder | StandardBone::RightShoulder
+            ) {
+                assert!(frame.rotate(Vec3::UP).dot(Vec3::UP) > 0.999, "{bone:?}");
+            } else {
+                let carried = frame.rotate(bone.rest_direction());
+                let bone_direction = direction(&bind, pointed.expect("pointed"));
+                assert!(
+                    carried.dot(bone_direction) > 0.999,
+                    "{bone:?}: {carried:?} vs {bone_direction:?}"
+                );
+            }
+            // Its three axes stay orthonormal.
+            let (x, y, z) = (
+                frame.rotate(Vec3::new(1.0, 0.0, 0.0)),
+                frame.rotate(Vec3::UP),
+                frame.rotate(Vec3::new(0.0, 0.0, 1.0)),
+            );
+            assert!(x.dot(y).abs() < 1e-4 && y.dot(z).abs() < 1e-4 && x.dot(z).abs() < 1e-4);
+            assert!(
+                (x.cross(y).dot(z) - 1.0).abs() < 1e-3,
+                "{bone:?} is right-handed"
+            );
+        }
+    }
+}
+
+/// How far a collarbone sweeps back from straight across the body (degrees, positive back): the
+/// rig's chest shape, not a pose.
+fn sweep_back_deg(clavicle: Vec3, side: f32) -> f32 {
+    (-clavicle.z).atan2(side * clavicle.x).to_degrees()
+}
+
+/// A broad chest's collarbones sweep back in the bind (Kaelen's about 20 degrees): at the
+/// standard rest each keeps its own bind sweep (no turn forward into a hunch), and the arms below
+/// still point exactly where the standard pose aims them, whatever the sweep.
+#[test]
+fn each_rigs_collarbones_keep_their_bind_sweep_and_the_arms_still_aim_true() {
+    let table = conventions();
+    let mixamo = table.get("mixamo").expect("mixamo");
+    let raised = {
+        let mut pose = StandardPose::REST;
+        pose.set_rotation(
+            StandardBone::LeftUpperArm,
+            Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), 0.9),
+        );
+        pose.set_rotation(
+            StandardBone::RightUpperArm,
+            Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), 0.6),
+        );
+        pose
+    };
+    let mut checked = 0;
+    for (id, _) in PARTY {
+        let file = format!("{id}/{id}-rigged.glb");
+        if !present(&file) {
+            continue;
+        }
+        let rig = RiggedModel::from_glb(&read(&file))
+            .expect("the rig reads")
+            .rig;
+        let profile = RigProfile::new(&rig, mixamo).expect("the rig matches");
+        let bind = worlds(&rig, &rig.rest);
+        let pointed = pointed_nodes(&rig, &table, "mixamo");
+        let mut locals = Vec::new();
+        profile.pose_locals(&rig, &StandardPose::REST, &mut locals);
+        let rest = worlds(&rig, &locals);
+        for (bone, side) in [
+            (StandardBone::LeftShoulder, 1.0),
+            (StandardBone::RightShoulder, -1.0),
+        ] {
+            let pair = pointed[bone.index()].expect("a collarbone");
+            let (bound, posed) = (direction(&bind, pair), direction(&rest, pair));
+            let collapse = sweep_back_deg(bound, side) - sweep_back_deg(posed, side);
+            assert!(
+                bound.dot(posed) > 0.9999,
+                "{id} {bone:?}: rest turns the collarbone {collapse:.1} deg forward"
+            );
+        }
+        for pose in [StandardPose::REST, raised.clone()] {
+            profile.pose_locals(&rig, &pose, &mut locals);
+            let posed = worlds(&rig, &locals);
+            for (arm, parent) in [
+                (StandardBone::LeftUpperArm, StandardBone::LeftShoulder),
+                (StandardBone::RightUpperArm, StandardBone::RightShoulder),
+            ] {
+                let aimed =
+                    (pose.rotation(parent) * pose.rotation(arm)).rotate(arm.rest_direction());
+                let pointing = direction(&posed, pointed[arm.index()].expect("an arm"));
+                assert!(
+                    aimed.dot(pointing) > 0.9995,
+                    "{id} {arm:?} points {pointing:?}, not {aimed:?}"
+                );
+            }
+        }
+        checked += 1;
+    }
+    assert!(checked >= 1, "no party rig to check");
 }

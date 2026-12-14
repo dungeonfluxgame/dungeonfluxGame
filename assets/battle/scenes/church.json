@@ -31,6 +31,7 @@
     },
     "battle": {
       "scene_id": "church",
+      "outdoors": true,
       "level_id": "34eb266d",
       "title": "The Church",
       "default": true,
@@ -111,7 +112,7 @@
         "TacticalCamera": {
           "mode": "overhead_tilt",
           "look_at": "grid_center",
-          "pitch_deg": 55,
+          "pitch_deg": 40,
           "yaw_deg": 0,
           "distance_squares": 14,
           "fov_deg": 45,

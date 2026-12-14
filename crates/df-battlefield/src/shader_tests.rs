@@ -10,9 +10,14 @@
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 use naga::{Block, Expression, Function, Module, Statement};
 
-const SHADERS: [(&str, &str); 7] = [
+const SHADERS: [(&str, &str); 12] = [
+    ("creator/swing.wgsl", include_str!("creator/swing.wgsl")),
+    ("creator/shadows.wgsl", include_str!("creator/shadows.wgsl")),
     ("aa.wgsl", include_str!("aa.wgsl")),
+    ("atmosphere.wgsl", include_str!("atmosphere.wgsl")),
     ("bases.wgsl", include_str!("bases.wgsl")),
+    ("cloth_render.wgsl", include_str!("cloth_render.wgsl")),
+    ("cloth_sim.wgsl", include_str!("cloth_sim.wgsl")),
     ("dice.wgsl", include_str!("dice.wgsl")),
     ("grid.wgsl", include_str!("grid.wgsl")),
     ("model.wgsl", include_str!("model.wgsl")),

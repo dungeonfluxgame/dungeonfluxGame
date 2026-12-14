@@ -195,7 +195,7 @@ pub(super) fn roll_view(
         _ => None,
     };
     let dice = view_dice(&result.dice)?;
-    let physics = simulate_jolt_throw(&dice);
+    let physics = seeded_throw(&dice);
     Ok(RollView {
         id,
         title: title_of(result.subject, contested),
@@ -222,8 +222,10 @@ pub(super) fn roll_view(
     })
 }
 
-/// Runs a real Jolt Physics throw for the dice in a tabletop roll with a fresh random seed.
-pub(crate) fn simulate_jolt_throw(dice: &[RollDie]) -> Option<df_battle_dice::wire::DiceThrowView> {
+/// The seeded throw of the dice in a tabletop roll, with a fresh random seed: their values and the
+/// seed only, for the page to tumble with physics (`DiceThrowView::materialize_with`). The rules
+/// already decided every value; the server runs no physics.
+pub(crate) fn seeded_throw(dice: &[RollDie]) -> Option<df_battle_dice::wire::DiceThrowView> {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -242,6 +244,5 @@ pub(crate) fn simulate_jolt_throw(dice: &[RollDie]) -> Option<df_battle_dice::wi
         .map_or(0, |duration| duration.as_nanos() as u64);
     let seq = COUNTER.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed);
     let seed = nanos ^ seq;
-    let tumbler = df_battle_dice::JoltTumbler::new();
-    df_battle_dice::throw_dice(&tumbler, seed, &rolls).ok()
+    df_battle_dice::wire::DiceThrowView::seeded(seed, &rolls).ok()
 }

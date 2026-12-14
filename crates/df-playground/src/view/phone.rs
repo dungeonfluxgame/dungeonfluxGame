@@ -112,12 +112,14 @@ fn status_chip(document: &Document, status: &Status) -> Result<Option<Element>, 
     text_element(document, "div", class, &copy).map(Some)
 }
 
-/// The parts of a phone, in the order they are drawn.
+/// The parts of a phone, in the order they are drawn. `PhoneNarration` precedes `PhoneImage` so
+/// the Story tab opens directly on its `Now | Journal | Leads` switcher and Storyteller narration
+/// beats above the fold rather than pushing them down behind a tall backdrop plate.
 pub const PARTS: [Part; 7] = [
     Part::PhoneHead,
     Part::PhoneStatus,
-    Part::PhoneImage,
     Part::PhoneNarration,
+    Part::PhoneImage,
     Part::PhoneNote,
     Part::PhoneChoices,
     Part::PhoneComposer,
@@ -316,6 +318,26 @@ const FOLLOW_ATTRIBUTE: &str = "data-follow";
 const FOLLOW_BOUND_ATTRIBUTE: &str = "data-follow-bound";
 /// How far from the bottom, in pixels, still counts as reading the newest line.
 const FOLLOW_SLACK: i32 = 24;
+
+/// Repaints the live Story tab's Adventure Journal slot in place (e.g. after switching segments).
+pub fn repaint_story_journal() -> Result<(), JsValue> {
+    let document = crate::dom::document()?;
+    let Some(old) = document.query_selector(".ph-journal")? else {
+        return Ok(());
+    };
+    let Some(panels) = crate::app::pages::story_journal_panels() else {
+        return Ok(());
+    };
+    let journal = element(&document, "section", "ph-journal")?;
+    journal.set_attribute("aria-label", "Adventure Journal")?;
+    for item in &panels.blocks {
+        append(
+            &journal,
+            &crate::phone_kit::draw::page::block(&document, item)?,
+        )?;
+    }
+    old.replace_with_with_node_1(&journal)
+}
 
 /// Syncs a compact, accessible `← Back` button inside the first `.ph-head` in `container` (or
 /// `container` itself when it is `.ph-head`). Hidden cleanly when `action` is `None`.

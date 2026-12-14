@@ -26,6 +26,42 @@ pub const GRADE_PARAMETERS: [&str; 14] = [
 /// The grade's preset parameter.
 pub const GRADE_PRESET_PARAMETER: &str = "gp";
 
+/// Blend the stage controls with a film response. Explicit prints retain
+/// their full strength. The everyday battle look preserves cooler stone
+/// and shadow detail from the stage alongside the warm highlight roll-off.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FilmPrint {
+    pub fantasy: bool,
+    pub strength: f32,
+}
+
+impl FilmPrint {
+    pub fn read(get: impl Fn(&str) -> Option<String>) -> Self {
+        let stock = get("film");
+        let fantasy = stock.as_deref() == Some("fantasy");
+        let default = match stock.as_deref() {
+            Some("off" | "stage") => 0.,
+            Some(_) => 1.,
+            None => 0.62,
+        };
+        Self {
+            fantasy,
+            strength: number(get("filmMix")).unwrap_or(default).clamp(0., 1.),
+        }
+    }
+
+    pub fn stock(self) -> &'static str {
+        if self.fantasy { "fantasy" } else { "desert" }
+    }
+
+    pub fn query(self) -> [(&'static str, String); 2] {
+        [
+            ("film", self.stock().into()),
+            ("filmMix", self.strength.to_string()),
+        ]
+    }
+}
+
 /// The motion blur's address parameters, in the order they are written.
 pub const SHUTTER_PARAMETERS: [&str; 4] = ["mb", "mba", "mbs", "mbv"];
 

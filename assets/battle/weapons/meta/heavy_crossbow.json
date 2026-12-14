@@ -1,0 +1,32 @@
+{
+  "id": "heavy_crossbow",
+  "class": "crossbow",
+  "length_m": 0.92,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "secondary_grip_m": 0.21562502,
+  "primary_handle_half_m": [
+    0.02194313,
+    0.04494933
+  ],
+  "secondary_handle_half_m": [
+    0.02316205,
+    0.036456276
+  ],
+  "handle_run_m": [
+    0.2371583,
+    0.06467953
+  ],
+  "tip_offset_m": [
+    0.0,
+    0.040989734,
+    0.6828126
+  ],
+  "grip_cant_deg": 0.0,
+  "clamp_offhand_ik": true,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "back_diagonal"
+}

@@ -9,7 +9,8 @@ use crate::phone_kit::draw::glyph;
 use crate::phone_kit::glyph::PhoneGlyph;
 use crate::phone_kit::nav::{MORE_ACTION, page_action};
 use crate::phone_kit::shell::{
-    ButtonSpec, EmptyState, HpBar, LoadingState, PhoneHeader, Pill, PillTone, TabBar, TabKey, Toast,
+    ButtonSpec, EmptyState, HpBar, LoadingState, MoreLink, MoreSection, MoreState, PhoneHeader,
+    Pill, PillTone, TabBar, TabKey, Toast,
 };
 use crate::view::kit::portrait;
 
@@ -230,13 +231,28 @@ fn tab_button(
     bar: &TabBar,
     tab: TabKey,
     class: &str,
+    on_bar: bool,
 ) -> Result<Element, JsValue> {
-    let active = bar.active == Some(tab);
-    let button = element(
-        document,
-        "button",
-        &format!("{class}{}", if active { " ph-tab-active" } else { "" }),
-    )?;
+    let active = if on_bar {
+        bar.bar_tab_is_active(tab)
+    } else {
+        bar.active == Some(tab)
+    };
+    let center = if on_bar && tab == TabKey::Act {
+        " ph-tab-center"
+    } else {
+        ""
+    };
+    let active_cls = if active {
+        if on_bar {
+            " ph-tab-active"
+        } else {
+            " ph-more-tile-current"
+        }
+    } else {
+        ""
+    };
+    let button = element(document, "button", &format!("{class}{center}{active_cls}"))?;
     button.set_attribute("type", "button")?;
     button.set_attribute("data-tab", tab.key())?;
     set_action(&button, &page_action(tab.page_key()))?;
@@ -265,67 +281,189 @@ fn tab_button(
     Ok(button)
 }
 
+fn more_link_row(document: &Document, link: &MoreLink) -> Result<Element, JsValue> {
+    let class = if link.danger {
+        "ph-more-item ph-more-link ph-more-danger"
+    } else {
+        "ph-more-item ph-more-link"
+    };
+    let item = element(document, "button", class)?;
+    item.set_attribute("type", "button")?;
+    set_action(&item, &link.action)?;
+    append(
+        &item,
+        &glyph(
+            document,
+            link.glyph.unwrap_or(PhoneGlyph::ChevronRight),
+            "ph-more-icon",
+        )?,
+    )?;
+    append(
+        &item,
+        &text_element(document, "span", "ph-more-label", &link.label)?,
+    )?;
+    if let Some(state) = &link.state {
+        let (state_cls, text) = match state {
+            MoreState::On => ("ph-more-state ph-more-state-on", "On"),
+            MoreState::Off => ("ph-more-state", "Off"),
+            MoreState::Text(text) => ("ph-more-state", text.as_str()),
+        };
+        append(&item, &text_element(document, "span", state_cls, text)?)?;
+    }
+    Ok(item)
+}
+
+fn more_section(
+    document: &Document,
+    heading: &str,
+    links: &[&MoreLink],
+) -> Result<Option<Element>, JsValue> {
+    if links.is_empty() {
+        return Ok(None);
+    }
+    let section = element(document, "div", "ph-more-section")?;
+    append(
+        &section,
+        &text_element(document, "div", "ph-more-group-title", heading)?,
+    )?;
+    for link in links {
+        if link.danger {
+            append(&section, &element(document, "div", "ph-more-divider")?)?;
+        }
+        append(&section, &more_link_row(document, link)?)?;
+    }
+    Ok(Some(section))
+}
+
 /// Whether the "more" slot leads anywhere: a panel that works, a link, or a control group.
 fn has_more_that_works(bar: &TabBar, more: &[TabKey]) -> bool {
     !bar.links.is_empty() || !bar.more_groups.is_empty() || more.iter().any(|tab| bar.works(*tab))
 }
 
-/// The bottom bar, with the "more" slot and its sheet when the panels do not all fit.
+/// The bottom bar, with the "more" slot and its grouped, opaque bottom sheet ordered with
+/// most-used secondary pages in a 3-column icon grid nearest the thumb.
 pub fn tab_bar(document: &Document, bar: &TabBar) -> Result<Element, JsValue> {
     let wrap = element(document, "div", "ph-tabs-wrap")?;
     let layout = bar.layout();
     let has_more = !layout.more.is_empty() || !bar.links.is_empty() || !bar.more_groups.is_empty();
     if bar.more_open && has_more {
         let sheet = element(document, "div", "ph-more-sheet")?;
-        for tab in &layout.more {
-            append(&sheet, &tab_button(document, bar, *tab, "ph-more-item")?)?;
+        sheet.set_attribute("role", "dialog")?;
+        sheet.set_attribute("aria-label", "More menu")?;
+
+        let account_links: Vec<&MoreLink> = bar
+            .links
+            .iter()
+            .filter(|link| link.section == MoreSection::Account)
+            .collect();
+        let host_links: Vec<&MoreLink> = bar
+            .links
+            .iter()
+            .filter(|link| link.section == MoreSection::Host)
+            .collect();
+        let table_links: Vec<&MoreLink> = bar
+            .links
+            .iter()
+            .filter(|link| link.section == MoreSection::Table)
+            .collect();
+        let page_links: Vec<&MoreLink> = bar
+            .links
+            .iter()
+            .filter(|link| link.section == MoreSection::Pages)
+            .collect();
+
+        // Top: Account (least frequent + danger-guarded Leave), then Host, then Table, then
+        // Pages 3-column icon grid at the very bottom right above the thumb.
+        if let Some(section) = more_section(document, "Account", &account_links)? {
+            append(&sheet, &section)?;
         }
-        for link in &bar.links {
-            let item = text_element(document, "button", "ph-more-item ph-more-link", &link.label)?;
-            item.set_attribute("type", "button")?;
-            set_action(&item, &link.action)?;
-            append(&sheet, &item)?;
-        }
-        for group in &bar.more_groups {
-            let box_el = element(document, "div", "ph-more-group")?;
+        if !host_links.is_empty() || !bar.more_groups.is_empty() {
+            let host = element(document, "div", "ph-more-section")?;
             append(
-                &box_el,
-                &text_element(document, "div", "ph-more-group-title", &group.heading)?,
+                &host,
+                &text_element(document, "div", "ph-more-group-title", "Host")?,
             )?;
-            append(
-                &box_el,
-                &text_element(document, "div", "ph-more-group-label", &group.label)?,
-            )?;
-            let segmented = element(document, "div", "ph-segmented")?;
-            segmented.set_attribute("role", "group")?;
-            segmented.set_attribute("aria-label", &group.label)?;
-            for option in &group.options {
-                let class = if option.active {
-                    "ph-seg-pill ph-seg-pill-active"
-                } else {
-                    "ph-seg-pill"
-                };
-                let pill = text_element(document, "button", class, &option.label)?;
-                pill.set_attribute("type", "button")?;
-                pill.set_attribute("aria-pressed", if option.active { "true" } else { "false" })?;
-                set_action(&pill, &option.action)?;
-                append(&segmented, &pill)?;
+            for link in &host_links {
+                append(&host, &more_link_row(document, link)?)?;
             }
-            append(&box_el, &segmented)?;
-            append(&sheet, &box_el)?;
+            for group in &bar.more_groups {
+                let box_el = element(document, "div", "ph-more-group")?;
+                append(
+                    &box_el,
+                    &text_element(document, "div", "ph-more-group-label", &group.label)?,
+                )?;
+                let segmented = element(document, "div", "ph-segmented")?;
+                segmented.set_attribute("role", "group")?;
+                segmented.set_attribute("aria-label", &group.label)?;
+                for option in &group.options {
+                    let class = if option.active {
+                        "ph-seg-pill ph-seg-pill-active"
+                    } else {
+                        "ph-seg-pill"
+                    };
+                    let pill = text_element(document, "button", class, &option.label)?;
+                    pill.set_attribute("type", "button")?;
+                    pill.set_attribute(
+                        "aria-pressed",
+                        if option.active { "true" } else { "false" },
+                    )?;
+                    set_action(&pill, &option.action)?;
+                    append(&segmented, &pill)?;
+                }
+                append(&box_el, &segmented)?;
+                append(&host, &box_el)?;
+            }
+            append(&sheet, &host)?;
+        }
+        if let Some(section) = more_section(document, "Table", &table_links)? {
+            append(&sheet, &section)?;
+        }
+        if !layout.more.is_empty() || !page_links.is_empty() {
+            let pages = element(document, "div", "ph-more-section ph-more-pages")?;
+            append(
+                &pages,
+                &text_element(document, "div", "ph-more-group-title", "Pages")?,
+            )?;
+            let grid = element(document, "div", "ph-more-grid")?;
+            for tab in &layout.more {
+                append(
+                    &grid,
+                    &tab_button(document, bar, *tab, "ph-more-tile", false)?,
+                )?;
+            }
+            for link in &page_links {
+                let tile = element(document, "button", "ph-more-tile")?;
+                tile.set_attribute("type", "button")?;
+                set_action(&tile, &link.action)?;
+                append(
+                    &tile,
+                    &glyph(
+                        document,
+                        link.glyph.unwrap_or(PhoneGlyph::Look),
+                        "ph-tab-glyph",
+                    )?,
+                )?;
+                append(
+                    &tile,
+                    &text_element(document, "span", "ph-tab-label", &link.label)?,
+                )?;
+                append(&grid, &tile)?;
+            }
+            append(&pages, &grid)?;
+            append(&sheet, &pages)?;
         }
         append(&wrap, &sheet)?;
     }
     let nav = element(document, "nav", "ph-tabs")?;
     nav.set_attribute("aria-label", "Panels")?;
     for tab in &layout.bar {
-        append(&nav, &tab_button(document, bar, *tab, "ph-tab")?)?;
+        append(&nav, &tab_button(document, bar, *tab, "ph-tab", true)?)?;
     }
     if has_more {
         let more = element(
             document,
             "button",
-            if bar.more_open || bar.active.is_none() {
+            if bar.more_is_active() {
                 "ph-tab ph-tab-more ph-tab-active"
             } else {
                 "ph-tab ph-tab-more"

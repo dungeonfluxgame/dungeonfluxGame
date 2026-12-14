@@ -129,7 +129,7 @@ pub struct JumpItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndTurnCopy {
     pub title: &'static str,
-    pub subtitle: &'static str,
+    pub subtitle: String,
 }
 
 /// Speed shield shown only when the economy strip is absent, preventing duplicated speed numbers.
@@ -261,9 +261,9 @@ pub fn offer_banner(offer: &Offer, round: u32) -> BannerCopy {
                 .iter()
                 .any(|group| group.kind != OptionGroupKind::Turn && !group.options.is_empty());
             let default_note = match (has_actions, has_move) {
-                (true, true) => "Pick an action below, or tap a green tile to move.",
+                (true, true) => "Choose a move or action below.",
                 (true, false) => "Pick an action below, or tap End Turn.",
-                (false, true) => "Tap a green tile to move, or tap End Turn.",
+                (false, true) => "Choose a move below, or tap End Turn.",
                 (false, false) => "No actions left — tap End Turn to pass.",
             };
             let note = match offer.prompt.as_deref().map(str::trim) {
@@ -478,13 +478,8 @@ pub fn jump_destinations(offer: &Offer) -> Vec<JumpItem> {
             is_end: false,
         });
     }
-    let mut has_end = false;
     for group in &offer.groups {
-        if group.kind == OptionGroupKind::Turn {
-            has_end = !group.options.is_empty();
-            continue;
-        }
-        if group.options.is_empty() {
+        if group.kind == OptionGroupKind::Turn || group.options.is_empty() {
             continue;
         }
         items.push(JumpItem {
@@ -493,27 +488,37 @@ pub fn jump_destinations(offer: &Offer) -> Vec<JumpItem> {
             is_end: false,
         });
     }
-    if has_end {
-        items.push(JumpItem {
-            label: "End Turn",
-            href: "#bh-sec-end",
-            is_end: true,
-        });
-    }
     if items.len() < 2 {
         items.clear();
     }
     items
 }
 
-/// Clear words for the End Turn button, noting whether actions remain.
+/// Clear words for the End Turn confirmation, listing every unspent turn resource truthfully
+/// (Action, Bonus Action, Reaction) instead of mentioning only Action.
 pub fn end_turn_copy(economy: &Economy) -> EndTurnCopy {
-    let subtitle = if economy.action > 0 {
-        "Finish your turn \u{00b7} unused Action will end"
-    } else if economy.bonus_action > 0 || economy.movement_ft > 0 {
-        "Finish your turn and pass to the next combatant"
-    } else {
-        "All turn actions spent \u{00b7} pass to the next combatant"
+    let mut unused = Vec::new();
+    if economy.action > 0 {
+        unused.push("Action");
+    }
+    if economy.bonus_action > 0 {
+        unused.push("Bonus Action");
+    }
+    if economy.reaction > 0 {
+        unused.push("Reaction");
+    }
+    let subtitle = match unused.as_slice() {
+        [only] => format!("Finish your turn \u{00b7} unused {only} will end"),
+        [first, second] => {
+            format!("Finish your turn \u{00b7} unused {first} and {second} will end")
+        }
+        [first, second, third] => {
+            format!("Finish your turn \u{00b7} unused {first}, {second}, and {third} will end")
+        }
+        _ if economy.movement_ft > 0 => {
+            "Finish your turn and pass to the next combatant".to_owned()
+        }
+        _ => "All turn actions spent \u{00b7} pass to the next combatant".to_owned(),
     };
     EndTurnCopy {
         title: "End Turn",
@@ -1172,6 +1177,28 @@ fn ensure_economy_cost_tag(kind: OptionGroupKind, raw_label: &str, tags: &mut Ve
     }
 }
 
+fn tag_repeats_subtitle(tag_text: &str, subtitle: &str) -> bool {
+    let tag_lower = tag_text.to_ascii_lowercase();
+    let sub_lower = subtitle.to_ascii_lowercase();
+    if sub_lower == tag_lower || sub_lower.contains(&tag_lower) {
+        return true;
+    }
+    let words: Vec<&str> = tag_lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| word.len() >= 4)
+        .collect();
+    if words.len() >= 2 {
+        let shared = words
+            .iter()
+            .filter(|word| sub_lower.contains(**word))
+            .count();
+        if shared >= 2 || shared == words.len() {
+            return true;
+        }
+    }
+    false
+}
+
 fn dedup_tags(tags: &mut Vec<OptionTag>, title: &str, subtitle: Option<&str>) {
     let mut kept: Vec<OptionTag> = Vec::with_capacity(tags.len());
     for tag in tags.drain(..) {
@@ -1183,7 +1210,7 @@ fn dedup_tags(tags: &mut Vec<OptionTag>, title: &str, subtitle: Option<&str>) {
         }
         if tag.tone == TagTone::Info {
             let duplicate_title = title.eq_ignore_ascii_case(&tag.text);
-            let duplicate_sub = subtitle.is_some_and(|sub| sub.eq_ignore_ascii_case(&tag.text));
+            let duplicate_sub = subtitle.is_some_and(|sub| tag_repeats_subtitle(&tag.text, sub));
             if duplicate_title || duplicate_sub {
                 continue;
             }

@@ -19,6 +19,20 @@ fn grid() -> GridView {
 }
 
 #[test]
+fn landing_light_shares_draped_seams_and_skips_missing_floor() {
+    let mut board = grid();
+    board.heights[2] = None;
+    board.heights[3] = Some(1.7);
+    board.drape_cm = vec![0; 60 * usize::from(DRAPE_POINTS).pow(2)];
+    board.drape_cm[usize::from(DRAPE_POINTS) - 1] = 12;
+    let tiles = crate::grid_glow::pulse_tiles(&board).collect::<Vec<_>>();
+    assert_eq!(tiles.len(), 59);
+    assert_eq!(tiles[0][1], tiles[1][0]);
+    assert!((tiles[0][1][1] - LINE_LIFT_M - 0.06).abs() < 1e-4);
+    assert!(tiles[2][1][1] - tiles[3][0][1] > 1.6);
+}
+
+#[test]
 fn a_new_grid_ripples_out_from_its_centre() {
     let mut glow = GridGlow::default();
     let event = glow.reveal(&grid(), 1000.0);

@@ -81,6 +81,7 @@ fn concise_feed_drops_consecutive_duplicates_and_empty_turn_starts() {
         cue: None,
         area: None,
         path: Vec::new(),
+        motions: Vec::new(),
     };
     let feed = vec![
         line(1, "turn_start", "Aric's turn"),

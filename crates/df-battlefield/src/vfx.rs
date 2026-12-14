@@ -79,6 +79,14 @@ pub enum Form {
 }
 
 impl Form {
+    /// Physical swing forms that can also accent an existing contact.
+    pub fn is_strike(self) -> bool {
+        matches!(
+            self,
+            Self::Slash | Self::Thrust | Self::Smash | Self::Claw | Self::Bite
+        )
+    }
+
     /// Every form, in the manifest's order.
     pub const ALL: [Self; 29] = [
         Self::Bolt,
@@ -569,11 +577,7 @@ impl VfxManifest {
     /// as the missile does; on a melee attack it stays the swing it is. Any other look (a smite's
     /// shaft, a rise) stays as it is.
     pub fn delivered(&self, look: Look, by: CueKind) -> Look {
-        let strike = matches!(
-            look.form,
-            Form::Slash | Form::Thrust | Form::Smash | Form::Claw | Form::Bite
-        );
-        if by != CueKind::Ranged || !strike {
+        if by != CueKind::Ranged || !look.form.is_strike() {
             return look;
         }
         let form = Form::Bolt;

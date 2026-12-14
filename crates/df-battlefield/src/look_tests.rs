@@ -7,6 +7,29 @@ use crate::look::{
 use crate::shutter::{self, ShutterSettings};
 use crate::wire::{GradeSettings, TiltShiftSettings, Tonemap};
 
+#[test]
+fn both_film_prints_preserve_the_mix_across_copied_urls() {
+    use crate::look::FilmPrint;
+    assert_eq!(FilmPrint::read(query(&[])).strength, 0.62);
+    for (name, strength) in [("off", 0.), ("stage", 0.), ("desert", 1.), ("fantasy", 1.)] {
+        let print = FilmPrint::read(query(&[("film", name)]));
+        assert_eq!(print.strength, strength);
+        assert_eq!(print.fantasy, name == "fantasy");
+        let custom = FilmPrint {
+            strength: 0.41,
+            ..print
+        };
+        let params = custom.query();
+        assert_eq!(
+            FilmPrint::read(query(&params.each_ref().map(|(key, v)| (*key, v.as_str())))),
+            custom
+        );
+    }
+    for (raw, mix) in [("1.5", 1.), ("-1", 0.), ("NaN", 0.62)] {
+        assert_eq!(FilmPrint::read(query(&[("filmMix", raw)])).strength, mix);
+    }
+}
+
 fn query(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
     let map: BTreeMap<String, String> = pairs
         .iter()

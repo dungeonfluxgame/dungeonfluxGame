@@ -1,0 +1,18 @@
+[package]
+name = "df-anim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Battle figure animation: an N-layer pose mixer, blend spaces, nonlinear retiming, a parametric motion synthesizer, terrain-aware foot placement and swappable ragdoll physics over df-rig's standard skeleton"
+
+[dependencies]
+df-rig = { path = "../df-rig" }
+rapier3d = { version = "=0.36.1", default-features = false, features = ["dim3", "f32", "std"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+
+# The proof that every built-in model plays through the engine: its test runs with the crate's.
+[[example]]
+name = "animate_any_model"
+test = true

@@ -214,8 +214,21 @@ pub struct Sky {
     pub size: usize,
 }
 
-/// Bytes of the sky uniform: two `mat4x4f` and the exposure, padded to the WGSL struct size.
-const SKY_UNIFORM_SIZE: u64 = 144;
+/// How the sky is drawn: its exposure, its turn about world +Y (degrees), and the ground's linear
+/// radiance before exposure. The ground fades in below the horizon
+/// so a gap in a scene's ground shows earth rather than sky (`None` keeps the panorama there).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkyLook {
+    pub exposure: f32,
+    pub rotation_degrees: f32,
+    pub ground: Option<[f32; 3]>,
+}
+
+/// Bytes of the sky uniform: two `mat4x4f`, the exposure and turn, and the ground's `vec4f`, padded
+/// to the WGSL struct size.
+const SKY_UNIFORM_SIZE: u64 = 160;
+/// Where the ground's `vec4f` sits in the sky uniform.
+const SKY_GROUND_OFFSET: usize = 144;
 
 impl Sky {
     /// Uploads `cubemap` and builds the sky pipeline for a colour target of `color_format`.
@@ -449,6 +462,29 @@ impl Sky {
         exposure: f32,
         rotation_degrees: f32,
     ) {
+        let look = SkyLook {
+            exposure,
+            rotation_degrees,
+            ground: None,
+        };
+        self.draw_looking(queue, pass, view, projection, look);
+    }
+
+    /// The sky drawn as `look` has it: [`draw_rotated`](Self::draw_rotated), and with a ground the
+    /// panorama below the horizon gives way to it.
+    pub fn draw_looking(
+        &self,
+        queue: &wgpu::Queue,
+        pass: &mut wgpu::RenderPass<'_>,
+        view: &Mat4,
+        projection: &Mat4,
+        look: SkyLook,
+    ) {
+        let SkyLook {
+            exposure,
+            rotation_degrees,
+            ground,
+        } = look;
         let inverse_projection = camera::inverse(projection).unwrap_or(camera::IDENTITY);
         let mut bytes = Vec::with_capacity(SKY_UNIFORM_SIZE as usize);
         for value in inverse_projection.iter().chain(view.iter()) {
@@ -456,6 +492,12 @@ impl Sky {
         }
         let (sin, cos) = rotation_degrees.to_radians().sin_cos();
         for value in [exposure, sin, cos] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.resize(SKY_GROUND_OFFSET, 0);
+        let [red, green, blue] = ground.unwrap_or([0.0; 3]);
+        let weight = if ground.is_some() { 1.0_f32 } else { 0.0 };
+        for value in [red, green, blue, weight] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         bytes.resize(SKY_UNIFORM_SIZE as usize, 0);
@@ -525,6 +567,27 @@ mod tests {
                 assert!((texel[2] - 2.0).abs() < 1e-5 && (texel[0] - 0.25).abs() < 1e-5);
             }
         }
+    }
+
+    #[test]
+    fn sky_shader_is_valid_wgsl_and_its_uniform_fits_the_buffer() {
+        let module = naga::front::wgsl::parse_str(include_str!("shaders/sky.wgsl")).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
+        let uniforms = module
+            .types
+            .iter()
+            .find(|(_, ty)| ty.name.as_deref() == Some("SkyUniforms"))
+            .expect("SkyUniforms")
+            .1;
+        assert_eq!(
+            u64::from(uniforms.inner.size(module.to_ctx())),
+            SKY_UNIFORM_SIZE
+        );
     }
 
     #[test]

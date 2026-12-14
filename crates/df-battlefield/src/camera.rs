@@ -6,9 +6,10 @@ use countersplat_render::camera::{self, Mat4};
 
 use crate::feel::Feel;
 
-/// Vertical field of view, in radians.
-/// The vertical field of view, in radians.
-pub const FIELD_OF_VIEW: f32 = 0.9;
+/// The vertical field of view, in radians (about 43.5°): a cinematic lens, narrow enough that the
+/// figures and the scenery near the eye are not stretched as a wide angle stretches them, and
+/// near the scenes' own `fov_deg` (45).
+pub const FIELD_OF_VIEW: f32 = 0.76;
 const NEAR_M: f32 = 0.05;
 /// Steepest and shallowest look down, in radians above the floor.
 const PITCH_RANGE: (f32, f32) = (0.15, 1.5);
@@ -50,9 +51,59 @@ impl CameraFrame {
         ])
     }
 
+    /// Thin-lens circle of confusion in output pixels at infinity, using a 20.25 mm
+    /// gate. The shader scales this by the disparity from the image's focal plane.
+    pub fn depth_of_field(
+        &self,
+        aperture: f32,
+        grid: Option<&crate::wire::GridView>,
+        focus: f32,
+    ) -> [[f32; 4]; 2] {
+        let focal = 0.010125 * self.projection[5];
+        let diameter =
+            focal * focal / (aperture.max(1.) * (focus - focal)) * self.height as f32 / 0.02025;
+        [
+            [self.near, self.far, focus, diameter],
+            crate::focus::floor_depth(grid, self.target, self.eye, &self.view, &self.projection),
+        ]
+    }
+
+    /// Focus along the optical axis. Off-centre subjects should not shift
+    /// the focal plane merely because the operator pans to recompose.
+    pub fn focus_depth(&self, point: Option<[f32; 3]>) -> f32 {
+        let p = point.unwrap_or(self.target);
+        let depth =
+            -(self.view[2] * p[0] + self.view[6] * p[1] + self.view[10] * p[2] + self.view[14]);
+        let distance = length(std::array::from_fn(|i| self.eye[i] - self.target[i])).max(0.5);
+        depth.clamp(0.55 * distance, 1.45 * distance).max(0.5)
+    }
+
+    /// Limit exposure by image-space camera travel while preserving the
+    /// existing velocity buffer for fast moving props and characters.
+    pub fn pan_exposure(&self, previous: &Mat4) -> f32 {
+        let [x, y, z] = self.target;
+        let clip = |i: usize| {
+            previous[i] * x + previous[i + 4] * y + previous[i + 8] * z + previous[i + 12]
+        };
+        let w = clip(3);
+        if w <= self.near {
+            return 0.;
+        }
+        let pixels = (clip(0) * self.width as f32).hypot(clip(1) * self.height as f32) * 0.5 / w;
+        (8. / pixels.max(8.)).clamp(0.03, 1.)
+    }
+
     /// The view-projection matrix.
     pub fn view_projection(&self) -> Mat4 {
         camera::mul(&self.projection, &self.view)
+    }
+
+    /// The inverse of [`Self::view_projection`], used by depth-reconstructed atmosphere shaders
+    /// (`atmosphere.wgsl`) to recover exact world coordinates from hardware depth.
+    pub fn inverse_view_projection(&self) -> Mat4 {
+        invert_mat4(&self.view_projection()).unwrap_or([
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ])
     }
 
     /// This frame moved by the camera's `feel`: leaned into a two-shot (turned to it, closer
@@ -63,11 +114,12 @@ impl CameraFrame {
             return *self;
         }
         let aspect = self.width.max(1) as f32 / self.height.max(1) as f32;
+        let fov = 2.0 * self.projection[5].recip().atan();
         let (framed, back) = match feel.shot {
             Some(shot) => crate::follow::lean_into(
                 &shot,
                 (self.eye, self.target),
-                FIELD_OF_VIEW,
+                fov,
                 aspect,
                 self.lowest_eye_m,
             ),
@@ -93,12 +145,7 @@ impl CameraFrame {
             eye,
             target,
             view: camera::look_at(eye, target, rolled),
-            projection: camera::perspective(
-                FIELD_OF_VIEW * feel.view_scale,
-                aspect,
-                self.near,
-                self.far,
-            ),
+            projection: camera::perspective(fov * feel.view_scale, aspect, self.near, self.far),
             ..*self
         }
     }
@@ -124,6 +171,8 @@ fn normalized(v: [f32; 3]) -> Option<[f32; 3]> {
 /// A camera orbiting a point on the floor.
 #[derive(Debug, Clone, Copy)]
 pub struct OrbitCamera {
+    pub fov: f32,
+    pub aperture: f32,
     target: [f32; 3],
     yaw: f32,
     pitch: f32,
@@ -136,12 +185,15 @@ pub struct OrbitCamera {
 }
 
 impl OrbitCamera {
-    /// Looks at `target` from `distance_m` away, steeply down; `far_m` bounds the view depth.
+    /// Looks at `target` from `distance_m` away, down as Home's overview does; `far_m` bounds the
+    /// view depth.
     pub fn new(target: [f32; 3], distance_m: f32, far_m: f32) -> Self {
         Self {
             target,
+            fov: FIELD_OF_VIEW,
+            aperture: 5.6,
             yaw: 0.6,
-            pitch: 0.95,
+            pitch: crate::follow::OVERVIEW_PITCH,
             distance_m: distance_m.clamp(DISTANCE_RANGE_M.0, DISTANCE_RANGE_M.1),
             far_m,
             distance_range_m: DISTANCE_RANGE_M,
@@ -186,20 +238,16 @@ impl OrbitCamera {
         self.lowest_eye_m = lowest_eye_m;
     }
 
-    /// The distance at which a sphere of `radius_m` round the target fits a view `aspect` wide.
-    pub fn fit_distance(&self, radius_m: f32, aspect: f32) -> f32 {
-        crate::follow::fit_distance(radius_m, FIELD_OF_VIEW, aspect)
-    }
-
-    /// The pitch that keeps the eye at or above its lowest height: steeper when needed, and
-    /// further back when even the steepest pitch is too low.
+    /// The pitch that keeps the eye at or above its lowest height: steeper when needed, up to the
+    /// follow's steepest (`follow::HIGHEST_PITCH`, or the tilt it already has, if steeper), and
+    /// further back when even that is too low.
     fn limited(&self) -> Self {
         let mut camera = *self;
         let rise = camera.lowest_eye_m - camera.target[1];
         if camera.distance_m * camera.pitch.sin() >= rise {
             return camera;
         }
-        let steepest = PITCH_RANGE.1;
+        let steepest = crate::follow::HIGHEST_PITCH.max(camera.pitch);
         if camera.distance_m * steepest.sin() < rise {
             camera.distance_m = (rise / steepest.sin()).min(camera.distance_range_m.1);
         }
@@ -221,8 +269,7 @@ impl OrbitCamera {
 
     /// Moves the target along the floor by a drag of (`dx`, `dy`) pixels on a view `height` tall.
     pub fn pan(&mut self, dx: f32, dy: f32, height: f32) {
-        let metres_per_pixel =
-            self.distance_m * (FIELD_OF_VIEW * 0.5).tan() * 2.0 / height.max(1.0);
+        let metres_per_pixel = self.distance_m * (self.fov * 0.5).tan() * 2.0 / height.max(1.0);
         let (sin, cos) = self.yaw.sin_cos();
         // Screen right and screen up projected onto the floor.
         let right = [cos, 0.0, -sin];
@@ -251,12 +298,114 @@ impl OrbitCamera {
             eye,
             target: self.target,
             view: camera::look_at(eye, self.target, [0.0, 1.0, 0.0]),
-            projection: camera::perspective(FIELD_OF_VIEW, aspect, NEAR_M, self.far_m),
+            projection: camera::perspective(self.fov, aspect, NEAR_M, self.far_m),
             width,
             height,
             near: NEAR_M,
             far: self.far_m,
             lowest_eye_m: self.lowest_eye_m,
+        }
+    }
+}
+
+/// Exact cofactor inverse of a column-major 4x4 matrix; returns `None` when singular.
+fn invert_mat4(m: &Mat4) -> Option<Mat4> {
+    let mut inv = [0.0_f32; 16];
+    inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15]
+        + m[9] * m[7] * m[14]
+        + m[13] * m[6] * m[11]
+        - m[13] * m[7] * m[10];
+    inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15]
+        - m[8] * m[7] * m[14]
+        - m[12] * m[6] * m[11]
+        + m[12] * m[7] * m[10];
+    inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15]
+        + m[8] * m[7] * m[13]
+        + m[12] * m[5] * m[11]
+        - m[12] * m[7] * m[9];
+    inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14]
+        - m[8] * m[6] * m[13]
+        - m[12] * m[5] * m[10]
+        + m[12] * m[6] * m[9];
+    inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15]
+        - m[9] * m[3] * m[14]
+        - m[13] * m[2] * m[11]
+        + m[13] * m[3] * m[10];
+    inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15]
+        + m[8] * m[3] * m[14]
+        + m[12] * m[2] * m[11]
+        - m[12] * m[3] * m[10];
+    inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15]
+        - m[8] * m[3] * m[13]
+        - m[12] * m[1] * m[11]
+        + m[12] * m[3] * m[9];
+    inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14]
+        + m[8] * m[2] * m[13]
+        + m[12] * m[1] * m[10]
+        - m[12] * m[2] * m[9];
+    inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15]
+        + m[5] * m[3] * m[14]
+        + m[13] * m[2] * m[7]
+        - m[13] * m[3] * m[6];
+    inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15]
+        - m[4] * m[3] * m[14]
+        - m[12] * m[2] * m[7]
+        + m[12] * m[3] * m[6];
+    inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15]
+        + m[4] * m[3] * m[13]
+        + m[12] * m[1] * m[7]
+        - m[12] * m[3] * m[5];
+    inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14]
+        - m[4] * m[2] * m[13]
+        - m[12] * m[1] * m[6]
+        + m[12] * m[2] * m[5];
+    inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11]
+        - m[5] * m[3] * m[10]
+        - m[9] * m[2] * m[7]
+        + m[9] * m[3] * m[6];
+    inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11]
+        + m[4] * m[3] * m[10]
+        + m[8] * m[2] * m[7]
+        - m[8] * m[3] * m[6];
+    inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11]
+        - m[4] * m[3] * m[9]
+        - m[8] * m[1] * m[7]
+        + m[8] * m[3] * m[5];
+    inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10]
+        + m[4] * m[2] * m[9]
+        + m[8] * m[1] * m[6]
+        - m[8] * m[2] * m[5];
+    let det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return None;
+    }
+    let recip = 1.0 / det;
+    for v in &mut inv {
+        *v *= recip;
+    }
+    Some(inv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inverse_view_projection_recovers_identity() {
+        let cam = OrbitCamera::new([1.5, 0.8, -2.0], 6.0, 200.0);
+        let frame = cam.frame(1280, 720);
+        let vp = frame.view_projection();
+        let inv = frame.inverse_view_projection();
+        let prod = camera::mul(&vp, &inv);
+        for c in 0..4 {
+            for r in 0..4 {
+                let expected = if c == r { 1.0 } else { 0.0 };
+                let got = prod[c * 4 + r];
+                assert!(
+                    (got - expected).abs() < 1e-3,
+                    "entry ({r},{c}) got {got}, expected {expected}"
+                );
+            }
         }
     }
 }

@@ -129,6 +129,9 @@ struct SeatPage {
     clue_ui: ClueTabUi,
     /// Last observed `tv.clues` board identity so live visual completions refresh the Clues tab.
     last_clue_board_id: Option<String>,
+    /// Failure reason when initial `/play/seat/view` load fails while seated (`view.is_none()`),
+    /// surfaced with `.ph-link`, retry backoff, and a Leave escape instead of an endless spinner.
+    seat_load_error: Option<String>,
     /// The layer's listeners (and window `popstate`), kept as long as the page.
     _listeners: [Closure<dyn FnMut(Event)>; 8],
 }
@@ -358,6 +361,61 @@ pub(crate) fn session_pool_micro_usd() -> Option<u64> {
             .and_then(|view| view.session_pool.as_ref())
             .map(|pool| pool.balance_micro_usd)
     })
+}
+
+/// Whether a 3D tactical battle is currently active on the table.
+pub(crate) fn battle_active() -> bool {
+    SEAT.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .and_then(|page| page.machine.view())
+            .is_some_and(|view| view.active_battle.is_some())
+    })
+}
+
+/// Per-seat host management links folded into `More -> Host` during active play so no floating
+/// 32px pill sits on top of the phone header.
+pub(crate) fn host_seat_more_links() -> Vec<crate::phone_kit::shell::MoreLink> {
+    use crate::phone_kit::glyph::PhoneGlyph;
+    use crate::phone_kit::shell::{MoreLink, MoreSection, MoreState};
+    SEAT.with(|cell| {
+        let borrowed = cell.borrow();
+        let Some(page) = borrowed.as_ref() else {
+            return Vec::new();
+        };
+        let Some(view) = page.machine.view() else {
+            return Vec::new();
+        };
+        if !view.is_host || view.story.is_none() {
+            return Vec::new();
+        }
+        let mut links = Vec::new();
+        for other in view.players.iter().filter(|p| !p.you && p.seat != 0) {
+            let state = (!other.present).then(|| MoreState::Text("Away".to_owned()));
+            links.push(MoreLink {
+                label: format!("Skip {}'s turn", other.name),
+                action: SeatTap::HostSkip(other.seat).action(),
+                section: MoreSection::Host,
+                glyph: Some(PhoneGlyph::Act),
+                state,
+                danger: false,
+            });
+            links.push(MoreLink {
+                label: format!("Remove {}", other.name),
+                action: SeatTap::HostKick(other.seat).action(),
+                section: MoreSection::Host,
+                glyph: Some(PhoneGlyph::Leave),
+                state: None,
+                danger: true,
+            });
+        }
+        links
+    })
+}
+
+/// Keep the link indicator current during loading and in the lobby.
+pub(crate) fn on_link_changed() {
+    draw();
 }
 
 /// Session-scoped `sessionStorage` key for persisting `#account_token=` until `PLAY_JOIN` seats
@@ -1028,6 +1086,7 @@ pub fn start(document: &Document, window: &Window) -> Result<(), JsValue> {
             last_visual_mode: VisualDisplayMode::default(),
             clue_ui: ClueTabUi::default(),
             last_clue_board_id: None,
+            seat_load_error: None,
             _listeners: [
                 click, key_down, changed, typed, zoom, pressed, released, popstate,
             ],
@@ -1483,224 +1542,15 @@ fn follow_play() {
     }
 }
 
-/// Keeps a compact collapsible Host Controls drawer on Seat 1's phone during active play so the
-/// host can launch/end a 3D tactical battle, skip an AFK player's turn, or kick a dropped seat
-/// without leaving their phone.
+/// Host controls (TV display mode, Launch/End 3D battle, Pause & Save, and per-seat Skip/Remove)
+/// now live exclusively inside `More -> Host` so no floating 32px pill sits above the header or
+/// More-sheet dimming. Removes any legacy `#phone-host-controls` element if present.
 fn sync_host_table_bar() {
-    struct HostOtherSeat {
-        seat: u64,
-        name: String,
-        present: bool,
-    }
-    struct HostBarState {
-        battle_active: bool,
-        visual_mode: VisualDisplayMode,
-        others: Vec<HostOtherSeat>,
-    }
-
-    let host_state = with_seat(|page| match page.machine.state() {
-        SeatState::Seated {
-            view: Some(view), ..
-        } if view.is_host && view.stage == crate::seat::wire::TableStage::Playing => {
-            let others = view
-                .players
-                .iter()
-                .filter(|player| !player.you && player.seat != 0)
-                .map(|player| HostOtherSeat {
-                    seat: player.seat,
-                    name: player.name.clone(),
-                    present: player.present,
-                })
-                .collect();
-            Some(HostBarState {
-                battle_active: view.active_battle.is_some(),
-                visual_mode: view.visual_mode,
-                others,
-            })
-        }
-        _ => None,
-    })
-    .flatten();
-
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let Some(document) = window.document() else {
-        return;
-    };
-    let existing = document.get_element_by_id("phone-host-controls");
-    let Some(HostBarState {
-        battle_active,
-        visual_mode,
-        others,
-    }) = host_state
-    else {
-        if let Some(node) = existing {
-            node.remove();
-        }
-        return;
-    };
-
-    let sig = format!(
-        "battle:{battle_active}|visual:{}|{}",
-        visual_mode.key(),
-        others
-            .iter()
-            .map(|other| format!("{}:{}:{}", other.seat, other.name, other.present))
-            .collect::<Vec<_>>()
-            .join("|")
-    );
-    let was_open = existing
-        .as_ref()
-        .is_some_and(|node| node.has_attribute("open"));
-    if let Some(node) = existing {
-        if node.get_attribute("data-sig").as_deref() == Some(sig.as_str()) {
-            return;
-        }
+    if let Some(node) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id("phone-host-controls"))
+    {
         node.remove();
-    }
-
-    let Ok(details) = document.create_element("details") else {
-        return;
-    };
-    let _ = details.set_attribute("id", "phone-host-controls");
-    let _ = details.set_attribute("class", "phone-host-controls");
-    let _ = details.set_attribute("data-sig", &sig);
-    if was_open {
-        let _ = details.set_attribute("open", "");
-    }
-    if let Ok(summary) = document.create_element("summary") {
-        let _ = summary.set_attribute("class", "phone-host-summary");
-        let summary_text = if others.is_empty() {
-            "Host".to_owned()
-        } else {
-            format!("Host · {} players", others.len() + 1)
-        };
-        summary.set_text_content(Some(&summary_text));
-        let _ = details.append_child(&summary);
-    }
-    if let Ok(list) = document.create_element("div") {
-        let _ = list.set_attribute("class", "phone-host-list");
-        if let Ok(row) = document.create_element("div") {
-            let _ = row.set_attribute("class", "phone-host-row phone-host-row-stack");
-            if let Ok(label) = document.create_element("span") {
-                let _ = label.set_attribute("class", "phone-host-name");
-                label.set_text_content(Some("TV display mode"));
-                let _ = row.append_child(&label);
-            }
-            if let Ok(seg) = document.create_element("div") {
-                let _ = seg.set_attribute("class", "phone-host-segmented");
-                let _ = seg.set_attribute("role", "group");
-                let _ = seg.set_attribute("aria-label", "TV display mode");
-                for option in VisualDisplayMode::ALL {
-                    if let Ok(pill) = document.create_element("button") {
-                        let active = option == visual_mode;
-                        let class = if active {
-                            "phone-host-seg-pill phone-host-seg-pill-active"
-                        } else {
-                            "phone-host-seg-pill"
-                        };
-                        let _ = pill.set_attribute("type", "button");
-                        let _ = pill.set_attribute("class", class);
-                        let _ = pill
-                            .set_attribute("aria-pressed", if active { "true" } else { "false" });
-                        let _ = pill
-                            .set_attribute("data-action", &SeatTap::VisualMode(option).action());
-                        pill.set_text_content(Some(option.short_label()));
-                        let _ = seg.append_child(&pill);
-                    }
-                }
-                let _ = row.append_child(&seg);
-            }
-            let _ = list.append_child(&row);
-        }
-        if let Ok(row) = document.create_element("div") {
-            let _ = row.set_attribute("class", "phone-host-row");
-            if let Ok(label) = document.create_element("span") {
-                let _ = label.set_attribute("class", "phone-host-name");
-                label.set_text_content(Some("3D Tactical Battle"));
-                let _ = row.append_child(&label);
-            }
-            if let Ok(actions) = document.create_element("div") {
-                let _ = actions.set_attribute("class", "phone-host-actions");
-                if let Ok(battle_btn) = document.create_element("button") {
-                    let _ = battle_btn.set_attribute("type", "button");
-                    if battle_active {
-                        let _ = battle_btn
-                            .set_attribute("class", "phone-host-btn phone-host-btn-danger");
-                        let _ = battle_btn
-                            .set_attribute("data-action", &SeatTap::HostBattleFinish.action());
-                        battle_btn.set_text_content(Some("End 3D battle"));
-                    } else {
-                        let _ = battle_btn.set_attribute("class", "phone-host-btn");
-                        let _ = battle_btn
-                            .set_attribute("data-action", &SeatTap::HostBattleLaunch.action());
-                        battle_btn.set_text_content(Some("Launch 3D battle"));
-                    }
-                    let _ = actions.append_child(&battle_btn);
-                }
-                let _ = row.append_child(&actions);
-            }
-            let _ = list.append_child(&row);
-        }
-        for HostOtherSeat {
-            seat,
-            name,
-            present,
-        } in &others
-        {
-            let Ok(row) = document.create_element("div") else {
-                continue;
-            };
-            let _ = row.set_attribute("class", "phone-host-row");
-            if let Ok(label) = document.create_element("span") {
-                let _ = label.set_attribute("class", "phone-host-name");
-                let suffix = if *present { "" } else { " (away)" };
-                label.set_text_content(Some(&format!("Seat {seat} · {name}{suffix}")));
-                let _ = row.append_child(&label);
-            }
-            if let Ok(actions) = document.create_element("div") {
-                let _ = actions.set_attribute("class", "phone-host-actions");
-                if let Ok(skip_btn) = document.create_element("button") {
-                    let _ = skip_btn.set_attribute("type", "button");
-                    let _ = skip_btn.set_attribute("class", "phone-host-btn");
-                    let _ =
-                        skip_btn.set_attribute("data-action", &SeatTap::HostSkip(*seat).action());
-                    skip_btn.set_text_content(Some("Skip turn"));
-                    let _ = actions.append_child(&skip_btn);
-                }
-                if let Ok(kick_btn) = document.create_element("button") {
-                    let _ = kick_btn.set_attribute("type", "button");
-                    let _ = kick_btn.set_attribute("class", "phone-host-btn phone-host-btn-danger");
-                    let _ =
-                        kick_btn.set_attribute("data-action", &SeatTap::HostKick(*seat).action());
-                    kick_btn.set_text_content(Some("Kick"));
-                    let _ = actions.append_child(&kick_btn);
-                }
-                let _ = row.append_child(&actions);
-            }
-            let _ = list.append_child(&row);
-        }
-        let _ = details.append_child(&list);
-    }
-    let handler = Closure::<dyn Fn(web_sys::Event)>::new(|event: web_sys::Event| {
-        let Some(target) = event.target() else {
-            return;
-        };
-        let Ok(el) = target.dyn_into::<Element>() else {
-            return;
-        };
-        if let Ok(Some(button)) = el.closest("[data-action]")
-            && let Some(action) = button.get_attribute("data-action")
-        {
-            event.prevent_default();
-            let _ = on_action(&action);
-        }
-    });
-    let _ = details.add_event_listener_with_callback("click", handler.as_ref().unchecked_ref());
-    handler.forget();
-    if let Some(body) = document.body() {
-        let _ = body.append_child(&details);
     }
 }
 
@@ -1992,7 +1842,7 @@ pub(super) fn seat_key() -> Option<String> {
 }
 
 /// The seat's latest view, while the phone is seated and has one.
-pub(super) fn seat_view() -> Option<SeatView> {
+pub(crate) fn seat_view() -> Option<SeatView> {
     with_seat(|page| match page.machine.state() {
         SeatState::Seated {
             view: Some(view), ..
@@ -2075,9 +1925,42 @@ async fn poll_once() -> bool {
             SeatEvent::HeroesLoaded(reply.heroes)
         }),
         Some(SeatPoll::SeatView) => {
-            let viewed = settle(get::<SeatView>(PLAY_SEAT_VIEW).await, |v| {
-                SeatEvent::ViewLoaded(Box::new(v))
-            });
+            let reply = get::<SeatView>(PLAY_SEAT_VIEW).await;
+            match &reply {
+                Ok(_) => {
+                    with_seat(|page| page.seat_load_error = None);
+                }
+                Err(error) => {
+                    let reason = match error {
+                        CallError::Refused(rejection) => {
+                            let msg = rejection.message.trim();
+                            if msg.is_empty() {
+                                refusal_words(rejection.kind)
+                            } else {
+                                msg.to_owned()
+                            }
+                        }
+                        CallError::Net(_) => {
+                            "The table is unreachable right now (reconnecting...).".to_owned()
+                        }
+                        CallError::Unreadable { .. } | CallError::Unwritable { .. } => {
+                            "Received an invalid seat response from the table.".to_owned()
+                        }
+                    };
+                    let needs_draw = with_seat(|page| {
+                        let waiting =
+                            matches!(page.machine.state(), SeatState::Seated { view: None, .. });
+                        if waiting {
+                            page.seat_load_error = Some(reason);
+                        }
+                        waiting
+                    });
+                    if needs_draw == Some(true) {
+                        draw();
+                    }
+                }
+            }
+            let viewed = settle(reply, |v| SeatEvent::ViewLoaded(Box::new(v)));
             sync_seat_side_pages().await;
             viewed
         }
@@ -2667,7 +2550,16 @@ async fn on_tap(tap: SeatTap) {
                 }
             }
         }
+        SeatTap::AskLeave => apply(SeatEvent::AskConfirm(
+            crate::phone_kit::nav::MoreConfirm::Leave,
+        )),
+        SeatTap::AskContributePool => apply(SeatEvent::AskConfirm(
+            crate::phone_kit::nav::MoreConfirm::ComputeAuth,
+        )),
+        SeatTap::CancelConfirm => apply(SeatEvent::CancelConfirm),
         SeatTap::ContributePool(amount_cents) => {
+            crate::phone_kit::draw::nav::close_more();
+            apply(SeatEvent::CancelConfirm);
             let body = crate::seat::wire::PoolContributeRequest {
                 amount_cents,
                 operation_id: None,
@@ -2682,8 +2574,10 @@ async fn on_tap(tap: SeatTap) {
                     }
                 }
                 Err(error) => {
-                    let message =
-                        format!("Could not add to session pool: {}", player_words(&error));
+                    let message = format!(
+                        "Could not authorize session compute: {}",
+                        player_words(&error)
+                    );
                     log_error(ErrorSource::Net, &message);
                     if in_game() {
                         super::pages::note_problem(Some(message.clone()));
@@ -2737,7 +2631,12 @@ async fn on_tap(tap: SeatTap) {
             with_seat(|page| page.stepping = None);
         }
         SeatTap::Retry => {
-            with_seat(|page| page.machine = SeatMachine::default());
+            with_seat(|page| {
+                page.seat_load_error = None;
+                if !matches!(page.machine.state(), SeatState::Seated { .. }) {
+                    page.machine = SeatMachine::default();
+                }
+            });
             draw();
             // A failed ask is noted where it failed; the loop asks again.
             poll_once().await;

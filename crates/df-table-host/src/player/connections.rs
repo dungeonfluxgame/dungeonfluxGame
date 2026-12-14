@@ -15,9 +15,8 @@ use axum::Router;
 use axum::extract::ConnectInfo;
 mod stall;
 
-use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use hyper_util::server::conn::auto::Builder as AutoBuilder;
-use hyper_util::server::graceful::GracefulShutdown;
+use hyper::server::conn::http1;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, watch};
@@ -88,9 +87,8 @@ pub(super) async fn serve(
     observe: impl Fn(usize),
 ) -> io::Result<()> {
     let mut connections = JoinSet::new();
-    let graceful = GracefulShutdown::new();
     let room = Arc::new(Semaphore::new(limit));
-    let mut stopping = pin!(is_set(stop.graceful));
+    let mut stopping = pin!(is_set(stop.graceful.clone()));
     let accepting = loop {
         // A finished connection is reaped before the next is accepted.
         while connections.try_join_next().is_some() {}
@@ -114,19 +112,26 @@ pub(super) async fn serve(
                     let service = TowerToHyperService::new(
                         routes.clone().layer(axum::Extension(ConnectInfo(address))),
                     );
-                    let watcher = graceful.watcher();
+                    let graceful = stop.graceful.clone();
                     connections.spawn(async move {
-                        let mut builder = AutoBuilder::new(TokioExecutor::new()).http1_only();
-                        builder
-                            .http1()
+                        // Auto-detection waits for a protocol prefix before the header timer
+                        // starts. Use HTTP/1 directly, retaining WebSocket upgrades.
+                        let served = http1::Builder::new()
                             .timer(TokioTimer::new())
-                            .header_read_timeout(timeouts.header);
-                        let served = builder.serve_connection_with_upgrades(
-                            TokioIo::new(stall::StallGuard::new(stream, timeouts.write_stall)),
-                            service,
-                        );
-                        // A connection that fails ends alone; the listener goes on.
-                        let _ = watcher.watch(served).await;
+                            .header_read_timeout(timeouts.header)
+                            .serve_connection(
+                                TokioIo::new(stall::StallGuard::new(stream, timeouts.write_stall)),
+                                service,
+                            )
+                            .with_upgrades();
+                        let mut served = pin!(served);
+                        tokio::select! {
+                            _ = &mut served => {}
+                            () = is_set(graceful) => {
+                                served.as_mut().graceful_shutdown();
+                                let _ = served.await;
+                            }
+                        }
                         drop(permit);
                     });
                     observe(connections.len());
@@ -141,7 +146,7 @@ pub(super) async fn serve(
     // once and the failure is returned now, never after an open long poll ends.
     if accepting.is_ok() {
         tokio::select! {
-            () = graceful.shutdown() => {}
+            () = async { while connections.join_next().await.is_some() {} } => {}
             () = is_set(stop.cut) => {}
         }
     }

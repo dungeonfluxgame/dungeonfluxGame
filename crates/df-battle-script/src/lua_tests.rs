@@ -3,21 +3,26 @@
 //! fresh runtime on a flat grid with a fixed seed, and each test in an empty world. A file
 //! registers tests with `t.test(name, function)`, returns a table of named test functions, or
 //! both; returned tests run after registered ones, in name order. `t.grid{...}` at a file's top
-//! level gives its tests floor heights, missing floors and walls (see `test_library.lua`).
+//! level gives its tests floor heights, missing floors and walls, and `t.motions{...}` the shipped
+//! motion database with the weapon classes it names (see `test_library.lua`).
 //! `DF_BATTLE_LUA_TEST=<file>` runs one file (relative to `assets/battle/`, the repository or the
 //! crate, or absolute). Add `-- --nocapture` to see the passing tests too.
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use mlua::{Function, LuaSerdeExt, ObjectLike, Table};
 use serde::Deserialize;
 use serde_json::json;
 
+use df_rig::WeaponClass;
+
 use crate::{
     engine::{Engine, script_message},
     grid::FlatGrid,
+    motion::{BattleMotions, TableWeapons},
     snapshot::{CONFIG_RESOURCE, PARTY_RESOURCE},
 };
 
@@ -77,6 +82,42 @@ fn requested_grid(registered: &Table) -> Result<Option<FlatGrid>, String> {
         .from_value(spec)
         .map_err(|error| format!("t.grid: {}", script_message(&error)))?;
     Ok(Some(spec.build()))
+}
+
+/// The shipped motion database, found through the models manifest's `motions.index` and loaded
+/// once for every file that asks for it.
+fn shipped_motions() -> Result<BattleMotions, String> {
+    static DATABASE: OnceLock<Result<BattleMotions, String>> = OnceLock::new();
+    DATABASE
+        .get_or_init(|| {
+            let models = battle_root().join("models");
+            let manifest = std::fs::read(models.join("manifest.json"))
+                .map_err(|error| format!("the models manifest: {error}"))?;
+            let manifest: serde_json::Value = serde_json::from_slice(&manifest)
+                .map_err(|error| format!("the models manifest: {error}"))?;
+            let index = manifest["motions"]["index"]
+                .as_str()
+                .ok_or("the models manifest names no motions.index")?;
+            BattleMotions::load(&models.join(index), Arc::new(TableWeapons::default()))
+                .map_err(|error| error.to_string())
+        })
+        .clone()
+}
+
+/// The file's `t.motions` request, when it made one: the shipped database with its weapons.
+fn requested_motions(registered: &Table) -> Result<Option<BattleMotions>, String> {
+    let spec: mlua::Value = registered
+        .get("motions")
+        .map_err(|error| script_message(&error))?;
+    if spec.is_nil() {
+        return Ok(None);
+    }
+    let lua = registered.weak_lua().upgrade();
+    let classes: BTreeMap<String, WeaponClass> = lua
+        .from_value(spec)
+        .map_err(|error| format!("t.motions: {}", script_message(&error)))?;
+    let weapons = Arc::new(TableWeapons::new(classes));
+    Ok(Some(shipped_motions()?.with_weapons(weapons)))
 }
 
 struct TestOutcome {
@@ -188,7 +229,7 @@ fn run_test_file(root: &Path, path: &Path, name: &str) -> Vec<TestOutcome> {
     let config = json!({ "seed": TEST_SEED, "level_id": "lua_test", "scene_id": "lua_test" });
     let grid = Arc::new(FlatGrid::new(TEST_GRID_SIDE, TEST_GRID_SIDE));
     let resources = vec![(CONFIG_RESOURCE, config), (PARTY_RESOURCE, json!([]))];
-    let engine = match Engine::new(root, TEST_SEED, grid, resources) {
+    let engine = match Engine::new(root, TEST_SEED, grid, resources, None) {
         Ok(engine) => engine,
         Err(error) => return vec![outcome("(runtime)", Some(error))],
     };
@@ -203,6 +244,11 @@ fn run_test_file(root: &Path, path: &Path, name: &str) -> Vec<TestOutcome> {
         Ok(Some(grid)) => engine.replace_grid(Arc::new(grid)),
         Ok(None) => {}
         Err(error) => return vec![outcome("(t.grid)", Some(error))],
+    }
+    match requested_motions(&registered) {
+        Ok(Some(motions)) => engine.replace_motions(motions),
+        Ok(None) => {}
+        Err(error) => return vec![outcome("(t.motions)", Some(error))],
     }
     let tests = match returned.and_then(|returned| {
         collect_tests(&registered, returned).map_err(|error| script_message(&error))

@@ -22,8 +22,8 @@ use crate::camera::CameraFrame;
 use crate::effects::strip;
 use crate::figures::Vertex;
 use crate::grid_glow::{
-    BAND_M, CLIMB_COLOUR, DROP_COLOUR, GridEdge, HEIGHT_MARKS_AT_START, LINE_LIFT_M, WALL_COLOUR,
-    grid_edges,
+    ArrivalFrame, BAND_M, CLIMB_COLOUR, DROP_COLOUR, GridEdge, HEIGHT_MARKS_AT_START, LINE_LIFT_M,
+    WALL_COLOUR, grid_edges,
 };
 use crate::motion_blur::VELOCITY_FORMAT;
 use crate::wire::GridView;
@@ -85,6 +85,7 @@ struct FigureOut {
     @location(0) colour: vec4f,
     @location(1) now: vec4f,
     @location(2) before: vec4f,
+    @location(3) coat: vec3f,
 };
 @vertex fn vs_figure(
     @location(0) position: vec3f,
@@ -96,6 +97,10 @@ struct FigureOut {
     out.position = camera.view_projection * vec4f(position + toward, 1.0);
     out.now = out.position;
     out.before = camera.previous * vec4f(previous + toward, 1.0);
+    // Decode model coordinates before interpolation so the strands stay put in motion.
+    let packed = u32(max(0.0, colour.a - 2.0));
+    out.coat = vec3f(vec3u(packed, packed >> 8u, packed >> 16u) & vec3u(255u))
+        / vec3f(508.0,204.0,122.0);
     out.colour = colour;
     return out;
 }
@@ -107,7 +112,19 @@ struct FigureColour {
 // from the eye's plane (the clip position's w).
 @fragment fn fs_figure(input: FigureOut) -> FigureColour {
     var out: FigureColour;
+    let p = input.coat;
+    let uv = vec3f(p.x + 0.22*p.z, p.y - 0.38*p.z, p.z) * vec3f(84.0, 94.0, 13.0);
+    let fine = 1.0 - smoothstep(0.88, 3.3, length(fwidth(uv)));
     out.colour = input.colour;
+    if input.colour.a > 1.5 {
+        // Tangent-aligned flecks, fixed to the moving mesh. Fade before
+        // individual fibers become narrower than a pixel on the battle grid.
+        var seed = fract(floor(uv) * vec3f(0.1031, 0.1030, 0.0973));
+        seed += vec3f(dot(seed, seed.yxz + vec3f(33.33)));
+        let fleck = fract((seed.x + seed.y) * seed.z) - 0.5;
+        let guard = 0.055 * sin(uv.x * 0.23 + uv.y * 0.57 + uv.z * 0.14);
+        out.colour = vec4f(input.colour.rgb * (1.0 + fine * (0.57 * fleck + guard)),1.0);
+    }
     let now = input.now.xy / input.now.w;
     let before = input.before.xy / max(input.before.w, 1e-4);
     let moved = (now - before) * vec2f(0.5, -0.5) * camera.size.xy;
@@ -116,8 +133,8 @@ struct FigureColour {
 }
 ";
 
-/// The glow uniform: four vec4s (`GridGlow::uniform`, the ribbon's half width and the style).
-const GLOW_BYTES: u64 = 64;
+/// The grid's four base vec4s followed by the bounded arrival data.
+const GLOW_BYTES: u64 = 64 + size_of::<ArrivalFrame>() as u64;
 
 /// The camera uniform: the view-projection matrix, the eye and how far toward it vertices are
 /// drawn, the last frame's view-projection and the view's size.
@@ -126,6 +143,7 @@ const CAMERA_BYTES: u64 = 160;
 /// The overlay's pipelines and its current lines and triangles.
 pub struct Overlay {
     grid: wgpu::RenderPipeline,
+    earth: wgpu::RenderPipeline,
     glow_uniform: wgpu::Buffer,
     glow_bind_group: wgpu::BindGroup,
     triangles: wgpu::RenderPipeline,
@@ -136,6 +154,8 @@ pub struct Overlay {
     /// The grid lines' ribbons and curtains: a point, then its place on the line
     /// (`line_quads`).
     line_vertices: Option<(wgpu::Buffer, u32)>,
+    edge_count: u32,
+    pulse_visible: bool,
     /// The smoke under each figure: its pipeline, instance buffer and room, the instances drawn
     /// and their transitions.
     bases: wgpu::RenderPipeline,
@@ -394,47 +414,83 @@ impl Overlay {
                 shader_location: 1,
             },
             wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
+                format: wgpu::VertexFormat::Float32x4,
                 offset: 24,
                 shader_location: 2,
             },
-        ];
-        let grid = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("battlefield grid"),
-            layout: Some(&grid_layout),
-            vertex: wgpu::VertexState {
-                module: &grid_shader,
-                entry_point: Some("vs_grid"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 32,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &grid_attributes,
-                })],
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32,
+                offset: 40,
+                shader_location: 3,
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &grid_shader,
-                entry_point: Some("fs_grid"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
+        ];
+        let surface = |name: &'static str, targets: &[Option<wgpu::ColorTargetState>]| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(name),
+                layout: Some(&grid_layout),
+                vertex: wgpu::VertexState {
+                    module: &grid_shader,
+                    entry_point: Some("vs_grid"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<LineVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &grid_attributes,
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &grid_shader,
+                    entry_point: Some(name),
+                    compilation_options: Default::default(),
+                    targets,
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: countersplat_render::DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let grid = surface(
+            "fs_grid",
+            &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(ADDITIVE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        );
+        // Modulate the scan in linear light. Preserve both its alpha and
+        // the camera motion already written to the velocity attachment.
+        let earth = surface(
+            "fs_earth",
+            &[
+                Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(ADDITIVE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: countersplat_render::DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Dst,
+                            dst_factor: wgpu::BlendFactor::Zero,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent::REPLACE,
+                    }),
+                    write_mask: wgpu::ColorWrites::COLOR,
+                }),
+                Some(wgpu::ColorTargetState {
+                    format: VELOCITY_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::empty(),
+                }),
+            ],
+        );
         Self {
+            earth,
             bases: base_pipeline(device, format, &pipeline_layout),
             base_instances: base_buffer(device, BASES_AT_FIRST),
             base_room: BASES_AT_FIRST,
@@ -452,6 +508,8 @@ impl Overlay {
             figure_bind_group,
             figure_uniform,
             line_vertices: None,
+            edge_count: 0,
+            pulse_visible: false,
             mark_vertices: None,
             figure_vertices: DynamicVertexBuffer::new("battlefield figures"),
             figure_previous: DynamicVertexBuffer::new("battlefield figures before"),
@@ -486,8 +544,10 @@ impl Overlay {
     pub fn set_grid(&mut self, device: &wgpu::Device, grid: &GridView) {
         let mut lines: Vec<LineVertex> = Vec::new();
         let mut marks: Vec<Vertex> = Vec::new();
-        for edge in grid_edges(grid) {
-            line_quads(&mut lines, &edge);
+        let edges = grid_edges(grid);
+        let heights = crate::grid_glow::joined_heights(&edges);
+        for (edge, joined) in edges.iter().zip(heights) {
+            line_quads(&mut lines, edge, joined);
             if let Some(drop_m) = edge.drop_m {
                 let colour = if drop_m <= CLIMB_M {
                     CLIMB_COLOUR
@@ -520,13 +580,26 @@ impl Overlay {
                 WALL_COLOUR,
             );
         }
+        self.edge_count = lines.len() as u32;
+        // Appended to the same vertex buffer. Idle frames submit only edges.
+        for tile in crate::grid_glow::pulse_tiles(grid) {
+            let [a, b, c, d] =
+                tile.map(|[x, y, z]| [x, y, z, 0., 0., 2., 0., grid.square_m, 0., 0., 0.]);
+            lines.extend([a, b, c, a, c, d]);
+        }
         self.line_vertices = upload_glow(device, "battlefield grid", &lines);
         self.mark_vertices = upload(device, "battlefield height marks", &marks);
     }
 
     /// Gives the grid lines this frame's ripple, fade and time (`GridGlow::uniform`), before
     /// `draw_marks`.
-    pub fn set_glow(&self, queue: &wgpu::Queue, glow: [f32; 16]) {
+    pub fn set_glow(
+        &mut self,
+        queue: &wgpu::Queue,
+        glow: [f32; 16],
+        arrival: Option<&ArrivalFrame>,
+    ) {
+        self.pulse_visible = arrival.is_some_and(ArrivalFrame::pulse_visible);
         let mut numbers = glow;
         numbers[6] = BAND_M;
         numbers[7] = RIBBON_HALF_WIDTH_M;
@@ -536,7 +609,20 @@ impl Overlay {
             let at = index * 4;
             bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
         }
-        queue.write_buffer(&self.glow_uniform, 0, &bytes);
+        let mut used = 64;
+        let extra = arrival.map_or(&[[0.; 4]][..], ArrivalFrame::used);
+        for value in extra.as_flattened() {
+            bytes[used..used + 4].copy_from_slice(&value.to_le_bytes());
+            used += 4;
+        }
+        queue.write_buffer(&self.glow_uniform, 0, &bytes[..used]);
+    }
+
+    pub(crate) fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if let Some((buffer, count)) = self.figure_vertices.slice() {
+            pass.set_vertex_buffer(0, buffer);
+            pass.draw(0..count, 0..1);
+        }
     }
 
     /// Replaces the figures with `triangles` (`figures::add_figure`'s), each vertex at
@@ -643,6 +729,7 @@ impl Overlay {
         velocity: &wgpu::TextureView,
         depth: &wgpu::TextureView,
         clear_velocity: bool,
+        outdoors: bool,
     ) {
         let attachment = |view, load| {
             Some(wgpu::RenderPassColorAttachment {
@@ -671,6 +758,16 @@ impl Overlay {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if outdoors
+            && let Some((buffer, count)) = &self.line_vertices
+            && self.edge_count < *count
+        {
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_bind_group(1, &self.glow_bind_group, &[]);
+            pass.set_pipeline(&self.earth);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(self.edge_count..*count, 0..1);
+        }
         if let (Some((buffer, count)), Some((previous, _))) =
             (self.figure_vertices.slice(), self.figure_previous.slice())
         {
@@ -721,7 +818,12 @@ impl Overlay {
             pass.set_bind_group(1, &self.glow_bind_group, &[]);
             pass.set_pipeline(&self.grid);
             pass.set_vertex_buffer(0, buffer.slice(..));
-            pass.draw(0..*count, 0..1);
+            let end = if self.pulse_visible {
+                *count
+            } else {
+                self.edge_count
+            };
+            pass.draw(0..end, 0..1);
         }
         if let Some((buffer, count)) = marks {
             pass.set_pipeline(&self.triangles);
@@ -750,8 +852,8 @@ fn depth_attachment(depth: &wgpu::TextureView) -> wgpu::RenderPassDepthStencilAt
 
 /// A grid line's vertex: a point, then its place on the line (across the ribbon -1 to 1, up the
 /// curtain in metres, and 1 on the curtain), then how far along the line it is and the line's
-/// length, in metres, as `grid.wgsl` reads it.
-type LineVertex = [f32; 8];
+/// length and the side's midpoint (x,z) in metres, as `grid.wgsl` reads it.
+type LineVertex = [f32; 11];
 
 /// The blend that adds light: the grid lines glow over whatever is under them.
 const ADDITIVE: wgpu::BlendState = wgpu::BlendState {
@@ -771,7 +873,7 @@ const ADDITIVE: wgpu::BlendState = wgpu::BlendState {
 const BASE_VERTICES: u32 = 12;
 
 /// `edge`'s two quads: its ribbon lying on the floor and its curtain standing on it.
-fn line_quads(out: &mut Vec<LineVertex>, edge: &GridEdge) {
+fn line_quads(out: &mut Vec<LineVertex>, edge: &GridEdge, joined: [f32; 2]) {
     let [from, to] = edge.ends;
     let (along_x, along_z) = (to[0] - from[0], to[2] - from[2]);
     let length = along_x.hypot(along_z).max(f32::EPSILON);
@@ -790,6 +892,9 @@ fn line_quads(out: &mut Vec<LineVertex>, edge: &GridEdge) {
             0.0,
             along,
             length,
+            (from[0] + to[0]) * 0.5,
+            (from[2] + to[2]) * 0.5,
+            joined[usize::from(along > 0.)] - base[1],
         ]
     };
     let (a, b, c, d) = (
@@ -809,6 +914,9 @@ fn line_quads(out: &mut Vec<LineVertex>, edge: &GridEdge) {
             1.0,
             along,
             length,
+            (from[0] + to[0]) * 0.5,
+            (from[2] + to[2]) * 0.5,
+            joined[usize::from(along > 0.)] - base[1],
         ]
     };
     let (a, b, c, d) = (

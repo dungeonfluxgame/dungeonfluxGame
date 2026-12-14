@@ -1010,15 +1010,19 @@ function RESOLVE.darts(ctx, caster, spell_id, spell, slot, targets)
     end
 end
 
+-- The feed and the resolver must agree on who is inside a blast.
+local function area_target(caster, spell, target)
+    return not target.conditions.dead
+        and (not spell.choose_hostile or hostile(caster, target))
+        and (not spell.creature_types or util.contains(spell.creature_types, target.stats.creature_type))
+end
+
 function RESOLVE.area(ctx, caster, spell_id, spell, slot, _, plan)
     local rolled = nil
     if spell.damage then rolled = roll_damage(ctx, caster, spell_id, spell, slot, M.damage_parts(caster, spell, slot), 1) end
     for _, entry in ipairs(plan.inside) do
         local target = entry.view
-        -- Sleep affects "each creature of your choice": the caster's enemies.
-        local chosen = (not spell.choose_hostile or hostile(caster, target))
-            and (not spell.creature_types or util.contains(spell.creature_types, target.stats.creature_type))
-        if chosen and not target.conditions.dead then
+        if area_target(caster, spell, target) then
             if spell.save then
                 save_against(ctx, caster, target, spell_id, spell, rolled, entry.cover, plan)
             else
@@ -1488,6 +1492,16 @@ local function cast_inner(ctx, caster, action, how)
     for _, target in ipairs(plan.targets) do
         ids[#ids + 1] = target.id
         if target.id ~= caster.id then covers[target.id] = grid.cover(ctx, caster, target, everyone) end
+    end
+    if plan.kind == "area" and spell.damage then
+        -- A blast uses cover from its origin. Keep plan.targets unchanged:
+        -- a spell aimed at a point still resolves through plan.inside once.
+        for _, entry in ipairs(plan.inside) do
+            if area_target(caster, spell, entry.view) then
+                ids[#ids + 1] = entry.view.id
+                covers[entry.view.id] = entry.cover
+            end
+        end
     end
     local from_slot = slot > 0 and not pool and not how.no_slot
     state.emit(ctx, "spell_cast", { caster = caster.id, spell = spell_id, name = spell.name, level = slot,

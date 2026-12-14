@@ -1,0 +1,32 @@
+{
+  "id": "arcane_focus_staff",
+  "class": "staff",
+  "length_m": 1.75,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "secondary_grip_m": -0.41015625,
+  "primary_handle_half_m": [
+    0.028331757,
+    0.02990321
+  ],
+  "secondary_handle_half_m": [
+    0.02588899,
+    0.027478948
+  ],
+  "handle_run_m": [
+    0.8046076,
+    0.34093544
+  ],
+  "tip_offset_m": [
+    0.007076654,
+    0.94335943,
+    -0.00017904
+  ],
+  "grip_cant_deg": 6.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "back_diagonal"
+}

@@ -35,6 +35,7 @@ use crate::catalog::{CatalogLevel, FileError, LevelCatalog};
 use crate::encounter::{
     DynamicEncounter, SrdMonsterCatalog, compile_encounter_for_lua, sanitize_visuals,
 };
+use crate::environments;
 use crate::finisher::{self, FinisherDirector};
 use crate::floor::{FloorGrid, GridFit};
 use crate::gauntlet::{AdvanceBeginError, GauntletBook};
@@ -53,6 +54,8 @@ use crate::weapons;
 
 /// The page's file in the package directory.
 const PAGE_FILE: &str = "index.html";
+/// The Character Creator demo page's file in the package directory.
+const CREATOR_PAGE_FILE: &str = "creator.html";
 /// `battle.state.phase` once the battle is over.
 const ENDED_PHASE: &str = "ended";
 /// A level's collision voxel files, beside its manifest.
@@ -84,6 +87,7 @@ struct BattleViewCacheKey {
     arena_revision: u64,
     host_revision: u64,
     audio_enabled: bool,
+    fog_of_war: bool,
     scene_fingerprint: u64,
 }
 
@@ -573,6 +577,7 @@ rows={rows}",
         claimed_heroes: Vec<String>,
     ) -> Result<usize, BattleHostError> {
         let init = LaunchInit {
+            fresh_seed: true,
             hero_states,
             claimed_heroes,
             ..LaunchInit::default()
@@ -640,6 +645,7 @@ rows={rows}",
         claimed_heroes: Vec<String>,
     ) -> Result<usize, BattleHostError> {
         let init = LaunchInit {
+            fresh_seed: true,
             hero_states,
             claimed_heroes,
             ..LaunchInit::default()
@@ -919,7 +925,14 @@ rows={rows}",
         let source = ReplaySource {
             level: level.to_owned(),
             scene: scene_id,
-            seed: self.settings.seed,
+            // Only draw at launch. Seeks, reconnects and replay loads retain
+            // the recorded value. Keep integers exact for JSON and Lua.
+            seed: if init.fresh_seed {
+                use std::hash::{BuildHasher, RandomState};
+                RandomState::new().hash_one((level, self.settings.seed)) & ((1_u64 << 53) - 1)
+            } else {
+                self.settings.seed
+            },
             preset,
             party,
             directory: self.settings.replays_directory.clone(),
@@ -940,7 +953,7 @@ rows={rows}",
         .map_err(BattleHostError::Battle)?;
         let mut fields = serde_json::Map::new();
         fields.insert("level".to_owned(), serde_json::json!(level));
-        fields.insert("seed".to_owned(), serde_json::json!(self.settings.seed));
+        fields.insert("seed".to_owned(), serde_json::json!(arena.seed()));
         fields.insert("tick_ms".to_owned(), serde_json::json!(arena.tick_ms()));
         fields.insert("paused".to_owned(), serde_json::json!(arena.paused()));
         fields.insert(
@@ -1259,6 +1272,8 @@ async fn security_headers(request: Request, next: Next) -> Response {
 pub fn play_router(host: Arc<BattleHost>) -> Router {
     Router::new()
         .route(path::PAGE, get(page))
+        .route(path::CREATOR_PAGE, get(creator_page))
+        .route(path::CREATOR_STAGE, get(creator_stage))
         .route(path::PACKAGE_FILE, get(package_file))
         .route(path::LEVELS, get(levels))
         .route(path::LEVEL_FILE, get(level_file))
@@ -1269,6 +1284,8 @@ pub fn play_router(host: Arc<BattleHost>) -> Router {
         .route(path::VFX_FILE, get(vfx::file))
         .route(path::MODEL_FILE, get(models::file))
         .route(path::WEAPON_FILE, get(weapons::file))
+        .route(path::ENVIRONMENT_FILE, get(environments::file))
+        .route(path::CLOTH_FILE, get(crate::cloth::file))
         .route(
             path::STANDEE,
             get(crate::standee::get_standee)
@@ -1502,6 +1519,75 @@ async fn page(State(host): State<Arc<BattleHost>>, headers: HeaderMap) -> Respon
     .await
 }
 
+async fn creator_page(State(host): State<Arc<BattleHost>>, headers: HeaderMap) -> Response {
+    send_file_cached(
+        host.package_directory.clone(),
+        host.package_directory.join(CREATOR_PAGE_FILE),
+        CREATOR_PAGE_FILE,
+        CachePolicy::Revalidate,
+        &headers,
+    )
+    .await
+}
+
+/// Lightweight splat stage metadata for the Character Creator (no gameplay arena started).
+async fn creator_stage(State(host): State<Arc<BattleHost>>) -> Response {
+    let mut list = host.catalog.list();
+    if let Some(default) = &host.default_level {
+        list.levels.sort_by_key(|level| &level.id != default);
+    }
+    let mut stages = Vec::with_capacity(list.levels.len());
+    for mut level in list.levels {
+        let stage_point = if let Some(floor) = host.floors.get(&level.id) {
+            level.drape_cm = floor.drape_cm();
+            let grid = floor.view();
+            let mid_col = f32::from(grid.cols) * 0.5;
+            let mid_row = f32::from(grid.rows) * 0.5;
+            // Centre the preview on an open floor square.
+            let best = floor
+                .open_squares()
+                .into_iter()
+                .min_by(|&(c1, r1), &(c2, r2)| {
+                    let d1 = (f32::from(c1) - mid_col).hypot(f32::from(r1) - mid_row);
+                    let d2 = (f32::from(c2) - mid_col).hypot(f32::from(r2) - mid_row);
+                    d1.total_cmp(&d2)
+                });
+            if let Some((col, row)) = best {
+                let y = floor.floor_height(col, row).unwrap_or(grid.origin_m[1]);
+                [
+                    grid.origin_m[0] + (f32::from(col) + 0.5) * grid.square_m,
+                    y,
+                    grid.origin_m[2] + (f32::from(row) + 0.5) * grid.square_m,
+                ]
+            } else {
+                [
+                    grid.origin_m[0] + mid_col * grid.square_m,
+                    grid.origin_m[1],
+                    grid.origin_m[2] + mid_row * grid.square_m,
+                ]
+            }
+        } else {
+            [0.0, 0.0, 0.0]
+        };
+        let (scene_view, _) = host.scene(&level.id).await;
+        let grade = scene_view
+            .as_ref()
+            .and_then(|s| s.grade)
+            .unwrap_or_default();
+        let patina = scene_view
+            .as_ref()
+            .and_then(|s| s.patina)
+            .unwrap_or_default();
+        stages.push(df_battlefield::wire::CreatorStageEntry {
+            level,
+            stage_point,
+            grade,
+            patina,
+        });
+    }
+    Json(df_battlefield::wire::CreatorStageList { stages }).into_response()
+}
+
 async fn package_file(
     State(host): State<Arc<BattleHost>>,
     Path(file): Path<String>,
@@ -1705,6 +1791,7 @@ impl BattleHost {
             arena_revision: arena.revision(),
             host_revision: self.host_revision.load(Ordering::Acquire),
             audio_enabled: self.toggles.is_enabled("audio_enabled"),
+            fog_of_war: self.toggles.is_enabled("fog_of_war"),
             scene_fingerprint: manifests_fingerprint(&self.settings.assets_directory),
         };
         let slot = self.level_view_cache_slot(level);
@@ -1734,11 +1821,12 @@ impl BattleHost {
             reload_error: view.reload.error.is_some(),
         };
         let etag = format!(
-            "\"b-{}-{}-{}-{}\"",
+            "\"b-{}-{}-{}-{}-{}\"",
             key.arena_id,
             key.arena_revision,
             key.host_revision,
             u8::from(key.audio_enabled),
+            u8::from(key.fog_of_war),
         );
         let mut encoded = Vec::with_capacity(previous_capacity);
         serde_json::to_writer(&mut encoded, &view).map_err(WatchJsonError::Serialize)?;
@@ -1809,6 +1897,9 @@ impl BattleHost {
         } else {
             None
         };
+        if self.toggles.is_enabled("fog_of_war") {
+            arena.apply_visibility(floor, &mut view);
+        }
         view.waiting_on = waiting_on;
         self.apply_combatant_visuals(level, arena, &mut view.combatants);
         view.dice_rolls = arena.dice_rolls_shared(Arc::clone(&snapshot), &view).await;
@@ -2218,8 +2309,13 @@ async fn launch_or_reset_level(
     host: &BattleHost,
     level: &str,
     parsed: ResetBody,
-    action: &str,
+    live_launch: bool,
 ) -> Response {
+    let action = if live_launch {
+        "launch"
+    } else {
+        "dev action=reset"
+    };
     let party = match parsed.party {
         Some(heroes) if !heroes.is_empty() => {
             log_party(&heroes);
@@ -2254,6 +2350,7 @@ async fn launch_or_reset_level(
         .map(ToOwned::to_owned)
         .or_else(|| host.settings.preset.clone());
     let init = LaunchInit {
+        fresh_seed: live_launch,
         hero_states,
         claimed_heroes,
         encounter: compiled_encounter,
@@ -2305,7 +2402,7 @@ async fn host_launch(
         Ok(parsed) => parsed,
         Err(error) => return error.into_response(),
     };
-    launch_or_reset_level(&host, &level, parsed, "launch").await
+    launch_or_reset_level(&host, &level, parsed, true).await
 }
 
 async fn dev_reset(
@@ -2325,7 +2422,7 @@ async fn dev_reset(
             || parsed.encounter.is_some()
             || !parsed.visuals.is_empty())
     {
-        return launch_or_reset_level(&host, level, parsed, "dev action=reset").await;
+        return launch_or_reset_level(&host, level, parsed, false).await;
     }
     dev_action(State(host), Query(query), DevAction::Reset).await
 }

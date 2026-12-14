@@ -7,10 +7,12 @@
 //! and every element a later update needs carries a `data-composer` marker.
 
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{Document, Element, HtmlInputElement, HtmlSelectElement};
+use web_sys::{Document, Element, HtmlInputElement};
 
 use crate::composer::{ComposerState, ComposerView, MicLook};
-use crate::dom::{append, button, document, element, option, select, text_element};
+use crate::dom::{append, button, document, element, set_action, text_element};
+use crate::phone_kit::draw::glyph;
+use crate::phone_kit::glyph::PhoneGlyph;
 
 const MAXIMUM_LEVEL_PERMILLE: u16 = 1_000;
 
@@ -51,15 +53,19 @@ fn marked_button(
 pub fn build(document: &Document, view: &ComposerView, draft: &str) -> Result<Element, JsValue> {
     let bar = element(document, "div", "composer")?;
 
-    let who = element(document, "label", "composer-who")?;
+    let who = element(document, "details", "composer-who composer-who-picker")?;
     mark(&who, "who")?;
-    append(
-        &who,
-        &text_element(document, "span", "composer-who-label", "Talk to")?,
-    )?;
-    let menu = select(document, "Talk to", "talk-to")?;
-    mark(&menu, "menu")?;
-    append(&who, &menu)?;
+    let summary = element(document, "summary", "composer-who-chip")?;
+    let who_avatar = element(document, "span", "composer-who-avatar")?;
+    mark(&who_avatar, "who-avatar")?;
+    append(&summary, &who_avatar)?;
+    let who_label = text_element(document, "span", "composer-who-label", "To: Everyone")?;
+    mark(&who_label, "who-label")?;
+    append(&summary, &who_label)?;
+    append(&who, &summary)?;
+    let strip = element(document, "div", "ph-cast composer-who-strip")?;
+    mark(&strip, "who-strip")?;
+    append(&who, &strip)?;
     append(&bar, &who)?;
 
     let live = element(document, "div", "composer-live")?;
@@ -92,7 +98,7 @@ pub fn build(document: &Document, view: &ComposerView, draft: &str) -> Result<El
     let row = element(document, "div", "composer-row")?;
     append(
         &row,
-        &marked_button(document, "mic", "composer-mic", "Talk", "mic")?,
+        &marked_button(document, "mic", "composer-mic", "Mic", "mic")?,
     )?;
     let field_wrap = element(document, "div", "composer-field-wrap")?;
     mark(&field_wrap, "field-wrap")?;
@@ -224,28 +230,128 @@ fn apply(bar: &Element, view: &ComposerView) -> Result<(), JsValue> {
     bar.set_attribute("data-state", view.state.key())?;
     set_flag(bar, "data-waiting", view.send_waiting)?;
 
-    set_flag(&find(bar, "who")?, "hidden", view.targets.is_empty())?;
-    let menu = find(bar, "menu")?;
-    let listed = menu.children();
-    let same = listed.length() as usize == view.targets.len()
-        && view.targets.iter().enumerate().all(|(index, target)| {
-            u32::try_from(index)
-                .ok()
-                .and_then(|index| listed.item(index))
-                .is_some_and(|item| {
-                    item.get_attribute("value").as_deref() == Some(target.id.as_str())
-                        && item.text_content().as_deref() == Some(target.name.as_str())
-                })
-        });
-    if !same {
-        menu.set_text_content(None);
-        for target in &view.targets {
-            let chosen = view.selected.as_deref() == Some(target.id.as_str());
-            append(&menu, &option(&document, &target.id, &target.name, chosen)?)?;
+    let who = find(bar, "who")?;
+    set_flag(&who, "hidden", view.targets.is_empty())?;
+    let selected_id = view.selected.as_deref().unwrap_or("");
+    let selected_target = view
+        .targets
+        .iter()
+        .find(|target| target.id == selected_id)
+        .or_else(|| view.targets.first());
+    let selected_label = match selected_target {
+        Some(target) if !target.id.is_empty() => format!("To: {}", target.name),
+        _ => "To: Everyone".to_owned(),
+    };
+    if let Ok(label_el) = find(bar, "who-label") {
+        label_el.set_text_content(Some(&selected_label));
+    }
+    if let Ok(avatar_slot) = find(bar, "who-avatar") {
+        avatar_slot.set_text_content(None);
+        let resolved = selected_target
+            .filter(|t| !t.id.is_empty())
+            .and_then(|target| {
+                crate::app::pages::resolve_live_portrait(&target.id)
+                    .or_else(|| crate::app::pages::resolve_live_portrait(&target.name))
+            });
+        if let Some((person_name, media, crop)) = resolved {
+            append(
+                &avatar_slot,
+                &crate::phone_kit::draw::talk::mini_avatar(
+                    &document,
+                    Some(&media),
+                    crop,
+                    &person_name,
+                    false,
+                )?,
+            )?;
+        } else if let Some(target) = selected_target.filter(|t| !t.id.is_empty()) {
+            append(
+                &avatar_slot,
+                &crate::phone_kit::draw::talk::mini_avatar(
+                    &document,
+                    None,
+                    None,
+                    &target.name,
+                    false,
+                )?,
+            )?;
+        } else {
+            let badge = element(&document, "span", "ph-attr-avatar ph-attr-room")?;
+            badge.set_attribute("aria-hidden", "true")?;
+            append(
+                &badge,
+                &glyph(&document, PhoneGlyph::Talk, "ph-attr-glyph")?,
+            )?;
+            append(&avatar_slot, &badge)?;
         }
     }
-    if let Some(selected) = &view.selected {
-        menu.dyn_into::<HtmlSelectElement>()?.set_value(selected);
+    if let Ok(strip) = find(bar, "who-strip") {
+        let sig = format!(
+            "{}|{}",
+            selected_id,
+            view.targets
+                .iter()
+                .map(|t| format!("{}:{}", t.id, t.name))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        if strip.get_attribute("data-sig").as_deref() != Some(sig.as_str()) {
+            strip.set_attribute("data-sig", &sig)?;
+            strip.set_text_content(None);
+            for target in &view.targets {
+                let on = selected_id == target.id.as_str();
+                let chip = element(
+                    &document,
+                    "button",
+                    if on {
+                        "ph-cast-chip ph-cast-on"
+                    } else {
+                        "ph-cast-chip"
+                    },
+                )?;
+                chip.set_attribute("type", "button")?;
+                chip.set_attribute("aria-pressed", if on { "true" } else { "false" })?;
+                let display_name = if target.id.is_empty() {
+                    "Everyone"
+                } else {
+                    target.name.as_str()
+                };
+                chip.set_attribute("title", display_name)?;
+                set_action(&chip, &format!("talk-pick:{}", target.id))?;
+                if target.id.is_empty() {
+                    let room_face = element(&document, "span", "ph-cast-portrait ph-cast-room")?;
+                    append(
+                        &room_face,
+                        &glyph(&document, PhoneGlyph::Talk, "ph-cast-glyph")?,
+                    )?;
+                    append(&chip, &room_face)?;
+                } else {
+                    let resolved = crate::app::pages::resolve_live_portrait(&target.id)
+                        .or_else(|| crate::app::pages::resolve_live_portrait(&target.name));
+                    let (media, crop) = match resolved {
+                        Some((_, m, c)) => (Some(m), c),
+                        None => (None, None),
+                    };
+                    let face = element(&document, "span", "ph-cast-portrait")?;
+                    append(
+                        &face,
+                        &crate::phone_kit::draw::talk::mini_avatar(
+                            &document,
+                            media.as_deref(),
+                            crop,
+                            display_name,
+                            false,
+                        )?,
+                    )?;
+                    append(&chip, &face)?;
+                }
+                append(
+                    &chip,
+                    &text_element(&document, "span", "ph-cast-name", display_name)?,
+                )?;
+                append(&strip, &chip)?;
+            }
+        }
     }
 
     let live = find(bar, "live")?;

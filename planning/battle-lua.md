@@ -70,6 +70,12 @@ The runtime watches all four folders. When a file is saved:
 | `host.grid.line_of_sight(from_col, from_row, to_col, to_row)` | Returns a bool. |
 | `host.log(kind, fields_table)` | Writes a `BATTLE <kind> k=v ...` line through the host's log. |
 | `host.event(name, payload)` | Adds an event to the battle feed in the snapshot: an attack, damage, a move, a death save, and so on. |
+| `host.motion.play(actor, spec)` | Cues a motion-database move for a combatant's figure ("Motion cues" below). Returns the cue's facts, or `nil, reason`. |
+| `host.motion.stop(actor)` | Cues the end of the combatant's looping move. Returns `true`, or `nil, reason`. |
+| `host.motion.weapon_class(actor, weapon_id?)` | The weapon class key the actor's moves are picked by (the weapon in hand, or `weapon_id`); `nil` unarmed. |
+| `host.motion.moves(class?, kind?)`, `host.motion.spells(class?, query?)` | The move keys a weapon class has clips for. |
+| `host.motion.info(class?, move, variation?)` | One move's facts (kind, clip, takes, length, release, loops), or `nil, reason`. |
+| `host.motion.answers(defender_class?, attacker_class?, attack_move, variation?)` | The defences that answer an attack, each with its lead time, or `nil, reason`. |
 | `ecs.*` | CounterSplat's bridge, unchanged: `spawn`, `get`, `set`, `remove`, `get_resource`, `set_resource`, `query`, `emit`, `on`. |
 
 Distances are in feet, and a square is 5 ft. Grid math that is too slow in Lua may move to `host.grid`
@@ -611,3 +617,77 @@ fall, a boss's kill, a critical or fumble, the battle's start; a lower one is dr
 `cause=stinger_moment` (`StingerMoments`).
 Known gap: variants of one sound differ by up to 7.5 LU (`blade_swing`, `step_stone`, `arrow_hit`)
 and the manifest has one gain per sound.
+
+## Motion cues (owner request, 2026-12-12)
+
+Owner: "make sure we can use dynamic animatiuons in the battle gameplay engine, and hook in a lua
+api". The battle scripts ask for any move of the motion database (`df-anim`,
+`assets/battle/models/motions.json`) for any combatant, and the page plays it on the figure's
+motion machine. Motion shows what the rules decided and decides nothing.
+
+Monster stat blocks expose `body` as `humanoid`, `quadruped` or `other`. An explicit value
+takes precedence over the defaults in `data/monsters.lua`. The active form supplies
+`stats.body`. Only humanoid actors receive the motion database's cues. An archer can still
+target a wolf, and a wolf's bite can still cause a humanoid to recoil. The wolf uses its
+own movement. The stationary `roll_dodge` take is withheld from the battle motion API,
+including its list of possible defences. The separately imported manifest clip is unchanged.
+
+`host.motion` (`crates/df-battle-script/src/motion.rs`):
+
+| Call | Returns |
+|---|---|
+| `play(actor, spec)` | `{ id, event, move, weapon_class, clip, variation, takes, duration_ms, release_ms, loops, delay_ms }`, or `nil, reason` |
+| `stop(actor)` | `true`, or `nil, reason` |
+| `weapon_class(actor, weapon_id?)` | a weapon class key, or `nil` (unarmed) |
+| `moves(class?, kind?)` | a list of move keys |
+| `spells(class?, { hands?, direction?, effort?, needs_free_hand? })` | a list of spell move keys |
+| `info(class?, move, variation?)` | `{ move, kind, weapon_class, clip, variation, takes, duration_ms, release_ms, loops, holds, action, body, defence?, spell? }`, or `nil, reason` |
+| `answers(defender_class?, attacker_class?, attack_move, variation?)` | a list of `{ move, kind, lead_ms, duration_ms, release_ms, takes }`, or `nil, reason` |
+
+- `spec` is `{ move, direction?, variation?, loop?, delay_ms?, target?, weapon?, event? }`.
+  `weapon` names a weapon other than the one in hand (a javelin thrown by a swordsman); `event` is
+  the feed event's `seq` the cue shows (the newest when left out); `delay_ms` is at most 60 s.
+- Every key (a move, a direction, a weapon class, a kind, a spec field) is checked in Rust against
+  the database's closed sets. A key that names nothing is a Lua error that lists the valid keys.
+  A move the weapon class has no clip for is `nil, reason`, so a script falls back: `no_database`,
+  `no_motion`, `not_an_action`, `not_an_attack`, `no_event`, `cue_limit` (16 cues an event).
+- Without an explicit `variation`, the host uses the battle seed, cue number and actor.
+  The battle script selects compatible moves and takes using the seed, actor, target,
+  equipment and event. It tracks usage by the underlying take-zero clip so aliases
+  cannot bypass the shuffle. Each actor exhausts the available takes before a refill.
+  The rules dice stream is independent and every screen receives the same recorded cue.
+- Live player launches draw a fresh seed on the host. The replay header and arena
+  log store that exact seed. A developer reset keeps the configured seed for reproduction.
+- `release_ms` is the move's key moment: a blow landing, a spell or missile leaving, an evasion's
+  peak. `answers` gives each defence's `lead_ms`: how long after the attack starts the defence
+  starts so its peak meets the blow.
+
+The cue rides its feed event: `host.motion.play` adds it to the event's payload under `motions`
+(`MotionCue { id, actor, move, weapon_class, clip, variation, loop, stop, delay_ms, duration_ms,
+release_ms, target }`), so it is checkpointed, replayed and undone with the feed. The host copies it
+to the page's feed line (`FeedLine.motions`, `wire::MotionCueView`; left out when empty). A cue on a
+hidden event (`turn_end`) rides the shown line before it; a cue whose actor a viewer cannot see is
+left out. Ids rise by one through a battle, so the page plays each once.
+
+Choreography is `assets/battle/scripts/motions.lua`, reloaded like any script: a data table
+(`CHOICES`) and one small function per rules event. `turns.tick` calls `motions.tick()` after the
+rules publish; it reads the feed events since its bookmark (resource `battle.motions = { seq,
+cheered, history }`). History is per actor and clip. Old bookmarks without history
+begin with empty bags. The active body and equipment determine eligibility.
+
+| Event | Cue |
+|---|---|
+| `attack_roll` | the attacker's strike, shot or throw by the weapon's class and the attack's facts; on a miss the defender's answer from `host.motion.answers`, timed to the selected recordings’ release markers |
+| `damage` | a flinch (a stagger for a quarter of its hit points or more); `knockdown` or `death_collapse` at 0 |
+| `spell_cast` | a spell move by `spells` (free hands, the spell's shape) |
+| `stand` | `get_up` |
+| the battle's end | `victory`, looping, for each winner still standing |
+
+A failure in the choreography is logged (`BATTLE motion_error error=`) and never stops the rules.
+The host logs each cue: `BATTLE motion cue id= event= actor= move= class= clip= take= takes= loop=
+stop= delay_ms= length_ms= release_ms= target=`, and once per process `BATTLE motions
+database_loaded files= ms=` (`database_unreadable error=` when the battle runs without cues).
+
+Tests: `scripts/tests/motions_test.lua` (`t.motions{ weapon_id = "class_key" }` gives a test the
+shipped database with its own weapon table), `df-battle-host` `motions_tests`. What the page does
+with a cue is in `planning/battle-models.md`, "The motion engine".

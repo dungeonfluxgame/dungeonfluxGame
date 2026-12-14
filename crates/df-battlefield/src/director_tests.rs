@@ -11,6 +11,19 @@ fn settings() -> FollowSettings {
     }
 }
 
+#[test]
+fn cast_portraits_hold_until_the_next_camera_command() {
+    let mut director = Director::new(settings());
+    director.hold_portrait("actor".to_owned(), 0.);
+    assert_eq!(
+        director.current(30_000.),
+        &Focus::Combatant("actor".to_owned())
+    );
+    assert!(!director.filming_fall());
+    director.hold(Focus::Battle, "key", 30_000.);
+    assert_eq!(director.current(35_000.), &Focus::Follow);
+}
+
 fn pose(x: f32, distance_m: f32, yaw: f32) -> Pose {
     Pose {
         target: [x, 0.0, 0.0],
@@ -61,7 +74,7 @@ fn the_glide_eases_to_the_pose_and_turns_the_short_way_round() {
     let mut moves = Vec::new();
     for frame in 0..60 {
         let next = director
-            .step(Some(goal), now, f64::from(frame) * 33.3)
+            .step(Some(goal), now, f64::from(frame) * 33.3, 0.)
             .expect("driving");
         moves.push((next.target[0] - now.target[0]).abs());
         now = next;
@@ -78,7 +91,36 @@ fn the_glide_eases_to_the_pose_and_turns_the_short_way_round() {
     let largest = moves.iter().copied().fold(0.0, f32::max);
     assert!(moves[1] < largest * 0.5, "{moves:?}");
     assert!(largest < 0.6, "no snap: {largest}");
-    assert_eq!(director.step(None, now, 4000.0), None);
+    assert_eq!(director.step(None, now, 4000.0, 0.), None);
+}
+
+#[test]
+fn an_arrival_is_settled_for_the_first_tile_even_with_a_long_glide() {
+    use crate::follow::{Take, arrival_lift};
+    for hz in [15, 30, 60, 120] {
+        let mut director = Director::new(FollowSettings {
+            glide_s: 1.3,
+            ..settings()
+        });
+        let from = pose(-4., 5., 0.05);
+        let to = pose(1., 19., 1.12);
+        let mut now = from;
+        for frame in 0..=3 * hz {
+            let ms = f64::from(frame) * 1000. / f64::from(hz);
+            let lift = arrival_lift(3000. - ms);
+            let goal = Take::travel(from, to, lift);
+            let previous = now;
+            now = director.step(Some(goal), now, ms, lift).unwrap();
+            assert!(now.distance_m >= previous.distance_m - 0.0001);
+            assert!((now.yaw - previous.yaw).abs() * (hz as f32) < 2.5);
+            if ms >= 2384. {
+                assert!(
+                    (now.distance_m - to.distance_m).abs() < 0.02,
+                    "{hz} Hz at {ms}: {now:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -111,4 +153,42 @@ fn a_new_turn_takes_the_camera_back_and_every_hand_over_is_noted() {
     });
     off.turn_started(1000.0);
     assert_eq!(off.current(1000.0), &Focus::Free);
+}
+
+#[test]
+fn an_initiative_change_does_not_cut_a_fall_in_midair_or_extend_its_insert() {
+    let mut d = Director::new(settings());
+    d.beat("down", 100., 1.8);
+    assert!(d.filming_fall());
+    d.turn_started(420.);
+    d.turn_started(500.);
+    assert_eq!(d.current(1460.), &Focus::Combatant("down".into()));
+    assert!(d.filming_fall());
+    assert_eq!(d.current(1471.), &Focus::Follow);
+    assert!(!d.filming_fall());
+    d.beat("other", 2000., 1.);
+    d.turn_started(2800.);
+    assert_eq!(d.current(3001.), &Focus::Follow);
+}
+
+#[test]
+fn victory_replaces_a_death_beat_but_never_a_manual_focus() {
+    let mut d = Director::new(settings());
+    d.beat("fallen", 0., 1.8);
+    d.finish_beat(300.);
+    assert_eq!(d.focus(), &Focus::Follow);
+    d.beat("fallen", 400., 1.8);
+    d.hold(Focus::Combatant("fallen".into()), "key", 500.);
+    assert!(!d.filming_fall());
+    d.finish_beat(600.);
+    assert_eq!(d.focus(), &Focus::Combatant("fallen".into()));
+}
+
+#[test]
+fn a_manual_selection_of_the_intro_subject_leaves_card_framing() {
+    let mut d = Director::new(settings());
+    d.hold(Focus::Combatant("hero".into()), "intro", 0.);
+    assert!(d.introducing());
+    d.hold(Focus::Combatant("hero".into()), "key", 100.);
+    assert!(!d.introducing());
 }

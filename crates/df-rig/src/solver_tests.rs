@@ -9,7 +9,10 @@ use crate::rig::Rig;
 use crate::skeleton::StandardBone;
 use crate::socket::{SocketFrame, WeaponSocket, wielder_weapon_scale};
 use crate::solver::{
-    BowAimInput, TwoBoneIkConfig, solve_bow_aim, solve_two_bone_arm_ik, solve_two_hand_chord,
+    ArmSide, BowAimInput, CLAVICLE_MAX_ELEVATION_DEG, CLAVICLE_MAX_PROTRACTION_DEG,
+    CLAVICLE_MAX_ROLL_DEG, ELBOW_MAX_FLEXION_DEG, KNEE_MAX_FLEXION_DEG, LegIkConfig, LegSide,
+    TwoBoneIkConfig, enforce_humanoid_limits, solve_bow_aim, solve_two_bone_arm_ik,
+    solve_two_bone_leg_ik, solve_two_hand_chord,
 };
 
 fn clip_path(name: &str) -> PathBuf {
@@ -247,6 +250,7 @@ fn two_bone_arm_ik_respects_deadzone_and_keeps_elbow_pole_stable_without_flip() 
         deadzone_m: 0.0,
         full_blend_m: 0.0,
         max_reach_share: 0.992,
+        side: ArmSide::Left,
     };
     for step in 0..8 {
         let t = step as f32 / 7.0;
@@ -361,4 +365,341 @@ fn bow_aim_solver_converges_onto_target_and_clamps_draw_string_cleanly() {
     assert_eq!(at_rest.draw_length_m, 0.0);
     let mid = (at_rest.string_top_world + at_rest.string_bottom_world) * 0.5;
     assert!((at_rest.string_nock_world - mid).length() < 1e-5);
+}
+
+#[test]
+fn two_bone_arm_ik_moves_the_right_arm_and_leaves_the_left_alone() {
+    let rig = maren().rig;
+    let profile = mixamo_profile(&rig);
+    let (mut locals, mut worlds) = pose_worlds(&rig, &profile, &StandardPose::REST);
+    let socket = |worlds: &[Mat4], socket| {
+        profile
+            .socket_frame(socket, worlds, &Mat4::IDENTITY, Quat::IDENTITY)
+            .unwrap()
+            .origin
+    };
+    let left_before = socket(&worlds, WeaponSocket::LeftHand);
+    let right_before = socket(&worlds, WeaponSocket::RightHand);
+    let shoulder = worlds[profile.node(StandardBone::RightUpperArm).unwrap()].translation();
+    // A palm in front of the chest, well within reach of the right shoulder.
+    let target = shoulder + (right_before - shoulder) * 0.4 + Vec3::new(0.0, -0.15, 0.25);
+    let outcome = solve_two_bone_arm_ik(
+        &rig,
+        &profile,
+        &mut locals,
+        &mut worlds,
+        &Mat4::IDENTITY,
+        target,
+        TwoBoneIkConfig {
+            side: ArmSide::Right,
+            ..TwoBoneIkConfig::default()
+        },
+    );
+    assert!(outcome.applied);
+    assert!(outcome.final_error_m < 0.003, "{outcome:?}");
+    assert!((socket(&worlds, WeaponSocket::RightHand) - target).length() < 0.003);
+    assert!((socket(&worlds, WeaponSocket::LeftHand) - left_before).length() < 1e-5);
+}
+
+/// `bone`'s turn split into its fold about `axis` (degrees, `w >= 0`) and the rest of the turn
+/// (degrees): the sideways bend and twist off the hinge.
+fn hinge_fold_and_off_deg(pose: &StandardPose, bone: StandardBone, axis: Vec3) -> (f32, f32) {
+    let turn = pose.rotation(bone);
+    let sign = if turn.w < 0.0 { -1.0 } else { 1.0 };
+    let along = Vec3::new(turn.x, turn.y, turn.z).dot(axis) * sign;
+    let w = turn.w * sign;
+    let fold = Quat::from_axis_angle(axis, 2.0 * along.atan2(w));
+    (
+        (2.0 * along.atan2(w)).to_degrees(),
+        turn.angle_to(fold).to_degrees(),
+    )
+}
+
+/// How far `knee` stands in front of the line from `hip` to `ankle`, along `front` (metres).
+fn knee_ahead_of_leg_line(hip: Vec3, knee: Vec3, ankle: Vec3, front: Vec3) -> f32 {
+    let line = (ankle - hip).normalized().unwrap();
+    let off = (knee - hip) - line * (knee - hip).dot(line);
+    let front = (front - line * front.dot(line)).normalized().unwrap();
+    off.dot(front)
+}
+
+#[test]
+fn humanoid_limits_fold_backward_knees_and_elbows_forward_and_keep_human_folds() {
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let y = Vec3::UP;
+    let mut pose = StandardPose::REST;
+    // A knee hyperextended 45 degrees, one bent sideways past its most, a forearm bent 30
+    // degrees backwards and one folded past its most.
+    pose.set_rotation(
+        StandardBone::LeftLowerLeg,
+        Quat::from_axis_angle(x, (-45.0_f32).to_radians()),
+    );
+    pose.set_rotation(
+        StandardBone::RightLowerLeg,
+        Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), 0.2)
+            * Quat::from_axis_angle(x, 170.0_f32.to_radians()),
+    );
+    pose.set_rotation(
+        StandardBone::LeftLowerArm,
+        Quat::from_axis_angle(y, 30.0_f32.to_radians()),
+    );
+    pose.set_rotation(
+        StandardBone::RightLowerArm,
+        Quat::from_axis_angle(y, 170.0_f32.to_radians()),
+    );
+    enforce_humanoid_limits(&mut pose);
+
+    let hinges = [
+        (StandardBone::LeftLowerLeg, x, 0.0),
+        (StandardBone::RightLowerLeg, x, KNEE_MAX_FLEXION_DEG),
+        (StandardBone::LeftLowerArm, Vec3::new(0.0, -1.0, 0.0), 0.0),
+        (StandardBone::RightLowerArm, y, ELBOW_MAX_FLEXION_DEG),
+    ];
+    for (bone, axis, wanted_deg) in hinges {
+        let (fold, off) = hinge_fold_and_off_deg(&pose, bone, axis);
+        assert!(fold >= 0.0, "{bone:?} folds backwards by {fold} degrees");
+        assert!(
+            (fold - wanted_deg).abs() < 1e-3,
+            "{bone:?} folds {fold}, wanted {wanted_deg}"
+        );
+        assert!(off < 1e-3, "{bone:?} keeps {off} degrees off its hinge");
+    }
+
+    // On a real rig every guarded pose's knees stand in front of their hip-ankle lines.
+    let rig = maren().rig;
+    let profile = mixamo_profile(&rig);
+    let mut crouch = StandardPose::REST;
+    for (upper, lower) in [
+        (StandardBone::LeftUpperLeg, StandardBone::LeftLowerLeg),
+        (StandardBone::RightUpperLeg, StandardBone::RightLowerLeg),
+    ] {
+        crouch.set_rotation(upper, Quat::from_axis_angle(x, (-30.0_f32).to_radians()));
+        crouch.set_rotation(lower, Quat::from_axis_angle(x, (-60.0_f32).to_radians()));
+    }
+    enforce_humanoid_limits(&mut crouch);
+    let (_, worlds) = pose_worlds(&rig, &profile, &crouch);
+    let front = profile.bone_front(StandardBone::Hips, &worlds).unwrap();
+    for (upper, lower, foot) in [
+        (
+            StandardBone::LeftUpperLeg,
+            StandardBone::LeftLowerLeg,
+            StandardBone::LeftFoot,
+        ),
+        (
+            StandardBone::RightUpperLeg,
+            StandardBone::RightLowerLeg,
+            StandardBone::RightFoot,
+        ),
+    ] {
+        let at = |bone| worlds[profile.node(bone).unwrap()].translation();
+        let ahead = knee_ahead_of_leg_line(at(upper), at(lower), at(foot), front);
+        assert!(
+            ahead >= -1e-4,
+            "{lower:?} stands {ahead} behind its leg line"
+        );
+    }
+}
+
+#[test]
+fn two_bone_leg_ik_lands_the_ankle_and_always_bends_the_knee_forward() {
+    let rig = maren().rig;
+    let profile = mixamo_profile(&rig);
+    let walk = load_standard_clip("walk");
+    let poses = [
+        StandardPose::REST,
+        walk.sample(walk.duration_s() * 0.2, false),
+        walk.sample(walk.duration_s() * 0.7, false),
+    ];
+    // Ankle offsets from where the pose holds it, in shares of the leg's length.
+    let offsets = [
+        Vec3::new(0.0, 0.15, 0.0),
+        Vec3::new(0.05, 0.25, 0.10),
+        Vec3::new(-0.05, 0.10, -0.10),
+        Vec3::new(0.0, 0.30, 0.25),
+        Vec3::new(0.08, 0.15, -0.15),
+    ];
+    for scale in [1.0_f32, 1.25] {
+        let placed = Transform {
+            translation: Vec3::new(1.0, 0.0, -2.0),
+            rotation: Quat::from_axis_angle(Vec3::UP, 0.45),
+            scale: Vec3::splat(scale),
+        }
+        .matrix();
+        for pose in &poses {
+            for (side, upper, lower, foot) in [
+                (
+                    LegSide::Left,
+                    StandardBone::LeftUpperLeg,
+                    StandardBone::LeftLowerLeg,
+                    StandardBone::LeftFoot,
+                ),
+                (
+                    LegSide::Right,
+                    StandardBone::RightUpperLeg,
+                    StandardBone::RightLowerLeg,
+                    StandardBone::RightFoot,
+                ),
+            ] {
+                for offset in offsets {
+                    let (mut locals, mut worlds) = pose_worlds(&rig, &profile, pose);
+                    let [upper, lower, foot] =
+                        [upper, lower, foot].map(|b| profile.node(b).unwrap());
+                    let at = |worlds: &[Mat4], node: usize| {
+                        placed.transform_point(worlds[node].translation())
+                    };
+                    let leg = (at(&worlds, lower) - at(&worlds, upper)).length()
+                        + (at(&worlds, foot) - at(&worlds, lower)).length();
+                    let target = at(&worlds, foot) + offset * leg;
+                    let reach = (target - at(&worlds, upper)).length();
+                    assert!(
+                        reach < 0.98 * leg,
+                        "{side:?} {offset:?}: target out of reach"
+                    );
+                    let front = placed
+                        .transform_vector(profile.bone_front(StandardBone::Hips, &worlds).unwrap());
+                    let foot_turn = worlds[foot].rotation_quat();
+
+                    let outcome = solve_two_bone_leg_ik(
+                        &rig,
+                        &profile,
+                        &mut locals,
+                        &mut worlds,
+                        &placed,
+                        target,
+                        front,
+                        LegIkConfig {
+                            side,
+                            ..LegIkConfig::default()
+                        },
+                    );
+
+                    assert!(outcome.applied);
+                    assert!(
+                        outcome.final_error_m < 1e-3,
+                        "{side:?} {offset:?} x{scale}: ankle misses by {} m",
+                        outcome.final_error_m
+                    );
+                    let ahead = knee_ahead_of_leg_line(
+                        at(&worlds, upper),
+                        at(&worlds, lower),
+                        at(&worlds, foot),
+                        front,
+                    );
+                    assert!(
+                        ahead > 1e-3 * leg,
+                        "{side:?} {offset:?}: knee {ahead} m ahead"
+                    );
+                    assert!(worlds[foot].rotation_quat().angle_to(foot_turn) < 1e-3);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn two_bone_leg_ik_stretches_toward_an_unreachable_ankle_with_the_knee_still_forward() {
+    let rig = maren().rig;
+    let profile = mixamo_profile(&rig);
+    let (mut locals, mut worlds) = pose_worlds(&rig, &profile, &StandardPose::REST);
+    let [upper, lower, foot] = [
+        StandardBone::LeftUpperLeg,
+        StandardBone::LeftLowerLeg,
+        StandardBone::LeftFoot,
+    ]
+    .map(|bone| profile.node(bone).unwrap());
+    let at = |worlds: &[Mat4], node: usize| worlds[node].translation();
+    let hip = at(&worlds, upper);
+    let target = hip + (at(&worlds, foot) - hip) * 1.5;
+    let front = profile.bone_front(StandardBone::Hips, &worlds).unwrap();
+
+    let outcome = solve_two_bone_leg_ik(
+        &rig,
+        &profile,
+        &mut locals,
+        &mut worlds,
+        &Mat4::IDENTITY,
+        target,
+        front,
+        LegIkConfig::default(),
+    );
+
+    // The ankle stops just short of full stretch so the knee keeps its forward fold.
+    let leg = (at(&worlds, foot) - hip).length();
+    assert!(outcome.applied);
+    assert!(outcome.final_error_m < outcome.initial_drift_m + 0.01 * leg);
+    let ahead = knee_ahead_of_leg_line(
+        at(&worlds, upper),
+        at(&worlds, lower),
+        at(&worlds, foot),
+        front,
+    );
+    assert!(
+        ahead > 0.0,
+        "the stretched knee stands {ahead} behind its leg line"
+    );
+}
+
+/// A collarbone turn's elevation, protraction (forward) and roll about the bone, in degrees, on
+/// side `side` (+1 left, -1 right).
+fn collarbone_angles(turn: Quat, side: f32) -> (f32, f32, f32) {
+    let rest = Vec3::new(side, 0.0, 0.0);
+    let pointing = turn.rotate(rest);
+    let twist = Quat::from_to(rest, pointing).inverse() * turn;
+    let along = Vec3::new(twist.x, twist.y, twist.z).dot(rest);
+    let roll = 2.0 * (along * twist.w.signum()).atan2(twist.w.abs());
+    (
+        pointing.y.asin().to_degrees(),
+        pointing.z.atan2(side * pointing.x).to_degrees(),
+        roll.to_degrees(),
+    )
+}
+
+/// No clip shrugs the shoulders into the ears or crushes them forward: either backend's joint
+/// guard holds each collarbone within a shoulder's reach of its bind, and leaves one already
+/// within it as it was.
+#[test]
+fn the_joint_guard_keeps_collarbones_from_shrugging_or_hunching() {
+    use crate::ik::IkBackend;
+    let up = Vec3::UP;
+    let forward = Vec3::new(0.0, 0.0, 1.0);
+    for backend in [IkBackend::Keel, IkBackend::Native] {
+        for (bone, side) in [
+            (StandardBone::LeftShoulder, 1.0_f32),
+            (StandardBone::RightShoulder, -1.0_f32),
+        ] {
+            let rest = Vec3::new(side, 0.0, 0.0);
+            // A 50 degree hunch forward, a 40 degree shrug and a 30 degree roll.
+            let hunch = Quat::from_axis_angle(up, -side * 50_f32.to_radians())
+                * Quat::from_axis_angle(forward, side * 40_f32.to_radians())
+                * Quat::from_axis_angle(rest, 30_f32.to_radians());
+            let mut pose = StandardPose::REST;
+            pose.set_rotation(bone, hunch);
+            backend.solver().enforce_limits(&mut pose);
+            let (elevation, protraction, roll) = collarbone_angles(pose.rotation(bone), side);
+            assert!(
+                (CLAVICLE_MAX_ELEVATION_DEG - 0.5..=CLAVICLE_MAX_ELEVATION_DEG + 0.1)
+                    .contains(&elevation),
+                "{backend:?} {bone:?}: shrug {elevation:.1} deg"
+            );
+            assert!(
+                (CLAVICLE_MAX_PROTRACTION_DEG - 0.5..=CLAVICLE_MAX_PROTRACTION_DEG + 0.1)
+                    .contains(&protraction),
+                "{backend:?} {bone:?}: hunch {protraction:.1} deg"
+            );
+            assert!(
+                (roll.abs() - CLAVICLE_MAX_ROLL_DEG).abs() < 0.5,
+                "{backend:?} {bone:?}: roll {roll:.1} deg"
+            );
+            // A small turn within reach is left alone.
+            let small = Quat::from_axis_angle(up, side * 6_f32.to_radians())
+                * Quat::from_axis_angle(forward, -side * 5_f32.to_radians());
+            let mut pose = StandardPose::REST;
+            pose.set_rotation(bone, small);
+            backend.solver().enforce_limits(&mut pose);
+            assert!(
+                pose.rotation(bone).angle_to(small) < 1e-3,
+                "{backend:?} {bone:?}: a small turn moved"
+            );
+        }
+    }
 }

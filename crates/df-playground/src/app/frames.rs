@@ -452,6 +452,7 @@ pub(super) fn seat_link_lost(error: NetError) {
     set_problem(error);
     if first {
         render();
+        super::seat::on_link_changed();
         #[cfg(feature = "studio")]
         schedule_forced_report();
     }
@@ -462,6 +463,7 @@ pub(super) fn seat_link_back() {
     let was_down = with_app_mut(|app| app.connection_problem.take().is_some());
     if was_down {
         render();
+        super::seat::on_link_changed();
         wake();
     }
 }

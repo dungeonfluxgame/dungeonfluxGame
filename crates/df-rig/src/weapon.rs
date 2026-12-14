@@ -2,7 +2,13 @@
 //! Sections 2 & 3). Aligns arbitrary static weapon, shield, or focus GLBs to a single canonical
 //! coordinate contract (grip at `(0, 0, 0)`, `+Y` shaft/blade, `+Z` cutting edge/front, real-world
 //! SRD metres) using triangle-area-weighted 3x3 cyclic Jacobi PCA, deterministic 64-slice sign
-//! disambiguation, archetype-banded handle-pinch waist detection, and 4-byte-aligned GLB baking.
+//! disambiguation, an archetype-banded handle finder, and 4-byte-aligned GLB baking.
+//!
+//! The grip is found on the weapon's thickness profile (the cross-section's exact extent across
+//! `X` and the other cross axis in each slice): a hand closes on a handle-like hand-wide stretch
+//! of the class's grip band, as thin and as near where the class holds a weapon as the mesh
+//! allows, clear of the head or guard, and [`WeaponMeta`] says how thick the handle is there. It
+//! only measures; fitting a handle to a hand is the drawing side's.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -25,6 +31,23 @@ const MAX_EDGE_SUBDIVISIONS: usize = 16;
 /// Allowed range for `target_length_m` (metres).
 const MINIMUM_TARGET_LENGTH_M: f32 = 0.05;
 const MAXIMUM_TARGET_LENGTH_M: f32 = 20.0;
+/// Length of handle one closed hand takes, in metres at weapon scale 1.
+const HAND_WIDTH_M: f32 = 0.10;
+/// Most of a weapon's length one hand takes: a wand, dart or other weapon shorter than
+/// `HAND_WIDTH_M / HAND_MOST_LENGTH_SHARE` is held on a stretch this share of it.
+const HAND_MOST_LENGTH_SHARE: f32 = 0.22;
+/// A stretch is handle-like when it is no thicker than this many times the thinnest hand-wide
+/// stretch in the class's grip band (a haft's wrap and ferrules pass, a head or guard does not).
+const HANDLE_SLACK: f32 = 1.6;
+/// What thickness costs when the main hand's place is chosen among handle-like stretches: one
+/// twice as thick as the thinnest counts as this share of the weapon's length further from
+/// where the hand is wanted, so a hand settles beside a collar or langets, not on them.
+const GRIP_THICKNESS_WEIGHT: f32 = 0.25;
+/// Most `X` against the other cross axis (either way) of a roughly round handle section.
+const HANDLE_ROUND_RATIO: f32 = 2.0;
+/// Open gap, in metres at weapon scale 1, between a handle and a part standing off it (a knuckle
+/// bow, a trigger guard): parts further apart than this are not one section.
+const GUARD_GAP_M: f32 = 0.006;
 
 /// Closed set of SRD 5.2.1 weapon, shield, and spellcasting-focus geometry archetypes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -158,15 +181,17 @@ impl WeaponClass {
         }
     }
 
-    /// Normalized `[s_min, s_max]` search band along primary length for handle-pinch detection,
-    /// or `None` for flat shields anchored at their inner back face.
+    /// Normalized `[s_min, s_max]` band along primary length the main hand's centre is sought
+    /// in, or `None` for flat shields anchored at their inner back face. A polearm's band starts
+    /// low enough for a blade that takes the upper half of the shaft (a glaive).
     #[must_use]
     pub const fn grip_search_band(self) -> Option<(f32, f32)> {
         match self {
             Self::OneHandedBlade | Self::Dagger | Self::Thrown => Some((0.06, 0.26)),
             Self::TwoHandedBlade => Some((0.12, 0.28)),
             Self::OneHandedHafted => Some((0.10, 0.36)),
-            Self::TwoHandedHafted | Self::Polearm => Some((0.42, 0.66)),
+            Self::TwoHandedHafted => Some((0.42, 0.66)),
+            Self::Polearm => Some((0.26, 0.66)),
             Self::Bow => Some((0.44, 0.56)),
             Self::Staff => Some((0.44, 0.58)),
             Self::Wand => Some((0.06, 0.24)),
@@ -176,7 +201,10 @@ impl WeaponClass {
     }
 
     /// Default signed secondary off-hand grip offset along `+Y` (or `+Z` for `Crossbow`), in
-    /// metres.
+    /// metres: toward the butt (negative) for hafted weapons, polearms and staves, below the main
+    /// hand toward the pommel for a two-handed blade, forward under the stock for a crossbow.
+    /// A baked weapon's own offset is the handle-like stretch nearest this one
+    /// ([`WeaponMeta::secondary_grip_m`]).
     #[must_use]
     pub const fn default_secondary_grip_m(self) -> Option<f32> {
         match self {
@@ -195,10 +223,11 @@ impl WeaponClass {
         }
     }
 
-    /// Whether short-hilt analytic 2-bone off-hand IK should clamp off-hand drift.
+    /// Whether the off hand only steadies this class while the clip already holds it in both
+    /// hands (a crossbow's stock), rather than always taking its off-hand grip.
     #[must_use]
     pub const fn clamp_offhand_ik(self) -> bool {
-        matches!(self, Self::TwoHandedBlade | Self::Crossbow)
+        matches!(self, Self::Crossbow)
     }
 }
 
@@ -212,9 +241,25 @@ pub struct WeaponMeta {
     pub length_m: f32,
     /// Primary grip in baked mesh space (always `[0.0, 0.0, 0.0]` after normalization).
     pub primary_grip_m: [f32; 3],
-    /// Signed offset along weapon `+Y` (or `+Z` for `Crossbow`) where the off-hand grips.
+    /// Signed offset along weapon `+Y` (or `+Z` for `Crossbow`) where the off-hand grips: on
+    /// the handle, a hand's width or more from the main hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secondary_grip_m: Option<f32>,
+    /// Half thickness of the handle where the main hand closes on it, `[across X, across Z]`
+    /// (across `Y` for a `Crossbow`, whose long axis is `Z`), in metres: the middle value over
+    /// the hand's width, without parts that stand off the handle (a knuckle bow, a trigger
+    /// guard). `None` for a `Shield` and for a manifest written before handles were measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_handle_half_m: Option<[f32; 2]>,
+    /// The same at [`Self::secondary_grip_m`]; `None` when there is no off-hand grip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_handle_half_m: Option<[f32; 2]>,
+    /// How far the handle runs from the primary grip, `[toward the butt, toward the tip]` along
+    /// the long axis, in metres (both positive): the stretch that stays handle-like, so a hand's
+    /// centre can slide to within half a hand of either end. `None` as for
+    /// [`Self::primary_handle_half_m`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle_run_m: Option<[f32; 2]>,
     /// Blade tip, weapon head impact center, staff finial, or crossbow/bow muzzle in mesh space.
     pub tip_offset_m: [f32; 3],
     /// Start of the cutting edge (just above crossguard / beard of axe) for VFX blade ribbons.
@@ -232,7 +277,8 @@ pub struct WeaponMeta {
     /// Natural grip cant angle around `X_w` in degrees.
     #[serde(default)]
     pub grip_cant_deg: f32,
-    /// Whether short-hilt analytic 2-bone off-hand IK should clamp left-hand drift.
+    /// Whether the off hand only steadies the weapon while the clip already holds it in both
+    /// hands ([`WeaponClass::clamp_offhand_ik`]).
     #[serde(default)]
     pub clamp_offhand_ik: bool,
     pub default_active_socket: WeaponSocket,
@@ -300,8 +346,8 @@ pub fn normalize_weapon_glb(
             cause: WeaponCause::DegenerateExtent,
         });
     }
-    let grip_provisional = find_grip_origin(class, &profile, &provisional);
     let scale = target_length_m / raw_length;
+    let grip_provisional = find_grip_origin(class, &profile, &provisional, target_length_m);
 
     for (slot, point) in mesh.positions.iter_mut().zip(provisional.iter()) {
         let baked = (*point - grip_provisional) * scale;
@@ -329,6 +375,95 @@ pub fn normalize_weapon_glb(
     let meta = build_weapon_meta(class, target_length_m, &baked_vecs, &baked_profile);
     let packed = pack_rigid_mesh_glb(&mesh)?;
     Ok((packed, meta))
+}
+
+/// Finds the grip again on a weapon GLB that already obeys the canonical axes and is in metres
+/// (a [`normalize_weapon_glb`] result turned by hand, or a baked weapon whose raw source is
+/// gone): moves the primary grip onto the handle at the origin and measures its [`WeaponMeta`]
+/// anew. Its length along the long axis is kept as it is.
+pub fn regrip_weapon_glb(
+    bytes: &[u8],
+    class: WeaponClass,
+) -> Result<(Vec<u8>, WeaponMeta), RigError> {
+    let mut mesh = RigidMesh::from_glb(bytes)?;
+    if mesh.positions.is_empty() || mesh.indices.len() < 3 {
+        return Err(RigError::InvalidWeapon {
+            cause: WeaponCause::EmptyMesh,
+        });
+    }
+    let points: Vec<Vec3> = mesh
+        .positions
+        .iter()
+        .copied()
+        .map(Vec3::from_array)
+        .collect();
+    let profile = build_slice_profile(&points, &mesh.indices, class)?;
+    let length_m = profile.extent();
+    let grip = find_grip_origin(class, &profile, &points, length_m);
+    let baked: Vec<Vec3> = points.iter().map(|point| *point - grip).collect();
+    for (slot, point) in mesh.positions.iter_mut().zip(baked.iter()) {
+        *slot = point.to_array();
+    }
+    let baked_profile = build_slice_profile(&baked, &mesh.indices, class)?;
+    let meta = build_weapon_meta(class, length_m, &baked, &baked_profile);
+    let packed = pack_rigid_mesh_glb(&mesh)?;
+    Ok((packed, meta))
+}
+
+/// What the grips of a baked weapon sit on, read from its mesh ([`measure_weapon_handle`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HandleFit {
+    /// Whether the main hand closes on a handle-like stretch: a hand's width no thicker than
+    /// the weapon's handle allows, inside the mesh. `false` for a class with no handle.
+    pub primary_on_handle: bool,
+    /// The same for the off hand; `None` when the weapon has no off-hand grip.
+    pub secondary_on_handle: Option<bool>,
+    /// The mesh's own [`WeaponMeta::primary_handle_half_m`].
+    pub primary_handle_half_m: Option<[f32; 2]>,
+    /// The mesh's own [`WeaponMeta::secondary_handle_half_m`].
+    pub secondary_handle_half_m: Option<[f32; 2]>,
+    /// The mesh's own [`WeaponMeta::handle_run_m`].
+    pub handle_run_m: Option<[f32; 2]>,
+}
+
+/// Measures the handle of a baked weapon GLB (canonical axes, metres) at the grips `meta` gives
+/// it, without moving anything: whether each hand closes on a handle-like stretch and the
+/// handle sizes there. A decimated or hand-edited mesh is checked against its manifest with it.
+pub fn measure_weapon_handle(bytes: &[u8], meta: &WeaponMeta) -> Result<HandleFit, RigError> {
+    let mesh = RigidMesh::from_glb(bytes)?;
+    if mesh.positions.is_empty() || mesh.indices.len() < 3 {
+        return Err(RigError::InvalidWeapon {
+            cause: WeaponCause::EmptyMesh,
+        });
+    }
+    let points: Vec<Vec3> = mesh
+        .positions
+        .iter()
+        .copied()
+        .map(Vec3::from_array)
+        .collect();
+    let class = meta.class;
+    let profile = build_slice_profile(&points, &mesh.indices, class)?;
+    let Some(handle) = Handle::new(class, &profile, profile.extent()) else {
+        return Ok(HandleFit {
+            primary_on_handle: false,
+            secondary_on_handle: None,
+            primary_handle_half_m: None,
+            secondary_handle_half_m: None,
+            handle_run_m: None,
+        });
+    };
+    let primary = profile.bin_at(primary_coord(Vec3::from_array(meta.primary_grip_m), class));
+    let secondary = meta
+        .secondary_grip_m
+        .map(|offset_m| profile.bin_at(profile.slice_primary(primary) + offset_m));
+    Ok(HandleFit {
+        primary_on_handle: handle.is_on_handle(primary),
+        secondary_on_handle: secondary.map(|bin| handle.is_on_handle(bin)),
+        primary_handle_half_m: handle.handle_half_m(primary, 1.0),
+        secondary_handle_half_m: secondary.and_then(|bin| handle.handle_half_m(bin, 1.0)),
+        handle_run_m: handle.run(primary),
+    })
 }
 
 struct PcaResult {
@@ -538,6 +673,10 @@ struct SliceProfile {
     c_x: [f32; SLICE_COUNT],
     c_y: [f32; SLICE_COUNT],
     c_z: [f32; SLICE_COUNT],
+    /// Per slice, the `[low, high]` stretch across `X` of every triangle's part inside it.
+    spans_x: Vec<Vec<[f32; 2]>>,
+    /// The same across the other cross axis ([`cross_coords`]).
+    spans_c: Vec<Vec<[f32; 2]>>,
 }
 
 impl SliceProfile {
@@ -549,6 +688,119 @@ impl SliceProfile {
     fn extent(&self) -> f32 {
         self.primary_max - self.primary_min
     }
+
+    fn slice_length(&self) -> f32 {
+        self.extent() / SLICE_COUNT as f32
+    }
+
+    /// The slice holding primary coordinate `along`.
+    fn bin_at(&self, along: f32) -> usize {
+        let share = ((along - self.primary_min) / self.extent()).clamp(0.0, 1.0);
+        ((share * SLICE_COUNT as f32).floor() as usize).min(SLICE_COUNT - 1)
+    }
+
+    /// The thickness profile: each slice's section, whole and as its core, parts further apart
+    /// than `gap` (profile units) counting as separate.
+    fn sections(&self, gap: f32) -> Sections {
+        let mut whole = [None; SLICE_COUNT];
+        let mut core = [None; SLICE_COUNT];
+        for bin in 0..SLICE_COUNT {
+            let (spans_x, spans_c) = (&self.spans_x[bin], &self.spans_c[bin]);
+            let (Some((whole_x, _)), Some((whole_c, shadow_c))) =
+                (merged_extents(spans_x, gap), merged_extents(spans_c, gap))
+            else {
+                continue;
+            };
+            whole[bin] = Some(Section {
+                x: whole_x,
+                c: whole_c,
+            });
+            // A part standing off the handle can bridge its shadow on one axis and not on the
+            // other, so each axis's core is taken among the parts that lie in the other's.
+            let beside = |spans: &[[f32; 2]], others: &[[f32; 2]], run: [f32; 2]| {
+                let kept: Vec<[f32; 2]> = spans
+                    .iter()
+                    .zip(others)
+                    .filter(|(_, other)| other[0] <= run[1] + gap && other[1] >= run[0] - gap)
+                    .map(|(span, _)| *span)
+                    .collect();
+                merged_extents(&kept, gap).map(|(_, core)| core)
+            };
+            let Some(core_x) = beside(spans_x, spans_c, shadow_c) else {
+                continue;
+            };
+            let Some(core_c) = beside(spans_c, spans_x, core_x) else {
+                continue;
+            };
+            core[bin] = Some(Section {
+                x: core_x,
+                c: core_c,
+            });
+        }
+        Sections {
+            slice_length: self.slice_length(),
+            whole,
+            core,
+        }
+    }
+}
+
+/// One slice's cross-section: its `[low, high]` extent across `X` and across the other cross
+/// axis ([`cross_coords`]).
+#[derive(Debug, Clone, Copy)]
+struct Section {
+    x: [f32; 2],
+    c: [f32; 2],
+}
+
+impl Section {
+    fn widths(self) -> [f32; 2] {
+        [self.x[1] - self.x[0], self.c[1] - self.c[0]]
+    }
+
+    fn centre(self) -> [f32; 2] {
+        [0.5 * (self.x[0] + self.x[1]), 0.5 * (self.c[0] + self.c[1])]
+    }
+
+    /// What a hand has to close around: the wider of the two extents.
+    fn thickness(self) -> f32 {
+        let [across_x, across_c] = self.widths();
+        across_x.max(across_c)
+    }
+}
+
+/// A weapon's thickness profile: the section of each of its [`SLICE_COUNT`] slices (`None` where
+/// a slice cuts nothing).
+struct Sections {
+    slice_length: f32,
+    /// Everything the slice cuts.
+    whole: [Option<Section>; SLICE_COUNT],
+    /// The widest part of the slice's shadow on each cross axis with no open gap in it: the
+    /// handle itself where a knuckle bow or trigger guard stands off it.
+    core: [Option<Section>; SLICE_COUNT],
+}
+
+/// The `(whole, core)` extents of a set of `[low, high]` stretches: all of them, and the widest
+/// run of them with no gap wider than `gap`.
+fn merged_extents(stretches: &[[f32; 2]], gap: f32) -> Option<([f32; 2], [f32; 2])> {
+    let mut sorted = stretches.to_vec();
+    sorted.sort_by(|lhs, rhs| lhs[0].total_cmp(&rhs[0]));
+    let mut run = *sorted.first()?;
+    let whole_low = run[0];
+    let mut whole_high = run[1];
+    let mut core = run;
+    for stretch in &sorted[1..] {
+        if stretch[0] <= run[1] + gap {
+            run[1] = run[1].max(stretch[1]);
+        } else {
+            run = *stretch;
+        }
+        if run[1] - run[0] > core[1] - core[0] {
+            core = run;
+        }
+        whole_high = whole_high.max(stretch[1]);
+    }
+    Some(([whole_low, whole_high], core))
 }
 
 fn primary_coord(point: Vec3, class: WeaponClass) -> f32 {
@@ -556,6 +808,15 @@ fn primary_coord(point: Vec3, class: WeaponClass) -> f32 {
         point.z
     } else {
         point.y
+    }
+}
+
+/// A point's two coordinates across the long axis: `(x, z)`, or `(x, y)` for a `Crossbow`.
+fn cross_coords(point: Vec3, class: WeaponClass) -> (f32, f32) {
+    if class == WeaponClass::Crossbow {
+        (point.x, point.y)
+    } else {
+        (point.x, point.z)
     }
 }
 
@@ -588,6 +849,8 @@ fn build_slice_profile(
     for &pt in points {
         push_sample(pt);
     }
+    let mut spans_x: Vec<Vec<[f32; 2]>> = vec![Vec::new(); SLICE_COUNT];
+    let mut spans_c: Vec<Vec<[f32; 2]>> = vec![Vec::new(); SLICE_COUNT];
     // Sample edges of triangles that span multiple slices so sparse synthetic meshes fill bins.
     for tri in indices.as_chunks::<3>().0 {
         let verts = [
@@ -595,6 +858,46 @@ fn build_slice_profile(
             points[tri[1] as usize],
             points[tri[2] as usize],
         ];
+        let along = verts.map(|vert| primary_coord(vert, class));
+        let slice_of = |coord: f32| {
+            let share = ((coord - p_min) / span).clamp(0.0, 1.0);
+            ((share * SLICE_COUNT as f32).floor() as usize).min(SLICE_COUNT - 1)
+        };
+        let first = slice_of(along[0].min(along[1]).min(along[2]));
+        let last = slice_of(along[0].max(along[1]).max(along[2]));
+        for bin in first..=last {
+            // The triangle's part inside the slice is convex, so its extent is that of its
+            // corners: the triangle's own inside the slice and its edges' cuts by the two faces.
+            let floor = p_min + span * bin as f32 / SLICE_COUNT as f32;
+            let ceiling = if bin + 1 == SLICE_COUNT {
+                p_max
+            } else {
+                p_min + span * (bin + 1) as f32 / SLICE_COUNT as f32
+            };
+            let mut across_x = [f32::INFINITY, f32::NEG_INFINITY];
+            let mut across_c = [f32::INFINITY, f32::NEG_INFINITY];
+            let mut take = |corner: Vec3| {
+                let (x, c) = cross_coords(corner, class);
+                across_x = [across_x[0].min(x), across_x[1].max(x)];
+                across_c = [across_c[0].min(c), across_c[1].max(c)];
+            };
+            for start in 0..3 {
+                let end = (start + 1) % 3;
+                if along[start] >= floor && along[start] <= ceiling {
+                    take(verts[start]);
+                }
+                for face in [floor, ceiling] {
+                    let (before, after) = (along[start] - face, along[end] - face);
+                    if before * after < 0.0 {
+                        take(verts[start].lerp(verts[end], before / (before - after)));
+                    }
+                }
+            }
+            if across_x[0] <= across_x[1] {
+                spans_x[bin].push(across_x);
+                spans_c[bin].push(across_c);
+            }
+        }
         for (a, b) in [
             (verts[0], verts[1]),
             (verts[1], verts[2]),
@@ -686,6 +989,8 @@ fn build_slice_profile(
         c_x,
         c_y,
         c_z,
+        spans_x,
+        spans_c,
     })
 }
 
@@ -854,8 +1159,228 @@ fn needs_front_flip(
     }
 }
 
-fn find_grip_origin(class: WeaponClass, profile: &SliceProfile, points: &[Vec3]) -> Vec3 {
-    if class == WeaponClass::Shield {
+/// Where hands can close on a weapon of one class: its thickness profile, the band its main
+/// hand is sought in and a hand's reach in slices.
+struct Handle {
+    class: WeaponClass,
+    sections: Sections,
+    band: (usize, usize),
+    /// Slices a hand covers either side of its centre slice.
+    half: usize,
+    /// Least slices between the centre slices of two hands that do not overlap.
+    apart: usize,
+}
+
+impl Handle {
+    /// The handle of a weapon `length_m` long whose mesh `profile` slices; `None` for a class
+    /// that is not held by a handle (`Shield`).
+    fn new(class: WeaponClass, profile: &SliceProfile, length_m: f32) -> Option<Self> {
+        let (s_min, s_max) = class.grip_search_band()?;
+        let units_per_metre = profile.extent() / length_m;
+        let sections = profile.sections(GUARD_GAP_M * units_per_metre);
+        let hand_run = HAND_WIDTH_M.min(HAND_MOST_LENGTH_SHARE * length_m) * units_per_metre;
+        let hand_slices = hand_run / sections.slice_length;
+        Some(Self {
+            class,
+            sections,
+            band: (band_start(s_min), band_end(s_max)),
+            half: (0.5 * hand_slices).floor() as usize,
+            apart: (hand_slices.ceil() as usize).max(1),
+        })
+    }
+
+    /// The sections a hand has to close on. A blade's guard may wrap the hand (a knuckle bow,
+    /// quillons curling down) and a stock carries a trigger guard, so those classes are held by
+    /// the handle's core; a hafted weapon's hand stays clear of everything its head hangs
+    /// around the haft.
+    fn held(&self) -> &[Option<Section>; SLICE_COUNT] {
+        match self.class {
+            WeaponClass::OneHandedBlade
+            | WeaponClass::TwoHandedBlade
+            | WeaponClass::Dagger
+            | WeaponClass::Crossbow => &self.sections.core,
+            WeaponClass::OneHandedHafted
+            | WeaponClass::TwoHandedHafted
+            | WeaponClass::Polearm
+            | WeaponClass::Bow
+            | WeaponClass::Staff
+            | WeaponClass::Wand
+            | WeaponClass::Shield
+            | WeaponClass::Thrown => &self.sections.whole,
+        }
+    }
+
+    /// The slice the class's main hand goes to when the handle allows it: under the guard for
+    /// blades and thrown weapons, else the class's usual share of the length.
+    fn preferred(&self) -> usize {
+        match self.class {
+            WeaponClass::OneHandedBlade
+            | WeaponClass::TwoHandedBlade
+            | WeaponClass::Dagger
+            | WeaponClass::Thrown => self.band.1,
+            WeaponClass::OneHandedHafted => band_bin(0.22),
+            WeaponClass::TwoHandedHafted | WeaponClass::Polearm => band_bin(0.54),
+            WeaponClass::Bow | WeaponClass::Shield => band_bin(0.50),
+            WeaponClass::Staff => band_bin(0.52),
+            WeaponClass::Wand => band_bin(0.14),
+            WeaponClass::Crossbow => band_bin(0.28),
+        }
+    }
+
+    /// Thickness of the thickest slice under a hand centred on slice `centre`; `None` when the
+    /// hand hangs off an end or over a slice that cuts nothing.
+    fn thickness(&self, centre: usize) -> Option<f32> {
+        let first = centre.checked_sub(self.half)?;
+        let last = centre + self.half;
+        if last >= SLICE_COUNT {
+            return None;
+        }
+        let held = self.held();
+        (first..=last).try_fold(0.0_f32, |most, bin| Some(most.max(held[bin]?.thickness())))
+    }
+
+    /// The handle's own `(widths, centre)` under a hand centred on slice `centre`: the middle
+    /// value of the slices' cores, across `X` and across the other cross axis.
+    fn core(&self, centre: usize) -> Option<([f32; 2], [f32; 2])> {
+        let first = centre.saturating_sub(self.half);
+        let last = (centre + self.half).min(SLICE_COUNT - 1);
+        let cores: Vec<Section> = (first..=last)
+            .filter_map(|bin| self.sections.core[bin])
+            .collect();
+        if cores.is_empty() {
+            return None;
+        }
+        let middle = |value: fn(Section) -> f32| {
+            let mut values: Vec<f32> = cores.iter().copied().map(value).collect();
+            values.sort_by(f32::total_cmp);
+            values[values.len() / 2]
+        };
+        Some((
+            [
+                middle(|section| section.widths()[0]),
+                middle(|section| section.widths()[1]),
+            ],
+            [
+                middle(|section| section.centre()[0]),
+                middle(|section| section.centre()[1]),
+            ],
+        ))
+    }
+
+    fn handle_half_m(&self, centre: usize, units_per_metre: f32) -> Option<[f32; 2]> {
+        let (widths, _) = self.core(centre)?;
+        Some(widths.map(|width| 0.5 * width / units_per_metre))
+    }
+
+    fn is_round(&self, centre: usize) -> bool {
+        self.core(centre).is_some_and(|([across_x, across_c], _)| {
+            across_x.max(across_c) <= HANDLE_ROUND_RATIO * across_x.min(across_c)
+        })
+    }
+
+    /// The thinnest hand-wide stretch whose centre lies in the class's band.
+    fn thinnest(&self) -> Option<f32> {
+        (self.band.0..=self.band.1)
+            .filter_map(|centre| self.thickness(centre))
+            .min_by(f32::total_cmp)
+    }
+
+    /// The thickest a handle-like slice of this weapon is.
+    fn limit(&self) -> Option<f32> {
+        Some(HANDLE_SLACK * self.thinnest()?)
+    }
+
+    /// Whether a hand centred on slice `centre` closes on a handle-like stretch.
+    fn is_on_handle(&self, centre: usize) -> bool {
+        match (self.thickness(centre), self.limit()) {
+            (Some(thickness), Some(limit)) => thickness <= limit,
+            _ => false,
+        }
+    }
+
+    /// The best of `centres` for a hand wanted on slice `wanted`: among the handle-like ones,
+    /// the roughly round ones when there are any, the one that is nearest, a thicker stretch
+    /// counting as further by `thickness_weight` (see [`GRIP_THICKNESS_WEIGHT`]).
+    fn choose(
+        &self,
+        centres: impl Iterator<Item = usize>,
+        wanted: usize,
+        thickness_weight: f32,
+    ) -> Option<usize> {
+        let thinnest = self.thinnest()?;
+        let on_handle: Vec<(usize, f32)> = centres
+            .filter_map(|centre| Some((centre, self.thickness(centre)?)))
+            .filter(|(_, thickness)| *thickness <= HANDLE_SLACK * thinnest)
+            .collect();
+        let round: Vec<(usize, f32)> = on_handle
+            .iter()
+            .copied()
+            .filter(|(centre, _)| self.is_round(*centre))
+            .collect();
+        let choices = if round.is_empty() { on_handle } else { round };
+        let cost = |(centre, thickness): (usize, f32)| {
+            centre.abs_diff(wanted) as f32 / SLICE_COUNT as f32
+                + thickness_weight * (thickness / thinnest - 1.0).max(0.0)
+        };
+        choices
+            .into_iter()
+            .min_by(|lhs, rhs| cost(*lhs).total_cmp(&cost(*rhs)))
+            .map(|(centre, _)| centre)
+    }
+
+    /// The main hand's centre slice: the best handle-like stretch of the band for where the
+    /// class holds a weapon, or that place itself when the band has none.
+    fn primary(&self) -> usize {
+        let preferred = self.preferred();
+        self.choose(self.band.0..=self.band.1, preferred, GRIP_THICKNESS_WEIGHT)
+            .unwrap_or(preferred)
+    }
+
+    /// The off hand's centre slice for a main hand on slice `primary`: on the side `wanted`
+    /// (slices from the main hand, signed) points to and clear of the main hand, the
+    /// handle-like stretch nearest it (the arms' reach sets the spacing, so thickness does not
+    /// move it); the thinnest stretch there when none is handle-like.
+    fn secondary(&self, primary: usize, wanted: f32) -> Option<usize> {
+        let centres = if wanted < 0.0 {
+            0..=primary.checked_sub(self.apart)?
+        } else {
+            primary + self.apart..=SLICE_COUNT - 1
+        };
+        let wanted_bin = (primary as f32 + wanted)
+            .round()
+            .clamp(0.0, (SLICE_COUNT - 1) as f32) as usize;
+        self.choose(centres.clone(), wanted_bin, 0.0).or_else(|| {
+            centres
+                .filter_map(|centre| Some((centre, self.thickness(centre)?)))
+                .min_by(|lhs, rhs| lhs.1.total_cmp(&rhs.1))
+                .map(|(centre, _)| centre)
+        })
+    }
+
+    /// How far the handle stays handle-like from the centre of slice `primary`, in profile
+    /// units: `[toward the butt, toward the tip]`.
+    fn run(&self, primary: usize) -> Option<[f32; 2]> {
+        let limit = self.limit()?;
+        let held = self.held();
+        let is_handle =
+            |bin: &usize| held[*bin].is_some_and(|section| section.thickness() <= limit);
+        let below = (0..primary).rev().take_while(is_handle).count();
+        let above = (primary + 1..SLICE_COUNT).take_while(is_handle).count();
+        let length = self.sections.slice_length;
+        Some([(below as f32 + 0.5) * length, (above as f32 + 0.5) * length])
+    }
+}
+
+/// The primary grip of a weapon `length_m` long, in the space of `points` (the canonical axes,
+/// any scale): the centre of the handle where the class's main hand closes on it.
+fn find_grip_origin(
+    class: WeaponClass,
+    profile: &SliceProfile,
+    points: &[Vec3],
+    length_m: f32,
+) -> Vec3 {
+    let Some(handle) = Handle::new(class, profile, length_m) else {
+        // A shield rides its inner back face: the centre of the face against the forearm.
         let mut sum_x = 0.0_f32;
         let mut sum_y = 0.0_f32;
         let mut min_z = f32::INFINITY;
@@ -866,71 +1391,20 @@ fn find_grip_origin(class: WeaponClass, profile: &SliceProfile, points: &[Vec3])
         }
         let inv = 1.0 / points.len() as f32;
         return Vec3::new(sum_x * inv, sum_y * inv, min_z);
-    }
-
-    let (s_min, s_max) = class.grip_search_band().unwrap_or((0.10, 0.30));
-    let b0 = band_start(s_min);
-    let b1 = band_end(s_max);
-
-    let bin = match class {
-        WeaponClass::OneHandedBlade | WeaponClass::Dagger | WeaponClass::Thrown => {
-            let min_bin = argmin_in_band(&profile.r_smooth, b0, b1);
-            let min_r = profile.r_smooth[min_bin];
-            let biased_two = (min_bin + 2).min(b1);
-            let biased_one = (min_bin + 1).min(b1);
-            if profile.r_smooth[biased_two] <= min_r * 1.45 {
-                biased_two
-            } else if profile.r_smooth[biased_one] <= min_r * 1.45 {
-                biased_one
-            } else {
-                min_bin
-            }
-        }
-        WeaponClass::TwoHandedBlade => {
-            let valley_start = band_start(0.06);
-            let min_bin = argmin_in_band(&profile.r_smooth, valley_start, b1);
-            let min_r = profile.r_smooth[min_bin];
-            let valley_bins: Vec<usize> = (valley_start..=b1)
-                .filter(|&idx| profile.r_smooth[idx] <= min_r * 1.15)
-                .collect();
-            if valley_bins.is_empty() {
-                min_bin
-            } else {
-                // Upper quarter of the hilt valley (dominant hand sits just below crossguard).
-                let pick = (valley_bins.len() * 3) / 4;
-                valley_bins[pick.min(valley_bins.len() - 1)]
-            }
-        }
-        WeaponClass::OneHandedHafted => {
-            let (min_bin, is_flat) = band_waist_or_flat(&profile.r_smooth, b0, b1);
-            if is_flat { band_bin(0.22) } else { min_bin }
-        }
-        WeaponClass::TwoHandedHafted | WeaponClass::Polearm => {
-            let (min_bin, is_flat) = band_waist_or_flat(&profile.r_smooth, b0, b1);
-            if is_flat { band_bin(0.54) } else { min_bin }
-        }
-        WeaponClass::Bow => argmin_tie_broken(&profile.r_smooth, b0, b1, band_bin(0.50)),
-        WeaponClass::Staff => {
-            let (min_bin, is_flat) = band_waist_or_flat(&profile.r_smooth, b0, b1);
-            if is_flat { band_bin(0.52) } else { min_bin }
-        }
-        WeaponClass::Wand => argmin_tie_broken(&profile.r_smooth, b0, b1, band_bin(0.14)),
-        WeaponClass::Crossbow => argmin_tie_broken(&profile.r_smooth, b0, b1, band_bin(0.28)),
-        WeaponClass::Shield => unreachable!(),
     };
 
+    let bin = handle.primary();
+    let along = profile.slice_primary(bin);
     if class == WeaponClass::Crossbow {
-        Vec3::new(
-            profile.c_x[bin],
-            profile.c_y[bin],
-            profile.slice_primary(bin),
-        )
+        let [x, y] = handle
+            .core(bin)
+            .map_or([profile.c_x[bin], profile.c_y[bin]], |(_, centre)| centre);
+        Vec3::new(x, y, along)
     } else {
-        Vec3::new(
-            profile.c_x[bin],
-            profile.slice_primary(bin),
-            profile.c_z[bin],
-        )
+        let [x, z] = handle
+            .core(bin)
+            .map_or([profile.c_x[bin], profile.c_z[bin]], |(_, centre)| centre);
+        Vec3::new(x, along, z)
     }
 }
 
@@ -949,7 +1423,7 @@ fn build_weapon_meta(
         max_z = max_z.max(pt.z);
     }
 
-    let secondary_grip_m = match class {
+    let wanted_secondary_m = match class {
         WeaponClass::TwoHandedBlade => {
             let raw = class.default_secondary_grip_m().unwrap_or(-0.18);
             let low = (min_y + 0.03).min(-0.04);
@@ -961,7 +1435,7 @@ fn build_weapon_meta(
             Some(raw.clamp(low, -0.12))
         }
         WeaponClass::Polearm => {
-            let raw = -(0.28 * length_m).min(0.65);
+            let raw = class.default_secondary_grip_m().unwrap_or(-0.55);
             let low = (min_y + 0.06).min(-0.18);
             Some(raw.clamp(low, -0.18))
         }
@@ -977,6 +1451,20 @@ fn build_weapon_meta(
         }
         _ => None,
     };
+    // The mesh is in metres here, so slices and metres convert by the slice length alone.
+    let handle = Handle::new(class, profile, profile.extent());
+    let slice_length_m = profile.slice_length();
+    let grip_bin = profile.bin_at(0.0);
+    let secondary_bin = wanted_secondary_m.and_then(|wanted_m| {
+        handle
+            .as_ref()?
+            .secondary(grip_bin, wanted_m / slice_length_m)
+    });
+    let secondary_grip_m = match secondary_bin {
+        Some(bin) => Some((bin as f32 - grip_bin as f32) * slice_length_m),
+        None => wanted_secondary_m,
+    };
+    let handle_half_m = |bin: usize| handle.as_ref()?.handle_half_m(bin, 1.0);
 
     let tip_offset_m = match class {
         WeaponClass::Bow => [0.0, 0.04_f32.min(max_y * 0.25), 0.06],
@@ -1057,6 +1545,9 @@ fn build_weapon_meta(
         length_m,
         primary_grip_m: [0.0, 0.0, 0.0],
         secondary_grip_m,
+        primary_handle_half_m: handle_half_m(grip_bin),
+        secondary_handle_half_m: secondary_bin.and_then(handle_half_m),
+        handle_run_m: handle.as_ref().and_then(|handle| handle.run(grip_bin)),
         tip_offset_m,
         blade_base_m,
         bowstring_top_m,
@@ -1072,7 +1563,7 @@ fn build_weapon_meta(
 /// Packs a single flattened [`RigidMesh`] into a self-contained, 4-byte-aligned glTF 2.0 GLB with
 /// identity node transform, float32 vertex attributes, updated `POSITION` `min`/`max` bounds, and
 /// any embedded PBR textures.
-pub(crate) fn pack_rigid_mesh_glb(mesh: &RigidMesh) -> Result<Vec<u8>, RigError> {
+pub fn pack_rigid_mesh_glb(mesh: &RigidMesh) -> Result<Vec<u8>, RigError> {
     let mut binary = Vec::new();
     let mut buffer_views = Vec::new();
     let mut accessors = Vec::new();
@@ -1159,6 +1650,8 @@ pub(crate) fn pack_rigid_mesh_glb(mesh: &RigidMesh) -> Result<Vec<u8>, RigError>
 
     let mut pbr = Map::new();
     pbr.insert("baseColorFactor".to_owned(), json!(mesh.base_colour_factor));
+    pbr.insert("metallicFactor".to_owned(), json!(mesh.metallic_factor));
+    pbr.insert("roughnessFactor".to_owned(), json!(mesh.roughness_factor));
     if let Some(tex) = add_texture(&mesh.base_colour) {
         pbr.insert("baseColorTexture".to_owned(), json!({ "index": tex }));
     }
@@ -1171,7 +1664,19 @@ pub(crate) fn pack_rigid_mesh_glb(mesh: &RigidMesh) -> Result<Vec<u8>, RigError>
     let mut material = Map::new();
     material.insert("pbrMetallicRoughness".to_owned(), Value::Object(pbr));
     if let Some(tex) = add_texture(&mesh.normal_map) {
-        material.insert("normalTexture".to_owned(), json!({ "index": tex }));
+        material.insert(
+            "normalTexture".to_owned(),
+            json!({ "index": tex, "scale": mesh.normal_scale }),
+        );
+    }
+    if let Some(tex) = add_texture(&mesh.occlusion_map) {
+        material.insert(
+            "occlusionTexture".to_owned(),
+            json!({ "index": tex, "strength": mesh.occlusion_strength }),
+        );
+    }
+    if mesh.emissive_factor.iter().any(|&v| v > 0.0) {
+        material.insert("emissiveFactor".to_owned(), json!(mesh.emissive_factor));
     }
 
     let mut root = Map::new();
@@ -1328,27 +1833,4 @@ fn mean_slice(values: &[f32]) -> f32 {
         return 0.0;
     }
     values.iter().sum::<f32>() / values.len() as f32
-}
-
-fn argmin_in_band(values: &[f32; SLICE_COUNT], b0: usize, b1: usize) -> usize {
-    (b0..=b1)
-        .min_by(|&a, &b| values[a].total_cmp(&values[b]))
-        .unwrap_or(b0)
-}
-
-fn band_waist_or_flat(values: &[f32; SLICE_COUNT], b0: usize, b1: usize) -> (usize, bool) {
-    let min_bin = argmin_in_band(values, b0, b1);
-    let min_r = values[min_bin];
-    let max_r = max_slice(&values[b0..=b1]);
-    let is_flat = (max_r - min_r) <= 0.05 * min_r.max(1e-4);
-    (min_bin, is_flat)
-}
-
-fn argmin_tie_broken(values: &[f32; SLICE_COUNT], b0: usize, b1: usize, prefer: usize) -> usize {
-    let min_bin = argmin_in_band(values, b0, b1);
-    let threshold = values[min_bin] * 1.05 + 1e-5;
-    (b0..=b1)
-        .filter(|&idx| values[idx] <= threshold)
-        .min_by_key(|&idx| idx.abs_diff(prefer))
-        .unwrap_or(min_bin)
 }

@@ -1,0 +1,32 @@
+{
+  "id": "mace",
+  "class": "one_handed_hafted",
+  "length_m": 0.68,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.017586604,
+    0.017479423
+  ],
+  "handle_run_m": [
+    0.090485334,
+    0.111776
+  ],
+  "tip_offset_m": [
+    0.0007260435,
+    0.472175,
+    0.1255665
+  ],
+  "blade_base_m": [
+    0.0,
+    0.2951094,
+    0.0
+  ],
+  "grip_cant_deg": 0.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "left_hip"
+}

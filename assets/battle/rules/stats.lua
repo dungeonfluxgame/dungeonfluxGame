@@ -53,7 +53,7 @@ M.describe = describe
 -- or `free_use = "spell_<id>"` (one X/Day pool per spell, built by M.starting_resources); a spell
 -- entry `{ id, level }` is cast at that level (`by_spell[id].level`). Spells with no data are listed
 -- in `missing` and not offered.
-local function monster_spellcasting(source, abilities, proficiency)
+function M.innate_casting(source, abilities, proficiency)
     local block = source.spellcasting
     if not block then return nil end
     local spell_data = require("data.spells")
@@ -132,6 +132,7 @@ function M.monster(kind, source)
     table.sort(listed_skills)
     local stats = {
         source = "monster", ref = kind, name = source.name, page = source.page,
+        body = source.body,
         size = source.size, creature_type = source.creature_type, cr = source.cr, xp = source.xp,
         proficiency = proficiency, ac = source.ac, base_ac = source.ac, speed = source.speed, climb = source.climb,
         fly = source.fly, swim = source.swim, burrow = source.burrow, hover = source.hover or nil,
@@ -148,7 +149,7 @@ function M.monster(kind, source)
         attacks = {}, features = util.copy(source.traits or {}), actions = util.copy(source.actions or {}),
         legendary = util.copy(source.legendary),
     }
-    stats.spellcasting = monster_spellcasting(source, stats.abilities, proficiency)
+    stats.spellcasting = M.innate_casting(source, stats.abilities, proficiency)
     for id, params in pairs(source.reactions or {}) do stats.features[id] = util.copy(params) end
     for _, attack in ipairs(source.attacks) do
         stats.attacks[#stats.attacks + 1] = monster_attack(attack, source.multiattack)
@@ -275,7 +276,26 @@ function M.derive_free_hands(attacks, shield)
     return has_weapon and 1 or 2
 end
 
-function M.hero(class, build_id, level)
+-- An encounter can issue a different kit to a class build. Work on a
+-- private copy before deriving attacks, masteries and starting resources.
+local function equipped(build, class, level, kit)
+    local out = util.copy(build)
+    out.weapons, out.ammunition = {}, {}
+    local training_count = #(build.masteries and build.masteries[level] or {})
+    local trained = {}
+    for _, id in ipairs(kit) do
+        local weapon = assert(weapons[id], "unknown weapon " .. id)
+        assert(M.weapon_proficient(class, id), class .. " lacks training for " .. id)
+        assert(not (build.shield and weapon.properties.two_handed), id .. " requires two hands")
+        out.weapons[id] = weapon.properties.thrown and 6 or 1
+        if weapon.ammunition then out.ammunition[weapon.ammunition] = 20 end
+        if #trained < training_count then trained[#trained + 1] = id end
+    end
+    if training_count > 0 then out.masteries[level] = trained end
+    return out
+end
+
+function M.hero(class, build_id, level, kit)
     local class_data = assert(heroes.classes[class], "unknown class " .. tostring(class))
     build_id = build_id or heroes.default_build[class]
     local build = assert(heroes.builds[class] and heroes.builds[class][build_id],
@@ -284,6 +304,7 @@ function M.hero(class, build_id, level)
     if not build.abilities[level] then
         error("no " .. class .. "/" .. build_id .. " sheet at level " .. level, 2)
     end
+    if kit then build = equipped(build, class, level, kit) end
     local species = assert(heroes.species[build.species], "unknown species " .. tostring(build.species))
     -- Elven or Gnomish Lineage (speed, darkvision) or Fiendish Legacy (resistances), p. 84-86.
     local lineage = build.lineage

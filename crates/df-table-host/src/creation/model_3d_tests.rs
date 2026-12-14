@@ -12,8 +12,8 @@ use df_commerce::margin::{
     DEFAULT_MODEL_3D_MESH_MICRO_USD, DEFAULT_MODEL_3D_RIG_MICRO_USD, ModelKind,
 };
 use df_playground::look::wire::{
-    LockState, LookDraft, LookLockAsk, LookStudioView, LookVersion, PackItem, PackStatus,
-    VersionState,
+    HeroModelFit, HeroModelStage, LockState, LookDraft, LookLockAsk, LookStudioView, LookVersion,
+    PackItem, PackStatus, VersionState,
 };
 use df_table::canvas::Canvas;
 use df_table::kind::KindRegistry;
@@ -23,6 +23,10 @@ use super::model_3d::{
     FalBattleModelAdapter, FalBattleModelConfig, HeroModelPipeline, HeroModelStatus, MeshRequest,
     TriggerOutcome, battle_model_port_from_settings, hero_glb_path, hero_model_status,
     hero_tpose_paths, normalize_glb_facing, species_height_meters,
+};
+use super::rig_fit::{
+    FakeRigFitAdvisor, RigFitAdvisor, RigFitState, RigFitSummary, hero_model_plays_rigged,
+    hero_rig_fit,
 };
 use crate::event_log::EventLog;
 use crate::imagegen::{
@@ -632,6 +636,114 @@ async fn fal_adapter_loopback_fixture_submits_polls_and_downloads_oriented_glb()
 }
 
 #[tokio::test]
+async fn fal_adapter_single_view_requests_pbr_and_prefers_pbr_model_url() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let raw_glb = synthetic_plus_x_glb();
+    let glb_for_server = raw_glb.clone();
+
+    let server = tokio::spawn(async move {
+        for step in 0..4usize {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = socket.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                buffer.extend_from_slice(&chunk[..n]);
+                if let Some(end) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&buffer[..end]);
+                    let content_len = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if buffer.len() >= end + 4 + content_len {
+                        break;
+                    }
+                }
+            }
+            let req = String::from_utf8_lossy(&buffer);
+            let (content_type, body): (&str, Vec<u8>) = match step {
+                0 => {
+                    assert!(req.starts_with("POST /tripo3d/h3.5/image-to-3d "));
+                    let (_, raw_body) = req.split_once("\r\n\r\n").unwrap();
+                    let payload: serde_json::Value = serde_json::from_str(raw_body).unwrap();
+                    assert_eq!(payload["texture"], true);
+                    assert_eq!(payload["pbr"], true);
+                    (
+                        "application/json",
+                        serde_json::json!({
+                            "request_id": "req-pbr",
+                            "status_url": format!("http://{address}/status/req-pbr"),
+                            "response_url": format!("http://{address}/result/req-pbr"),
+                        })
+                        .to_string()
+                        .into_bytes(),
+                    )
+                }
+                1 => {
+                    assert!(req.starts_with("GET /status/req-pbr "));
+                    (
+                        "application/json",
+                        serde_json::json!({ "status": "COMPLETED" })
+                            .to_string()
+                            .into_bytes(),
+                    )
+                }
+                2 => {
+                    assert!(req.starts_with("GET /result/req-pbr "));
+                    (
+                        "application/json",
+                        serde_json::json!({
+                            "model_mesh": { "url": "https://v3.fal.media/files/hero/plain.glb" },
+                            "pbr_model": { "url": "https://v3.fal.media/files/hero/pbr.glb" }
+                        })
+                        .to_string()
+                        .into_bytes(),
+                    )
+                }
+                _ => {
+                    assert!(req.starts_with("GET /files/hero/pbr.glb "));
+                    ("model/gltf-binary", glb_for_server.clone())
+                }
+            };
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(header.as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+        }
+    });
+
+    let config = FalBattleModelConfig::loopback_fixture(address, "test-fal-key", false).unwrap();
+    let adapter = FalBattleModelAdapter::new(config);
+    let output = adapter
+        .generate_mesh(
+            &MeshRequest {
+                hero_id: 9,
+                front_image_bytes: valid_png_bytes(16, 24),
+                front_mime: "image/png".to_owned(),
+                back_image_bytes: None,
+                back_mime: None,
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(output.glb_bytes, raw_glb);
+}
+
+#[tokio::test]
 async fn mesh_provider_failure_releases_reservation_and_persists_failed_reason() {
     let host = setup_locked_hero(None).await;
     host.app.spend().set_account_balance("payer-1", 5_000_000);
@@ -745,6 +857,7 @@ async fn look_studio_lock_in_triggers_async_3d_model_pipeline_end_to_end() {
             lock: None,
             has_hero: true,
             no_picture: None,
+            model: None,
         },
         "read_details": [],
     });
@@ -800,4 +913,211 @@ async fn look_studio_lock_in_triggers_async_3d_model_pipeline_end_to_end() {
     assert!(hero_glb_path(app.players_dir(), hero_id).is_file());
     assert_eq!(fake_port.mesh_calls().len(), 1);
     assert_eq!(fake_port.rig_calls().len(), 1);
+
+    // The phone's view of the studio says where the model stands: here one whose skeleton did
+    // not fit (these assets hold no convention table), so the hero is a standee in battle.
+    let view = studio.view(&app, 1).await.expect("the studio reads");
+    assert_eq!(
+        view.model,
+        Some(HeroModelStage::Ready {
+            fit: Some(HeroModelFit::FellBack)
+        })
+    );
+}
+
+#[test]
+fn every_model_status_is_told_to_the_phone_as_one_stage() {
+    let ready = |rigged: bool, state: Option<RigFitState>| HeroModelStatus::Ready {
+        glb_file: "hero-1.glb".to_owned(),
+        tpose_front: "front.png".to_owned(),
+        tpose_back: None,
+        height_m: None,
+        hip_height_m: None,
+        rigged,
+        rig_fit: state.map(|state| {
+            Box::new(RigFitSummary {
+                state,
+                source: None,
+                warnings: Vec::new(),
+                failed: Vec::new(),
+                fit_file: None,
+                advisor: "off".to_owned(),
+                advisor_rounds: 0,
+                fell_back_because: None,
+                ms: 0,
+            })
+        }),
+    };
+    let told = |fit| HeroModelStage::Ready { fit };
+    let failed = HeroModelStatus::Failed {
+        reason: "mesh_failed".to_owned(),
+    };
+    for (status, stage) in [
+        (HeroModelStatus::Pending, HeroModelStage::Generating),
+        (HeroModelStatus::GeneratingTpose, HeroModelStage::Generating),
+        (HeroModelStatus::GeneratingMesh, HeroModelStage::Generating),
+        (HeroModelStatus::Rigging, HeroModelStage::Rigging),
+        (HeroModelStatus::FittingRig, HeroModelStage::FittingRig),
+        (
+            HeroModelStatus::AdvisingRigFit,
+            HeroModelStage::AdvisingRigFit,
+        ),
+        (failed, HeroModelStage::Failed),
+        // Made before rigs were fitted, and made with no skeleton at all.
+        (ready(true, None), told(None)),
+        (ready(false, None), told(Some(HeroModelFit::FellBack))),
+    ] {
+        assert_eq!(status.stage(), stage, "{status:?}");
+    }
+    for state in RigFitState::ALL {
+        let fit = HeroModelFit::from_key(state.key()).expect("the phone has the state");
+        assert_eq!(ready(true, Some(state)).stage(), told(Some(fit)));
+    }
+}
+
+/// Puts the battle's convention table where the host's assets hold it, as a real host has it.
+fn install_conventions(host: &TestHost) {
+    let models = host
+        .app
+        .playground()
+        .files()
+        .assets()
+        .join("battle")
+        .join("models");
+    std::fs::create_dir_all(&models).expect("models dir");
+    std::fs::write(
+        models.join("skeletons.json"),
+        super::rig_fit_tests::skeletons_json(),
+    )
+    .expect("writes the table");
+}
+
+/// Runs the pipeline for `host`'s hero with a rigging provider that returns `rig_glb`.
+async fn run_with_rig(
+    host: &TestHost,
+    rig_glb: Vec<u8>,
+    advisor: Option<Arc<FakeRigFitAdvisor>>,
+) -> RigFitSummary {
+    let generator = Arc::new(ImageGenerator::new(Arc::new(StubImageBackend::ok())));
+    let port = Arc::new(FakeBattleModelAdapter::new(synthetic_plus_x_glb()).with_rig_glb(rig_glb));
+    let mut pipeline = HeroModelPipeline::new(generator, port as Arc<dyn BattleModelPort>);
+    if let Some(advisor) = advisor {
+        pipeline = pipeline.with_rig_advisor(advisor as Arc<dyn RigFitAdvisor>);
+    }
+    let record = Arc::new(pipeline)
+        .run_hero_model_now(&host.app, Some(1), host.hero_id)
+        .await;
+    assert_eq!(
+        hero_model_status(host.app.players_dir(), host.hero_id).as_ref(),
+        Some(&record)
+    );
+    let HeroModelStatus::Ready {
+        rigged: true,
+        rig_fit: Some(summary),
+        ..
+    } = record.status
+    else {
+        panic!("expected a rigged Ready status with its rig fit, got {record:?}");
+    };
+    *summary
+}
+
+#[tokio::test]
+async fn a_rigged_model_is_fitted_and_its_status_and_stored_fit_say_how() {
+    let host = setup_locked_hero(None).await;
+    install_conventions(&host);
+    let rig_glb = super::rig_fit_tests::fitting_glb();
+    let summary = run_with_rig(&host, rig_glb.clone(), None).await;
+    let players_dir = host.app.players_dir();
+
+    assert_eq!(summary.state, RigFitState::Fitted);
+    assert_eq!(
+        summary.source,
+        Some(df_rig::FitSource::Convention {
+            name: "mixamo".to_owned()
+        })
+    );
+    assert!(summary.warnings.is_empty() && summary.failed.is_empty());
+    assert_eq!(
+        (summary.advisor.as_str(), summary.advisor_rounds),
+        ("off", 0)
+    );
+    assert_eq!(
+        summary.fit_file,
+        Some(format!("hero-{}.rigfit.json", host.hero_id))
+    );
+    let stored = hero_rig_fit(players_dir, host.hero_id).expect("the fit is stored");
+    assert!(stored.passes());
+    let height_m = stored.measures.expect("measured").body.height_m;
+    assert!((height_m - species_height_meters("dwarf")).abs() < 1e-6);
+    assert!(hero_model_plays_rigged(players_dir, host.hero_id));
+    let glb = std::fs::read(hero_glb_path(players_dir, host.hero_id)).expect("the model is stored");
+    assert_eq!(glb, rig_glb);
+}
+
+#[tokio::test]
+async fn a_rig_that_does_not_fit_is_advised_and_stored_as_the_battle_reads_it() {
+    let host = setup_locked_hero(None).await;
+    install_conventions(&host);
+    let rig_glb = super::rig_fit_tests::unfitting_glb();
+    let advisor = Arc::new(FakeRigFitAdvisor::new([Ok(
+        super::rig_fit_tests::right_proposal(),
+    )]));
+    let summary = run_with_rig(&host, rig_glb.clone(), Some(Arc::clone(&advisor))).await;
+    let players_dir = host.app.players_dir();
+
+    assert_eq!(summary.state, RigFitState::Advised);
+    assert_eq!(summary.source, Some(df_rig::FitSource::Advised));
+    assert_eq!(
+        (summary.advisor.as_str(), summary.advisor_rounds),
+        ("fake", 1)
+    );
+    assert!(summary.failed.is_empty());
+    let asked = advisor.asked();
+    assert_eq!(asked.len(), 1);
+    assert!((asked[0].height_m - species_height_meters("dwarf")).abs() < 1e-6);
+
+    // The stored model was conformed: the battle's convention now names its bones.
+    let glb = std::fs::read(hero_glb_path(players_dir, host.hero_id)).expect("the model is stored");
+    assert_ne!(glb, rig_glb);
+    let record = hero_model_status(players_dir, host.hero_id).expect("status");
+    assert!(matches!(
+        record.status,
+        HeroModelStatus::Ready {
+            hip_height_m: Some(_),
+            ..
+        }
+    ));
+    assert!(hero_rig_fit(players_dir, host.hero_id).is_some_and(|fit| fit.passes()));
+    assert!(hero_model_plays_rigged(players_dir, host.hero_id));
+}
+
+#[tokio::test]
+async fn a_rig_nothing_fits_still_completes_and_the_hero_plays_as_its_standee() {
+    let host = setup_locked_hero(None).await;
+    install_conventions(&host);
+    let rig_glb = super::rig_fit_tests::unfitting_glb();
+    let summary = run_with_rig(&host, rig_glb.clone(), None).await;
+    let players_dir = host.app.players_dir();
+
+    assert_eq!(summary.state, RigFitState::FellBack);
+    assert_eq!(summary.source, None);
+    assert_eq!(summary.failed, [df_rig::FitCheckId::BonesMapped]);
+    assert_eq!(summary.fell_back_because.as_deref(), Some("checks_failed"));
+    let glb = std::fs::read(hero_glb_path(players_dir, host.hero_id)).expect("the model is stored");
+    assert_eq!(glb, rig_glb);
+    assert!(hero_rig_fit(players_dir, host.hero_id).is_some_and(|fit| !fit.passes()));
+    assert!(!hero_model_plays_rigged(players_dir, host.hero_id));
+
+    // A file no fit can read (no skin at all) falls back the same way, with no fit to store.
+    let other = setup_locked_hero(None).await;
+    install_conventions(&other);
+    let summary = run_with_rig(&other, synthetic_plus_x_glb(), None).await;
+    assert_eq!(summary.state, RigFitState::FellBack);
+    assert_eq!(summary.fit_file, None);
+    assert!(hero_glb_path(other.app.players_dir(), other.hero_id).is_file());
+    assert!(!hero_model_plays_rigged(
+        other.app.players_dir(),
+        other.hero_id
+    ));
 }

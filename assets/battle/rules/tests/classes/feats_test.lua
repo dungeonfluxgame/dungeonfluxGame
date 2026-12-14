@@ -207,6 +207,7 @@ H.test("archery_adds_2_to_a_ranged_attack_roll", function()
         monsters = { { id = "ogre", kind = "ogre", col = 4, row = 0 } } }) -- 20 ft: no Disadvantage from a foe within 5 ft
     H.rig({ { 4 }, { 4 } }) -- shortbow: 4 + DEX 3 + PB 2 + Archery 2 = 11 hits AC 11; 1d6 shows 4, + 3
     local _, events = strike("ogre", "shortbow")
+    t.eq(first(events, "attack_roll").notes, { "archery" })
     t.eq(first(events, "attack_roll").hit, true)
     t.eq(first(events, "damage").total, 4 + 3)
     t.eq(hp("ogre"), 68 - 7)

@@ -38,6 +38,49 @@ local BANDS = { cr_0 = { "0" }, cr_1_8 = { "1/8" }, cr_1_4 = { "1/4" }, cr_1_2 =
     cr_2 = { "2" }, cr_3_4 = { "3", "4" }, cr_5_8 = { "5", "6", "7", "8" }, cr_9_plus = "rest", summons = "summon" }
 local slices = require("data.slices")
 
+-- The animation rig is independent of creature type. A skeleton and a goblin
+-- can use the humanoid library, while a warhorse skeleton needs four legs.
+-- An explicit body on a stat block overrides these shared defaults.
+local quadrupeds = {
+    ankylosaurus = true, blink_dog = true, bulette = true, chimera = true, death_dog = true,
+    griffon = true, hippogriff = true, manticore = true, otherworldly_steed = true,
+    triceratops = true, worg = true,
+    badger = true, black_bear = true, boar = true, brown_bear = true, camel = true,
+    cat = true, crocodile = true, deer = true, dire_wolf = true, draft_horse = true, elephant = true,
+    elk = true, giant_badger = true, giant_boar = true, giant_crocodile = true, giant_elk = true,
+    giant_goat = true, giant_hyena = true, giant_lizard = true, giant_rat = true, giant_weasel = true,
+    goat = true, gorgon = true, hell_hound = true, hippopotamus = true, hyena = true, jackal = true,
+    lion = true, lizard = true, mammoth = true, mastiff = true, mule = true, nightmare = true,
+    panther = true, pegasus = true, polar_bear = true, pony = true, rat = true, rhinoceros = true,
+    riding_horse = true, saber_toothed_tiger = true, tiger = true, unicorn = true, warhorse = true,
+    warhorse_skeleton = true, weasel = true, winter_wolf = true,
+}
+-- Only opt in forms that can actually perform the humanoid clips. A new
+-- flying sword, swarm or serpent should never inherit a jab by default.
+local humanoid_rigs = {
+    animated_armor = true, flesh_golem = true, shield_guardian = true, clay_golem = true,
+    iron_golem = true, stone_golem = true, kobold = true, half_dragon = true, grimlock = true,
+    gnoll_warrior = true, sahuagin_warrior = true, bearded_devil = true, incubus = true,
+    succubus = true, night_hag = true, oni = true, rakshasa = true, dryad = true,
+    satyr = true, sea_hag = true, green_hag = true, wererat = true, doppelganger = true,
+    minotaur_of_baphomet = true, werewolf = true, medusa = true, deva = true,
+    solar = true, planetar = true, azer_sentinel = true, ghoul = true, skeleton = true,
+    zombie = true, ghast = true, ogre_zombie = true, minotaur_skeleton = true,
+    mummy = true, wight = true, vampire_spawn = true, lich = true, mummy_lord = true, vampire = true,
+}
+local function rig_body(id, monster)
+    if monster.body then return monster.body end
+    if quadrupeds[id] then return "quadruped" end
+    local family = monster.creature_type
+    if family == "humanoid" or humanoid_rigs[id] or (family == "giant" and id ~= "troll_limb") then
+        return "humanoid"
+    end
+    for _, tag in ipairs(monster.tags or {}) do
+        if tag == "goblinoid" then return "humanoid" end
+    end
+    return "other"
+end
+
 local monsters = {}
 for _, band in ipairs(slices.BANDS) do
     -- a band that fails to load is skipped and reported (data/slices.lua)
@@ -53,6 +96,9 @@ for _, band in ipairs(slices.BANDS) do
             for _, cr in ipairs(crs) do fits = fits or monster.cr == cr end
         end
         assert(fits, "monster " .. id .. " (CR " .. tostring(monster.cr) .. ") is not in band " .. band)
+        monster.body = rig_body(id, monster)
+        assert(monster.body == "humanoid" or monster.body == "quadruped" or monster.body == "other",
+            "unknown animation body for " .. id)
         monsters[id] = monster
     end
 end

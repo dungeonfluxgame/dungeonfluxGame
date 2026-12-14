@@ -745,7 +745,7 @@ fn track_path(assets_directory: &std::path::Path, track: &str) -> Option<(PathBu
         let path = table.track_file(directory, track)?;
         let music_root = directory.join(&table.music_directory);
         let allowed_base = if table.music_directory == table::SHIPPED_MUSIC_DIRECTORY {
-            assets_directory.parent().unwrap_or(assets_directory)
+            crate::audio::shared_root(assets_directory)
         } else {
             directory
         };

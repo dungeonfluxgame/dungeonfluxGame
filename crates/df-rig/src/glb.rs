@@ -115,7 +115,10 @@ pub(crate) struct Attributes {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Material {
     pub(crate) pbr_metallic_roughness: Option<Pbr>,
-    pub(crate) normal_texture: Option<TextureReference>,
+    pub(crate) normal_texture: Option<NormalTextureReference>,
+    pub(crate) occlusion_texture: Option<OcclusionTextureReference>,
+    pub(crate) emissive_texture: Option<TextureReference>,
+    pub(crate) emissive_factor: Option<[f32; 3]>,
 }
 
 #[derive(Deserialize)]
@@ -124,11 +127,25 @@ pub(crate) struct Pbr {
     pub(crate) base_color_texture: Option<TextureReference>,
     pub(crate) base_color_factor: Option<[f32; 4]>,
     pub(crate) metallic_roughness_texture: Option<TextureReference>,
+    pub(crate) metallic_factor: Option<f32>,
+    pub(crate) roughness_factor: Option<f32>,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct TextureReference {
     pub(crate) index: usize,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct NormalTextureReference {
+    pub(crate) index: usize,
+    pub(crate) scale: Option<f32>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct OcclusionTextureReference {
+    pub(crate) index: usize,
+    pub(crate) strength: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -825,6 +842,17 @@ pub fn rotate_glb_root_nodes_y(glb: &[u8], degrees: f32) -> Result<Vec<u8>, RigE
     if !degrees.is_finite() {
         return Err(invalid(GlbCause::OutOfRange));
     }
+    let turn_quat = Quat::from_axis_angle(Vec3::UP, degrees.to_radians());
+    rewrite_glb_nodes(glb, Some(turn_quat), &[])
+}
+
+/// `glb` with `turn` (when given) applied on its root scene nodes and each node of `names`
+/// given that name, its binary buffer untouched (`crate::conform_glb`).
+pub(crate) fn rewrite_glb_nodes(
+    glb: &[u8],
+    turn: Option<Quat>,
+    names: &[(usize, String)],
+) -> Result<Vec<u8>, RigError> {
     let mut unpacked = unpack_glb_chunks(glb)?;
     let node_count = unpacked
         .document
@@ -874,19 +902,32 @@ pub fn rotate_glb_root_nodes_y(glb: &[u8], degrees: f32) -> Result<Vec<u8>, RigE
         return Err(invalid(GlbCause::InvalidHierarchy));
     }
 
-    let turn_quat = Quat::from_axis_angle(Vec3::UP, degrees.to_radians());
+    let nodes = unpacked
+        .document
+        .get_mut("nodes")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| invalid(GlbCause::MissingPart))?;
+
+    for (index, name) in names {
+        let node = nodes
+            .get_mut(*index)
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| invalid(GlbCause::MissingPart))?;
+        node.insert("name".to_owned(), Value::String(name.clone()));
+    }
+    let Some(turn_quat) = turn else {
+        return pack_glb_chunks(
+            &unpacked.document,
+            unpacked.binary.as_deref(),
+            &unpacked.extra_chunks,
+        );
+    };
     let turn_matrix = Transform {
         translation: Vec3::ZERO,
         rotation: turn_quat,
         scale: Vec3::ONE,
     }
     .matrix();
-
-    let nodes = unpacked
-        .document
-        .get_mut("nodes")
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| invalid(GlbCause::MissingPart))?;
 
     for index in root_indices {
         let node = nodes

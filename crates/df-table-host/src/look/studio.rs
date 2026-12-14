@@ -657,7 +657,8 @@ impl LookStudio {
         Ok(self.supplied(app, seat, view).await)
     }
 
-    /// `view` with whether the seat has a hero and why no picture can be made now, if none can.
+    /// `view` with whether the seat has a hero, why no picture can be made now, if none can,
+    /// and where the locked-in hero's 3D model stands, if one was asked for.
     async fn supplied(
         &self,
         app: &AppState,
@@ -666,6 +667,15 @@ impl LookStudio {
     ) -> LookStudioView {
         view.has_hero = Self::seat_hero(app, seat).await.is_ok();
         view.no_picture = self.no_picture(app, seat).await;
+        view.model = match &view.lock {
+            Some(lock) => self
+                .model_3d_status(app, lock.hero)
+                .await
+                .ok()
+                .flatten()
+                .map(|record| record.status.stage()),
+            None => None,
+        };
         view
     }
 

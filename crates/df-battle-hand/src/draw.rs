@@ -21,6 +21,10 @@ pub const DO_SQUARE: &str = "square";
 pub const DO_ROLL: &str = "roll";
 /// Advances an active gauntlet to its next wave after a hero victory.
 pub const DO_NEXT_WAVE: &str = "next-wave";
+/// Prompts for End Turn confirmation when Action or Bonus Action remain unspent.
+pub const DO_END_ASK: &str = "end-ask";
+/// Dismisses the inline End Turn confirmation prompt.
+pub const DO_END_CANCEL: &str = "end-cancel";
 
 /// How many feed lines show while another creature acts.
 const FEED_SHOWN: usize = 6;
@@ -206,7 +210,8 @@ fn medallion(
     Ok(holder)
 }
 
-/// The header: who the phone plays and what it has left.
+/// The header: compact <= 116px hero status pinned above the scrolling combat body, surfacing
+/// active conditions (like Poisoned) and concentration right in the pinned bar without slot jargon.
 pub fn header(document: &Document, sheet: &HeroSheet) -> Result<Element, JsValue> {
     let head = element(document, "header", "bh-head")?;
     let top = element(document, "div", "bh-head-top")?;
@@ -220,7 +225,47 @@ pub fn header(document: &Document, sheet: &HeroSheet) -> Result<Element, JsValue
     )?;
     let who = element(document, "div", "bh-who")?;
     add(&who, &text(document, "h1", "bh-name", &sheet.name)?)?;
-    add(&who, &text(document, "p", "bh-summary", &sheet.summary)?)?;
+    let meta = element(document, "div", "bh-head-meta")?;
+    if !sheet.summary.trim().is_empty() {
+        add(
+            &meta,
+            &text(document, "span", "bh-summary", sheet.summary.trim())?,
+        )?;
+    }
+    if let Some(saves) = sheet.death_saves {
+        add(
+            &meta,
+            &text(
+                document,
+                "span",
+                "bh-head-badge bh-head-badge-danger",
+                &format!("Dying {}/{}", saves.successes, saves.failures),
+            )?,
+        )?;
+    }
+    for condition in &sheet.conditions {
+        add(
+            &meta,
+            &text(
+                document,
+                "span",
+                "bh-head-badge bh-head-badge-warn",
+                condition,
+            )?,
+        )?;
+    }
+    if let Some(spell) = sheet.concentration.as_deref().filter(|s| !s.is_empty()) {
+        add(
+            &meta,
+            &text(
+                document,
+                "span",
+                "bh-head-badge bh-head-badge-focus",
+                &format!("Focus: {spell}"),
+            )?,
+        )?;
+    }
+    add(&who, &meta)?;
     add(&top, &who)?;
     let shields = element(document, "div", "bh-shields")?;
     if let Some(armor_class) = sheet.armor_class {
@@ -240,45 +285,42 @@ pub fn header(document: &Document, sheet: &HeroSheet) -> Result<Element, JsValue
     if sheet.controlled {
         add(&head, &economy(document, &sheet.economy, sheet.speed_ft)?)?;
     }
-    let marks = element(document, "div", "bh-marks")?;
-    for condition in &sheet.conditions {
-        add(
-            &marks,
-            &text(document, "span", "bh-mark bh-mark-condition", condition)?,
-        )?;
-    }
-    if let Some(spell) = &sheet.concentration {
-        add(
-            &marks,
-            &text(
-                document,
-                "span",
-                "bh-mark bh-mark-focus",
-                &format!("Concentrating: {spell}"),
-            )?,
-        )?;
-    }
-    if let Some(saves) = sheet.death_saves {
-        add(
-            &marks,
-            &text(
-                document,
-                "span",
-                "bh-mark bh-mark-dying",
-                &format!(
-                    "Dying: {} saved, {} failed",
-                    saves.successes, saves.failures
-                ),
-            )?,
-        )?;
-    }
-    if marks.child_element_count() > 0 {
-        add(&head, &marks)?;
-    }
-    if !sheet.slots.is_empty() || !sheet.uses.is_empty() {
-        add(&head, &reserves(document, sheet)?)?;
-    }
     Ok(head)
+}
+
+/// Collapsible spell-slot and class-feature reserve drawer inside the scrolling body (conditions
+/// and concentration live in the pinned header, never duplicated here).
+fn status_drawer(document: &Document, sheet: &HeroSheet) -> Result<Option<Element>, JsValue> {
+    let has_reserves = !sheet.slots.is_empty() || !sheet.uses.is_empty();
+    if !has_reserves {
+        return Ok(None);
+    }
+    let drawer = element(document, "details", "bh-slots-drawer")?;
+    let summary = element(document, "summary", "bh-slots-summary")?;
+    let mut labels = vec!["Spell slots & uses".to_owned()];
+    let slot_chips: Vec<String> = sheet
+        .slots
+        .iter()
+        .filter(|slot| slot.maximum > 0)
+        .map(|slot| format!("Lv{} {}/{}", slot.level, slot.left, slot.maximum))
+        .collect();
+    if !slot_chips.is_empty() {
+        labels.push(slot_chips.join(" \u{00b7} "));
+    }
+    add(
+        &summary,
+        &text(
+            document,
+            "span",
+            "bh-slots-label",
+            &labels.join(" \u{00b7} "),
+        )?,
+    )?;
+    add(&drawer, &summary)?;
+    let inner = element(document, "div", "bh-slots-expanded")?;
+    add(&inner, &reserves(document, sheet)?)?;
+    add(&drawer, &inner)?;
+    Ok(Some(drawer))
 }
 
 fn stat(document: &Document, name: &str, value: &str) -> Result<Element, JsValue> {
@@ -466,6 +508,7 @@ pub fn body(
     selected: Option<[u16; 2]>,
     busy: bool,
     roll_shown: bool,
+    confirming_end: bool,
 ) -> Result<Element, JsValue> {
     // While the table still throws the newest roll, its lines wait too. Once shown in the roll
     // card, exclude that exact seq from the feed right below so it is not repeated twice.
@@ -559,6 +602,7 @@ pub fn body(
                         selected,
                         feed_before,
                         feed_exclude,
+                        confirming_end,
                     )?,
                 )?;
             }
@@ -743,6 +787,54 @@ fn opening(document: &Document, view: &HandView) -> Result<Element, JsValue> {
     Ok(section)
 }
 
+/// Finds a combatant whose name appears in `text` (checking `turn_order` and `heroes`) and
+/// returns `(name, portrait_url)` so feed lines and target cards carry portrait attributions.
+fn combatant_portrait<'a>(view: &'a HandView, text: &str) -> Option<(&'a str, Option<&'a str>)> {
+    let lower = text.to_ascii_lowercase();
+    for entry in &view.turn_order {
+        if lower.contains(&entry.name.to_ascii_lowercase()) {
+            let url = entry
+                .visual
+                .as_ref()
+                .and_then(|v| v.portrait_url.as_deref());
+            return Some((entry.name.as_str(), url));
+        }
+    }
+    for hero in &view.heroes {
+        if lower.contains(&hero.name.to_ascii_lowercase()) {
+            let url = hero.visual.as_ref().and_then(|v| v.portrait_url.as_deref());
+            return Some((hero.name.as_str(), url));
+        }
+    }
+    None
+}
+
+/// Compact 24px circular attribution avatar for Battle Hand feed lines, turn order, and targets.
+fn mini_medallion(
+    document: &Document,
+    name: &str,
+    portrait_url: Option<&str>,
+) -> Result<Element, JsValue> {
+    if let Some(url) = portrait_url.filter(|url| url.starts_with('/')) {
+        let holder = element(document, "span", "bh-attr-avatar")?;
+        holder.set_attribute("aria-hidden", "true")?;
+        let image = element(document, "img", "bh-portrait-img")?;
+        image.set_attribute("src", &crate::fetch::scoped(url))?;
+        image.set_attribute("alt", "")?;
+        image.set_attribute("decoding", "async")?;
+        add(&holder, &image)?;
+        return Ok(holder);
+    }
+    let holder = text(
+        document,
+        "span",
+        "bh-attr-avatar bh-attr-initial",
+        initial(name),
+    )?;
+    holder.set_attribute("aria-hidden", "true")?;
+    Ok(holder)
+}
+
 /// The last `shown` deduplicated feed lines before `before_seq` (excluding `exclude_seq`), newest
 /// first; returns `None` when no lines remain so empty lists do not leave blank gaps.
 fn feed(
@@ -759,13 +851,20 @@ fn feed(
     let list = element(document, "ol", "bh-feed")?;
     list.set_attribute("aria-label", "Recent combat events")?;
     for line in lines {
-        add(&list, &text(document, "li", "bh-feed-line", &line.text)?)?;
+        let item = element(document, "li", "bh-feed-line bh-feed-line-attributed")?;
+        if let Some((who, url)) = combatant_portrait(view, &line.text) {
+            add(&item, &mini_medallion(document, who, url)?)?;
+        }
+        add(&item, &text(document, "span", "bh-feed-text", &line.text)?)?;
+        add(&list, &item)?;
     }
     Ok(Some(list))
 }
 
 /// The hero's choices: the reaction prompt or "Your turn", what its last choice did, the map, the
-/// option groups and End turn.
+/// option groups and a pinned bottom dock holding the sticky quick-jump strip, contextual commit
+/// CTA, and guarded End Turn control.
+#[allow(clippy::too_many_arguments, reason = "borrows offer and turn bounds")]
 fn offer_section(
     document: &Document,
     view: &HandView,
@@ -774,6 +873,7 @@ fn offer_section(
     selected: Option<[u16; 2]>,
     feed_before: Option<u64>,
     feed_exclude: Option<u64>,
+    confirming_end: bool,
 ) -> Result<Element, JsValue> {
     let section = element(document, "section", "bh-offer")?;
     section.set_attribute(
@@ -788,10 +888,8 @@ fn offer_section(
         &section,
         &banner_from_copy(document, &heading_copy, "bh-banner bh-banner-lit")?,
     )?;
-    if offer.kind == OfferKind::Turn
-        && let Some(nav) = jump_bar(document, offer)?
-    {
-        add(&section, &nav)?;
+    if let Some(drawer) = status_drawer(document, sheet)? {
+        add(&section, &drawer)?;
     }
     if let Some(list) = feed(
         document,
@@ -805,34 +903,106 @@ fn offer_section(
     if let Some(map) = &offer.map {
         add(
             &section,
-            &map_section(document, map, selected, sheet.economy.movement_ft)?,
+            &map_section(document, view, map, selected, sheet.economy.movement_ft)?,
         )?;
     }
-    let mut end_turn = None;
     for group in &offer.groups {
-        if group.kind == OptionGroupKind::Turn {
-            end_turn = group.options.first();
+        if group.kind == OptionGroupKind::Turn || group.options.is_empty() {
             continue;
         }
-        if group.options.is_empty() {
-            continue;
-        }
-        add(&section, &option_group(document, group, sheet.speed_ft)?)?;
-    }
-    if let Some(option) = end_turn {
-        let copy = present::end_turn_copy(&sheet.economy);
-        let end = button(
-            document,
-            "bh-btn bh-btn-end bh-btn-big bh-btn-stack",
-            DO_ACT,
+        add(
+            &section,
+            &option_group(document, view, group, sheet.speed_ft)?,
         )?;
-        end.set_id("bh-sec-end");
-        end.set_attribute("data-option", &option.id.to_string())?;
-        add(&end, &text(document, "span", "bh-btn-title", copy.title)?)?;
-        add(&end, &text(document, "span", "bh-btn-sub", copy.subtitle)?)?;
-        add(&section, &end)?;
     }
+    let _ = confirming_end;
     Ok(section)
+}
+
+/// The pinned bottom dock mounted outside `.bh-main-slot` so jump controls, contextual Move
+/// commit, and guarded End Turn never clip or drift at any scroll offset.
+pub fn turn_dock(
+    document: &Document,
+    view: &HandView,
+    sheet: &HeroSheet,
+    selected: Option<[u16; 2]>,
+    confirming_end: bool,
+) -> Result<Option<Element>, JsValue> {
+    if !sheet.controlled || view.phase != HandPhase::Running {
+        return Ok(None);
+    }
+    let Some(offer) = sheet
+        .offer
+        .as_ref()
+        .filter(|offer| offer.kind == OfferKind::Turn)
+    else {
+        return Ok(None);
+    };
+    let chosen_step = offer.map.as_ref().and_then(|map| {
+        selected.and_then(|[col, row]| {
+            map.steps
+                .iter()
+                .find(|step| step.col == col && step.row == row)
+        })
+    });
+    let end_turn = offer
+        .groups
+        .iter()
+        .find(|group| group.kind == OptionGroupKind::Turn)
+        .and_then(|group| group.options.first());
+    let dock = element(document, "div", "bh-dock")?;
+    if let Some(nav) = jump_bar(document, offer)? {
+        add(&dock, &nav)?;
+    }
+    if confirming_end && let Some(option) = end_turn {
+        let confirm_bar = element(document, "div", "bh-confirm-bar")?;
+        let copy = present::end_turn_copy(&sheet.economy);
+        add(
+            &confirm_bar,
+            &text(document, "p", "bh-confirm-msg", &copy.subtitle)?,
+        )?;
+        let row = element(document, "div", "bh-confirm-actions")?;
+        let cancel = button(document, "bh-dock-secondary", DO_END_CANCEL)?;
+        cancel.set_text_content(Some("Keep acting"));
+        add(&row, &cancel)?;
+        let confirm = button(document, "bh-btn bh-btn-end", DO_ACT)?;
+        confirm.set_attribute("data-option", &option.id.to_string())?;
+        confirm.set_text_content(Some("Confirm End"));
+        add(&row, &confirm)?;
+        add(&confirm_bar, &row)?;
+        add(&dock, &confirm_bar)?;
+    } else {
+        let row = element(document, "div", "bh-dock-row")?;
+        if let Some(step) = chosen_step {
+            let confirm = present::move_confirm_words(step);
+            let go = button(document, "bh-btn bh-btn-primary bh-dock-commit", DO_ACT)?;
+            go.set_attribute("data-option", &step.option.to_string())?;
+            go.set_text_content(Some(&confirm));
+            add(&row, &go)?;
+        } else {
+            let hint = element(document, "div", "bh-dock-hint")?;
+            let hint_text = if offer.map.is_some() {
+                "Select a move or action above"
+            } else {
+                "Pick an action above"
+            };
+            hint.set_text_content(Some(hint_text));
+            add(&row, &hint)?;
+        }
+        if let Some(option) = end_turn {
+            let has_unused = sheet.economy.action > 0 || sheet.economy.bonus_action > 0;
+            let end = button(
+                document,
+                "bh-dock-end",
+                if has_unused { DO_END_ASK } else { DO_ACT },
+            )?;
+            end.set_attribute("data-option", &option.id.to_string())?;
+            end.set_text_content(Some("End Turn"));
+            add(&row, &end)?;
+        }
+        add(&dock, &row)?;
+    }
+    Ok(Some(dock))
 }
 
 /// Quick-jump strip on the hero's turn so one tap reaches Move, Attacks, Spells, Bonus, or End.
@@ -858,6 +1028,7 @@ fn jump_bar(document: &Document, offer: &Offer) -> Result<Option<Element>, JsVal
 
 fn option_group(
     document: &Document,
+    view: &HandView,
     group: &OptionGroup,
     speed_ft: Option<i64>,
 ) -> Result<Element, JsValue> {
@@ -875,8 +1046,8 @@ fn option_group(
     let list = element(document, "div", "bh-options")?;
     for entry in present::group_entries(group, speed_ft) {
         match entry {
-            GroupEntry::Single(option) => add(&list, &option_button(document, &option)?)?,
-            GroupEntry::Bundle(bundle) => add(&list, &option_bundle(document, &bundle)?)?,
+            GroupEntry::Single(option) => add(&list, &option_button(document, view, &option)?)?,
+            GroupEntry::Bundle(bundle) => add(&list, &option_bundle(document, view, &bundle)?)?,
         }
     }
     add(&section, &list)?;
@@ -896,7 +1067,11 @@ fn render_tags(document: &Document, tags: &[OptionTag]) -> Result<Option<Element
     Ok(Some(row))
 }
 
-fn option_bundle(document: &Document, bundle: &PresentedBundle) -> Result<Element, JsValue> {
+fn option_bundle(
+    document: &Document,
+    view: &HandView,
+    bundle: &PresentedBundle,
+) -> Result<Element, JsValue> {
     let details = element(document, "details", "bh-bundle")?;
     let summary = element(document, "summary", "bh-option bh-bundle-head")?;
     let top = element(document, "span", "bh-bundle-top")?;
@@ -923,10 +1098,15 @@ fn option_bundle(document: &Document, bundle: &PresentedBundle) -> Result<Elemen
     for target in &bundle.targets {
         let btn = button(document, "bh-target-btn", DO_ACT)?;
         btn.set_attribute("data-option", &target.id.to_string())?;
+        let head = element(document, "span", "bh-target-head")?;
+        if let Some((who, url)) = combatant_portrait(view, &target.target_name) {
+            add(&head, &mini_medallion(document, who, url)?)?;
+        }
         add(
-            &btn,
+            &head,
             &text(document, "span", "bh-target-name", &target.target_name)?,
         )?;
+        add(&btn, &head)?;
         if let Some(tags) = render_tags(document, &target.tags)? {
             add(&btn, &tags)?;
         }
@@ -936,13 +1116,27 @@ fn option_bundle(document: &Document, bundle: &PresentedBundle) -> Result<Elemen
     Ok(details)
 }
 
-fn option_button(document: &Document, option: &PresentedOption) -> Result<Element, JsValue> {
+fn option_button(
+    document: &Document,
+    view: &HandView,
+    option: &PresentedOption,
+) -> Result<Element, JsValue> {
     let btn = button(document, "bh-option", DO_ACT)?;
     btn.set_attribute("data-option", &option.id.to_string())?;
-    add(
-        &btn,
-        &text(document, "span", "bh-option-label", &option.title)?,
-    )?;
+    if let Some((who, url)) = combatant_portrait(view, &option.title) {
+        let head = element(document, "span", "bh-option-head")?;
+        add(&head, &mini_medallion(document, who, url)?)?;
+        add(
+            &head,
+            &text(document, "span", "bh-option-label", &option.title)?,
+        )?;
+        add(&btn, &head)?;
+    } else {
+        add(
+            &btn,
+            &text(document, "span", "bh-option-label", &option.title)?,
+        )?;
+    }
     if let Some(subtitle) = &option.subtitle {
         add(&btn, &text(document, "span", "bh-option-sub", subtitle)?)?;
     }
@@ -956,6 +1150,7 @@ fn option_button(document: &Document, option: &PresentedOption) -> Result<Elemen
 /// where and what is blocked.
 fn map_section(
     document: &Document,
+    view: &HandView,
     map: &MoveMap,
     selected: Option<[u16; 2]>,
     movement_ft: i64,
@@ -964,15 +1159,6 @@ fn map_section(
     section.set_id("bh-sec-map");
     let head = element(document, "div", "bh-group-head")?;
     add(&head, &text(document, "h2", "bh-group-name", "Move")?)?;
-    add(
-        &head,
-        &text(
-            document,
-            "span",
-            "bh-group-meta",
-            &format!("{} ft left", movement_ft.max(0)),
-        )?,
-    )?;
     add(&section, &head)?;
     let square_px = MAXIMUM_SQUARE_PX;
     let grid = element(document, "div", "bh-map")?;
@@ -1036,6 +1222,7 @@ fn map_section(
                 &grid,
                 &map_cell(
                     document,
+                    view,
                     col,
                     row,
                     step_at[idx],
@@ -1069,6 +1256,7 @@ fn map_section(
         ("bh-leg-dot bh-leg-ally", "Ally"),
         ("bh-leg-dot bh-leg-foe", "Foe"),
         ("bh-leg-dot bh-leg-step", "Reachable"),
+        ("bh-leg-dot bh-leg-blocked", "Blocked"),
     ] {
         let item = element(document, "span", "bh-leg-item")?;
         add(&item, &element(document, "span", cls)?)?;
@@ -1079,8 +1267,10 @@ fn map_section(
     Ok(section)
 }
 
+#[allow(clippy::too_many_arguments, reason = "borrows turn and cell state")]
 fn map_cell(
     document: &Document,
+    view: &HandView,
     col: u16,
     row: u16,
     step: Option<&MapStep>,
@@ -1128,9 +1318,21 @@ fn map_cell(
             cell.set_attribute("data-down", "true")?;
         }
         if figure.col == col && figure.row == row {
-            let token = text(document, "span", "bh-token", initial(&figure.name))?;
-            token.set_attribute("title", &figure.name)?;
-            add(&cell, &token)?;
+            let portrait_url = combatant_portrait(view, &figure.name).and_then(|(_, url)| url);
+            if let Some(url) = portrait_url.filter(|u| u.starts_with('/')) {
+                let token = element(document, "span", "bh-token bh-token-portrait")?;
+                token.set_attribute("title", &figure.name)?;
+                let img = element(document, "img", "bh-token-img")?;
+                img.set_attribute("src", &crate::fetch::scoped(url))?;
+                img.set_attribute("alt", &figure.name)?;
+                img.set_attribute("decoding", "async")?;
+                add(&token, &img)?;
+                add(&cell, &token)?;
+            } else {
+                let token = text(document, "span", "bh-token", initial(&figure.name))?;
+                token.set_attribute("title", &figure.name)?;
+                add(&cell, &token)?;
+            }
         }
     }
     Ok(cell)
@@ -1155,11 +1357,11 @@ fn move_bar(
         go.set_text_content(Some(words));
         Ok(go)
     };
-    let confirm = present::move_confirm_words(step);
-    add(&bar, &go(step.option, &confirm, "bh-btn bh-btn-primary")?)?;
     if let Some(drag) = step.drag {
         let drag_words = present::move_drag_words(step);
         add(&bar, &go(drag, &drag_words, "bh-btn")?)?;
+    } else {
+        let _ = (map, movement_ft);
     }
     Ok(bar)
 }

@@ -8,6 +8,8 @@ fn line(speaker: &str, voice: BubbleTone, text: &str) -> ThreadLine {
         speaker: speaker.to_owned(),
         voice,
         text: text.to_owned(),
+        portrait: None,
+        crop: None,
     }
 }
 
@@ -78,4 +80,27 @@ fn cast_selection_tracks_room_and_explicitly_selected_members() {
     };
     assert!(room.is_room_addressed());
     assert_eq!(room.addressing_text(), "Speaking to the room");
+}
+
+#[test]
+fn speaker_turns_carry_line_portrait_or_fall_back_to_cast_portrait() {
+    let mara = CastMember {
+        name: "Mara Voss".to_owned(),
+        portrait: Some("mara.webp".to_owned()),
+        known_as: None,
+        selected: false,
+        action: None,
+        crop: None,
+    };
+    let mut hero_line = line("Rylan", BubbleTone::Hero, "Any news from Pier Nine?");
+    hero_line.portrait = Some("rylan.webp".to_owned());
+    let panel = TalkPanel {
+        cast: vec![mara],
+        addressing: None,
+        room_action: None,
+        thread: vec![hero_line, line("Mara Voss", BubbleTone::Npc, "Two barges.")],
+    };
+    let turns = panel.turns();
+    assert_eq!(turns[0].portrait, Some("rylan.webp"));
+    assert_eq!(turns[1].portrait, Some("mara.webp"));
 }

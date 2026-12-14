@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "default": "kloppenheim_puresky",
+  "skyboxes": {
+    "kloppenheim_puresky": {
+      "file": "kloppenheim_06_puresky_1k.hdr",
+      "rotation_deg": 0.0,
+      "exposure": 0.9,
+      "credit": "Greg Zaal & Jarod Guest (Poly Haven, CC0 1.0)"
+    },
+    "ghost_town_desert": {
+      "file": "kloppenheim_06_puresky_1k.hdr",
+      "rotation_deg": 0.0,
+      "exposure": 0.55,
+      "ground_rgb": [0.2, 0.15, 0.1],
+      "credit": "Greg Zaal & Jarod Guest (Poly Haven, CC0 1.0)"
+    }
+  },
+  "levels": {
+    "34eb266d": "kloppenheim_puresky",
+    "58d333ae": "kloppenheim_puresky",
+    "942c5f7e": "kloppenheim_puresky",
+    "fb3b5ed5": "ghost_town_desert",
+    "b0ff3cb9": "kloppenheim_puresky"
+  }
+}

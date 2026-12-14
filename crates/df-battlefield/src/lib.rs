@@ -19,6 +19,7 @@
 
 pub mod aa;
 pub mod animator;
+pub mod atmosphere;
 pub mod audio;
 pub mod audio_cues;
 pub mod audio_levels;
@@ -26,12 +27,27 @@ pub mod audio_levels;
 mod audio_loader;
 pub mod audio_music;
 pub mod bases;
+#[cfg(any(target_arch = "wasm32", test))]
+mod battle_cast;
+#[cfg(any(target_arch = "wasm32", test))]
+mod battle_fall;
+#[cfg(any(target_arch = "wasm32", test))]
+mod battle_stride;
 pub mod beats;
+pub mod cloth_mesh;
+#[cfg(any(target_arch = "wasm32", test))]
+mod dice_floor;
 pub mod dice_mesh;
 pub mod dice_moment;
 pub mod dice_roll;
+#[cfg(any(target_arch = "wasm32", test))]
+mod dice_sound;
 pub mod director;
+#[cfg(any(target_arch = "wasm32", test))]
+mod dropped_gear;
 pub mod effects;
+#[cfg(any(target_arch = "wasm32", test))]
+mod equipment;
 pub mod feel;
 pub mod figures;
 pub mod finisher;
@@ -42,14 +58,19 @@ pub mod gallery;
 pub mod grade;
 pub mod grid_glow;
 #[cfg(any(target_arch = "wasm32", test))]
+mod highlands;
+#[cfg(any(target_arch = "wasm32", test))]
 mod hud_format;
 pub mod intro;
 pub mod look;
 pub mod models;
 pub mod motion;
+pub mod motion_driver;
 pub mod pacing;
 pub mod patina;
 pub mod pause;
+pub mod pbr;
+mod performance;
 pub mod pick;
 pub mod projectiles;
 pub mod shutter;
@@ -61,7 +82,10 @@ pub mod vfx;
 pub mod vfx_play;
 pub mod vfx_shapes;
 pub mod view_cut;
+pub mod weapon_hold;
 pub mod weapons;
+#[cfg(any(target_arch = "wasm32", test))]
+mod wildlife;
 pub mod wire;
 
 #[cfg(test)]
@@ -111,6 +135,8 @@ mod look_tests;
 #[cfg(test)]
 mod models_tests;
 #[cfg(test)]
+mod motion_driver_tests;
+#[cfg(test)]
 mod motion_tests;
 #[cfg(test)]
 mod pacing_tests;
@@ -137,6 +163,8 @@ mod vfx_play_tests;
 #[cfg(test)]
 mod view_cut_tests;
 #[cfg(test)]
+mod weapon_hold_tests;
+#[cfg(test)]
 mod weapons_tests;
 
 #[cfg(target_arch = "wasm32")]
@@ -146,11 +174,23 @@ mod audio_meter;
 #[cfg(target_arch = "wasm32")]
 mod audio_mixer;
 #[cfg(target_arch = "wasm32")]
+mod battle_scene;
+#[cfg(target_arch = "wasm32")]
 mod camera;
 #[cfg(target_arch = "wasm32")]
 mod cinema;
 #[cfg(target_arch = "wasm32")]
+mod cloth_stage;
+#[cfg(target_arch = "wasm32")]
 mod controls;
+#[cfg(target_arch = "wasm32")]
+mod creator;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "creator/swing.rs"]
+mod creator_swing;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "creator/timing.rs"]
+mod creator_timing;
 #[cfg(target_arch = "wasm32")]
 mod dice_stage;
 #[cfg(target_arch = "wasm32")]
@@ -177,6 +217,8 @@ mod pause_page;
 mod perf;
 #[cfg(target_arch = "wasm32")]
 mod post;
+#[cfg(any(target_arch = "wasm32", test))]
+mod review;
 #[cfg(target_arch = "wasm32")]
 mod splat;
 #[cfg(target_arch = "wasm32")]

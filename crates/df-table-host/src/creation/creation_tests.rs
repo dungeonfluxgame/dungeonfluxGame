@@ -1217,7 +1217,9 @@ async fn creation_backstory_generate_caps_prompt_and_rate_limits_per_seat() {
     for _ in 0..9 {
         let resp = post(PLAY_CREATION_BACKSTORY_GENERATE, r#"{"prompt":"short"}"#).await;
         let status = resp.split(' ').nth(1).unwrap_or("");
-        assert_ne!(status, "429", "{resp}");
+        // The offline text fixture has no replies, so each allowed request reaches generation.
+        assert_eq!(status, "500", "{resp}");
+        assert!(resp.contains("backstory_failed"), "{resp}");
     }
     let throttled = post(PLAY_CREATION_BACKSTORY_GENERATE, r#"{"prompt":"short"}"#).await;
     let throttled_status = throttled.split(' ').nth(1).unwrap_or("");

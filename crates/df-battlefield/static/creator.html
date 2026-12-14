@@ -1,0 +1,854 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DungeonFlux Character Creator — NeDO WebGPU Cloth &amp; PBR</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./pkg/battle-theme.css">
+<style>
+  :root {
+    --cc-edge: 14px;
+    --cc-panel-w: 320px;
+    --cc-bg: rgba(9, 14, 28, 0.84);
+    --cc-border: rgba(198, 163, 107, 0.34);
+    --cc-gold: #e6c37a;
+    --cc-gold-dim: rgba(230, 195, 122, 0.18);
+    --cc-text: #f0e7d5;
+    --cc-muted: #9ea8be;
+  }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body {
+    background: #080c18;
+    color: var(--cc-text);
+    font: 13px/1.4 var(--ui-font-sans, system-ui, -apple-system, sans-serif);
+    user-select: none;
+  }
+  #creator-stage {
+    position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none;
+  }
+  .cc-glass {
+    background: var(--cc-bg);
+    border: 1px solid var(--cc-border);
+    border-radius: 10px;
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  /* Top-left brand & stage bar */
+  .cc-header {
+    position: fixed; top: var(--cc-edge); left: var(--cc-edge); z-index: 4;
+    padding: 10px 14px; display: flex; flex-direction: column; gap: 3px; max-width: 340px;
+  }
+  .cc-title {
+    font: 700 16px/1.15 var(--ui-display, Georgia, serif);
+    color: var(--cc-gold); letter-spacing: 0.04em;
+  }
+  .cc-sub { font-size: 11px; color: var(--cc-muted); }
+  .cc-status {
+    margin-top: 4px; font-size: 11px; color: #b9d7ff; min-height: 15px;
+  }
+  .cc-status.error { color: #ffaba5; }
+
+  /* Top-right live FPS & NeDO telemetry pill */
+  .cc-perf {
+    position: fixed; top: var(--cc-edge); right: var(--cc-edge); z-index: 5;
+    padding: 8px 12px; display: flex; align-items: center; gap: 10px;
+    font-variant-numeric: tabular-nums;
+  }
+  .cc-fps {
+    font: 700 15px/1 var(--ui-font-sans, system-ui, sans-serif);
+    padding: 3px 8px; border-radius: 6px;
+    background: rgba(34, 197, 94, 0.18); color: #6ee7a0; border: 1px solid rgba(74, 222, 128, 0.4);
+  }
+  .cc-fps.warn {
+    background: rgba(245, 158, 11, 0.2); color: #fcd34d; border-color: rgba(251, 191, 36, 0.45);
+  }
+  .cc-fps.low {
+    background: rgba(239, 68, 68, 0.2); color: #fca5a5; border-color: rgba(248, 113, 113, 0.45);
+  }
+  .cc-metrics { font-size: 11px; color: var(--cc-muted); line-height: 1.3; }
+  .cc-metrics b { color: var(--cc-text); font-weight: 600; }
+  .cc-toggle-drawer {
+    padding: 5px 9px; border-radius: 6px; border: 1px solid var(--cc-border);
+    background: rgba(255, 255, 255, 0.06); color: var(--cc-gold); cursor: pointer;
+    font: 600 11px/1 var(--ui-font-sans, system-ui, sans-serif);
+  }
+  .cc-toggle-drawer:hover { background: var(--cc-gold-dim); }
+  #cc-cap {
+    display: inline-flex; align-items: center; gap: 7px; min-height: 27px;
+    font-size: 12px; white-space: nowrap;
+  }
+  #cc-cap::after {
+    content: ""; display: block; width: 22px; height: 12px; border-radius: 9px;
+    background: radial-gradient(circle at 6px 6px, #d2d8e4 4px, transparent 4.5px), #415066;
+  }
+  #cc-cap[aria-pressed="true"] {
+    background: var(--cc-gold-dim); border-color: var(--cc-gold); color: #fff6dc;
+  }
+  #cc-cap[aria-pressed="true"]::after {
+    background: radial-gradient(circle at 16px 6px, #231e12 4px, transparent 4.5px), var(--cc-gold);
+  }
+  @media (max-width: 970px) {
+    .cc-header { max-width: calc(100vw - 600px); }
+    .cc-sub { display: none; }
+  }
+  @media (max-width: 810px) {
+    .cc-perf { padding: 8px; gap: 6px; }
+    .cc-header { max-width: calc(100vw - 520px); }
+    .cc-detail { display: none; }
+  }
+  @media (max-width: 700px) {
+    .cc-header { display: none; }
+  }
+  @media (max-width: 495px) {
+    .cc-metrics { display: none; }
+  }
+
+  /* Bottom camera presets */
+  .cc-cam-bar {
+    position: fixed; bottom: var(--cc-edge); left: 50%; transform: translateX(-50%); z-index: 4;
+    padding: 6px 8px; display: flex; align-items: center; gap: 6px;
+  }
+  .cc-pill {
+    padding: 6px 11px; border-radius: 7px; border: 1px solid transparent;
+    background: rgba(255, 255, 255, 0.05); color: var(--cc-text); cursor: pointer;
+    font: 600 11.5px/1 var(--ui-font-sans, system-ui, sans-serif); transition: 0.15s;
+  }
+  .cc-pill:hover { background: var(--cc-gold-dim); border-color: var(--cc-border); }
+  .cc-pill.active {
+    background: linear-gradient(180deg, rgba(230, 195, 122, 0.28), rgba(180, 134, 58, 0.2));
+    border-color: var(--cc-gold); color: #fff6dc;
+  }
+  .cc-hint {
+    font-size: 10.5px; color: var(--cc-muted); padding: 0 6px; border-left: 1px solid var(--cc-border);
+  }
+
+  /* Right collapsible Studio Drawer */
+  .cc-drawer {
+    position: fixed; top: 68px; right: var(--cc-edge); bottom: var(--cc-edge); z-index: 4;
+    width: var(--cc-panel-w); overflow-y: auto; padding: 12px 13px 16px;
+    display: flex; flex-direction: column; gap: 10px;
+    scrollbar-width: thin; scrollbar-color: rgba(198, 163, 107, 0.45) transparent;
+    transition: transform 0.22s ease, opacity 0.2s ease;
+  }
+  .cc-drawer.collapsed {
+    transform: translateX(calc(var(--cc-panel-w) + 28px)); opacity: 0; pointer-events: none;
+  }
+  .cc-section {
+    border-top: 1px solid rgba(198, 163, 107, 0.22); padding-top: 9px;
+  }
+  .cc-section:first-child { border-top: 0; padding-top: 0; }
+  .cc-section summary {
+    cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between;
+    font: 700 12px/1.2 var(--ui-display, Georgia, serif); color: var(--cc-gold);
+    letter-spacing: 0.06em; text-transform: uppercase; margin-bottom: 8px;
+  }
+  .cc-section summary::after { content: "▾"; font-size: 11px; opacity: 0.75; }
+  .cc-section:not([open]) summary::after { content: "▸"; }
+  .cc-section:not([open]) summary { margin-bottom: 0; }
+
+  .cc-row {
+    display: grid; grid-template-columns: 96px 1fr auto; align-items: center; gap: 8px;
+    margin-bottom: 6px;
+  }
+  .cc-row label { font-size: 11.5px; color: var(--cc-muted); }
+  .cc-row select, .cc-row input[type=color] {
+    grid-column: 2 / 4; width: 100%; box-sizing: border-box;
+    padding: 5px 8px; border-radius: 6px; border: 1px solid var(--cc-border);
+    background: rgba(14, 22, 42, 0.92); color: var(--cc-text); font: 12px var(--ui-font-sans, sans-serif);
+  }
+  .cc-row input[type=color] { padding: 2px; height: 28px; cursor: pointer; }
+  .cc-row input[type=range] { width: 100%; accent-color: var(--cc-gold); cursor: pointer; }
+  .cc-val {
+    min-width: 36px; text-align: right; font-size: 11px; color: var(--cc-text);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cc-btn-row { display: flex; gap: 6px; margin: 6px 0 4px; flex-wrap: wrap; }
+  .cc-switches {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 5px 10px;
+    margin: 8px 0; font-size: 11.5px; color: var(--cc-text);
+  }
+  .cc-switches label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+  .cc-switches input { accent-color: var(--cc-gold); }
+  .cc-shots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+  .cc-shots .cc-btn { font-size: 12px; padding: 8px 0; border-color: rgba(230,195,122,.45); }
+  .cc-shots [aria-pressed="true"] { color: #fff4d4; background: var(--cc-gold-dim); border-color: var(--cc-gold); }
+  #cc-shot-back { width: 100%; margin-bottom: 5px; }
+  body:not(.testing-shot) #cc-shot-back, .testing-shot #cc-bench { display: none; }
+  .cc-casts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+  .cc-casts .cc-btn { padding: 7px 2px; font-size: 11.5px; }
+  .cc-casts .cc-btn::before {
+    content: ""; display: inline-block; vertical-align: 1px; margin-right: 6px;
+    width: 6px; height: 6px; transform: rotate(45deg); background: var(--spark);
+    box-shadow: 0 0 7px var(--spark);
+  }
+  .cc-casts .cc-btn:active { border-color: var(--spark); background: var(--cc-gold-dim); }
+  .cc-casts .cc-btn:disabled { opacity: 0.5; cursor: wait; }
+  .cc-air { flex-wrap: nowrap; margin-bottom: 10px; }
+  .cc-air .cc-btn { padding-inline: 5px; }
+  .cc-section input:disabled { opacity: 0.45; }
+  .cc-btn {
+    flex: 1 1 auto; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--cc-border);
+    background: rgba(255, 255, 255, 0.06); color: var(--cc-text); cursor: pointer;
+    font: 600 11.5px/1.2 var(--ui-font-sans, sans-serif); transition: 0.14s;
+  }
+  .cc-btn:hover { background: var(--cc-gold-dim); color: #fff6dc; }
+  .cc-btn.primary {
+    background: linear-gradient(180deg, #d8ab54, #9c7227); color: #120d05; border-color: #f3d796;
+  }
+  .cc-btn.primary:hover { filter: brightness(1.08); }
+  .cc-btn.active {
+    background: rgba(230, 195, 122, 0.24); border-color: var(--cc-gold); color: #fff7df;
+  }
+
+  /* Garment checklist cards */
+  .cc-garments { display: flex; flex-direction: column; gap: 5px; margin-bottom: 8px; }
+  .cc-garment-item {
+    display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px;
+    padding: 5px 8px; border-radius: 7px; border: 1px solid rgba(198, 163, 107, 0.2);
+    background: rgba(16, 24, 46, 0.65); cursor: pointer; transition: 0.14s;
+  }
+  .cc-garment-item.selected {
+    border-color: var(--cc-gold); background: rgba(230, 195, 122, 0.14);
+  }
+  .cc-garment-item input[type=checkbox] { accent-color: var(--cc-gold); cursor: pointer; }
+  .cc-garment-name { font-weight: 600; font-size: 12px; color: var(--cc-text); }
+  .cc-garment-tag { font-size: 10.5px; color: var(--cc-muted); }
+  .cc-outfit-note { margin: 6px 0 2px; font-size: 11px; color: var(--cc-muted); }
+
+  /* Color swatch strip */
+  .cc-swatches { display: flex; flex-wrap: wrap; gap: 5px; margin: 4px 0 8px; }
+  .cc-swatch {
+    width: 22px; height: 22px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.25);
+    cursor: pointer; transition: transform 0.12s, border-color 0.12s; padding: 0;
+  }
+  .cc-swatch:hover { transform: scale(1.14); border-color: #fff; }
+  .cc-swatch.active { border-color: var(--cc-gold); box-shadow: 0 0 0 2px #0b1122, 0 0 8px var(--cc-gold); }
+
+  /* Full-screen error notice */
+  .cc-error-box {
+    position: fixed; inset: 0; z-index: 20; display: grid; place-items: center;
+    background: rgba(7, 11, 22, 0.9); padding: 24px; text-align: center;
+  }
+  .cc-error-box[hidden] { display: none; }
+  .cc-error-card {
+    max-width: 520px; padding: 22px 26px; border-radius: 12px;
+    background: #141d35; border: 1px solid #d97777; color: #ffe2e0;
+  }
+  #cc-bench-count {
+    grid-column: 2 / 4; width: 100%; box-sizing: border-box;
+    padding: 5px 8px; border: 1px solid var(--cc-border); border-radius: 6px;
+    background: rgba(14,22,42,.92); color: var(--cc-text); font: inherit;
+  }
+  #cc-bench .cc-btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  #cc-bench .cc-btn { min-width: 0; padding: 7px 5px; }
+  #cc-bench .cc-btn.bench-wide { grid-column: 1 / -1; }
+  #cc-bench p { font-size: 11px; line-height: 1.45; margin: 0 0 8px; color: var(--cc-muted); }
+  #cc-bench-status { color: var(--cc-gold); font-weight: 600; font-size: 12px; margin: 9px 0 4px; }
+  #cc-bench-log, .cc-bench-cols { font: 11px/1.65 Consolas, monospace; margin: 0; }
+  #cc-bench-log { color: var(--cc-text); overflow: auto; max-height: 235px; user-select: text; }
+  .cc-bench-cols { display: block; white-space: pre; color: var(--cc-gold); border-bottom: 1px solid var(--cc-border); }
+  .cc-bench-report { background: rgba(5, 9, 18, .46); border-radius: 6px; padding: 6px 9px; margin: 7px 0; }
+  .cc-bench-report:has(#cc-bench-log:empty), body:not(.testing-grid) .bench-active { display: none; }
+  .testing-grid .cc-drawer > details:not(#cc-bench):not(#cc-shadows):not(#cc-film):not(#cc-spells), .testing-grid .cc-cam-bar { display: none; }
+  .testing-grid .cc-marks { display: none; }
+  .testing-grid .cc-drawer { bottom: auto; max-height: calc(100vh - 120px); }
+</style>
+</head>
+<body data-page="creator">
+  <canvas id="creator-stage"></canvas>
+
+  <header class="cc-header cc-glass">
+    <div class="cc-title">DungeonFlux Character Studio</div>
+    <div class="cc-sub">Battle Engine Splat + HDRI Sky + Full PBR + NeDO WebGPU Cloth</div>
+    <div id="cc-status" class="cc-status">Loading WebGPU stage &amp; NeDO weights…</div>
+  </header>
+
+  <aside class="cc-perf cc-glass">
+    <span id="cc-fps" class="cc-fps">-- FPS</span>
+    <div id="cc-metrics" class="cc-metrics">
+      <div title="Time between rendered frames in the latest measurement window">Mean <b id="cc-ms">--</b> &middot; Peak <b id="cc-peak">--</b> ms<span class="cc-detail"> &middot; Splats <b id="cc-splats">0</b></span></div>
+      <div>NeDO <b id="cc-nedo-stats">--</b><span class="cc-detail"> &middot; Cloth <b id="cc-cloth-stats">0v / 0t</b></span></div>
+    </div>
+    <button id="cc-cap" class="cc-toggle-drawer" type="button" aria-pressed="false" aria-label="30 FPS cap" title="Limit the studio and gameplay grid to 30 FPS. Switching restarts the current measurement.">30 FPS</button>
+    <button id="cc-drawer-toggle" class="cc-toggle-drawer" type="button">Controls</button>
+  </aside>
+
+  <nav class="cc-cam-bar cc-glass" aria-label="Camera presets">
+    <button class="cc-pill active" data-cam="full" type="button">Full Body</button>
+    <button class="cc-pill" data-cam="face" type="button">Face &amp; Skin</button>
+    <button class="cc-pill" data-cam="bust" type="button">Scarf &amp; Bust</button>
+    <button class="cc-pill" data-cam="back" type="button">Cape &amp; Back</button>
+    <button class="cc-pill" data-cam="hero" type="button">Low Hero</button>
+    <span class="cc-hint">Drag orbit &middot; Right-drag pan &middot; Scroll zoom</span>
+  </nav>
+
+  <aside id="cc-drawer" class="cc-drawer cc-glass">
+    <details class="cc-section" id="cc-spells" open>
+      <summary>Projectiles &amp; spell effects</summary>
+      <p class="cc-outfit-note">Two-character preview &middot; Maren to Bram</p>
+      <div class="cc-shots" role="group" aria-label="Two-character projectile preview">
+        <button class="cc-btn" type="button" id="cc-shot-arrow" aria-pressed="false">Arrow</button>
+        <button class="cc-btn" type="button" id="cc-shot-bolt" aria-pressed="false">Bolt</button>
+        <button class="cc-btn" type="button" id="cc-shot-magic" aria-pressed="false">Magic</button>
+      </div>
+      <div class="cc-switches">
+        <label><input type="checkbox" id="cc-shot-loop" checked>Repeat shot</label>
+        <label><input type="checkbox" id="cc-shot-slow" checked>Slow flight</label>
+      </div>
+      <div class="cc-row">
+        <label for="cc-shutter">Motion blur</label>
+        <input id="cc-shutter" type="range" min="0" max="60" step="1" value="25" title="Exposure for camera, characters and travelling spells in milliseconds. Zero disables motion blur.">
+        <span id="cc-shutter-v" class="cc-val">On · 25 ms</span>
+      </div>
+      <button class="cc-btn" type="button" id="cc-shot-back">Back to solo</button>
+      <p class="cc-outfit-note">Cast a spell</p>
+      <div class="cc-casts" role="group" aria-label="Cast a spell">
+        <button class="cc-btn" type="button" disabled id="cc-cast-fire" style="--spark:#ff9155">Fire</button>
+        <button class="cc-btn" type="button" disabled id="cc-cast-frost" style="--spark:#88e5fc">Frost</button>
+        <button class="cc-btn" type="button" disabled id="cc-cast-lightning" style="--spark:#b4baff">Lightning</button>
+        <button class="cc-btn" type="button" disabled id="cc-cast-healing" style="--spark:#8ee2aa">Healing</button>
+        <button class="cc-btn" type="button" disabled id="cc-cast-arcane" style="--spark:#cb9eff">Arcane</button>
+        <button class="cc-btn" type="button" disabled id="cc-cast-necrotic" style="--spark:#a763c4">Necrotic</button>
+        <button class="cc-btn" type="button" disabled id="cc-cast-radiant" style="--spark:#ffdb85">Radiant</button>
+        <button class="cc-btn" type="button" disabled id="cc-cast-poison" style="--spark:#bace6a">Poison</button>
+        <button class="cc-btn" type="button" disabled id="cc-cast-thunder" style="--spark:#a8b8db">Thunder</button>
+        <button class="cc-btn" type="button" disabled id="cc-cast-force" style="--spark:#8394fb">Force</button>
+        <button class="cc-btn" type="button" disabled id="cc-cast-psychic" style="--spark:#f69edf">Psychic</button>
+        <button class="cc-btn" type="button" disabled id="cc-cast-acid" style="--spark:#cbf865">Acid</button>
+      </div>
+      <div class="cc-switches">
+        <label><input id="cc-repeat" type="checkbox">Repeat cast</label>
+        <button class="cc-btn" type="button" id="cc-clear-spells">Clear effects</button>
+      </div>
+      <div class="cc-row">
+        <label for="cc-family">Steady aura</label>
+        <select id="cc-family" disabled><option id="cc-family-none" value="">Off</option></select>
+      </div>
+      <div class="cc-row">
+        <label for="cc-intensity">Intensity</label>
+        <input id="cc-intensity" type="range" min="0" max="1.5" step="0.05" value="1">
+        <span id="cc-intensity-v" class="cc-val">1.00</span>
+      </div>
+      <div class="cc-switches cc-marks">
+        <label><input id="cc-grid" type="checkbox">Battle grid</label>
+        <label><input id="cc-base" type="checkbox">Base ring</label>
+      </div>
+    </details>
+    <details id="cc-bench" class="cc-section">
+      <summary>Gameplay grid &amp; benchmark</summary>
+      <p>Compare independently animated copies of Maren on 5-foot squares. Your solo outfit stays saved.</p>
+      <div class="cc-row">
+        <label for="cc-bench-count">Characters</label>
+        <input id="cc-bench-count" type="number" min="1" max="25" step="1" value="4">
+      </div>
+      <div class="cc-row">
+        <label for="cc-bench-tier">Cloth quality</label>
+        <select id="cc-bench-tier">
+          <option value="full">Full &#183; 2&#215;5</option>
+          <option value="gameplay">Gameplay &#183; hero + party</option>
+          <option value="medium">Medium &#183; 2&#215;3</option>
+          <option value="balanced">Balanced &#183; 2&#215;3 staggered</option>
+          <option value="cape">Cape &#183; 2&#215;2 staggered</option>
+          <option value="bare">Bare &#183; no cloth</option>
+        </select>
+      </div>
+      <label style="display:flex;align-items:center;gap:5px;margin:8px 0;font-size:12px"><input id="cc-bench-reuse" type="checkbox" checked style="accent-color:var(--cc-gold)">Reuse walk fits &#183; 240 Hz</label>
+      <p>Gameplay simulates all four garments and checks contacts every frame. The center hero keeps 2&#215;5. The party uses 1&#215;2 unlocked. With the 30 FPS cap, each party member gets one NeDO correction every third frame.</p>
+      <p>Full and Medium fit every frame. Balanced fits every other frame. Cape keeps just the cloak with staggered fitting.</p>
+      <div class="cc-btn-row">
+        <button class="cc-btn active" type="button" id="cc-bench-test">Test group</button>
+        <button class="cc-btn" type="button" id="cc-bench-sweep">Sweep quality</button>
+        <button class="cc-btn bench-wide" type="button" id="cc-bench-all">Compare Full, Balanced, Gameplay &amp; Cape</button>
+        <button class="cc-btn bench-active" type="button" id="cc-bench-stop">Stop test</button>
+        <button class="cc-btn bench-active" type="button" id="cc-bench-exit">Back to solo</button>
+      </div>
+      <div id="cc-bench-status" role="status"></div>
+      <p id="cc-bench-last"></p>
+      <div class="cc-bench-report">
+        <code class="cc-bench-cols">Quality   N Cap  FPS   P50   P95  Pose</code>
+        <pre id="cc-bench-log"></pre>
+        <p>Newest first. Game 1/3 marks staggered party corrections. Cap shows 30 when limited and &ndash; when unlocked. + marks reused walk fits. Frame percentiles and CPU pose time are in ms.</p>
+      </div>
+      <p>A sweep increases the group from 1 to 25 until it drops below 25 FPS. Keep the camera still for 1 second of warmup and 3 seconds of sampling per group.</p>
+    </details>
+    <details class="cc-section" id="cc-film">
+      <summary>Film &amp; exposure</summary>
+      <div class="cc-row">
+        <label for="cc-look">Film look</label>
+        <select id="cc-look">
+          <option value="desert65" selected>Desert 65 mm</option>
+          <option value="fantasy">High Fantasy</option>
+          <option value="desert">Desert cinema</option>
+          <option value="stage">Original stage</option>
+          <option value="raw">Raw scene</option>
+        </select>
+      </div>
+      <div class="cc-row">
+        <label for="cc-look-mix">Look strength</label>
+        <input id="cc-look-mix" type="range" min="0" max="1" step="0.01" value="1">
+        <span id="cc-look-mix-v" class="cc-val">1.00</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-exp">Exposure EV</label>
+        <input id="cc-exp" type="range" min="-1.5" max="1.5" step="0.05" value="0.0">
+        <span id="cc-exp-v" class="cc-val">0.00</span>
+      </div>
+    </details>
+    <details class="cc-section" id="cc-shadows">
+      <summary>Character Shadows</summary>
+      <label style="display:flex;align-items:center;gap:5px;margin:8px 0;font-size:12px"><input id="cc-shadow-on" type="checkbox" checked style="accent-color:var(--cc-gold)">Cast shadows on the stage</label>
+      <div class="cc-row">
+        <label for="cc-shadow-strength">Strength</label>
+        <input id="cc-shadow-strength" type="range" min="0" max="1" step="0.01" value="0.96">
+        <span id="cc-shadow-strength-v" class="cc-val">0.96</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-shadow-softness">Softness</label>
+        <input id="cc-shadow-softness" type="range" min="0" max="2" step="0.01" value="1">
+        <span id="cc-shadow-softness-v" class="cc-val">1.00</span>
+      </div>
+    </details>
+    <details class="cc-section" open>
+      <summary>Character &amp; Pose</summary>
+      <div class="cc-row">
+        <label for="cc-hero">Character</label>
+        <select id="cc-hero">
+          <optgroup label="Party Heroes">
+            <option value="maren">Maren (Tiefling)</option>
+            <option value="kaelen">Kaelen (Human)</option>
+            <option value="wren">Wren (Dwarf)</option>
+            <option value="lyra">Lyra (Human)</option>
+            <option value="bram">Bram (Orc)</option>
+            <option value="vex">Vex (Small)</option>
+          </optgroup>
+          <optgroup label="Battle Mobs — Creatures (SRD 5.2.1)">
+            <option value="goblin">Goblin (Small · 1.10m)</option>
+            <option value="skeleton">Skeleton (Medium · 1.75m)</option>
+            <option value="zombie">Zombie (Medium · 1.75m)</option>
+            <option value="ogre">Ogre (Large · 2.80m)</option>
+          </optgroup>
+          <optgroup label="Battle Mobs — Human Baddies (SRD 5.2.1)">
+            <option value="bandit">Bandit (CR 1/8 · 1.75m)</option>
+            <option value="bandit_captain">Bandit Captain (CR 2 · 1.75m)</option>
+            <option value="cultist">Cultist (CR 1/8 · 1.75m)</option>
+            <option value="assassin">Assassin (CR 8 · 1.75m)</option>
+            <option value="berserker">Berserker (CR 2 · 1.75m)</option>
+            <option value="knight">Dark Knight (CR 3 · 1.75m)</option>
+          </optgroup>
+        </select>
+      </div>
+      <div class="cc-row">
+        <label for="cc-clip">Animation</label>
+        <select id="cc-clip">
+          <option value="combat_idle">Combat Idle</option>
+          <option value="walk">Walk</option>
+          <option value="run">Run</option>
+          <option value="noble_walk">Noble Walk</option>
+          <option value="attack">Melee Attack</option>
+          <option value="charged_slash">Charged Slash</option>
+          <option value="dual_blade_spin">Dual Blade Spin</option>
+          <option value="roundhouse_kick">Roundhouse Kick</option>
+          <option value="cast">Spell Cast</option>
+          <option value="roll_dodge">Roll Dodge</option>
+          <option value="axe_stance">Axe Stance</option>
+        </select>
+      </div>
+      <div class="cc-row">
+        <label for="cc-weapon">Weapon Prop</label>
+        <select id="cc-weapon">
+          <option value="">None</option>
+          <optgroup label="Simple Melee">
+            <option value="club">Club</option>
+            <option value="dagger">Dagger</option>
+            <option value="greatclub">Greatclub</option>
+            <option value="handaxe">Handaxe</option>
+            <option value="javelin">Javelin</option>
+            <option value="light_hammer">Light Hammer</option>
+            <option value="mace">Mace</option>
+            <option value="quarterstaff">Quarterstaff</option>
+            <option value="sickle">Sickle</option>
+            <option value="spear">Spear</option>
+          </optgroup>
+          <optgroup label="Simple Ranged">
+            <option value="dart">Dart</option>
+            <option value="light_crossbow">Light Crossbow</option>
+            <option value="shortbow">Shortbow</option>
+            <option value="sling">Sling</option>
+          </optgroup>
+          <optgroup label="Martial Melee">
+            <option value="battleaxe">Battleaxe</option>
+            <option value="flail">Flail</option>
+            <option value="glaive">Glaive</option>
+            <option value="greataxe">Greataxe</option>
+            <option value="greatsword">Greatsword</option>
+            <option value="halberd">Halberd</option>
+            <option value="lance">Lance</option>
+            <option value="longsword" selected>Longsword</option>
+            <option value="maul">Maul</option>
+            <option value="morningstar">Morningstar</option>
+            <option value="pike">Pike</option>
+            <option value="rapier">Rapier</option>
+            <option value="scimitar">Scimitar</option>
+            <option value="shortsword">Shortsword</option>
+            <option value="trident">Trident</option>
+            <option value="warhammer">Warhammer</option>
+            <option value="war_pick">War Pick</option>
+            <option value="whip">Whip</option>
+          </optgroup>
+          <optgroup label="Martial Ranged">
+            <option value="blowgun">Blowgun</option>
+            <option value="hand_crossbow">Hand Crossbow</option>
+            <option value="heavy_crossbow">Heavy Crossbow</option>
+            <option value="longbow">Longbow</option>
+            <option value="musket">Musket</option>
+            <option value="pistol">Pistol</option>
+          </optgroup>
+          <optgroup label="Shield &amp; Spellcasting Foci">
+            <option value="shield">Heater Shield</option>
+            <option value="wand">Arcane Wand</option>
+            <option value="arcane_focus_staff">Arcane Focus Staff</option>
+            <option value="druidic_focus_wooden_staff">Druidic Wooden Staff</option>
+            <option value="arcane_focus_rod">Arcane Focus Rod</option>
+            <option value="arcane_focus_crystal">Arcane Focus Crystal</option>
+            <option value="arcane_focus_orb">Arcane Focus Orb</option>
+            <option value="holy_symbol_reliquary">Holy Symbol Reliquary</option>
+            <option value="druidic_focus_sprig_of_mistletoe">Druidic Sprig of Mistletoe</option>
+            <option value="spellbook">Arcane Spellbook</option>
+          </optgroup>
+        </select>
+      </div>
+      <div class="cc-row">
+        <label for="cc-weapon-lod">Weapon Mesh</label>
+        <select id="cc-weapon-lod">
+          <option value="high" selected>High-Poly · 48k / 2K PBR</option>
+          <option value="low">Low-Poly · 5.5k / 1K PBR</option>
+        </select>
+      </div>
+      <div class="cc-row">
+        <label for="cc-anim-speed">Anim Speed</label>
+        <input id="cc-anim-speed" type="range" min="0" max="2" step="0.05" value="1.0">
+        <span id="cc-anim-speed-v" class="cc-val">1.0x</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-yaw">Turn Facing</label>
+        <input id="cc-yaw" type="range" min="-180" max="180" step="1" value="0">
+        <span id="cc-yaw-v" class="cc-val">0°</span>
+      </div>
+      <div class="cc-btn-row">
+        <button id="cc-play-anim" class="cc-btn active" type="button">Pause Pose</button>
+        <button id="cc-turntable" class="cc-btn" type="button">Turntable Spin</button>
+      </div>
+    </details>
+
+    <details class="cc-section" open>
+      <summary>Outerwear</summary>
+      <div class="cc-row">
+        <label for="cc-coat">Jacket / coat</label>
+        <select id="cc-coat"><option value="">None</option></select>
+      </div>
+      <div class="cc-row">
+        <label for="cc-cloak">Cloak</label>
+        <select id="cc-cloak"><option value="">None</option></select>
+      </div>
+      <p class="cc-outfit-note" id="cc-outfit-note" role="status"></p>
+    </details>
+
+    <details class="cc-section" open>
+      <summary>Scene &amp; shaders</summary>
+      <div class="cc-row">
+        <label for="cc-tip-blur">Weapon tip blur</label>
+        <input id="cc-tip-blur" type="range" min="0" max="2" step="0.05" value="1" title="Speed-sensitive sweep on Melee Attack, Charged Slash and Dual Blade Spin. Independent of camera motion blur.">
+        <span id="cc-tip-blur-v" class="cc-val">1.00&#215;</span>
+      </div>
+      <div class="cc-switches" style="grid-template-columns: 1fr">
+        <label><input id="cc-vectors" type="checkbox">Show motion vectors</label>
+      </div>
+      <div class="cc-btn-row cc-air" role="group" aria-label="Fog and dust presets">
+        <button id="cc-air-clear" class="cc-btn" type="button">Clear</button>
+        <button id="cc-air-dust" class="cc-btn active" type="button">Atmospheric</button>
+        <button id="cc-air-mist" class="cc-btn" type="button">Heavy mist</button>
+      </div>
+      <div class="cc-row">
+        <label for="cc-resolution">Resolution</label>
+        <select id="cc-resolution">
+          <option value="100">Native</option>
+          <option value="85">85%</option>
+          <option value="75">75%</option>
+          <option value="60">60%</option>
+          <option value="50">50%</option>
+        </select>
+      </div>
+      <p id="cc-rendering" class="cc-outfit-note"></p>
+      <div class="cc-switches">
+        <label><input id="cc-aa" type="checkbox" checked>4× model AA</label>
+        <label><input id="cc-patina" type="checkbox" checked>Film patina</label>
+      </div>
+      <div class="cc-row">
+        <label for="cc-tilt">Tilt shift (px)</label>
+        <input id="cc-tilt" type="range" min="0" max="24" step="1" value="0">
+        <span id="cc-tilt-v" class="cc-val">0.00</span>
+      </div>
+      <div class="cc-btn-row">
+        <button id="cc-d20" class="cc-btn" type="button">Roll d20</button>
+      </div>
+    </details>
+
+    <details class="cc-section" open>
+      <summary>Skin Sweat &amp; Wetness</summary>
+      <div class="cc-btn-row">
+        <button class="cc-btn" data-sweat="dry" type="button">Dry</button>
+        <button class="cc-btn" data-sweat="glow" type="button">Glow</button>
+        <button class="cc-btn active" data-sweat="combat" type="button">Combat</button>
+        <button class="cc-btn" data-sweat="drenched" type="button">Drenched</button>
+      </div>
+      <div class="cc-row">
+        <label for="cc-sweat">Sweat Level</label>
+        <input id="cc-sweat" type="range" min="0" max="1" step="0.02" value="0.72">
+        <span id="cc-sweat-v" class="cc-val">0.72</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-sweat-beads">Beads &amp; Drops</label>
+        <input id="cc-sweat-beads" type="range" min="0" max="1" step="0.02" value="0.88">
+        <span id="cc-sweat-beads-v" class="cc-val">0.88</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-sweat-flow">Drip Speed</label>
+        <input id="cc-sweat-flow" type="range" min="0" max="1.8" step="0.05" value="0.80">
+        <span id="cc-sweat-flow-v" class="cc-val">0.80×</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-sweat-focus">Skin Focus</label>
+        <input id="cc-sweat-focus" type="range" min="0" max="1" step="0.05" value="0.85">
+        <span id="cc-sweat-focus-v" class="cc-val">0.85</span>
+      </div>
+    </details>
+
+    <details class="cc-section" open>
+      <summary>NeDO Cloth Wardrobe</summary>
+      <div id="cc-garments" class="cc-garments"></div>
+      <div class="cc-row">
+        <label for="cc-fabric">Fabric</label>
+        <select id="cc-fabric">
+          <option value="velvet">Royal Velvet</option>
+          <option value="wool">Adventurer's Wool</option>
+          <option value="silk">Elven Silk</option>
+          <option value="linen">Weathered Linen</option>
+          <option value="brocade">Gilded Brocade</option>
+          <option value="leather">Supple Leather</option>
+        </select>
+      </div>
+      <div class="cc-row">
+        <label for="cc-colour">Base Colour</label>
+        <input id="cc-colour" type="color" value="#85171f">
+      </div>
+      <div id="cc-swatches" class="cc-swatches" aria-label="Fabric colour swatches"></div>
+      <div class="cc-row">
+        <label for="cc-scale">Texture scale</label>
+        <input id="cc-scale" type="range" min="0.4" max="3" step="0.05" value="1">
+        <span id="cc-scale-v" class="cc-val">1.00×</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-relief">Relief</label>
+        <input id="cc-relief" type="range" min="0" max="2.5" step="0.05" value="1">
+        <span id="cc-relief-v" class="cc-val">1.00×</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-sheen">Sheen</label>
+        <input id="cc-sheen" type="range" min="0" max="2.5" step="0.05" value="1">
+        <span id="cc-sheen-v" class="cc-val">1.00×</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-trim">Trim strength</label>
+        <input id="cc-trim" type="range" min="0" max="1.5" step="0.05" value="1">
+        <span id="cc-trim-v" class="cc-val">1.00×</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-length">Length</label>
+        <input id="cc-length" type="range" min="0.6" max="1.4" step="0.05" value="1.0">
+        <span id="cc-length-v" class="cc-val">1.00</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-width">Fullness</label>
+        <input id="cc-width" type="range" min="0.7" max="1.35" step="0.05" value="1.0">
+        <span id="cc-width-v" class="cc-val">1.00</span>
+      </div>
+    </details>
+
+    <details class="cc-section" open>
+      <summary>Cloth fit &amp; motion</summary>
+      <div class="cc-row">
+        <label for="cc-clearance">Body gap</label>
+        <input id="cc-clearance" type="range" min="3" max="45" step="1" value="12">
+        <span id="cc-clearance-v" class="cc-val">12mm</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-prop-gap">Prop gap</label>
+        <input id="cc-prop-gap" type="range" min="0" max="50" step="1" value="12">
+        <span id="cc-prop-gap-v" class="cc-val">12mm</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-gap">Layer gap</label>
+        <input id="cc-gap" type="range" min="5" max="55" step="1" value="18">
+        <span id="cc-gap-v" class="cc-val">18mm</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-weight">Weight</label>
+        <input id="cc-weight" type="range" min="0.4" max="3" step="0.1" value="1.0">
+        <span id="cc-weight-v" class="cc-val">1.0×</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-stiffness">Stiffness</label>
+        <input id="cc-stiffness" type="range" min="0.25" max="2.5" step="0.05" value="1.0">
+        <span id="cc-stiffness-v" class="cc-val">1.0×</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-damping">Damping</label>
+        <input id="cc-damping" type="range" min="2" max="22" step="0.5" value="8.0">
+        <span id="cc-damping-v" class="cc-val">8.0/s</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-sway">Hem travel</label>
+        <input id="cc-sway" type="range" min="0.2" max="1.8" step="0.05" value="1.0">
+        <span id="cc-sway-v" class="cc-val">1.0×</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-gravity">Gravity</label>
+        <input id="cc-gravity" type="range" min="1" max="18" step="0.1" value="9.8">
+        <span id="cc-gravity-v" class="cc-val">9.8m/s²</span>
+      </div>
+    </details>
+
+    <details class="cc-section" open>
+      <summary>Wind &amp; NeDO Solver</summary>
+      <div class="cc-row">
+        <label for="cc-wind">Wind Speed</label>
+        <input id="cc-wind" type="range" min="0" max="14" step="0.2" value="2.2">
+        <span id="cc-wind-v" class="cc-val">2.2</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-wind-dir">Wind Angle</label>
+        <input id="cc-wind-dir" type="range" min="-180" max="180" step="5" value="30">
+        <span id="cc-wind-dir-v" class="cc-val">28°</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-turb">Turbulence</label>
+        <input id="cc-turb" type="range" min="0" max="1.2" step="0.05" value="0.40">
+        <span id="cc-turb-v" class="cc-val">0.40</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-iters">NeDO Iters</label>
+        <input id="cc-iters" type="range" min="1" max="12" step="1" value="5">
+        <span id="cc-iters-v" class="cc-val">5</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-substeps">Substeps</label>
+        <input id="cc-substeps" type="range" min="1" max="3" step="1" value="2">
+        <span id="cc-substeps-v" class="cc-val">2</span>
+      </div>
+      <div class="cc-btn-row">
+        <button id="cc-gust" class="cc-btn primary" type="button">Wind Gust!</button>
+        <button id="cc-reset-cloth" class="cc-btn" type="button">Reset Cloth</button>
+        <button id="cc-pause-sim" class="cc-btn" type="button">Pause Sim</button>
+      </div>
+    </details>
+
+    <details class="cc-section" open>
+      <summary>PBR Lighting &amp; Splat Stage</summary>
+      <div class="cc-row">
+        <label for="cc-level">Splat Level</label>
+        <select id="cc-level"></select>
+      </div>
+      <div class="cc-row">
+        <label for="cc-sun-az">Sun Azimuth</label>
+        <input id="cc-sun-az" type="range" min="-180" max="180" step="2" value="42">
+        <span id="cc-sun-az-v" class="cc-val">42°</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-sun-el">Sun Elevation</label>
+        <input id="cc-sun-el" type="range" min="10" max="85" step="1" value="56">
+        <span id="cc-sun-el-v" class="cc-val">56°</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-key">Key Light</label>
+        <input id="cc-key" type="range" min="0" max="5" step="0.1" value="2.3">
+        <span id="cc-key-v" class="cc-val">2.3</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-ibl">HDR IBL</label>
+        <input id="cc-ibl" type="range" min="0" max="3" step="0.05" value="1.05">
+        <span id="cc-ibl-v" class="cc-val">1.05</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-rough">Roughness ×</label>
+        <input id="cc-rough" type="range" min="0.2" max="1.6" step="0.05" value="1.0">
+        <span id="cc-rough-v" class="cc-val">1.00</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-metal">Metallic +</label>
+        <input id="cc-metal" type="range" min="-0.5" max="0.8" step="0.05" value="0.0">
+        <span id="cc-metal-v" class="cc-val">0.00</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-aniso">Anisotropy</label>
+        <input id="cc-aniso" type="range" min="0" max="1" step="0.01" value="0.62">
+        <span id="cc-aniso-v" class="cc-val">0.62</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-glints">Micro-Glints</label>
+        <input id="cc-glints" type="range" min="0" max="1.5" step="0.05" value="0.70">
+        <span id="cc-glints-v" class="cc-val">0.70</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-clearcoat">Clearcoat</label>
+        <input id="cc-clearcoat" type="range" min="0" max="1" step="0.01" value="0.36">
+        <span id="cc-clearcoat-v" class="cc-val">0.36</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-bloom">Cinema Bloom</label>
+        <input id="cc-bloom" type="range" min="0" max="0.6" step="0.02" value="0.18">
+        <span id="cc-bloom-v" class="cc-val">0.18</span>
+      </div>
+    </details>
+
+    <details class="cc-section" open>
+      <summary>Atmosphere (Fog, Dust &amp; LoS)</summary>
+      <div class="cc-row">
+        <label for="cc-fog-density">Height Fog</label>
+        <input id="cc-fog-density" type="range" min="0" max="0.12" step="0.002" value="0.038">
+        <span id="cc-fog-density-v" class="cc-val">0.038</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-fog-mist">Ground Mist</label>
+        <input id="cc-fog-mist" type="range" min="0" max="1.5" step="0.01" value="0.78">
+        <span id="cc-fog-mist-v" class="cc-val">0.78</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-fog-scatter">Sun Scatter</label>
+        <input id="cc-fog-scatter" type="range" min="0" max="1.2" step="0.05" value="0.8">
+        <span id="cc-fog-scatter-v" class="cc-val">0.80</span>
+      </div>
+      <div class="cc-row">
+        <label for="cc-dust-3d">3D Dust</label>
+        <input id="cc-dust-3d" type="range" min="0" max="1.5" step="0.05" value="1.15">
+        <span id="cc-dust-3d-v" class="cc-val">1.15</span>
+      </div>
+      <div class="cc-btn-row">
+        <button id="cc-los-demo" class="cc-btn" type="button">LoS Fog-of-War Preview</button>
+      </div>
+    </details>
+  </aside>
+
+  <div id="cc-error" class="cc-error-box" hidden>
+    <div class="cc-error-card">
+      <h3>WebGPU Character Studio Error</h3>
+      <p id="cc-error-msg"></p>
+    </div>
+  </div>
+
+  <script type="module" src="./pkg/battle-boot.js?v=audioscape-259"></script>
+</body>
+</html>

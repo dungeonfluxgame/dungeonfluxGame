@@ -353,6 +353,9 @@ async fn relabel_stored(
 /// The host's one text surface, built from the environment. The text service may record after a
 /// request was answered, so its lines are echoed as they come.
 pub fn text_runtime(app: &Arc<AppState>) -> Arc<TextRuntime> {
+    if let Some(runtime) = app.text() {
+        return runtime;
+    }
     let recorder = Arc::clone(app);
     Arc::new(
         TextRuntime::from_environment(Arc::new(move |line| {

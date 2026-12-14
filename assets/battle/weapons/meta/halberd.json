@@ -1,0 +1,37 @@
+{
+  "id": "halberd",
+  "class": "polearm",
+  "length_m": 2.2,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "secondary_grip_m": -0.54999995,
+  "primary_handle_half_m": [
+    0.057691783,
+    0.035844162
+  ],
+  "secondary_handle_half_m": [
+    0.045007452,
+    0.030886043
+  ],
+  "handle_run_m": [
+    1.113169,
+    0.085628375
+  ],
+  "tip_offset_m": [
+    -0.0018785415,
+    1.0828124,
+    -0.017892834
+  ],
+  "blade_base_m": [
+    0.0,
+    0.59554684,
+    0.0
+  ],
+  "grip_cant_deg": 18.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "back_diagonal"
+}

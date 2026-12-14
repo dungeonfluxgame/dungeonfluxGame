@@ -14,7 +14,7 @@
 //! host (`wire::path::AUDIO_LOG`), which records it as a `BATTLE audio` line with the moment it
 //! reaches the speakers and the moment its visual starts, so the sync can be measured. A file
 //! that fails to load is dropped (logged), never retried in a loop.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -27,6 +27,7 @@ use web_sys::{
     AudioScheduledSourceNode, Document, GainNode, HtmlElement,
 };
 
+use self::performance::Performance;
 use crate::audio::{AudioManifest, Bus};
 use crate::audio_cues::{Anchor, CueDirector, Play, Shuffle, Variants, VoiceLimit};
 use crate::audio_levels::{
@@ -34,9 +35,11 @@ use crate::audio_levels::{
 };
 use crate::audio_loader::{AssetState, AudioFetchQueue, FetchFailure};
 use crate::audio_meter::{MixerPanel, Tap};
+use crate::audio_music::percussion::Pulse;
 use crate::audio_music::{MusicAction, MusicFollower, NarrationOnce, StingerMoments, stinger_rank};
 use crate::controls::ControlPanel;
 use crate::dice_moment::{DiceCue, outcome_at};
+use crate::dropped_gear::{Material, SAMPLE_RATE};
 use crate::fetch;
 use crate::hud::element;
 use crate::vfx::VfxManifest;
@@ -47,9 +50,11 @@ use crate::wire::{
     audio_mix_address, vfx_file_address,
 };
 
+mod performance;
+
 /// Sounds due this far ahead of the stage's clock are scheduled now, on the audio clock, so a
 /// strike lands on its frame rather than a frame late, in milliseconds.
-const AHEAD_MS: f64 = 60.0;
+const AHEAD_MS: f64 = 88.0;
 /// A sound tied to a picture that would start this far after its frame is dropped rather than
 /// heard out of step (a walk read late, a page that was hidden), in milliseconds.
 const MOST_LATE_MS: f64 = 150.0;
@@ -58,8 +63,8 @@ const LOG_EVERY_MS: f64 = 500.0;
 /// How far the buses go down under a big moment (a `ducks` sound), as a share of their level:
 /// the ambience far (-12 dB), the music less (-8 dB).
 const BIG_DUCK: [(Bus, f32); 2] = [(Bus::Ambience, 0.25), (Bus::Music, 0.4)];
-/// How far the buses go down under a dice moment's beat: the ambience -8 dB, the music -4 dB.
-const DICE_DUCK: [(Bus, f32); 2] = [(Bus::Ambience, 0.4), (Bus::Music, 0.6)];
+/// The roll and number each make brief room in the music without silencing the courtyard.
+const DICE_DUCK: [(Bus, f32); 2] = [(Bus::Ambience, 0.73), (Bus::Music, 0.68)];
 /// How far the ambience goes down under every other effect but a footstep (-4.4 dB).
 const BLOW_DUCK: [(Bus, f32); 1] = [(Bus::Ambience, 0.6)];
 /// How far the music cue goes down under a stinger, for the stinger's length (-12 dB): one piece
@@ -71,7 +76,7 @@ const DUCK_DOWN_S: f64 = 0.04;
 const DUCK_BACK_S: f64 = 0.35;
 const DUCK_HOLD_MS: f64 = 700.0;
 const BLOW_HOLD_MS: f64 = 450.0;
-const DICE_HOLD_MS: f64 = 1_500.0;
+const DICE_HOLD_MS: f64 = 460.0;
 /// How fast a fader's move reaches its bus (time constant), in seconds.
 const FADER_GLIDE_S: f64 = 0.03;
 /// How long a scene's ambience beds take to fade in or out, in seconds.
@@ -152,9 +157,10 @@ struct MusicVoice {
     track: String,
     source: AudioBufferSourceNode,
     gain: GainNode,
+    pulse: Option<Pulse>,
 }
 
-/// A music start that waits for its track to load, and when it was asked for on the page's clock.
+/// A pending music start uses the same suspendable audio clock as the score.
 struct WaitingStart {
     action: MusicAction,
     asked_ms: f64,
@@ -181,9 +187,12 @@ pub struct BattleAudio {
     /// The effects' clock at the last frame, for the dice beats.
     stage_ms: f64,
     variants: Variants,
+    drop_sounds: BTreeMap<Material, AudioBuffer>,
+    felt: BTreeMap<(crate::dice_sound::Felt, u32), AudioBuffer>,
     limit: VoiceLimit,
     shuffle: Shuffle,
     music: MusicFollower,
+    performance: Performance,
     music_voice: Option<MusicVoice>,
     music_waiting: Option<WaitingStart>,
     stingers_waiting: Vec<MusicAction>,
@@ -208,6 +217,7 @@ pub struct BattleAudio {
     log_sent_ms: f64,
     /// Whether the battle is paused: the sound stands still with it (`set_paused`).
     paused: bool,
+    block_resume: Rc<Cell<bool>>,
     _gate_listener: Closure<dyn FnMut()>,
     window: Option<web_sys::Window>,
 }
@@ -225,8 +235,13 @@ impl BattleAudio {
         let context: Rc<RefCell<Option<AudioContext>>> =
             Rc::new(RefCell::new(AudioContext::new().ok()));
         let opened = Rc::clone(&context);
+        let block_resume = Rc::new(Cell::new(false));
+        let pause_guard = Rc::clone(&block_resume);
         // A key or a tap resumes the context, which is what a browser that held it back allows.
         let listener = Closure::<dyn FnMut()>::new(move || {
+            if pause_guard.get() {
+                return;
+            }
             let mut slot = opened.borrow_mut();
             if slot.is_none() {
                 *slot = AudioContext::new().ok();
@@ -266,9 +281,12 @@ impl BattleAudio {
             mix_for: None,
             stage_ms: 0.0,
             variants: Variants::default(),
+            drop_sounds: BTreeMap::new(),
+            felt: BTreeMap::new(),
             limit: VoiceLimit::default(),
             shuffle: Shuffle::new(seed()),
             music: MusicFollower::default(),
+            performance: Performance::default(),
             music_voice: None,
             music_waiting: None,
             stingers_waiting: Vec::new(),
@@ -284,6 +302,7 @@ impl BattleAudio {
             log: AudioLogReport::default(),
             log_sent_ms: 0.0,
             paused: false,
+            block_resume,
             _gate_listener: listener,
             window,
         })
@@ -323,13 +342,18 @@ impl BattleAudio {
             director.read(fresh, &battle.combatants, now_ms);
             director.landings(landings);
         }
+        if self.performance.read(battle, reveals) {
+            self.stingers_waiting.clear();
+            self.music_waiting = None;
+            self.moments.clear();
+        }
         let actions = self.music.follow(battle.music.as_ref());
         for action in actions {
             match action {
                 MusicAction::Start { .. } => {
                     self.music_waiting = Some(WaitingStart {
                         action,
-                        asked_ms: now_ms,
+                        asked_ms: self.audio_time_ms(),
                     });
                 }
                 MusicAction::Stop { crossfade_ms } => {
@@ -353,6 +377,12 @@ impl BattleAudio {
         self.battle_start_held = held;
     }
 
+    pub fn scatter(&mut self, calls: Vec<Play>) {
+        if let Some(director) = self.director.borrow_mut().as_mut() {
+            director.scatter(calls);
+        }
+    }
+
     /// A walk by `id` from `started_ms` over `squares` squares, `step_ms` a square, for its
     /// footsteps.
     pub fn walk(&mut self, id: &str, started_ms: f64, squares: usize, step_ms: f64) {
@@ -361,14 +391,38 @@ impl BattleAudio {
         }
     }
 
-    /// The beats of the dice moments shown since the last call, each with its roll's sequence
-    /// number (`dice_moment::DiceQueue::take_cues`), at `page_ms`: their sounds at once, with the
-    /// ambience and the music down under them.
-    pub fn dice(&mut self, cues: &[(u64, DiceCue)], page_ms: f64) {
+    pub fn plant(&mut self, id: &str, start: f64, now_ms: f64, step: crate::battle_stride::Plant) {
+        if let Some(director) = self.director.borrow_mut().as_mut() {
+            director.plant(id, start, now_ms, step.right, step.at);
+        }
+    }
+
+    pub fn finish_steps(&mut self, id: &str, start: f64, now_ms: f64, standing: bool) {
+        if let Some(director) = self.director.borrow_mut().as_mut() {
+            director.finish_steps(id, start, now_ms, standing);
+        }
+    }
+
+    /// Keep regular dice under the action. A natural 20 or 1 still gets its stinger.
+    pub fn dice(&mut self, cues: &[(u64, DiceCue)], page_ms: f64, bounce: Option<(u64, f32, f32)>) {
+        if self.paused || (cues.is_empty() && bounce.is_none()) {
+            return;
+        }
         let plays: Vec<Play> = match self.director.borrow_mut().as_mut() {
             Some(director) => cues
                 .iter()
-                .map(|(seq, cue)| director.dice(*seq, *cue, self.stage_ms))
+                .filter(|(_, cue)| !matches!(cue, DiceCue::Breath | DiceCue::Reveal))
+                .map(|(seq, cue)| {
+                    let mut play = director.dice(*seq, *cue, self.stage_ms);
+                    if *cue == DiceCue::Throw {
+                        play.sound = "felt_roll".into();
+                        play.cause = "roll";
+                        play.gain_db = -12.;
+                    } else {
+                        play.gain_db -= 4.;
+                    }
+                    play
+                })
                 .collect(),
             None => return,
         };
@@ -386,6 +440,18 @@ impl BattleAudio {
         for play in plays {
             self.play(&play, self.stage_ms, page_ms, &in_the_middle);
         }
+        if let Some((seq, pan, strength)) = bounce {
+            let play = Play {
+                sound: "felt_tap".into(),
+                at_ms: self.stage_ms,
+                anchor: Anchor::Pan(pan * 0.62),
+                gain_db: -21. + 6. * strength,
+                seq: Some(seq),
+                cause: "bounce",
+                visual: true,
+            };
+            self.play(&play, self.stage_ms, page_ms, &in_the_middle);
+        }
     }
 
     /// Forgets the battle's waiting sounds and its DM's lines (a restarted battle).
@@ -393,9 +459,31 @@ impl BattleAudio {
         if let Some(director) = self.director.borrow_mut().as_mut() {
             director.clear();
         }
+        self.limit.clear();
+        self.stingers_waiting.clear();
+        self.music_waiting = None;
+        self.performance.reset();
+        self.reveals.clear();
         self.narration.clear();
         self.narration_waiting = None;
         self.moments.clear();
+    }
+
+    /// Availability of the audio graph at the submitted frame.
+    pub fn review_state(&self) -> &'static str {
+        if self.paused {
+            "paused"
+        } else if self
+            .graph
+            .as_ref()
+            .is_none_or(|g| g.context.state() != AudioContextState::Running)
+        {
+            "locked"
+        } else if self.director.borrow().is_none() {
+            "loading"
+        } else {
+            "running"
+        }
     }
 
     /// One frame at `stage_ms` (the effects' clock) and `page_ms`: plays the sounds of the effect
@@ -431,6 +519,9 @@ impl BattleAudio {
             let Some(director) = director.as_mut() else {
                 return;
             };
+            // The asynchronous manifest may arrive after the initial battle read.
+            // Attach the scene before the first bed load or the mixer may cache silence.
+            director.set_ambience(self.ambience.as_deref());
             director.parts(parts);
             director.due(stage_ms, AHEAD_MS)
         };
@@ -439,6 +530,9 @@ impl BattleAudio {
         }
         self.play_beds();
         self.play_music(page_ms);
+        if let (Some(graph), Some(voice)) = (&self.graph, &mut self.music_voice) {
+            self.performance.schedule(graph, voice, stage_ms);
+        }
         self.play_narration(page_ms);
         self.flush_log(page_ms);
     }
@@ -573,6 +667,20 @@ impl BattleAudio {
         loader.queue.remove(address);
     }
 
+    fn drop_buffer(&mut self, material: Material) -> Option<AudioBuffer> {
+        if let Some(buffer) = self.drop_sounds.get(&material) {
+            return Some(buffer.clone());
+        }
+        let context = &self.graph.as_ref()?.context;
+        let samples = material.sample();
+        let buffer = context
+            .create_buffer(1, samples.len() as u32, SAMPLE_RATE as f32)
+            .ok()?;
+        buffer.copy_to_channel(&samples, 0).ok()?;
+        self.drop_sounds.insert(material, buffer.clone());
+        Some(buffer)
+    }
+
     /// Plays `play` from the library, scheduled for its moment on the audio clock.
     fn play(
         &mut self,
@@ -581,13 +689,31 @@ impl BattleAudio {
         page_ms: f64,
         pan_of: &dyn Fn(&Anchor) -> Option<f32>,
     ) {
-        let Some(sound) = self
-            .director
-            .borrow()
-            .as_ref()
-            .and_then(|director| director.manifest().sounds.get(&play.sound).cloned())
-        else {
-            return;
+        let material = Material::from_sound(&play.sound);
+        use crate::dice_sound::Felt;
+        let felt = match play.sound.as_str() {
+            "felt_roll" => Some(Felt::Roll),
+            "felt_tap" => Some(Felt::Tap),
+            _ => None,
+        };
+        let sound = if material.is_some() || felt.is_some() {
+            crate::audio::Sound {
+                category: crate::audio::Category::Sfx,
+                files: Vec::new(),
+                gain_db: 0.,
+                pitch_jitter: 0.065,
+                ducks: false,
+            }
+        } else {
+            let Some(sound) = self
+                .director
+                .borrow()
+                .as_ref()
+                .and_then(|director| director.manifest().sounds.get(&play.sound).cloned())
+            else {
+                return;
+            };
+            sound
         };
         let stinger = self.director.borrow().as_ref().and_then(|director| {
             let manifest = director.manifest();
@@ -608,15 +734,44 @@ impl BattleAudio {
                 return;
             }
         }
-        let variant = self
-            .variants
-            .pick(&play.sound, sound.files.len(), &mut self.shuffle);
-        let Some(file) = sound.files.get(variant) else {
-            return;
-        };
         let pan = pan_of(&play.anchor).unwrap_or(0.0) * PAN_WIDTH;
         let visual_ms = play.visual.then_some(page_ms + (play.at_ms - stage_ms));
-        let Some(Loaded::Ready(buffer)) = self.buffer(&audio_file_address(file)) else {
+        let buffer = if let Some(kind) = felt {
+            let variant = (play.seq.unwrap_or(0) % 4) as u32;
+            let key = (kind, variant);
+            if let Some(buffer) = self.felt.get(&key) {
+                Some(buffer.clone())
+            } else {
+                let samples = kind.samples(variant);
+                let buffer = self
+                    .graph
+                    .as_ref()
+                    .and_then(|g| {
+                        g.context
+                            .create_buffer(1, samples.len() as u32, crate::dice_sound::RATE as f32)
+                            .ok()
+                    })
+                    .filter(|buffer| buffer.copy_to_channel(&samples, 0).is_ok());
+                if let Some(b) = &buffer {
+                    self.felt.insert(key, b.clone());
+                }
+                buffer
+            }
+        } else if let Some(material) = material {
+            self.drop_buffer(material)
+        } else {
+            let variant = self
+                .variants
+                .pick(&play.sound, sound.files.len(), &mut self.shuffle);
+            let Some(file) = sound.files.get(variant) else {
+                return;
+            };
+            match self.buffer(&audio_file_address(file)) {
+                Some(Loaded::Ready(buffer)) => Some(buffer),
+                _ => None,
+            }
+        };
+        let Some(buffer) = buffer else {
             let entry = dropped(&play.sound, play.seq, "not_loaded", page_ms, visual_ms, pan);
             self.log.entries.push(entry);
             return;
@@ -628,12 +783,20 @@ impl BattleAudio {
         else {
             return;
         };
+        // A softer secondary contact excites a smaller, brighter patch.
+        let rebound = if material.is_some() {
+            ((-play.gain_db - 4.) / 18.).clamp(0., 1.) * 0.16
+        } else {
+            0.
+        };
         let rate = 1.0
+            + rebound
             + self
                 .shuffle
                 .between(-sound.pitch_jitter, sound.pitch_jitter);
         let length_ms = buffer.duration() * 1000.0 / f64::from(rate);
-        if play.visual && stage_ms - play.at_ms > MOST_LATE_MS {
+        // Discard the backlog when a spectator enables sound in the middle of a fight.
+        if stage_ms - play.at_ms > if play.visual { MOST_LATE_MS } else { 420. } {
             let entry = dropped(&play.sound, play.seq, "late", page_ms, visual_ms, pan);
             self.log.entries.push(entry);
             return;
@@ -663,10 +826,10 @@ impl BattleAudio {
             rate,
             when_s: clock_s + lead_ms / 1000.0,
         };
-        let started = self
-            .graph
-            .as_ref()
-            .and_then(|graph| start_voice(graph, &buffer, bus, voice));
+        let started = self.graph.as_ref().and_then(|graph| {
+            let layer = self.performance.contact(graph, play);
+            start_voice(graph, &buffer, bus, voice, layer)
+        });
         if started.is_none() {
             let entry = dropped(&play.sound, play.seq, "graph", heard_ms, visual_ms, pan);
             self.log.entries.push(entry);
@@ -682,7 +845,20 @@ impl BattleAudio {
             self.duck(DICE_HOLD_MS, &play.sound, play.seq, heard_ms, &DICE_DUCK);
         } else if sound.ducks {
             self.duck(DUCK_HOLD_MS, &play.sound, play.seq, heard_ms, &BIG_DUCK);
-        } else if bus == Bus::Sfx && play.cause != "step" {
+        } else if matches!(play.cause, "retort" | "call") {
+            self.duck(
+                length_ms,
+                &play.sound,
+                play.seq,
+                heard_ms,
+                &[(Bus::Music, 0.74)],
+            );
+        } else if bus == Bus::Sfx
+            && !matches!(
+                play.cause,
+                "step" | "gear" | "draw" | "flight" | "roll" | "bounce" | "weapon_drop"
+            )
+        {
             self.duck(BLOW_HOLD_MS, &play.sound, play.seq, heard_ms, &BLOW_DUCK);
         }
     }
@@ -881,6 +1057,8 @@ impl BattleAudio {
             return;
         }
         self.paused = paused;
+        // After unlock, an unrelated key press must not resume a paused soundtrack.
+        self.block_resume.set(paused && self.sounded);
         let Some(graph) = &self.graph else {
             return;
         };
@@ -956,6 +1134,13 @@ impl BattleAudio {
         }
     }
 
+    fn audio_time_ms(&self) -> f64 {
+        self.context
+            .borrow()
+            .as_ref()
+            .map_or(0., |ctx| ctx.current_time() * 1000.)
+    }
+
     fn start_music(&mut self, waiting: &WaitingStart, buffer: &AudioBuffer, page_ms: f64) {
         let MusicAction::Start {
             track,
@@ -975,7 +1160,7 @@ impl BattleAudio {
         } else {
             buffer.duration() * 1000.0
         };
-        let waited_ms = page_ms - waiting.asked_ms;
+        let waited_ms = (self.audio_time_ms() - waiting.asked_ms).max(0.);
         let mut into_ms = *position_ms as f64 + waited_ms;
         if *looping && length_ms > 0.0 {
             into_ms %= length_ms;
@@ -990,6 +1175,7 @@ impl BattleAudio {
         let Some(graph) = &self.graph else {
             return;
         };
+        let start_s = graph.context.current_time();
         let Some((source, voice_gain)) = graph
             .input(Bus::Music)
             .and_then(|input| start_into(graph, buffer, input, 0.0, into_ms / 1000.0, 1.0, 0.0))
@@ -1009,6 +1195,13 @@ impl BattleAudio {
             track: track.clone(),
             source,
             gain: voice_gain,
+            pulse: Pulse::for_track(
+                *looping,
+                *loop_ms,
+                length_ms / 1000.,
+                start_s,
+                into_ms / 1000.,
+            ),
         });
         let mut entry = log_entry(AudioVerb::Play, track, None, "music", page_ms);
         entry.duration_ms = f64::from(*crossfade_ms);
@@ -1101,7 +1294,13 @@ struct Voice {
     when_s: f64,
 }
 
-fn start_voice(graph: &Graph, buffer: &AudioBuffer, bus: Bus, voice: Voice) -> Option<()> {
+fn start_voice(
+    graph: &Graph,
+    buffer: &AudioBuffer,
+    bus: Bus,
+    voice: Voice,
+    layer: Option<(AudioBuffer, f32)>,
+) -> Option<()> {
     let input = graph.input(bus)?;
     let panner = graph.context.create_stereo_panner().ok()?;
     panner.pan().set_value(voice.pan);
@@ -1116,6 +1315,18 @@ fn start_voice(graph: &Graph, buffer: &AudioBuffer, bus: Bus, voice: Voice) -> O
         voice.when_s,
     )?;
     drop(source);
+    if let Some((accent, gain)) = layer {
+        // One placement and one scheduled onset for both parts of this voice.
+        let _started = start_into(
+            graph,
+            &accent,
+            &panner,
+            voice.gain * gain,
+            0.,
+            voice.rate,
+            voice.when_s,
+        );
+    }
     Some(())
 }
 

@@ -57,6 +57,28 @@ pub struct BuildOption {
     /// skills, tool proficiency, and starting gear).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub impact: Option<String>,
+    /// Structured summary tags (for example a background's origin feat, skills, and tool) so the
+    /// phone renders option badges without parsing prose strings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+/// Host-derived SRD 5.2.1 point-buy budget and cost table (SRD p. 21) so the phone never
+/// duplicates rules constants.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PointBuyMeta {
+    pub budget: u8,
+    pub spent: u8,
+    pub remaining: i16,
+    /// Ordered `(score, total_cost)` pairs from the host's SRD rules.
+    pub costs: Vec<(u8, u8)>,
+}
+
+/// One SRD-safe, content-safe 1-tap backstory inspiration prompt supplied by the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackstorySpark {
+    pub label: String,
+    pub prompt: String,
 }
 
 /// One group of choices the build asks for: its slots and its options.
@@ -132,6 +154,16 @@ pub struct CreationView {
     /// The hero's generated character reference sheet and profile photos.
     #[serde(default)]
     pub pack: crate::look::wire::HeroPack,
+    /// Primary ability keys (e.g. `"charisma"`, `"dexterity"`) recommended for this hero's class
+    /// by SRD 5.2.1, ordered most important first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_abilities: Vec<String>,
+    /// Live host-computed point-buy budget, spend, and cost table when Point Buy is selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point_buy: Option<PointBuyMeta>,
+    /// Host-supplied 1-tap inspiration sparks for the Backstory Studio.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backstory_sparks: Vec<BackstorySpark>,
 }
 
 /// `PLAY_CREATION_ACCOUNT`'s body: tie the seat's saved hero to an account id or email.

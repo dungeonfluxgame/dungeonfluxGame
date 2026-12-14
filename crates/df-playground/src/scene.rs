@@ -156,9 +156,9 @@ impl VisualDisplayMode {
     /// Compact segmented-pill label for phone host controls.
     pub const fn short_label(self) -> &'static str {
         match self {
-            Self::FullFrame => "Full plates",
-            Self::CollagePip => "Collage · PiP",
-            Self::CollageStrip => "Collage · Strip",
+            Self::FullFrame => "Full",
+            Self::CollagePip => "Corner",
+            Self::CollageStrip => "Strip",
         }
     }
 

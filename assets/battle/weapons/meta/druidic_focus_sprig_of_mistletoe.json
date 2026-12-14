@@ -1,0 +1,27 @@
+{
+  "id": "druidic_focus_sprig_of_mistletoe",
+  "class": "wand",
+  "length_m": 0.26,
+  "primary_grip_m": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "primary_handle_half_m": [
+    0.009341283,
+    0.009036062
+  ],
+  "handle_run_m": [
+    0.03449901,
+    0.066968665
+  ],
+  "tip_offset_m": [
+    -0.0032696575,
+    0.22546872,
+    0.006330994
+  ],
+  "grip_cant_deg": 22.0,
+  "clamp_offhand_ik": false,
+  "default_active_socket": "right_hand",
+  "default_stow_socket": "right_hip"
+}
