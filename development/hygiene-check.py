@@ -32,17 +32,21 @@ def git(*args):
 
 
 def changed_paths(base):
-    tracked = git("diff", "--name-only", base).split()
-    untracked = git("ls-files", "--others", "--exclude-standard").split()
-    return sorted(set(tracked)), sorted(set(untracked))
+    def paths(*args):
+        return set(git(*args).rstrip("\0").split("\0")) - {""}
+
+    tracked = paths("diff", "--name-only", "-z", base)
+    untracked = paths("ls-files", "--others", "--exclude-standard", "-z")
+    added = paths("diff", "--name-only", "--diff-filter=A", "-z", base)
+    return sorted(tracked), sorted(untracked), added | untracked
 
 
-def added_lines(base, path):
+def added_lines(base, path, new_files):
     """The lines a file gained since `base` (all lines for a new file), with their line numbers."""
     full = ROOT / path
     if not full.is_file():
         return []
-    if path in git("ls-files", "--others", "--exclude-standard").split():
+    if path in new_files:
         text = full.read_text(encoding="utf-8", errors="replace")
         return list(enumerate(text.splitlines(), start=1))
     lines, number = [], 0
@@ -54,6 +58,14 @@ def added_lines(base, path):
             lines.append((number, line[1:]))
             number += 1
     return lines
+
+
+def cargo_directive(path, line):
+    """Build scripts report inputs and warnings to Cargo over standard output."""
+    return Path(path).name == "build.rs" and re.fullmatch(
+        r'\s*println!\("cargo::?(?:rerun-if-changed|warning)=[^"]*"(?:, [^;]*)?\);\s*',
+        line,
+    ) is not None
 
 
 def is_test_or_tool(path):
@@ -69,7 +81,7 @@ def main():
     parser.add_argument("--max-build-dirs", type=int, default=4)
     args = parser.parse_args()
     problems = []
-    tracked, untracked = changed_paths(args.base)
+    tracked, untracked, new_files = changed_paths(args.base)
     for path in untracked:
         suffix = Path(path).suffix.lower()
         if suffix in STRAY_SUFFIXES or SCRATCH_NAME.match(Path(path).name.lower()):
@@ -82,14 +94,15 @@ def main():
             continue
         if b"\r\n" in full.read_bytes():
             problems.append(f"CRLF line endings (the repository is LF): {path}")
-        for number, line in added_lines(args.base, path):
+        for number, line in added_lines(args.base, path, new_files):
             where = f"{path}:{number}"
             if CONFLICT.match(line):
                 problems.append(f"conflict marker: {where}")
             if path.endswith(".rs"):
                 if DEBUG_OUTPUT.search(line):
                     problems.append(f"debug macro left in: {where}")
-                if PRINT_OUTPUT.search(line) and not is_test_or_tool(path):
+                if (PRINT_OUTPUT.search(line) and not is_test_or_tool(path)
+                        and not cargo_directive(path, line)):
                     problems.append(f"print in library code (use the audit path): {where}")
                 if BARE_ALLOW.search(line):
                     problems.append(f"#[allow] without reason = \"...\": {where}")

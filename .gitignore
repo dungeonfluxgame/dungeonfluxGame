@@ -103,3 +103,12 @@ assets/playground/music-cache/
 
 # Seat, friend and hero books the dev host writes (hold seat key hashes)
 assets/playground/players/
+
+# Local battle previews, diagnostics and external model checkout
+/scratch/
+/run_scan.json
+/vendor/nedo/
+/assets/battle/weapons/raw/
+
+# Local campaign snapshots and generated character histories
+/assets/playground/saves/

@@ -28,3 +28,15 @@ dungeonflux.old
 **/*.tfstate.*
 **/.terraform
 **/*.tfvars
+
+# Local review data, training sources and generation records
+private
+scratch
+run_scan.json
+vendor/nedo
+assets/battle/models/concepts
+assets/battle/models/models.json
+assets/battle/weapons/concepts
+assets/battle/weapons/raw
+assets/battle/weapons/meta
+assets/battle/weapons/weapons-ledger.json
