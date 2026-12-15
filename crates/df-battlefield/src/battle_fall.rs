@@ -301,7 +301,7 @@ impl Falls {
             reflex,
             recovery: None,
             settled_boots: None,
-            thud_emitted: false,
+            thud_emitted: self.was_down,
         }))
     }
 
@@ -346,13 +346,14 @@ impl Falls {
     }
 
     /// Emits a one-shot world-space impact point on the exact frame a collapsing body's hips or
-    /// chest reaches the floor, so kneel-and-fold and backward falls time their thud accurately.
+    /// chest reaches the floor, scaled by `height_m` so goblins, humans and ogres time accurately.
     pub fn check_body_impact(
         &mut self,
         profile: &RigProfile,
         worlds: &[Mat4],
         placed: Mat4,
         floor: &Floor<'_>,
+        height_m: f32,
     ) -> Option<[f32; 3]> {
         let fall = self.fall.as_mut()?;
         if fall.thud_emitted || fall.elapsed < 0.14 || fall.recovery.is_some() {
@@ -364,11 +365,12 @@ impl Falls {
             let fy = floor.height(at.x, at.z);
             Some((at, at.y - fy, fy))
         };
+        let scale = height_m.max(0.8);
         let hips = sample(StandardBone::Hips);
         let chest = sample(StandardBone::Chest);
-        let hips_hit = hips.is_some_and(|(_, gap, _)| gap <= 0.32);
-        let chest_hit = chest.is_some_and(|(_, gap, _)| gap <= 0.42);
-        if hips_hit || chest_hit || fall.elapsed >= 1.10 {
+        let hips_hit = hips.is_some_and(|(_, gap, _)| gap <= 0.14 * scale);
+        let chest_hit = chest.is_some_and(|(_, gap, _)| gap <= 0.22 * scale);
+        if hips_hit || chest_hit || fall.elapsed >= 1.15 {
             fall.thud_emitted = true;
             let (at, _, fy) = chest.or(hips)?;
             return Some([at.x, fy, at.z]);

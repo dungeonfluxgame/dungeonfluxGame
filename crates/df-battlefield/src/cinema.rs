@@ -196,9 +196,9 @@ impl Cinema {
                     Kick::Death { ref id } if crate::beats::group_target(fresh, id) => {
                         landed.last_ms + crate::beats::AREA_FALL_MS
                     }
-                    // Cut on movement while the defender is still falling.
-                    // The result remains visible in the lower matte.
-                    Kick::Death { .. } => landed.last_ms + 460.,
+                    // Hold the two-shot through ground contact + ~300 ms before cutting
+                    // to the casualty insert so collapses are never chopped mid-fall.
+                    Kick::Death { .. } => landed.last_ms + 920.,
                     _ => landed.first_ms,
                 };
                 let at = beat.at_ms.max(after_ms);

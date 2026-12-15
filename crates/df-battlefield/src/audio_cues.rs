@@ -544,9 +544,7 @@ impl CueDirector {
                 self.queue(&events.death_save, now_ms, anchor, line, DEATH_SAVE_EVENT);
             }
             DIED_EVENT => {
-                if !self.physical_falls
-                    && let Some(id) = actor
-                {
+                if let Some(id) = actor {
                     self.fall(fresh, index, &id, &events.fall, now_ms, DIED_EVENT);
                 }
             }
@@ -592,7 +590,9 @@ impl CueDirector {
         now_ms: f64,
         cause: &'static str,
     ) {
-        self.after_blow(fresh, index, id, sound, now_ms, cause);
+        if !self.physical_falls {
+            self.after_blow(fresh, index, id, sound, now_ms, cause);
+        }
         if let Some(down) = self.voice_of(id).map(|set| set.down.clone()) {
             self.after_blow(fresh, index, id, &down, now_ms, cause);
         }
@@ -859,7 +859,7 @@ impl CueDirector {
                 gain_db: 0.0,
                 seq: Some(landing.seq),
                 cause,
-                visual: false,
+                visual: true,
             });
         }
         if let Some(remembered) = self.lines.get_mut(&landing.seq) {
@@ -1129,7 +1129,7 @@ impl CueDirector {
             gain_db: 0.0,
             seq,
             cause,
-            visual: false,
+            visual: matches!(cause, "pain" | "effort"),
         });
     }
 

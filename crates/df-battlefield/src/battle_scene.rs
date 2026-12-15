@@ -377,17 +377,13 @@ impl BattleScene {
         let stagger = id
             .bytes()
             .fold(self.tick, |t, b| t.wrapping_add(b as usize));
-        let near = self
-            .actors
-            .get(id)
-            .is_some_and(|a| a.featured || a.dist2 < 64.0);
-        let cadence = if near { 1 } else { 2 };
+        let cadence = if self.crowd { 4 } else { 2 };
         if !active
-            && cadence > 1
             && stagger % cadence != 0
             && let Some(previous) = self
                 .actors
                 .get(id)
+                .filter(|a| !a.featured)
                 .and_then(|a| a.rig.as_deref())
         {
             rig.reuse_surface(previous);

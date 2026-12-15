@@ -120,11 +120,10 @@ struct Graph {
 impl Graph {
     fn new(context: AudioContext) -> Option<Self> {
         let master = context.create_gain().ok()?;
-        // +2.8 dB theatrical make-up gain into a gentle 6:1 / -3 dB compressor so loud impacts
-        // retain dynamic punch while the 4x-oversampled soft-knee shaper caps PCM at -1.4 dBTP
-        // (keeping AAC-encoded true peak safely below -1.0 dBTP).
+        // +6.2 dB theatrical make-up gain into a 6:1 / -3 dB compressor so integrated loudness
+        // sits near -18 LUFS while the 4x-oversampled soft-knee shaper caps AAC true peak <= -1.3.
         let makeup = context.create_gain().ok()?;
-        makeup.gain().set_value(1.38);
+        makeup.gain().set_value(2.05);
         let limiter = context.create_dynamics_compressor().ok()?;
         limiter.threshold().set_value(-3.0);
         limiter.knee().set_value(4.0);
@@ -892,10 +891,9 @@ impl BattleAudio {
         } else {
             0.0
         };
-        // WebGPU render + compositor presentation lags stage_ms by ~2-3 frames (~105 ms),
-        // while MediaStreamAudioDestinationNode delivers WebAudio immediately. Offset visual
-        // cues onto the presented frame so strikes/bursts/thuds lock within +-2 frames.
-        const VISUAL_PRESENT_OFFSET_MS: f64 = 105.0;
+        // Calibrated visual presentation offset (~40 ms): WebGPU + compositor lag stage_ms
+        // slightly while MediaStreamAudioDestinationNode delivers WebAudio immediately.
+        const VISUAL_PRESENT_OFFSET_MS: f64 = 40.0;
         let delay_ms = (play.at_ms - stage_ms).max(0.0);
         let mut lead_ms = if play.visual {
             delay_ms + VISUAL_PRESENT_OFFSET_MS
@@ -921,13 +919,17 @@ impl BattleAudio {
             }
             res
         } else if play.cause == "pain" {
-            // Cross-family AoE stagger: space any pain cries arriving within 75 ms of each other.
+            // Cross-family AoE stagger with natural jitter (50-110 ms), bounded to active bursts.
             if let Some(prev) = self.last_pain_ms
-                && heard_ms < prev + 75.0
+                && heard_ms >= prev - 10.0
+                && heard_ms < prev + 600.0
             {
-                let bump = (prev + 75.0) - heard_ms;
-                lead_ms += bump;
-                heard_ms += bump;
+                let gap = f64::from(self.shuffle.between(50.0, 110.0));
+                if heard_ms < prev + gap {
+                    let bump = (prev + gap) - heard_ms;
+                    lead_ms += bump;
+                    heard_ms += bump;
+                }
             }
             let mut res = self
                 .limit
@@ -936,8 +938,9 @@ impl BattleAudio {
                 if !matches!(res, Err(crate::audio_cues::DropReason::TooSoon)) {
                     break;
                 }
-                lead_ms += 75.0;
-                heard_ms += 75.0;
+                let gap = f64::from(self.shuffle.between(55.0, 105.0));
+                lead_ms += gap;
+                heard_ms += gap;
                 res = self
                     .limit
                     .admit(bus, &play.sound, heard_ms, heard_ms + length_ms);

@@ -1891,7 +1891,13 @@ impl App {
                     until_ms: self.camera_ms + hold_ms,
                 });
             }
-        } else if active_changed && !self.intro.is_playing() {
+        } else if active_changed
+            && !self.intro.is_playing()
+            && self
+                .exchange
+                .contact()
+                .is_none_or(|(_, at)| self.camera_ms >= at + 350.0)
+        {
             self.director.turn_started(self.camera_ms);
         }
         let heard_seq = if newest_seq < self.acted_seq {
@@ -7331,13 +7337,13 @@ impl App {
             audio.scatter(
                 body_impacts
                     .into_iter()
-                    .map(|pt| crate::audio_cues::Play {
+                    .map(|(cause, pt)| crate::audio_cues::Play {
                         sound: "body_fall".to_owned(),
                         at_ms: stage_ms,
                         anchor: Anchor::Point(pt),
                         gain_db: 0.0,
                         seq: None,
-                        cause: "died",
+                        cause,
                         visual: true,
                     })
                     .collect(),
