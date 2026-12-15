@@ -323,6 +323,28 @@ local function rules_legal_and_apply_roundtrip()
     host.motion.answers = orig_answers
     assert(ok_def, "choreography.resolve_defence fallback threw: " .. tostring(choices))
     assert(type(choices) == "table", "choreography fallback must return a table of choices")
+
+    -- 12. P0-2 regression: prone/unconscious arriving on a 0-HP combatant must not cue a second fall.
+    H.start({
+        heroes = { { id = "h1", col = 5, row = 5 } },
+        monsters = { { id = "m1", kind = "bandit", col = 6, row = 5 } },
+    })
+    H.patch("h1", "health", { hp = 0 })
+    local motions_mod = require("scripts.motions")
+    local orig_play = host.motion.play
+    local played = 0
+    host.motion.play = function(...)
+        played = played + 1
+        return orig_play(...)
+    end
+    local feed = ecs.get_resource("battle.feed") or {}
+    local base_seq = (feed[#feed] and feed[#feed].seq or 0) + 1
+    feed[#feed + 1] = { seq = base_seq, name = "condition_added", payload = { who = "h1", condition = "prone" } }
+    feed[#feed + 1] = { seq = base_seq + 1, name = "condition_added", payload = { who = "h1", condition = "unconscious" } }
+    ecs.set_resource("battle.feed", feed)
+    motions_mod.tick()
+    host.motion.play = orig_play
+    assert(played == 0, "0-HP prone/unconscious must not cue a duplicate fall clip, got " .. tostring(played))
 end
 
 return {

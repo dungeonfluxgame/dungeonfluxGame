@@ -368,7 +368,12 @@ impl BattleScene {
         self.actors.retain(|_, a| a.present);
         self.arcs.retain(|_, a| a.present);
         for actor in self.actors.values_mut() {
-            if actor.still_s < 0.8
+            let max_still = if self.crowd && !actor.featured {
+                0.35
+            } else {
+                0.8
+            };
+            if actor.still_s < max_still
                 && let Some(rig) = actor.rig.as_deref()
             {
                 actor.cloth.set_settings(ClothSimSettings {
@@ -376,7 +381,7 @@ impl BattleScene {
                     iterations: if actor.featured {
                         5
                     } else if self.crowd {
-                        2
+                        1
                     } else {
                         3
                     },
@@ -414,7 +419,10 @@ impl BattleScene {
                 span,
                 hi[1] - lo[1],
                 bases,
-                self.actors.values().map(|a| &a.cloth),
+                self.actors
+                    .values()
+                    .filter(|a| !self.crowd || a.featured)
+                    .map(|a| &a.cloth),
                 Some(overlay),
             );
         }

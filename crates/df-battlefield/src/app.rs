@@ -342,6 +342,7 @@ struct App {
     told: Vec<CombatantView>,
     told_reveals: Vec<(u64, f64)>,
     told_at_ms: f64,
+    told_save_roller: Option<String>,
     /// The play clock, which stands still while the battle is paused, the pause screen and what
     /// it tells (`pause`, `pause_page`).
     pause: PauseClock,
@@ -678,6 +679,7 @@ async fn run(document: &Document) -> Result<(), String> {
         told: Vec::new(),
         told_reveals: Vec::new(),
         told_at_ms: 0.0,
+        told_save_roller: None,
         pause: PauseClock::default(),
         pause_page,
         pause_told: None,
@@ -2913,7 +2915,12 @@ impl App {
         let Some(battle) = &self.battle else {
             return;
         };
-        let told = told_by(battle, &self.told, &self.told_reveals, now_ms);
+        let mut told = told_by(battle, &self.told, &self.told_reveals, now_ms);
+        let save_roller = self.dice.active_save_roller().map(str::to_owned);
+        if let Some(ref roller) = save_roller {
+            told.active = Some(roller.clone());
+        }
+        self.told_save_roller = save_roller;
         // A row's status glyphs changing is logged as `feel:status_glyphs`.
         if self.review.enabled {
             for c in &told.combatants {
@@ -3022,7 +3029,9 @@ impl App {
         if expired {
             self.reinforcement_notice = None;
         }
-        if landed || expired {
+        let save_changed =
+            self.told_save_roller.as_deref() != self.dice.active_save_roller();
+        if landed || expired || save_changed {
             self.tell(now_ms);
         }
     }

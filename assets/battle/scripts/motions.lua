@@ -443,8 +443,13 @@ function HANDLERS.condition_added(seq, payload, _, history)
     if not who or (cond ~= "prone" and cond ~= "unconscious") then return end
     local target = view_of(who)
     if not target or not uses_humanoid_rig(target) then return end
-    -- Skip if already downed at 0 HP (HANDLERS.damage already cued the drop).
-    if target.health and (target.health.hp or 0) <= 0 and cond == "unconscious" then return end
+    -- Skip if already downed at 0 HP or dead (HANDLERS.damage already cued the drop);
+    -- avoids playing a second knockdown clip when `prone` arrives alongside a 0-HP down.
+    if (target.health and (target.health.hp or 0) <= 0)
+        or (target.conditions and target.conditions.dead)
+    then
+        return
+    end
     local drops = choreography.resolve_condition_drop(seq, cond)
     if #drops > 0 then
         local src = payload.source and view_of(payload.source) and payload.source or nil

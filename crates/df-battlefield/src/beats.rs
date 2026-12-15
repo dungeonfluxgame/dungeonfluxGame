@@ -3,6 +3,7 @@
 //! host's numbers (each combatant's hit points before and after the read), the times from when the
 //! effects that caused them land (`vfx_play::Landing`), so a number and a shake arrive with the
 //! blow that made them. Nothing here decides anything about the fight.
+use crate::dice_roll::{RollKind, RollView};
 use crate::feel::Kick;
 use crate::vfx_play::{Landing, LandingKind};
 use crate::wire::{CombatantView, FeedLine};
@@ -192,6 +193,9 @@ pub struct BeatContext<'a> {
     pub chest_of: &'a dyn Fn(&str) -> Option<[f32; 3]>,
     /// The level unit direction a combatant moved between two of its squares, by id.
     pub moved: &'a dyn Fn(&CombatantView, &CombatantView) -> Option<[f32; 2]>,
+    /// Authoritative damage rolls from the snapshot, used to emit per-strike floating numbers
+    /// when multiple blows land on the same target in one read.
+    pub rolls: &'a [RollView],
 }
 
 /// Hit points and temporary hit points together: what a blow takes.
@@ -322,21 +326,59 @@ pub fn beats(
                 });
                 last_blow_ms = Some(untimed);
             } else {
+                let mut strikes = strikes;
+                strikes.sort_by(|a, b| a.at_ms.total_cmp(&b.at_ms));
                 let each = share / strikes.len() as f32;
-                let last = strikes
-                    .iter()
-                    .max_by(|a, b| a.at_ms.total_cmp(&b.at_ms))
-                    .map(|landing| landing.at_ms);
-                for landing in &strikes {
-                    let is_last = Some(landing.at_ms) == last;
-                    out.push(Beat {
-                        at_ms: landing.at_ms,
-                        kick: Some(Kick::Hit {
-                            share: each,
+                let last = strikes.last().map(|landing| landing.at_ms);
+                let target_damage_rolls: Vec<&RollView> = if strikes.len() > 1 {
+                    context
+                        .rolls
+                        .iter()
+                        .filter(|roll| {
+                            roll.kind == RollKind::Damage
+                                && roll.target.as_deref() == Some(now.id.as_str())
+                                && fresh.iter().any(|line| line.seq == roll.seq)
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let split_per_strike =
+                    strikes.len() > 1 && target_damage_rolls.len() == strikes.len();
+                for (idx, landing) in strikes.iter().enumerate() {
+                    let is_last = idx + 1 == strikes.len();
+                    let number = if split_per_strike {
+                        let roll = target_damage_rolls[idx];
+                        let amount = roll
+                            .health
+                            .as_ref()
+                            .map(|h| (h.before - h.after).max(0))
+                            .filter(|&delta| delta > 0)
+                            .unwrap_or_else(|| roll.total.max(0));
+                        Some(Number {
+                            target_id: Some(now.id.clone()),
+                            recipient: crowd.then(|| now.name.clone()),
+                            kind: if grazed(landing) {
+                                NumberKind::Graze(amount)
+                            } else if is_last && !crowd && !fallen(then) && fallen(now) {
+                                if now.conditions.iter().any(|c| c == DEAD) {
+                                    NumberKind::Defeated
+                                } else {
+                                    NumberKind::Down
+                                }
+                            } else {
+                                NumberKind::Damage(amount)
+                            },
                             critical: landing.critical,
-                            rumble: (context.rumbles)(landing.family),
-                        }),
-                        number: is_last.then_some(Number {
+                            family: Some(landing.family),
+                            point: if crowd {
+                                chest().unwrap_or(landing.point)
+                            } else {
+                                landing.point
+                            },
+                        })
+                    } else {
+                        is_last.then_some(Number {
                             target_id: Some(now.id.clone()),
                             recipient: crowd.then(|| now.name.clone()),
                             kind: if grazed(landing) {
@@ -360,7 +402,16 @@ pub fn beats(
                             } else {
                                 landing.point
                             },
+                        })
+                    };
+                    out.push(Beat {
+                        at_ms: landing.at_ms,
+                        kick: Some(Kick::Hit {
+                            share: each,
+                            critical: landing.critical,
+                            rumble: (context.rumbles)(landing.family),
                         }),
+                        number,
                     });
                 }
                 last_blow_ms = last;

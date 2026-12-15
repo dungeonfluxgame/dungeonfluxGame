@@ -173,6 +173,7 @@ impl Cinema {
             rumbles: &rumbles,
             chest_of: &chest_of,
             moved: &moved,
+            rolls: &after.dice_rolls,
         };
         for beat in beats(
             &before.combatants,

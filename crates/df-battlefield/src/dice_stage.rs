@@ -553,19 +553,21 @@ impl DiceStage {
         (playing.roll.kind == RollKind::Attack).then_some(playing.roll.seq)
     }
 
-    /// The combatant whose single-target saving throw or death save currently owns the screen,
-    /// so end-of-turn saves stay framed on their roller even after the server advances turns.
+    /// The combatant whose single-target saving throw or death save currently owns the screen
+    /// (including a queued save about to begin on the next step), so end-of-turn saves stay
+    /// unified across camera, banner, and turn-order rail even after the server advances turns.
     pub fn active_save_roller(&self) -> Option<&str> {
-        let playing = self.queue.playing()?;
-        if playing.roll.area_cast.is_some() {
+        let roll = self
+            .queue
+            .playing()
+            .map(|playing| &playing.roll)
+            .or_else(|| self.queue.next_waiting())?;
+        if roll.area_cast.is_some() {
             return None;
         }
-        matches!(
-            playing.roll.kind,
-            RollKind::SavingThrow | RollKind::DeathSave
-        )
-        .then(|| playing.roll.roller.as_deref())
-        .flatten()
+        matches!(roll.kind, RollKind::SavingThrow | RollKind::DeathSave)
+            .then(|| roll.roller.as_deref())
+            .flatten()
     }
 
     /// The damage card can take over a frame before the camera's

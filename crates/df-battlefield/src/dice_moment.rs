@@ -218,8 +218,8 @@ pub fn moment_times(pace: DicePace, settle_ms: u32) -> MomentTimes {
         | DicePace::DamageAfterHit { .. }
         | DicePace::AreaDamage
         | DicePace::Volley { .. } => unreachable!(),
-        DicePace::Full => (380.0, true, 320.0, 520.0, 60.0, 900.0, 320.0),
-        DicePace::Quick => (220.0, false, 260.0, 360.0, 0.0, 700.0, 260.0),
+        DicePace::Full => (380.0, true, 320.0, 520.0, 60.0, 950.0, 320.0),
+        DicePace::Quick => (220.0, false, 260.0, 360.0, 0.0, 1050.0, 260.0),
         DicePace::Compact => (220.0, false, 240.0, 0.0, 0.0, 1100.0, 300.0),
     };
     let slowed_from_track_ms = if slowed {
@@ -797,6 +797,10 @@ impl DiceQueue {
 
     pub fn waiting(&self) -> usize {
         self.waiting.len()
+    }
+
+    pub fn next_waiting(&self) -> Option<&RollView> {
+        self.waiting.front().map(|(roll, _)| roll)
     }
 
     /// The dice that came to rest since the last call.

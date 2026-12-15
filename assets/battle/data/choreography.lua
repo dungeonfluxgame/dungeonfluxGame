@@ -204,13 +204,13 @@ function M.resolve_drop(seq, payload, blow_move, defender_view)
     local prefer_knockback = heavy_blow and (pick % 4 ~= 0) or (not heavy_blow and pick % 4 == 0)
     if prefer_knockback then
         return {
-            { move = "knockdown", priority = 1, sfx = "body_fall_heavy", vfx = "dust_puff" },
-            { move = "death_collapse", priority = 2, sfx = "body_fall_crumple", vfx = "dust_puff" },
+            { move = "knockdown", priority = 1 },
+            { move = "death_collapse", priority = 2 },
         }
     end
     return {
-        { move = "death_collapse", priority = 1, sfx = "body_fall_crumple", vfx = "dust_puff" },
-        { move = "knockdown", priority = 2, sfx = "body_fall_heavy", vfx = "dust_puff" },
+        { move = "death_collapse", priority = 1 },
+        { move = "knockdown", priority = 2 },
     }
 end
 
@@ -219,21 +219,21 @@ end
 function M.resolve_condition_drop(seq, condition)
     if condition == "unconscious" then
         return {
-            { move = "death_collapse", priority = 1, sfx = "body_fall_crumple", vfx = "dust_puff" },
-            { move = "knockdown", priority = 2, sfx = "body_fall_heavy", vfx = "dust_puff" },
+            { move = "death_collapse", priority = 1 },
+            { move = "knockdown", priority = 2 },
         }
     end
     if condition == "prone" then
         local pick = (seq * 7919) % 2
         if pick == 0 then
             return {
-                { move = "knockdown", priority = 1, sfx = "body_fall_heavy", vfx = "dust_puff" },
-                { move = "death_collapse", priority = 2, sfx = "body_fall_crumple", vfx = "dust_puff" },
+                { move = "knockdown", priority = 1 },
+                { move = "death_collapse", priority = 2 },
             }
         end
         return {
-            { move = "death_collapse", priority = 1, sfx = "body_fall_crumple", vfx = "dust_puff" },
-            { move = "knockdown", priority = 2, sfx = "body_fall_heavy", vfx = "dust_puff" },
+            { move = "death_collapse", priority = 1 },
+            { move = "knockdown", priority = 2 },
         }
     end
     return {}

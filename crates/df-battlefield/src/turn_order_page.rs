@@ -79,12 +79,20 @@ pub(crate) fn paint_portrait(
         let _ = portrait.remove_attribute("data-mark");
         return true;
     }
-    // Use the same cast as the rendered model for the opening, queue and pause roster.
-    // Table portraits above still win and species without a rig retain their own artwork.
+    // Honor explicitly authored combatant portrait entries first so distinct warband fighters
+    // never collapse onto shared class-rig portraits; otherwise use the rendered cast mapping.
     let Some((key, art)) = sprites.and_then(|sprites| {
+        let explicit = sprites
+            .combatants
+            .get(id)
+            .map(String::as_str)
+            .filter(|key| sprites.art.contains_key(*key));
         let sprite = sprites.art_for(id, kind, size);
-        let key = crate::battle_cast::art(id, kind, sprite)
-            .filter(|key| sprites.art.contains_key(*key))
+        let key = explicit
+            .or_else(|| {
+                crate::battle_cast::art(id, kind, sprite)
+                    .filter(|key| sprites.art.contains_key(*key))
+            })
             .or(sprite)?;
         Some((key, sprites.art.get(key)?))
     }) else {

@@ -262,7 +262,7 @@
       "files": [
         "battle/sfx/cold-impact.mp3"
       ],
-      "gain_db": 5,
+      "gain_db": -2.0,
       "pitch_jitter": 0.04
     },
     "condition_burning": {
