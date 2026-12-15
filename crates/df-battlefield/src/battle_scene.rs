@@ -328,7 +328,7 @@ impl BattleScene {
             if figure.pose != actor.last_pose
                 && figure.pose != crate::figures::Pose::Standing
             {
-                actor.settle_frames_left = 10;
+                actor.settle_frames_left = 15;
             }
         }
         actor.last_pos = figure.base;

@@ -120,17 +120,17 @@ struct Graph {
 impl Graph {
     fn new(context: AudioContext) -> Option<Self> {
         let master = context.create_gain().ok()?;
-        // +4.0 dB broadcast make-up gain into a 20:1 / 1 ms compressor, then a 0.5x pre-pad
-        // into a 4097-point 4x-oversampled soft-knee curve that is strictly linear up to
-        // -4.4 dBFS (0.60) and asymptotically approaches -1.0 dBTP (0.89) with +6 dBFS headroom.
+        // +2.8 dB theatrical make-up gain into a gentle 6:1 / -3 dB compressor so loud impacts
+        // (Fireball, Shatter, Criticals, Greataxe) retain wide dynamic punch (LRA ~7-9 LU) above
+        // the ambience bed while the 4x-oversampled soft-knee shaper caps true peak at -1.4 dBTP.
         let makeup = context.create_gain().ok()?;
-        makeup.gain().set_value(1.58);
+        makeup.gain().set_value(1.38);
         let limiter = context.create_dynamics_compressor().ok()?;
-        limiter.threshold().set_value(-6.0);
-        limiter.knee().set_value(0.0);
-        limiter.ratio().set_value(20.0);
-        limiter.attack().set_value(0.001);
-        limiter.release().set_value(0.12);
+        limiter.threshold().set_value(-3.0);
+        limiter.knee().set_value(4.0);
+        limiter.ratio().set_value(6.0);
+        limiter.attack().set_value(0.003);
+        limiter.release().set_value(0.14);
         let pre_shaper = context.create_gain().ok()?;
         pre_shaper.gain().set_value(0.5);
         let shaper = context.create_wave_shaper().ok()?;

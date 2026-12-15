@@ -446,7 +446,9 @@ impl CameraFeel {
             self.stage_ms = page_ms;
             return page_ms;
         };
-        let elapsed_ms = (page_ms - last_ms).max(0.0);
+        // Clamp per-frame stage advance to <= 67 ms (2 frames at 30 FPS) so a transient OS or
+        // compositor stall never vaults past a lethal contact frame or its impact audio cue.
+        let elapsed_ms = (page_ms - last_ms).clamp(0.0, 67.0);
         let lost_ms = self
             .slow_downs
             .iter()

@@ -1609,12 +1609,12 @@ fn limit_panel(i: u32, p: vec3f) -> vec3f {
     let horizontal = offset.xz * soft/max(d,1e-6);
     // Allow small vertical excursions without attenuating them every
     // substep. The lower bound remains tighter while standing to avoid
-    // stretching hems, but opens for every unpinned vertex when fallen so
-    // prone/side-lying capes drape smoothly over the body and onto the ground.
+    // stretching hems, but opens freely downward when fallen so prone capes
+    // drop past the elevated guide onto the body and ground without stalling.
     let fallen = 1.0 - smoothstep(0.25, 0.55, torso_up().y);
-    let down_cap = mix(0.15, 3.0, fallen);
-    let capacity = radius*select(down_cap,0.62,offset.y>0.0);
-    let free_y = capacity*0.22*loose;
+    let down_cap = mix(radius * 0.15, max(radius * 3.0, 0.55 * params.fabric.w), fallen);
+    let capacity = select(down_cap, radius * 0.62, offset.y > 0.0);
+    let free_y = mix(capacity * 0.22 * loose, capacity, fallen * select(1.0, 0.0, offset.y > 0.0));
     let vertical = sign(offset.y)*soft_travel(abs(offset.y),free_y,capacity);
     var next = guide.xyz + vec3f(horizontal.x,vertical,horizontal.y);
     next.y = max(next.y,params.phys0.w+0.018);
@@ -1638,7 +1638,8 @@ fn smooth_panel(i: u32, raw: vec3f, elapsed: f32) -> vec3f {
     // This pass runs once per displayed frame. Use the total elapsed
     // time of its substeps, with a bound for the one-ring Jacobi filter.
     let time = 60.0*elapsed;
-    let blend = min(0.86,regularity*time/(1.0-regularity+regularity*time));
+    let fallen = 1.0 - smoothstep(0.25, 0.55, torso_up().y);
+    let blend = min(0.86,regularity*time/(1.0-regularity+regularity*time)) * (1.0 - 0.85 * fallen);
     return mix(raw,guide.xyz + avg/f32(max(1u,end-start)),blend);
 }
 
