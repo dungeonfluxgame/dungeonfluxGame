@@ -502,7 +502,8 @@
     row-gap: 1px;
     font-size: var(--battle-body);
     container-type: size;
-    transition: top .45s cubic-bezier(.3, .7, .2, 1), height .45s cubic-bezier(.3, .7, .2, 1), opacity .3s, filter .3s;
+    z-index: 1;
+    transition: top .14s ease-out, height .14s ease-out, opacity .08s ease-out, filter .14s;
   }
   .ladder-row.enemies {
     --row-tone: var(--bt-enemy);
@@ -512,6 +513,7 @@
   .ladder-row[data-health="wounded"] { --meter: var(--ui-warn); }
   .ladder-row[data-health="critical"] { --meter: var(--ui-danger); }
   .ladder-row.active {
+    z-index: 2;
     --row-rim: var(--ph-rim-lit);
     --row-fill: var(--battle-warm);
   }
@@ -1476,6 +1478,6 @@
   </svg>
   <span>Preparing the battlefield…</span>
 </div>
-<script type="module" src="./pkg/battle-boot.js?v=audioscape-275"></script>
+<script type="module" src="./pkg/battle-boot.js?v=audioscape-276"></script>
 </body>
 </html>

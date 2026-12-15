@@ -244,16 +244,16 @@ impl SplatLevel {
             max_distance_m: 90.0,
             draw_region: DrawRegion::Radial,
             fade_s: 0.45,
-            keep_s: 2.5,
+            keep_s: 60.0,
             near_lod0_m: 8.0,
-            center_lod0_m: 12.0,
+            center_lod0_m: 20.0,
             lod_error_px: 2.0,
             // Keep the far side of a tactical grid resident at coarse detail
             // so a reverse angle never starts with a blank patch of ground.
-            offscreen_keep_m: 42.0,
+            offscreen_keep_m: 50.0,
             allow_fade_cuts: false,
             max_in_flight: MAXIMUM_CHUNKS_IN_FLIGHT,
-            cache_chunks: 16,
+            cache_chunks: 128,
             ..Default::default()
         };
         let mut stream =
@@ -321,16 +321,22 @@ impl SplatLevel {
         // by 2.33x at 1260p.
         self.stream.set_focal_px(frame.projection[5] * 540.0);
         self.stream.select(eye, forward, Some(&clip), seconds);
-        loop {
-            let next = self.decoded.borrow_mut().pop_front();
-            let Some(decoded) = next else { break };
+        // Insert at most one decoded chunk per frame so GPU uploads never spike on camera cuts.
+        if let Some(decoded) = self.decoded.borrow_mut().pop_front() {
             self.in_flight = self.in_flight.saturating_sub(1);
             match decoded {
                 Ok((file, bundle)) => self.stream.insert(file, bundle),
                 Err(file) => self.stream.failed(file),
             }
         }
-        let room = MAXIMUM_CHUNKS_IN_FLIGHT.saturating_sub(self.in_flight);
+        // Once the opening scene is playable, keep at most one chunk decoding in flight so
+        // main-thread SOG stream decoding never stacks up across camera cuts.
+        let max_flight = if self.playable() {
+            1
+        } else {
+            MAXIMUM_CHUNKS_IN_FLIGHT
+        };
+        let room = max_flight.saturating_sub(self.in_flight);
         for (file, folder) in self.stream.requests_up_to(room) {
             self.in_flight += 1;
             let address = |stream_file: &str| match self.format {
@@ -638,16 +644,25 @@ async fn decode_chunk(
 ) -> Option<(usize, Bundle)> {
     let meta = sog::parse_meta_json(metas.get(file)?.as_ref()?).ok()?;
     let mut staged = StagedChunk::new(file, meta.clone());
+    let window = web_sys::window();
     for (index, ((name, _), address)) in sog::streams().iter().zip(addresses).enumerate() {
         if sog::is_sh_stream(name) && meta.sh_n_count == 0 {
             staged.push(index, 0, 0, Vec::new()).ok()?;
             continue;
         }
         let bytes = fetch::bytes(address).await.ok()?;
+        // Yield to the browser event loop before each synchronous WASM WebP decode so
+        // streaming chunks never monopolize the main thread across multiple frames.
+        if let Some(win) = &window {
+            crate::app::sleep_ms(win, 0).await;
+        }
         let texture = sog::decode_stream(name, &bytes).ok()?;
         staged
             .push(index, texture.width, texture.height, texture.rgba)
             .ok()?;
+    }
+    if let Some(win) = &window {
+        crate::app::sleep_ms(win, 0).await;
     }
     staged.finish().ok()
 }

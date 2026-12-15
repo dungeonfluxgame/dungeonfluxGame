@@ -866,17 +866,28 @@ impl BattleAudio {
                 .shuffle
                 .between(-sound.pitch_jitter, sound.pitch_jitter);
         let length_ms = buffer.duration() * 1000.0 / f64::from(rate);
-        // Discard the backlog when a spectator enables sound in the middle of a fight.
-        let max_late = if play.visual && play.cause != "strike" {
+        // Discard stale background cues when a spectator enables sound mid-fight, but preserve
+        // combat-critical beats (strikes, criticals, deaths) with gentle attenuation instead of
+        // letting a brief stall leave a killing blow silent.
+        let critical_beat = matches!(play.cause, "strike" | "critical" | "died" | "down");
+        let max_late = if critical_beat {
+            1500.0
+        } else if play.visual {
             MOST_LATE_MS
         } else {
-            420.
+            420.0
         };
-        if stage_ms - play.at_ms > max_late {
+        let late_by = stage_ms - play.at_ms;
+        if late_by > max_late {
             let entry = dropped(&play.sound, play.seq, "late", page_ms, visual_ms, pan);
             self.log.entries.push(entry);
             return;
         }
+        let late_trim_db = if critical_beat && late_by > 420.0 {
+            -3.0
+        } else {
+            0.0
+        };
         let delay_ms = (play.at_ms - stage_ms).max(0.0);
         let lead_ms = (delay_ms - latency_ms).max(0.0);
         let heard_ms = page_ms + lead_ms + latency_ms;
@@ -897,7 +908,7 @@ impl BattleAudio {
             return;
         }
         let voice = Voice {
-            gain: decibels(sound.gain_db + play.gain_db),
+            gain: decibels(sound.gain_db + play.gain_db + late_trim_db),
             pan,
             rate,
             when_s: clock_s + lead_ms / 1000.0,

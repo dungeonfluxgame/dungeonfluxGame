@@ -34,6 +34,7 @@ struct Dressed {
     moved_since_step: bool,
     settle_frames_left: u8,
     skipped_ticks: u32,
+    visible: bool,
     present: bool,
 }
 
@@ -211,6 +212,7 @@ impl BattleScene {
         self.now_ms = now_ms;
         for actor in self.actors.values_mut() {
             actor.present = false;
+            actor.visible = false;
         }
         for arc in self.arcs.values_mut() {
             arc.present = false;
@@ -224,9 +226,6 @@ impl BattleScene {
     pub fn keep_present(&mut self, id: &str) {
         if let Some(actor) = self.actors.get_mut(id) {
             actor.present = true;
-            if actor.last_pose != crate::figures::Pose::Standing {
-                actor.still_s += self.dt;
-            }
         }
     }
 
@@ -249,10 +248,18 @@ impl BattleScene {
         let reach = (centre, height.max(1.45));
         if crate::aa::screen_rect(&self.vp, [reach], self.size).is_none() {
             // Preserve settled corpse cloth buffers across off-screen camera cuts so re-entry
-            // never re-spawns an un-simulated upright cape.
+            // never re-spawns an un-simulated upright cape, including off-screen death transitions.
             if let Some(actor) = self.actors.get_mut(figure.id)
-                && actor.last_pose != crate::figures::Pose::Standing
+                && (figure.pose != crate::figures::Pose::Standing
+                    || actor.last_pose != crate::figures::Pose::Standing)
             {
+                if figure.pose != actor.last_pose
+                    && figure.pose != crate::figures::Pose::Standing
+                {
+                    actor.settle_frames_left = 10;
+                    actor.moved_since_step = true;
+                }
+                actor.last_pose = figure.pose;
                 actor.present = true;
                 actor.still_s += self.dt;
             }
@@ -286,11 +293,12 @@ impl BattleScene {
                     last_pose: figure.pose,
                     moved_since_step: true,
                     settle_frames_left: if figure.pose != crate::figures::Pose::Standing {
-                        4
+                        10
                     } else {
                         0
                     },
                     skipped_ticks: 0,
+                    visible: true,
                     featured,
                     elapsed: 0.,
                     present: true,
@@ -312,12 +320,13 @@ impl BattleScene {
             if figure.pose != actor.last_pose
                 && figure.pose != crate::figures::Pose::Standing
             {
-                actor.settle_frames_left = 4;
+                actor.settle_frames_left = 10;
             }
         }
         actor.last_pos = figure.base;
         actor.last_pose = figure.pose;
         actor.present = true;
+        actor.visible = true;
         actor.featured = featured;
         if figure.pose == Pose::Standing {
             actor.still_s = 0.;
@@ -421,24 +430,28 @@ impl BattleScene {
     ) {
         self.actors.retain(|_, a| a.present);
         self.arcs.retain(|_, a| a.present);
-        // In large crowd battles, enforce a strict 4-slot cloth step budget per frame (featured
-        // first, then newly fallen corpses settling over 4 frames x 15 substeps = 1.0 s of
-        // gravity, then overdue starved actors, then nearest to camera). One settling corpse at a
-        // time runs 15 substeps/frame so fallen capes drape completely flat without GPU spikes.
+        // In large crowd battles, enforce a strict 4-slot cloth step budget per frame:
+        // 1) visible newly fallen corpses settling over 10 frames x 6 substeps = 1.0 s of zero-wind
+        //    gravity drape (so 4 featured actors can never starve a settling corpse),
+        // 2) visible featured actors, 3) overdue starved actors, 4) nearest visible actors.
+        // Off-screen corpses keep their settled buffers (`present = true`) without stealing slots.
         const MAX_CROWD_CLOTH_STEPS: usize = 4;
         let allowed_cloth: Option<Vec<String>> = if self.crowd {
             let mut candidates: Vec<(bool, bool, bool, f32, String)> = self
                 .actors
                 .iter()
                 .filter_map(|(id, actor)| {
+                    if !actor.visible {
+                        return None;
+                    }
                     let needs_fall_burst = actor.settle_frames_left > 0 && actor.still_s >= 0.35;
                     let max_still = if actor.featured { 0.8 } else { 0.45 };
                     let starved = actor.moved_since_step && actor.skipped_ticks >= 4;
                     let eligible = actor.still_s < max_still || needs_fall_burst || starved;
                     (eligible && actor.rig.is_some()).then(|| {
                         (
-                            !actor.featured,
                             !needs_fall_burst,
+                            !actor.featured,
                             !starved,
                             actor.dist2,
                             id.clone(),
@@ -487,14 +500,21 @@ impl BattleScene {
             {
                 if needs_fall_burst && !fall_burst_used {
                     fall_burst_used = true;
+                    // Zero wind + softer stiffness + stronger gravity so fallen cloaks conform
+                    // naturally to the body and ground instead of hovering like a rigid lid.
                     actor.cloth.set_settings(ClothSimSettings {
                         gameplay: true,
                         iterations: 3,
                         substeps: 1,
+                        wind_strength: 0.0,
+                        wind_turbulence: 0.0,
+                        gravity: 16.0,
+                        stiffness: 0.18,
+                        damping_rate: 3.5,
                         paused: false,
                         ..Default::default()
                     });
-                    for _ in 0..15 {
+                    for _ in 0..6 {
                         actor.cloth.step(&gpu.queue, encoder, rig, 1.0 / 60.0, None);
                     }
                     actor.settle_frames_left = actor.settle_frames_left.saturating_sub(1);
