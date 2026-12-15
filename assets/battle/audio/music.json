@@ -5,7 +5,7 @@
     "decay_half_life_ms": 20000,
     "fatigue_half_life_ms": 45000,
     "fatigue_charge_permille": 120,
-    "fatigue_attenuation_permille": 220,
+    "fatigue_attenuation_permille": 100,
     "thresholds": [
       180,
       340,
@@ -37,7 +37,7 @@
     { "kind": "hero_bloodied", "impulse_permille": 120 },
     { "kind": "hero_down", "impulse_permille": 300 },
     { "kind": "hero_dead", "impulse_permille": 350 },
-    { "kind": "foe_down", "impulse_permille": 40 },
+    { "kind": "foe_down", "impulse_permille": 140 },
     { "kind": "boss_turn", "impulse_permille": 90 },
     { "kind": "boss_down", "impulse_permille": 560 },
     { "kind": "critical", "impulse_permille": 520 },

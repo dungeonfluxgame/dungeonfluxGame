@@ -7160,6 +7160,18 @@ impl App {
                     self.scene_fx.active_cloth()
                 ),
             );
+            let arrive_gap_ms = started_ms.map_or(0.0, |s| (s - now_ms).max(0.0));
+            if due.late_ms >= 80.0 || arrive_gap_ms >= 40.0 {
+                let late_ms = due.late_ms;
+                self.review.note(
+                    self.acted_seq,
+                    "stall",
+                    format!(
+                        "stage:{stage_ms:.1}/arrive_gap:{arrive_gap_ms:.1}/cpu:{cpu_ms:.1}/\
+                         pose:{pose_cost:.2}/late:{late_ms:.1}/take:{take}"
+                    ),
+                );
+            }
             self.review.frame(crate::review::Frame {
                 seq: if key.starts_with("two_shot/") {
                     self.exchange.contact().map_or(self.acted_seq, |c| c.0)

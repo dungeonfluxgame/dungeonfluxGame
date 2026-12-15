@@ -404,11 +404,12 @@ impl Posed<'_> {
                     turn = Quat::IDENTITY;
                 }
                 if let Some(old) = wrists.swivel
-                    && (0. ..0.18).contains(&dt_s)
+                    && dt_s > 0.
                 {
+                    let step_dt = dt_s.min(0.067);
                     let theta = old.angle_to(turn);
-                    if theta > 5.0 * dt_s {
-                        turn = old.slerp(turn, 5.0 * dt_s / theta);
+                    if theta > 5.0 * step_dt {
+                        turn = old.slerp(turn, 5.0 * step_dt / theta);
                     }
                 }
                 wrists.swivel = Some(turn);
@@ -471,14 +472,15 @@ impl Posed<'_> {
             let turn = basis * self.hand_turn(&main);
             let joints = [main.chain.upper, main.chain.lower];
             if let Some((prev, old, prior)) = wrists.idle_arm
-                && (0. ..0.18).contains(&dt_s)
+                && dt_s > 0.
             {
-                let response = 1. - (-dt_s / 0.056).exp();
+                let step_dt = dt_s.min(0.067);
+                let response = 1. - (-step_dt / 0.056).exp();
                 let shift = (point - prev).length().max(1e-5);
                 let speed = 0.15 * hold.wielder_height_m;
-                let palm = prev.lerp(point, response.min(speed * dt_s / shift));
+                let palm = prev.lerp(point, response.min(speed * step_dt / shift));
                 let angle = old.angle_to(turn).max(1e-5);
-                let rotation = old.slerp(turn, response.min(1.24 * dt_s / angle));
+                let rotation = old.slerp(turn, response.min(1.24 * step_dt / angle));
                 let wrist = basis.rotate(self.at(main.chain.end) - frame.origin);
                 let goal = palm + (rotation * turn.inverse()).rotate(wrist);
                 let wrist_node = main.chain.end;
@@ -514,12 +516,13 @@ impl Posed<'_> {
             // Idle IK changes the local wrist after the normal bend filter.
             // Blend out of that actual turn at the start of a step or strike.
             if let Some(last) = wrists.idle_wrist.take()
-                && (0. ..0.18).contains(&dt_s)
+                && dt_s > 0.
             {
+                let step_dt = dt_s.min(0.067);
                 let node = main.chain.end;
                 let next = self.locals[node].rotation;
                 let angle = last.angle_to(next);
-                let limit = 5.7 * dt_s;
+                let limit = 5.7 * step_dt;
                 if angle > limit {
                     let saved = self.weapon_frame(hold, &main).origin;
                     let eased = last.slerp(next, limit / angle);
@@ -652,13 +655,15 @@ impl Posed<'_> {
         };
         let mut next = Turn { roll, bend };
         if let Some(last) = *previous
-            && (0.0..=0.25).contains(&dt_s)
+            && dt_s > 0.0
         {
-            let share = 1. - (-dt_s / 0.055).exp();
-            next.roll = last.roll + ((roll - last.roll) * share).clamp(-dt_s * 6., dt_s * 6.);
+            let step_dt = dt_s.min(0.067);
+            let share = 1. - (-step_dt / 0.055).exp();
+            next.roll =
+                last.roll + ((roll - last.roll) * share).clamp(-step_dt * 6., step_dt * 6.);
             next.bend = last.bend.slerp(
                 bend,
-                share.min(dt_s * 6. / last.bend.angle_to(bend).max(0.001)),
+                share.min(step_dt * 6. / last.bend.angle_to(bend).max(0.001)),
             );
         }
         *previous = Some(next);

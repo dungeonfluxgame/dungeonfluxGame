@@ -1388,7 +1388,7 @@
     }
     body.hero-impact:not(.dev-panels) :is(.ladder, .banner:not(.over), .turn-sweep, .sound-gate) {
       opacity: 0;
-      transition: opacity .10s cubic-bezier(.15,.75,.35,1);
+      transition: none;
     }
     body.hero-impact:not(.dev-panels) .sound-gate:not(:focus-visible) { pointer-events: none; }
     body.hero-impact:not(.dev-panels) .sound-gate:focus-visible { opacity: 1; }
@@ -1476,6 +1476,19 @@
   </svg>
   <span>Preparing the battlefield…</span>
 </div>
-<script type="module" src="./pkg/battle-boot.js?v=audioscape-269"></script>
+<script>
+if (typeof PerformanceObserver !== 'undefined') {
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        if (e.duration >= 80) {
+          console.info(`BATTLE longtask start=${e.startTime.toFixed(1)} dur=${e.duration.toFixed(1)} name=${e.name}`);
+        }
+      }
+    }).observe({ type: 'longtask', buffered: true });
+  } catch (_) {}
+}
+</script>
+<script type="module" src="./pkg/battle-boot.js?v=audioscape-271"></script>
 </body>
 </html>

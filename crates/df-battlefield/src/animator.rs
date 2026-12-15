@@ -506,6 +506,9 @@ pub struct Animator {
     crouching: bool,
     /// Smoothly blended crouch weight (0..=1) applied before joint limits and foot IK.
     crouch_weight: f32,
+    /// Stage time at which the most recent finite action (`until_ms`) ended, used to keep
+    /// post-strike recovery unthrottled in crowd battles.
+    last_action_end_ms: Option<f64>,
 }
 
 /// A switch from one motion to the one after it: what played, when it switched, and the switch
@@ -685,6 +688,7 @@ impl Animator {
             upper_layer_weight: 0.0,
             crouching: false,
             crouch_weight: 0.0,
+            last_action_end_ms: None,
         }
     }
 
@@ -1567,6 +1571,14 @@ impl Animator {
                 .is_some_and(|until_ms| now_ms < until_ms)
     }
 
+    /// Whether the figure is acting now or finished a finite action within `window_ms`.
+    pub fn recently_acted(&self, now_ms: f64, window_ms: f64) -> bool {
+        self.is_acting(now_ms)
+            || self
+                .last_action_end_ms
+                .is_some_and(|ended| now_ms >= ended && now_ms - ended < window_ms)
+    }
+
     /// How far the figure has lain down, 0 standing to 1 lying.
     pub fn lie_share(&self) -> f32 {
         self.lie_share
@@ -1877,6 +1889,9 @@ impl Animator {
     /// still settling from.
     fn switch_to(&mut self, next: Playing, at_ms: f64) {
         let from = std::mem::replace(&mut self.playing, next);
+        if let Some(ended) = from.until_ms {
+            self.last_action_end_ms = Some(ended.min(at_ms));
+        }
         let prior = still_settling(self.fading.take(), at_ms - MOTION_FRAME_MS, 1);
         self.fading = Some(Box::new(Fade {
             from,
