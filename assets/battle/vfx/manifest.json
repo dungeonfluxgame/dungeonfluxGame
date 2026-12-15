@@ -793,7 +793,7 @@
       "assassin": {"file": "sprites/assassin.webp", "faces": "front", "source": "assets/battle/models/assassin/assassin-rigged.glb, front 3D PBR cutout"},
       "berserker": {"file": "sprites/berserker.webp", "faces": "front", "source": "assets/battle/models/berserker/berserker-rigged.glb, front 3D PBR cutout"},
       "knight": {"file": "sprites/knight.webp", "faces": "front", "source": "assets/battle/models/knight/knight-rigged.glb, front 3D PBR cutout"},
-      "iris": {"file": "sprites/iris.webp", "faces": "front", "source": "generated frost-sorceress portrait (iris.webp)"},
+      "iris": {"file": "sprites/iris-frost.webp", "faces": "front", "source": "generated frost-sorceress portrait (iris-frost.webp)"},
       "silhouette-biped": {"file": "sprites/silhouette-biped.webp", "faces": "front", "source": "assets/playground/media/pose-medium.png, outline only", "silhouette": true},
       "silhouette-beast": {"file": "sprites/silhouette-beast.webp", "faces": "front", "source": "drawn: a four-legged beast's outline", "silhouette": true}
     },

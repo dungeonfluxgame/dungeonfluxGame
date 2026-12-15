@@ -553,9 +553,9 @@ impl DiceStage {
         (playing.roll.kind == RollKind::Attack).then_some(playing.roll.seq)
     }
 
-    /// The combatant whose single-target saving throw or death save currently owns the screen
-    /// (including a queued save about to begin on the next step), so end-of-turn saves stay
-    /// unified across camera, banner, and turn-order rail even after the server advances turns.
+    /// The combatant whose active single-target saving throw or death save currently owns the
+    /// screen, so end-of-turn saves stay unified across camera, banner, and turn-order rail even
+    /// after the server advances turns.
     pub fn active_save_roller(&self) -> Option<&str> {
         let roll = &self.queue.playing()?.roll;
         if roll.area_cast.is_some() {

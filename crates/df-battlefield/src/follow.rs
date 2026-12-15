@@ -2241,7 +2241,7 @@ pub fn reaction(
                 Pose {
                     distance_m: 2.0,
                     yaw: axis,
-                    pitch: 0.77,
+                    pitch: 0.54,
                     target: centre,
                 },
                 view,

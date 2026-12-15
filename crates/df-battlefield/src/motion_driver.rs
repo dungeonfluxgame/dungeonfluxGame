@@ -34,7 +34,7 @@ const HANDOVER_MS: f32 = 200.0;
 const HURRY_RATE: f64 = 1.25;
 /// Incantations (`spell_chant`) may hurry up to this rate so their release peaks on the spell
 /// effect without fast-forwarding unrelated spells.
-const CHANT_HURRY_RATE: f64 = 2.05;
+const CHANT_HURRY_RATE: f64 = 1.85;
 /// The longest step of the machine in one frame, in seconds: a tab left in the background
 /// comes back to a pose, not to a fast-forward.
 const LONGEST_STEP_S: f32 = 0.1;
@@ -63,6 +63,7 @@ pub enum MotionMiss {
 pub struct ResolvedCue {
     /// The move's key.
     pub key: String,
+    pub variation: u64,
     pub kind: MotionKind,
     /// The action at a stand, and the one over a walk or run (the legs keep their gait).
     pub standing: MotionAction,
@@ -260,13 +261,14 @@ impl MotionLibrary {
         };
         let mut variation = cue.variation;
         let mut standing = answer_var(standing_fit, variation)?;
-        // Long chant takes (e.g. `spell_chant-v4`, key moment at 3.8s) cannot peak inside
-        // a 1.1s cast window without fast-forwarding; prefer a tighter chant take (`v3`, 2.15s).
+        // Long chant takes (e.g. `spell_chant-v3` 2.15s / `v4` 3.82s) require heavy
+        // hurrying to peak inside a 0.8–1.1s cast window; prefer the tight base take
+        // (`variation = 0`, 1.45s release) so chants peak on release at natural speed.
         if motion == MotionMove::Spell(df_anim::SpellMove::Chant)
-            && standing.key_moment_s().is_some_and(|at_s| at_s > 2.5)
-            && let Ok(shorter) = answer_var(standing_fit, 3)
+            && standing.key_moment_s().is_some_and(|at_s| at_s > 1.8)
+            && let Ok(shorter) = answer_var(standing_fit, 0)
         {
-            variation = 3;
+            variation = 0;
             standing = shorter;
         }
         let moving = answer_var(moving_fit, variation)?;
@@ -283,6 +285,7 @@ impl MotionLibrary {
         };
         Ok(ResolvedCue {
             key: key.to_owned(),
+            variation,
             kind: motion.kind(),
             release_ms: standing.key_moment_s().map(|at_s| f64::from(at_s) * 1000.0),
             length_ms: f64::from(standing.length_s) * 1000.0,
@@ -430,7 +433,7 @@ pub fn fit_cue(cue: &MotionCueView, resolved: ResolvedCue, moment: &CueMoment) -
             // before the feed, cut an explicit script delay, or displace the
             // attack's actual contact, die or projectile clocks.
             let early = if cue.delay_ms == 0 {
-                late_ms.min((moment.at_ms - moment.now_ms).clamp(0.0, 120.0))
+                late_ms.min((moment.at_ms - moment.now_ms).clamp(0.0, 600.0))
             } else {
                 0.0
             };
@@ -448,7 +451,7 @@ pub fn fit_cue(cue: &MotionCueView, resolved: ResolvedCue, moment: &CueMoment) -
     EngineCue {
         id: cue.id,
         key: resolved.key,
-        variation: cue.variation,
+        variation: resolved.variation,
         looped: cue.looped,
         at_ms,
         act_at_ms: moment.at_ms,
@@ -706,6 +709,13 @@ impl EngineDriver {
     /// Whether a cued move plays or waits: the machine is not to be replaced now.
     pub(crate) fn busy(&self) -> bool {
         self.running.is_some() || self.next.is_some() || !self.waiting.is_empty()
+    }
+
+    /// Whether a finite (non-looped) cued move is playing or queued.
+    pub(crate) fn playing_one_shot(&self) -> bool {
+        self.running.as_ref().is_some_and(|r| !r.looped)
+            || self.next.as_ref().is_some_and(|(n, _)| !n.looped)
+            || self.waiting.iter().any(|c| !c.looped)
     }
 
     /// An idle machine arriving at a frozen checkpoint would otherwise

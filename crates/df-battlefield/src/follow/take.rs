@@ -541,6 +541,7 @@ impl Take {
         } else {
             0.095
         };
+        let max_start_pitch = if self.name == "return" { 0.52 } else { 0.95 };
         for (arc, amount) in [
             (self.arc, 1.),
             (-self.arc, 1.),
@@ -550,7 +551,9 @@ impl Take {
         ] {
             let start = Pose {
                 distance_m: end.distance_m * (1. + self.approach * amount),
-                pitch: (end.pitch + rise * amount).min(0.95).max(end.pitch),
+                pitch: (end.pitch + rise * amount)
+                    .min(max_start_pitch)
+                    .max(end.pitch.min(max_start_pitch)),
                 yaw: end.yaw + arc,
                 target: std::array::from_fn(|i| {
                     end.target[i] + (actor[i] - end.target[i]) * bias * amount
