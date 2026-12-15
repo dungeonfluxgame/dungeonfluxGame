@@ -4290,13 +4290,6 @@ impl App {
             let isolate = near_track
                 || (!partner && single.is_some_and(|id| id != combatant.id))
                 || (take == Some("pass") && !own)
-                || (!own
-                    && !whole_table
-                    && self
-                        .planned_shot
-                        .as_ref()
-                        .and_then(|s| s.take)
-                        .is_some_and(|t| t.impact_strength() > 0.))
                 || (take == Some("victory") && combatant.hit_points <= 0);
             let goal = if isolate || foreground || blocks_subject {
                 IN_THE_WAY_FADE
@@ -5572,7 +5565,17 @@ impl App {
         }
         let active = match focus {
             Focus::Combatant(id) => return Some((id.clone(), Subject::Idle(figure(&id)?))),
-            Focus::Follow => battle.active.as_deref()?,
+            Focus::Follow => {
+                // Keep end-of-turn saving throws framed on their roller through reveal
+                // even after the server advances `battle.active` to the next combatant.
+                if let Some(roller) = self.dice.active_save_roller()
+                    && battle.active.as_deref() != Some(roller)
+                    && let Some(saving) = figure(roller)
+                {
+                    return Some((format!("save/{roller}"), Subject::Idle(saving)));
+                }
+                battle.active.as_deref()?
+            }
             Focus::Battle | Focus::Free => return None,
         };
         let actor = figure(active)?;

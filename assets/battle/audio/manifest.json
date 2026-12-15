@@ -1720,6 +1720,53 @@
         "rubble",
         "wood"
       ]
+    },
+    "coastal_marsh": {
+      "beds": [
+        {
+          "sound": "church_bed_wind",
+          "gain_db": -1.0
+        }
+      ],
+      "one_shots": [
+        {
+          "sound": "bird_chirp",
+          "every_s": [
+            16.0,
+            38.0
+          ],
+          "gain_db": [
+            -12.0,
+            -7.0
+          ]
+        },
+        {
+          "sound": "church_lark",
+          "every_s": [
+            24.0,
+            52.0
+          ],
+          "gain_db": [
+            -11.0,
+            -6.0
+          ]
+        },
+        {
+          "sound": "church_crows",
+          "every_s": [
+            35.0,
+            78.0
+          ],
+          "gain_db": [
+            -13.0,
+            -8.0
+          ]
+        }
+      ],
+      "footsteps": [
+        "grass",
+        "dirt"
+      ]
     }
   }
 }

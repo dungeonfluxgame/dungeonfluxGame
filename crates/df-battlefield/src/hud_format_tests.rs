@@ -40,7 +40,7 @@ fn ladder_row_note_shows_active_phone_and_off_turn_reaction_clearly() {
     );
     assert_eq!(
         ladder_row_note(RowMark::Active, false, false, false),
-        "Acting now"
+        "Active"
     );
     assert_eq!(
         ladder_row_note(RowMark::Later, false, false, true),

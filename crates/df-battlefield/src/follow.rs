@@ -737,14 +737,32 @@ impl Frame {
         };
         for panel in panels {
             let [left, top, right, bottom] = panel.edges;
+            let width = (right - left).max(0.0);
+            let height = (bottom - top).max(0.0);
             let tall = top < 0.35 && bottom > 0.65;
-            if panel.rail || (tall && left > 0.5) {
+            let vertical_right_rail = panel.rail && left > 0.5 && height >= width;
+            let top_horizontal_strip = panel.rail && bottom < 0.35 && width > height;
+            let bottom_horizontal_strip = panel.rail && top > 0.65 && width > height;
+            if vertical_right_rail || (tall && left > 0.5) {
                 frame.right = frame.right.min(left - PANEL_GAP);
+            } else if top_horizontal_strip {
+                frame.top = frame.top.max(bottom + PANEL_GAP);
+            } else if bottom_horizontal_strip {
+                frame.bottom = frame.bottom.min(top - PANEL_GAP);
             } else if tall && right < 0.5 {
                 frame.left = frame.left.max(right + PANEL_GAP);
             } else {
                 frame.avoid.push(panel.edges);
             }
+        }
+        // Never allow an inverted or collapsed safe rectangle to shove subjects off-screen.
+        if frame.right - frame.left < 0.35 {
+            frame.left = TV_SAFE;
+            frame.right = 1.0 - TV_SAFE;
+        }
+        if frame.bottom - frame.top < 0.35 {
+            frame.top = TV_SAFE;
+            frame.bottom = 1.0 - TV_SAFE;
         }
         frame
     }
@@ -1429,12 +1447,17 @@ pub fn overview(shot: &Overview, yaw_now: f32, view: (f32, f32), room: &Room) ->
             // A long diagonal across a crowd can clear two shoulders
             // while revealing the end of the scan. Prefer compact angles
             // within the same visibility class on a surveyed board.
-            if shot.standing.len() >= 8 && !room.scenery.floors.is_empty() {
+            if !room.scenery.floors.is_empty() {
                 let extent =
                     room.scenery.square_m * room.scenery.cols.min(room.scenery.rows) as f32;
                 let span = pose.distance_m * (0.5 * view.0).tan() * view.1;
-                overlapping += (room.scenery.off_grid(pose, view) / 4) as u32
-                    + (36. * span / extent.max(0.1)) as u32;
+                let void_weight = if shot.standing.len() >= 8 { 2 } else { 3 };
+                overlapping += (room.scenery.off_grid(pose, view) / void_weight) as u32
+                    + if shot.standing.len() >= 8 {
+                        (36. * span / extent.max(0.1)) as u32
+                    } else {
+                        0
+                    };
             }
             // Judge the corners from the actual end-of-battle dolly as well
             // as the tactical pose. Keep the winners readable above the bodies.
@@ -2026,9 +2049,14 @@ pub fn portrait(
             .sum::<usize>();
         // A turn past three quarters hides the far arm and foreshortens
         // shields. Let obstructions override that preference, not empty sky.
+        let off_scan = if survey {
+            room.scenery.off_grid(shot, view)
+        } else {
+            0
+        };
         let background = if survey {
             let profile = ((take.turn + offset).abs() - 0.53).max(0.);
-            let terrain = room.scenery.off_grid(shot, view) / if review { 18 } else { 8 };
+            let terrain = off_scan / if review { 4 } else { 2 };
             terrain + 3 * lift + (profile * 55.) as usize
         } else {
             0
@@ -2036,6 +2064,7 @@ pub fn portrait(
         let key = (
             room.scenery.covers(eye) || eye[1] < room.lowest_eye_m,
             hidden,
+            off_scan >= 24,
             overlap_tenths(actors, &shot, view),
             room.scenery.edges(shot, view) * 7
                 + room.scenery.backdrop(shot) * 4

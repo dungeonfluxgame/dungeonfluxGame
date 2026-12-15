@@ -263,11 +263,17 @@ local function formation_squares(marks, foes)
     local left, right = mid - gap, cols - 1 - (mid - gap)
     local centre = math.floor(rows / 2)
     local lane = centre
-    for offset = 0, rows - 1 do
-        local y = centre + (offset % 2 == 0 and offset // 2 or -(offset + 1) // 2)
-        if is_open(left, y) or is_open(right, y) then
-            lane = y
-            break
+    local best_lane_cost
+    for y = 0, rows - 1 do
+        local both_open = is_open(left, y) and is_open(right, y)
+        local any_open = both_open or is_open(left, y) or is_open(right, y)
+        if any_open then
+            local edge_y = math.max(0, 3 - y, y - (rows - 4))
+            local cost = (y - centre)^2 + (both_open and 0 or 16) + 25 * edge_y^2
+            if not best_lane_cost or cost < best_lane_cost then
+                best_lane_cost = cost
+                lane = y
+            end
         end
     end
     local grid = require("rules.grid")
@@ -289,11 +295,14 @@ local function formation_squares(marks, foes)
             for col = first, last - width + 1 do
                 for row = 0, rows - width do
                     local cost = (col - x)^2 + (row - y)^2
-                    -- Keep displaced ranks in the clearing where possible.
+                    -- Keep all formations well inland of the scan/grid edges so cameras never look into the void.
+                    local edge_col = math.max(0, 3 - col, col + width - 1 - (cols - 4))
+                    local edge_row = math.max(0, 3 - row, row + width - 1 - (rows - 4))
                     if marks == WARBAND_MARKS then
                         local excess = math.max(0, math.abs(row - centre) - 4)
-                        local edge = math.max(0, 2 - col, col - (cols - 3))
-                        cost = cost + 4 * (excess^2 + edge^2)
+                        cost = cost + 4 * (excess^2 + edge_col^2 + edge_row^2)
+                    else
+                        cost = cost + 12 * (edge_col^2 + edge_row^2)
                     end
                     if (not score or cost < score) and fits(col, row, width) then
                         best, score = { col = col, row = row }, cost

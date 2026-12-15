@@ -43,7 +43,7 @@
         ]
       },
       "audio": {
-        "ambience": "church",
+        "ambience": "coastal_marsh",
         "mix": {
           "ambience": -3.0,
           "master": -3.0,
@@ -64,10 +64,10 @@
       "post": {
         "tilt_shift": {
           "enabled": true,
-          "centre": 0.52,
-          "height": 0.34,
-          "feather": 0.18,
-          "blur_px": 5,
+          "centre": 0.48,
+          "height": 0.42,
+          "feather": 0.22,
+          "blur_px": 2.5,
           "angle_deg": 0,
           "saturation": 1.12
         },

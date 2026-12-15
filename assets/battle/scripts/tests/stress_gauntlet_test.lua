@@ -314,6 +314,15 @@ local function rules_legal_and_apply_roundtrip()
     end
     local dp_ok, dp_err = rules.apply("h1", { kind = "drop_prone" })
     assert(dp_ok == false and dp_err == "speed_zero", "expected speed_zero for drop_prone while grappled, got " .. tostring(dp_err))
+
+    -- 11. Choreography defence fallback uses valid MotionKind ("defense") when host.motion.answers is empty.
+    local choreo = require("data.choreography")
+    local orig_answers = host.motion.answers
+    host.motion.answers = function() return {} end
+    local ok_def, choices = pcall(choreo.resolve_defence, 42, "melee", { weapon_class = "one_handed_blade", move = "strike_up", release_ms = 700, variation = 0 }, { stats = {} }, "one_handed_blade", false)
+    host.motion.answers = orig_answers
+    assert(ok_def, "choreography.resolve_defence fallback threw: " .. tostring(choices))
+    assert(type(choices) == "table", "choreography fallback must return a table of choices")
 end
 
 return {

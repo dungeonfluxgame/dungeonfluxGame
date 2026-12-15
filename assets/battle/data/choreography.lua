@@ -27,88 +27,92 @@ end
 
 -- Declarative pairing rules:
 --   RULES[action_kind][outcome][defender_profile] = {
---       { kind = "parry"|"dodge"|"hit", lead_offset_ms = <int>, sfx = <id>, vfx = <id> },
+-- Rule schema:
+--   M.RULES[action_kind][outcome][profile] = {
+--       { kind = "parry"|"dodge"|"hit", lead_offset_ms = <int> },
 --       ...
 --   }
+-- Sound and VFX cues live in `assets/battle/audio/manifest.json` and `assets/battle/vfx/manifest.json`
+-- (single authoritative surfaces; choreography owns motion pairing and timing only).
 M.RULES = {
     melee = {
         miss = {
             -- Sword-and-shield fighters strongly prefer crisp parries/blocks; only fall back to
             -- dodge if no parry clip answers the incoming attack line.
             shield = {
-                { kind = "parry", lead_offset_ms = 0, sfx = "weapon_parry", vfx = "parry_sparks" },
-                { kind = "dodge", lead_offset_ms = 0, sfx = "blade_whoosh", vfx = "none" },
+                { kind = "parry", lead_offset_ms = 0 },
+                { kind = "dodge", lead_offset_ms = 0 },
             },
             -- Heavy armored / two-handed fighters favor parrying and blade deflections.
             heavy = {
-                { kind = "parry", lead_offset_ms = 0, sfx = "weapon_parry", vfx = "parry_sparks" },
-                { kind = "dodge", lead_offset_ms = 0, sfx = "blade_whoosh", vfx = "none" },
+                { kind = "parry", lead_offset_ms = 0 },
+                { kind = "dodge", lead_offset_ms = 0 },
             },
             -- Light/nimble fighters duck and sidestep first, parrying only if no dodge fits.
             agile = {
-                { kind = "dodge", lead_offset_ms = 0, sfx = "blade_whoosh", vfx = "none" },
-                { kind = "parry", lead_offset_ms = 0, sfx = "weapon_parry", vfx = "parry_sparks" },
+                { kind = "dodge", lead_offset_ms = 0 },
+                { kind = "parry", lead_offset_ms = 0 },
             },
             default = {
-                { kind = "parry", lead_offset_ms = 0, sfx = "weapon_parry", vfx = "parry_sparks" },
-                { kind = "dodge", lead_offset_ms = 0, sfx = "blade_whoosh", vfx = "none" },
+                { kind = "parry", lead_offset_ms = 0 },
+                { kind = "dodge", lead_offset_ms = 0 },
             },
         },
         hit = {
             default = {
-                { kind = "stagger", min_hp_share = 0.22, sfx = "heavy_hit", vfx = "blood_burst" },
-                { kind = "flinch", min_hp_share = 0.0, sfx = "blade_hit", vfx = "hit_flash" },
+                { kind = "stagger", min_hp_share = 0.22 },
+                { kind = "flinch", min_hp_share = 0.0 },
             },
         },
         critical = {
             default = {
-                { kind = "stagger", min_hp_share = 0.0, sfx = "critical_hit", vfx = "crit_burst" },
+                { kind = "stagger", min_hp_share = 0.0 },
             },
         },
     },
     ranged = {
         miss = {
             shield = {
-                { kind = "parry", lead_offset_ms = 0, sfx = "shield_deflect", vfx = "parry_sparks" },
-                { kind = "dodge", lead_offset_ms = -40, sfx = "arrow_miss", vfx = "none" },
+                { kind = "parry", lead_offset_ms = 0 },
+                { kind = "dodge", lead_offset_ms = -40 },
             },
             default = {
-                { kind = "dodge", lead_offset_ms = -40, sfx = "arrow_miss", vfx = "none" },
-                { kind = "parry", lead_offset_ms = 0, sfx = "weapon_parry", vfx = "parry_sparks" },
+                { kind = "dodge", lead_offset_ms = -40 },
+                { kind = "parry", lead_offset_ms = 0 },
             },
         },
     },
     spell = {
         miss = {
             default = {
-                { kind = "dodge", lead_offset_ms = -40, sfx = "spell_miss", vfx = "none" },
-                { kind = "parry", lead_offset_ms = 0, sfx = "spell_deflect", vfx = "parry_sparks" },
+                { kind = "dodge", lead_offset_ms = -40 },
+                { kind = "parry", lead_offset_ms = 0 },
             },
         },
     },
     grapple = {
         miss = {
             default = {
-                { kind = "dodge", lead_offset_ms = -20, sfx = "blade_whoosh", vfx = "none" },
-                { kind = "parry", lead_offset_ms = 0, sfx = "weapon_parry", vfx = "none" },
+                { kind = "dodge", lead_offset_ms = -20 },
+                { kind = "parry", lead_offset_ms = 0 },
             },
         },
         hit = {
             default = {
-                { kind = "flinch", move = "flinch", direction = "front", sfx = "blunt_hit", vfx = "hit_flash" },
+                { kind = "flinch", move = "flinch", direction = "front" },
             },
         },
     },
     shove = {
         miss = {
             default = {
-                { kind = "dodge", lead_offset_ms = -20, sfx = "blade_whoosh", vfx = "none" },
-                { kind = "parry", lead_offset_ms = 0, sfx = "weapon_parry", vfx = "none" },
+                { kind = "dodge", lead_offset_ms = -20 },
+                { kind = "parry", lead_offset_ms = 0 },
             },
         },
         hit = {
             default = {
-                { kind = "stagger", move = "stagger", direction = "front", sfx = "blunt_hit", vfx = "hit_flash" },
+                { kind = "stagger", move = "stagger", direction = "front" },
             },
         },
     },
@@ -147,8 +151,6 @@ function M.resolve_defence(seq, action_kind, blow, defender_view, defender_class
                     priority = priority,
                     variation = pick % answer.takes,
                     delay_ms = delay,
-                    sfx = rule.sfx,
-                    vfx = rule.vfx,
                 }
             end
         end
@@ -158,19 +160,16 @@ function M.resolve_defence(seq, action_kind, blow, defender_view, defender_class
     end
 
     -- Guaranteed fallback: never leave a miss without a defender block or dodge.
+    -- `host.motion.moves` takes MotionKind ("defense"), not answer.kind ("parry"/"dodge").
     if #choices == 0 then
-        for priority, rule in ipairs(rules) do
-            local moves = host.motion.moves(defender_class, rule.kind) or {}
-            for i = 0, #moves - 1 do
-                local move = moves[(math.floor(pick / 13) + i) % #moves + 1]
-                choices[#choices + 1] = {
-                    move = move,
-                    priority = priority,
-                    delay_ms = 0,
-                    sfx = rule.sfx,
-                    vfx = rule.vfx,
-                }
-            end
+        local moves = host.motion.moves(defender_class, "defense") or {}
+        for i = 0, #moves - 1 do
+            local move = moves[(math.floor(pick / 13) + i) % #moves + 1]
+            choices[#choices + 1] = {
+                move = move,
+                priority = 1,
+                delay_ms = 0,
+            }
         end
     end
 

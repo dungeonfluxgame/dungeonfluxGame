@@ -801,19 +801,25 @@
     0% { opacity: 0; translate: 8vw 0; } 18% { opacity: 1; translate: 0 0; } 86% { opacity: 1; translate: 0 0; } 100% { opacity: 0; translate: -1vw 0; }
   }
 
-  /* Versus: the two sides' names either side of a brass seal. */
+  /* Versus: cinematic dark-navy glass ribbon with brass hairlines and a forged gold seal. */
   .intro-versus {
-    position: absolute; left: 50%; top: 42%; translate: -50% -50%; display: grid; grid-template-columns: 1fr auto 1fr;
-    align-items: center; gap: 3vw; width: 70vw; padding: 2vw 0;
-    background: radial-gradient(closest-side, rgba(6, 11, 22, .82), rgba(6, 11, 22, .4) 70%, transparent);
+    position: absolute; left: 50%; top: 44%; translate: -50% -50%; display: grid; grid-template-columns: 1fr auto 1fr;
+    align-items: center; gap: 2.6vw; width: min(86vw, 960px); padding: clamp(16px, 2.2vw, 32px) clamp(20px, 3vw, 44px);
+    box-sizing: border-box;
+    border-radius: var(--bt-radius);
+    border-block: var(--battle-line);
+    background: linear-gradient(90deg, rgba(8, 14, 28, .25), rgba(8, 14, 28, .88) 18%, rgba(8, 14, 28, .88) 82%, rgba(8, 14, 28, .25));
+    backdrop-filter: blur(8px);
+    box-shadow: inset 0 1px 0 #e8c98a55, inset 0 -1px 0 #e8c98a33, 0 18px 48px rgba(0, 0, 0, .65);
   }
-  .intro-side { display: flex; flex-direction: column; gap: .3vw; font: 600 clamp(22px, 2vw, 44px)/1.15 var(--ui-display); text-shadow: 0 2px 8px #000d; }
+  .intro-side { display: flex; flex-direction: column; gap: .35vw; font: 700 clamp(20px, 1.85vw, 38px)/1.18 var(--ui-display); letter-spacing: .02em; text-shadow: 0 2px 10px #000f, 0 0 18px #000a; }
   .intro-side.heroes { text-align: right; color: var(--bt-hero); animation: intro-from-left .5s ease-out both; }
   .intro-side.enemies { text-align: left; color: var(--bt-enemy); animation: intro-from-right .5s ease-out both; }
   .intro-vs {
-    width: 8vw; height: 8vw; display: grid; place-items: center; border-radius: 50%;
-    font: 700 clamp(36px, 3.4vw, 74px)/1 var(--ui-display); color: var(--ui-gold-ink);
-    background: var(--ui-gold-fill); box-shadow: inset 0 .25vw 0 var(--ui-gold-bevel), inset 0 -.35vw 0 var(--ui-gold-base), 0 0 3vw var(--ui-gold-glow), 0 .6vw 1.6vw #000c;
+    width: clamp(64px, 7.5vw, 112px); height: clamp(64px, 7.5vw, 112px); display: grid; place-items: center; border-radius: 50%;
+    font: 700 clamp(28px, 3vw, 56px)/1 var(--ui-display); color: var(--ui-gold-ink);
+    border: 2px solid #f7dfa4aa;
+    background: var(--ui-gold-fill); box-shadow: inset 0 .25vw 0 var(--ui-gold-bevel), inset 0 -.35vw 0 var(--ui-gold-base), 0 0 2.6vw var(--ui-gold-glow), 0 .6vw 1.8vw #000d;
     animation: intro-seal .55s cubic-bezier(.3, 1.6, .5, 1) both;
   }
   @keyframes intro-seal { from { opacity: 0; scale: 2.2; } to { opacity: 1; scale: 1; } }

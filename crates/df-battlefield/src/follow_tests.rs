@@ -3078,3 +3078,31 @@ fn landing_uses_the_space_above_a_stooping_pair_without_moving_the_eye() {
         }
     }
 }
+
+#[test]
+fn portrait_horizontal_turn_strip_reserves_top_instead_of_inverting_right() {
+    // At 948x1182 portrait, the turn order ladder switches to a horizontal top strip.
+    let strip = Panel {
+        edges: [0.013, 0.06, 0.987, 0.12],
+        rail: true,
+    };
+    let frame = Frame::around(&[strip], [0.02, 0.80, 0.36, 0.98]);
+    assert!(
+        frame.right - frame.left >= 0.85,
+        "horizontal strip must not collapse width: {frame:?}"
+    );
+    assert!(
+        frame.top >= 0.13,
+        "horizontal strip must reserve top margin: {frame:?}"
+    );
+    // In landscape, a vertical right rail still reserves the right side.
+    let vertical = Panel {
+        edges: RAIL,
+        rail: true,
+    };
+    let wide = Frame::around(&[vertical], TRAY);
+    assert!(
+        wide.right <= RAIL[0],
+        "vertical rail must reserve right edge: {wide:?}"
+    );
+}

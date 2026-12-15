@@ -134,7 +134,7 @@ pub(crate) fn ladder_row_note(
     } else if down {
         "Down"
     } else if mark == RowMark::Active {
-        if waiting { "On phone" } else { "Acting now" }
+        if waiting { "On phone" } else { "Active" }
     } else if waiting {
         "Reaction \u{00b7} check phone"
     } else if mark == RowMark::Next {

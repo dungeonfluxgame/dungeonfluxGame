@@ -513,6 +513,20 @@ impl CueDirector {
                 let (Some(id), Some(condition)) = (actor, condition) else {
                     return;
                 };
+                if condition == "prone"
+                    && fresh.iter().any(|other| {
+                        other.actor.as_deref() == Some(id.as_str())
+                            && (other.kind == DIED_EVENT
+                                || (other.kind == CONDITION_EVENT
+                                    && other
+                                        .cue
+                                        .as_ref()
+                                        .and_then(|c| c.condition.as_deref())
+                                        == Some(UNCONSCIOUS)))
+                    })
+                {
+                    return;
+                }
                 let Some(sound) = self.manifest.conditions.get(&condition).cloned() else {
                     return;
                 };
