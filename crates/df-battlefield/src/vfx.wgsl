@@ -905,11 +905,11 @@ fn status_mask(kind: u32, uv: vec2f, seed: f32, time: f32) -> vec3f {
 }
 
 // Keep a little local opacity in the brightest strokes so their colour
-// survives over pale stone. Compress only extreme peaks (> 2.5) so spell cores
-// emit 3.5-6.5 linear HDR into the 5-level bloom pyramid while preserving hue.
+// survives over pale stone. Compress peaks above 1.4 smoothly into ~2.5-3.2
+// linear HDR so stacked spell particles never clip a flat single-channel plateau.
 fn luminous(light: vec3f, opacity: f32) -> vec4f {
     let peak = max(light.r, max(light.g, light.b));
-    let scale = 1.0 / (1.0 + 0.22 * max(peak - 1.8, 0.0));
+    let scale = 1.0 / (1.0 + 0.35 * max(peak - 1.4, 0.0));
     return vec4f(light * scale, clamp(opacity, 0.0, 0.86));
 }
 
@@ -1211,7 +1211,7 @@ fn shade_piece(kind: u32, shader: u32, family: Family, uv: vec2f, life: f32, see
         let core = falloff(0.11,0.44,d);
         let light = mix(vec3f(1.84,0.127,0.001),vec3f(5.3,3.93,1.07),core);
         let hot = strength*shell;
-        return vec4f(light*hot,min(0.96,hot*1.28));
+        return luminous(light*hot,min(0.96,hot*1.28));
     }
     if kind == 60u {
         // Single conductive core, blue ionisation sheath and wide violet spill.
@@ -1269,7 +1269,8 @@ fn shade_piece(kind: u32, shader: u32, family: Family, uv: vec2f, life: f32, see
         if shader == 0u {
             tint = mix(vec3f(0.88,0.037,0.002),vec3f(2.9,1.12,0.09),heat*heat);
         } else if shader == 1u {
-            tint = mix(vec3f(0.015,0.40,1.85),vec3f(0.64,2.0,2.54),heat);
+            tint = mix(vec3f(0.03,0.42,1.25),vec3f(0.55,1.50,1.80),heat);
+            return luminous(tint * energy * (1.0 + 0.38 * heat), energy * 0.36);
         }
         return luminous(tint * energy * (1.25 + 0.62 * heat), energy * 0.43);
     }

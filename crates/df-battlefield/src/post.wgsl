@@ -98,7 +98,7 @@ fn inverse_depth(uv: vec2f) -> f32 {
 // depth, including bystanders and the space between arms and legs. The
 // dice result alone stays legible regardless of the focus pull.
 fn blur_radius(uv: vec2f, clear: f32) -> f32 {
-    let tilt = look.tilt.w * band_amount(uv) * clear;
+    let tilt = look.tilt.w * 0.70 * band_amount(uv) * clear;
     let lens = look.lens;
     if lens.w <= 0.0 { return tilt; }
     var mask = 1.0;
@@ -114,7 +114,7 @@ fn blur_radius(uv: vec2f, clear: f32) -> f32 {
     // close to half its radius, while a disc's sigma is diameter / 4.
     // Ease into defocus around the focal plane. On the near side retain
     // enough texture for foot contact, even with the lens on the eyes.
-    let radius = coc * mix(0.37, 0.64, smoothstep(-0.08, 0.48, disparity))
+    let radius = coc * mix(0.26, 0.64, smoothstep(-0.08, 0.48, disparity))
         * mix(0.64, 1.0, smoothstep(0.02, 0.26, abs(disparity)));
     return max(tilt, min(limit, radius) * mask);
 }
@@ -147,7 +147,7 @@ fn blur_radius(uv: vec2f, clear: f32) -> f32 {
 // --- 5-level Physical Jimenez HDR Cinema Bloom Pyramid (Karis-weighted) ---
 
 fn bloom_sample(uv: vec2f) -> vec3f {
-    return clamp(textureSampleLevel(source, smooth_sampler, uv, 0.0).rgb, vec3f(0.0), vec3f(6.0));
+    return clamp(textureSampleLevel(source, smooth_sampler, uv, 0.0).rgb, vec3f(0.0), vec3f(4.0));
 }
 
 fn karis_weight(c: vec3f) -> f32 {
@@ -305,16 +305,19 @@ fn print_gamut(y: f32, chroma: vec3f) -> vec3f {
 // toward silver. Keep warmth local to bronze, skin and golden light.
 fn high_fantasy(x: f32, rgb: vec3f, chroma: vec3f, pigment: f32) -> vec3f {
     let black = 0.0004;
-    let t = x * (0.56 + 0.30 * smoothstep(0.06, 0.55, x) + 0.32 * smoothstep(0.58, 1.75, x));
-    let response = t * (0.13 + 6.2 * t) / (1.0 + 1.12 * t + 6.00 * t * t);
+    let t = x * (0.54 + 0.30 * smoothstep(0.06, 0.50, x) + 0.72 * smoothstep(0.42, 1.15, x));
+    let response = t * (0.13 + 6.45 * t) / (1.0 + 0.95 * t + 6.25 * t * t);
     let rg = rgb.r - rgb.g;
     let gb = rgb.g - rgb.b;
-    let leaf = smoothstep(0.05, 0.32, gb) * (1.0 - smoothstep(0.32, 0.65, rg));
+    let leaf = smoothstep(0.04, 0.30, gb) * (1.0 - smoothstep(0.35, 0.68, rg));
+    let warm_leaf = leaf * smoothstep(-0.10, 0.32, rg);
     let forest = leaf * smoothstep(0.08, 0.50, -rg);
-    let y = black + response * (1.0 - 0.098 * forest - 0.14 * leaf);
-    // Rotate sunlit meadow chroma into deep, uniform emerald without pastel blue lift.
-    let chroma_rot = chroma + leaf * vec3f(-0.24, 0.075, 0.035);
-    let foliage = mix(vec3f(-0.14,0.05,0.025), vec3f(-0.16,0.06,0.03),
+    let y = black + response * (1.0 - 0.098 * forest - 0.16 * leaf
+                                - 0.06 * warm_leaf * smoothstep(0.35, 0.70, response));
+    // Rotate warm yellow-green grass into deep emerald without pastel blue lift in shade.
+    let chroma_rot = chroma + warm_leaf * vec3f(-0.24, 0.095, -0.015)
+                   + leaf * vec3f(-0.05, 0.025, -0.010);
+    let foliage = mix(vec3f(-0.08, 0.04, -0.008), vec3f(-0.12, 0.055, -0.012),
                       smoothstep(0.20, 0.68, y));
     let gold = smoothstep(0.03, 0.32, rg) * smoothstep(-0.04, 0.17, gb)
              * (1.0 - smoothstep(0.45, 0.90, rg - 0.55 * gb))
@@ -328,7 +331,8 @@ fn high_fantasy(x: f32, rgb: vec3f, chroma: vec3f, pigment: f32) -> vec3f {
               + leaf * foliage
               + gold * (1.0 - silver) * smoothstep(0.035, 0.22, y) * vec3f(0.08,0.018,-0.10);
     let saturation = mix(1.0, 1.18, pigment) * (1.0 - 0.17 * gold)
-                   * (1.0 - 0.14 * silver - 0.05 * shadow);
+                   * (1.0 - 0.14 * silver - 0.05 * shadow)
+                   * (1.0 - 0.48 * smoothstep(0.76, 0.98, y));
     let dye = chroma_rot * saturation * (y - black) + (stain - dot(stain, LUMA)) * y;
     // Leave headroom for grain in bright windows. Roll the peak channel
     // smoothly and scale the others equally to preserve the silver hue.
@@ -535,8 +539,8 @@ fn smooth_scene_edge(uv: vec2f, centre: vec3f) -> vec3f {
     if contrast <= threshold {
         let detail = m - (n + s + w + e) * 0.25;
         let window = smoothstep(0.005, 0.020, contrast)
-                   * (1.0 - smoothstep(threshold * 0.70, threshold, contrast));
-        let gain = clamp(1.45 * detail / max(0.08, m), -0.20, 0.20);
+                   * (1.0 - smoothstep(threshold * 0.85, threshold, contrast));
+        let gain = clamp(1.85 * detail / max(0.08, m), -0.26, 0.26);
         return centre * (1.0 + look.film.z * gain * window);
     }
 
@@ -552,7 +556,7 @@ fn smooth_scene_edge(uv: vec2f, centre: vec3f) -> vec3f {
     let filtered = select(pair, wide, value >= low && value <= high);
     let bend = smoothstep(0.01, 0.35, minor / contrast);
     let confidence = smoothstep(threshold, 2.0 * threshold, contrast);
-    let limit = min(1.0, 0.32 * contrast / max(0.001, abs(edge_light(filtered) - m)));
+    let limit = min(1.0, 0.22 * contrast / max(0.001, abs(edge_light(filtered) - m)));
     return mix(centre, filtered, look.film.z * confidence * bend * limit);
 }
 

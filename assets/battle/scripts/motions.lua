@@ -196,7 +196,9 @@ local function varied(history, actor, class, list, extra, release)
     for _, spec in ipairs(list) do
         local move = spec.direction and (spec.move .. "_" .. spec.direction) or spec.move
         local ok, info = pcall(host.motion.info, class, move)
-        if ok and info and info.action and not seen[info.clip] then
+        if not ok then
+            host.log("motion_error", { actor = actor, class = class, move = move, err = tostring(info) })
+        elseif info and info.action and not seen[info.clip] then
             seen[info.clip] = true
             local previous = used[info.clip]
             if previous and (not last or previous.seq > last) then last = previous.seq end
@@ -341,7 +343,14 @@ local function unarmed_contest(seq, payload, history, action_kind)
     if not uses_humanoid_rig(attacker) then return end
     local class = host.motion.weapon_class(payload.who)
     local extra = { event = seq, target = payload.target }
-    local blow = varied(history, payload.who, nil, M.CHOICES.attack.unarmed, extra)
+    local blow
+    if action_kind == "shove" then
+        local shove_moves = { { move = "shove" }, { move = "shield_bash" }, { move = "kick" } }
+        blow = varied(history, payload.who, class, shove_moves, extra)
+            or varied(history, payload.who, nil, shove_moves, extra)
+    end
+    blow = blow
+        or varied(history, payload.who, nil, M.CHOICES.attack.unarmed, extra)
         or varied(history, payload.who, class, M.CHOICES.attack.melee, extra)
     local defender = view_of(payload.target)
     if not standing(payload.target) or not uses_humanoid_rig(defender) then return end
@@ -353,7 +362,7 @@ local function unarmed_contest(seq, payload, history, action_kind)
             extra_def, blow and blow.release_ms)
         if not answered then
             local fallback = { { move = "sidestep" }, { move = "backstep" },
-                { move = "block_front" }, { move = "parry" } }
+                { move = "shield_block" }, { move = "brace" }, { move = "parry" } }
             answered = varied(history, payload.target, nil, fallback,
                 extra_def, blow and blow.release_ms)
                 or varied(history, payload.target, nil, fallback, extra_def, nil)
@@ -409,11 +418,19 @@ function HANDLERS.damage(seq, payload, blows, history)
             local tv = view_of(payload.target)
             if uses_humanoid_rig(tv) then
                 local cls = host.motion.weapon_class(payload.target)
-                local brace = { { move = "shield_block" }, { move = "block_front" },
-                    { move = "brace" }, { move = "parry" }, { move = "flinch", direction = "front" } }
+                local shield_first = { { move = "shield_block" } }
+                local defend = { { move = "shield_block" }, { move = "brace" }, { move = "parry" } }
+                local fallback = { { move = "flinch", direction = "front" } }
                 local extra_brace = { event = seq, target = payload.source, delay_ms = aoe_delay(tv) }
-                if not varied(history, payload.target, cls, brace, extra_brace, nil) then
-                    varied(history, payload.target, nil, brace, extra_brace, nil)
+                local cued = (tv.info and tv.info.shield
+                        and varied(history, payload.target, "shield", shield_first, extra_brace, nil))
+                    or varied(history, payload.target, cls, defend, extra_brace, nil)
+                    or varied(history, payload.target, "shield", defend, extra_brace, nil)
+                    or varied(history, payload.target, nil, defend, extra_brace, nil)
+                if not cued then
+                    if not varied(history, payload.target, cls, fallback, extra_brace, nil) then
+                        varied(history, payload.target, nil, fallback, extra_brace, nil)
+                    end
                 end
             end
         end
@@ -443,11 +460,17 @@ function HANDLERS.damage(seq, payload, blows, history)
     local share = payload.total / math.max(1, payload.max or payload.total)
     local family = (payload.critical or share >= hit.stagger_share) and hit.heavy or hit.light
     local side = M.CHOICES.side[blows[payload.target] or ""]
-    if not side and payload.source and target_view and target_view.pos then
-        local src = view_of(payload.source)
-        if src and src.pos then
-            local dx = (src.pos.col or 0) - (target_view.pos.col or 0)
-            local dy = (src.pos.row or 0) - (target_view.pos.row or 0)
+    if not side and target_view and target_view.pos then
+        local ox, oy
+        if blows._spell_area and blows._blast_col and blows._blast_row then
+            ox, oy = blows._blast_col, blows._blast_row
+        elseif payload.source then
+            local src = view_of(payload.source)
+            if src and src.pos then ox, oy = src.pos.col, src.pos.row end
+        end
+        if ox and oy then
+            local dx = ox - (target_view.pos.col or 0)
+            local dy = oy - (target_view.pos.row or 0)
             -- Use target-relative facing when available; head-on blows stay deterministically front.
             local fx, fy = 1, 0
             if target_view.facing then
@@ -460,6 +483,8 @@ function HANDLERS.damage(seq, payload, blows, history)
             local dot = fx * dx + fy * dy
             if math.abs(cross) > math.abs(dot) * 0.85 then
                 side = cross > 0 and "right" or "left"
+            elseif dot < -0.25 then
+                side = "back"
             else
                 side = "front"
             end

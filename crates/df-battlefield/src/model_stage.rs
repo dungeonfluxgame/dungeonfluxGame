@@ -427,6 +427,7 @@ pub struct ModelStage {
     aa_logged: Option<AaMode>,
     aa_toggle: Option<Toggle>,
     msaa_active: bool,
+    msaa_hold_frames: u32,
     layer: Option<Layer>,
     /// Where the figures are on the screen this frame (`aa::screen_rect`).
     layer_rect: Option<[u32; 4]>,
@@ -708,6 +709,7 @@ impl ModelStage {
             aa_logged: None,
             aa_toggle: None,
             msaa_active: true,
+            msaa_hold_frames: 30,
             layer: None,
             layer_rect: None,
             showcase_fit: None,
@@ -4893,13 +4895,20 @@ impl ModelStage {
             }
             return;
         }
-        // Keep hardware 4x MSAA active with hysteresis (ON <= 14, OFF > 17 visible actors) at
-        // full 1080p, and never drop `self.layer` on wide-shot bypass to prevent AA flicker.
+        // Keep hardware 4x MSAA active with hysteresis (ON <= 17, OFF > 19 visible actors) plus
+        // a 30-frame (~1 s) hold so wide cuts never flicker AA, and never drop `self.layer`.
         let vis = self.visible_count();
-        if vis <= 14 {
-            self.msaa_active = true;
-        } else if vis > 17 {
-            self.msaa_active = false;
+        self.msaa_hold_frames = self.msaa_hold_frames.saturating_add(1);
+        let want_msaa = if vis <= 17 {
+            true
+        } else if vis > 19 {
+            false
+        } else {
+            self.msaa_active
+        };
+        if want_msaa != self.msaa_active && self.msaa_hold_frames >= 30 {
+            self.msaa_active = want_msaa;
+            self.msaa_hold_frames = 0;
         }
         if self.aa_mode() == AaMode::Off || !self.msaa_active {
             let mut pass = begin_scene_pass(encoder, "battlefield models", targets);

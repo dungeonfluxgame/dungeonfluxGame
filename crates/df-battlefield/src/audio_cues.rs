@@ -330,6 +330,8 @@ struct LineFacts {
     /// Sounds that wait for a strike on a creature: (creature, sound, cause, and the reveal of
     /// the roll deciding it, before which it never plays).
     after_strike: Vec<(String, String, &'static str, f64)>,
+    /// Targets whose damage was absorbed down to 0 (e.g. Stone's Endurance): suppress pain cries.
+    zero_damage_targets: Vec<String>,
 }
 
 impl LineFacts {
@@ -486,6 +488,7 @@ impl CueDirector {
                         volley_db: -10. * (line.shots.len().clamp(1, 6) as f32).log10(),
                         critical_sounded: false,
                         after_strike: Vec::new(),
+                        zero_damage_targets: Vec::new(),
                     },
                 );
             }
@@ -530,6 +533,14 @@ impl CueDirector {
                     line,
                     ROUND_EVENT,
                 );
+            }
+            "stone_endurance" => {
+                if let Some(id) = &actor
+                    && let Some((_, facts)) = self.lines.iter_mut().next_back()
+                    && !facts.zero_damage_targets.contains(id)
+                {
+                    facts.zero_damage_targets.push(id.clone());
+                }
             }
             "healed" => {
                 if let Some(id) = line.target.as_ref().or(actor.as_ref()) {
@@ -874,6 +885,7 @@ impl CueDirector {
         }
         if !missed
             && !falls
+            && !facts.zero_damage_targets.contains(target)
             && self.shuffle.share() < PAIN_SHARE
             && let Some(pain) = self.voice_of(target).map(|set| set.pain.clone())
         {
