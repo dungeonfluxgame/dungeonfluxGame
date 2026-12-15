@@ -319,11 +319,8 @@ impl Posed<'_> {
                 let frame = self.weapon_frame(hold, &main);
                 let aimed = frame.basis().1;
                 let target_pitch = if wrists.resting { 0.45 } else { 0.0 };
-                let pitch_step = if (0. ..0.18).contains(&dt_s) {
-                    2.5 * dt_s
-                } else {
-                    0.45
-                };
+                let step_dt = if dt_s > 0.0 { dt_s.min(0.067) } else { 0.0 };
+                let pitch_step = 2.5 * step_dt;
                 let delta = (target_pitch - wrists.rest_pitch).clamp(-pitch_step, pitch_step);
                 wrists.rest_pitch += delta;
                 let guide = aimed
@@ -362,10 +359,10 @@ impl Posed<'_> {
             let nodes = [main.chain.upper, main.chain.lower];
             let mut turns = nodes.map(|i| self.locals[i].rotation);
             if let Some(last) = wrists.lead
-                && (0. ..0.18).contains(&dt_s)
+                && dt_s > 0.
             {
                 let angle = last[0].angle_to(turns[0]).max(last[1].angle_to(turns[1]));
-                let max = 5.5 * dt_s;
+                let max = 5.5 * dt_s.min(0.067);
                 if angle > max {
                     for i in 0..2 {
                         turns[i] = last[i].slerp(turns[i], max / angle);

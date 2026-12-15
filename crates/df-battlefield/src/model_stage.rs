@@ -1892,19 +1892,22 @@ impl ModelStage {
         let mut new_weapon_requests: Vec<String> = Vec::new();
         let mut new_motion_requests: Vec<MotionFetch> = Vec::new();
         const MAX_IDLE_POSES_PER_FRAME: usize = 4;
-        // Pre-select the oldest overdue idle figures (by `posed_at_ms` ascending) across ALL
-        // figures—including newly revealed ones on camera cuts—so a 3->20 reveal never spikes
-        // `pose_ms` to 50-85 ms on the cut frame.
-        let mut overdue_idle: Vec<(f64, String)> = old_drawn
+        // Pre-select the oldest overdue idle figures past their own refresh interval, strictly
+        // prioritizing visible figures ahead of off-screen/settled figures so visible bystanders
+        // are never starved by 500 ms off-screen/corpse slots.
+        let mut overdue_idle: Vec<(bool, f64, String)> = old_drawn
             .iter()
-            .filter(|(_, old)| now_ms >= old.posed_at_ms && now_ms - old.posed_at_ms >= 48.0)
-            .map(|(id, old)| (old.posed_at_ms, id.clone()))
+            .filter_map(|(id, old)| {
+                let min_gap = if old.visible { 48.0 } else { 500.0 };
+                let age = now_ms - old.posed_at_ms;
+                (age >= min_gap).then(|| (!old.visible, old.posed_at_ms, id.clone()))
+            })
             .collect();
-        overdue_idle.sort_by(|a, b| a.0.total_cmp(&b.0));
+        overdue_idle.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
         let idle_refresh_allow: Vec<String> = overdue_idle
             .into_iter()
             .take(MAX_IDLE_POSES_PER_FRAME)
-            .map(|(_, id)| id)
+            .map(|(_, _, id)| id)
             .collect();
         let mut idle_refreshes_this_frame: usize = 0;
         for figure in figures {
@@ -1955,6 +1958,7 @@ impl ModelStage {
             let action_seq =
                 waiting_draw.map_or_else(|| animator.action_sequence(), |(seq, _, _)| seq);
             let is_acting = animator.is_acting(now_ms);
+            let recently_acted = animator.is_acting((now_ms - 600.0).max(0.0));
             // In large crowd battles, reuse settled corpse poses (`Down`/`Death` once ragdoll
             // sleeps) at 2 Hz, off-screen idle figures at 2 Hz, and visible idle bystanders at
             // 20 Hz (48 ms) with a hard per-frame refresh cap so `pose_ms` never spikes.
@@ -1965,6 +1969,7 @@ impl ModelStage {
                 matches!(anim_state, AnimState::Down | AnimState::Death) && !active_fall;
             let throttle_candidate = figures.len() > 6
                 && !is_acting
+                && !recently_acted
                 && figure.moving.is_none()
                 && figure.travel.is_none()
                 && figure.contact.is_none()
