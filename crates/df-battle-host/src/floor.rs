@@ -140,13 +140,18 @@ impl FloorGrid {
         let cell_m = meta.resolution;
         // Clearance in whole cells, at least one; the resolution is positive (checked by the tree).
         let clearance_cells = (CLEARANCE_M / cell_m).ceil().max(1.0) as u32;
+        // A Gaussian splat ground plane marks the voxel containing its upper tail solid, so the
+        // voxel's top face `(y + 1.0) * cell_m` sits ~0.75 voxels above the visual splat surface.
+        // Place the floor inside the lower quarter of the top solid voxel so boots plant flush
+        // against the rendered ground on every voxelized map.
+        const VOXEL_SURFACE_FRACTION: f32 = 0.25;
         let columns: Vec<[f32; 3]> = octree
             .floor_cells(clearance_cells)
             .into_iter()
             .map(|[x, y, z]| {
                 [
                     meta.grid_min[0] + (x as f32 + 0.5) * cell_m,
-                    meta.grid_min[1] + (y as f32 + 1.0) * cell_m,
+                    meta.grid_min[1] + (y as f32 + VOXEL_SURFACE_FRACTION) * cell_m,
                     meta.grid_min[2] + (z as f32 + 0.5) * cell_m,
                 ]
             })

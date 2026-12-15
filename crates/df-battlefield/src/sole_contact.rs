@@ -1,6 +1,64 @@
 //! Terrain contact at the skinned heel and toe, after the animation machine.
 //! Work in metres so a small rig does not inherit a giant's step height.
-use super::{Footing, IkPose, IkSolver, LegIkConfig, LegSide, StandardBone, Vec3};
+use super::{Footing, IkPose, IkSolver, LegIkConfig, LegSide, Quat, StandardBone, Vec3};
+
+/// Maximum ankle slope conformity angle (radians, ~26 degrees).
+const MAX_ANKLE_TILT_RAD: f32 = 0.45;
+
+fn surface_normal(floor: &impl Fn(f32, f32) -> f32, x: f32, z: f32) -> Vec3 {
+    const STEP_M: f32 = 0.16;
+    const LEDGE_M: f32 = 0.28;
+    let h0 = floor(x, z);
+    let sample = |nx, nz| {
+        let h = floor(nx, nz);
+        if (h - h0).abs() > LEDGE_M { h0 } else { h }
+    };
+    let dx = (sample(x + STEP_M, z) - sample(x - STEP_M, z)) / (2.0 * STEP_M);
+    let dz = (sample(x, z + STEP_M) - sample(x, z - STEP_M)) / (2.0 * STEP_M);
+    Vec3::new(-dx, 1.0, -dz).normalized().unwrap_or(Vec3::UP)
+}
+
+fn align_ankles_to_floor(
+    pose: &mut IkPose<'_>,
+    floor: &impl Fn(f32, f32) -> f32,
+    arc: [f32; 2],
+) -> bool {
+    let placed_rot = pose.placed.rotation_quat();
+    let mut tilted = false;
+    for (i, (_, foot, _)) in SIDES.into_iter().enumerate() {
+        let weight = 1.0 - super::ease(arc[i] / 0.03);
+        if weight <= 0.01 {
+            continue;
+        }
+        let Some(node) = pose.profile.node(foot) else {
+            continue;
+        };
+        let ankle = pose.placed.transform_point(pose.worlds[node].translation());
+        let normal = surface_normal(floor, ankle.x, ankle.z);
+        let angle = Vec3::UP.dot(normal).clamp(-1.0, 1.0).acos();
+        if angle <= 0.008 {
+            continue;
+        }
+        let Some(axis) = Vec3::UP.cross(normal).normalized() else {
+            continue;
+        };
+        let tilt_world = Quat::from_axis_angle(axis, angle.min(MAX_ANKLE_TILT_RAD) * weight);
+        let tilt_rig = (placed_rot.inverse() * tilt_world * placed_rot).normalized();
+        let foot_world = pose.worlds[node].rotation_quat();
+        let parent_world = pose
+            .rig
+            .parent(node)
+            .map_or(Quat::IDENTITY, |parent| pose.worlds[parent].rotation_quat());
+        pose.locals[node].rotation = (parent_world.inverse() * tilt_rig * foot_world).normalized();
+        tilted = true;
+    }
+    if tilted {
+        let mut worlds = Vec::with_capacity(pose.worlds.len());
+        pose.rig.world_matrices(pose.locals, &mut worlds);
+        pose.worlds.copy_from_slice(&worlds);
+    }
+    tilted
+}
 
 const SIDES: [(LegSide, StandardBone, StandardBone); 2] = [
     (
@@ -218,7 +276,7 @@ impl AttackFeet {
         if preparing
             || matches!(
                 action,
-                Melee | MeleeHeavy | Critical | Ranged | Cast | Thrown
+                Melee | MeleeHeavy | Critical | Ranged | Cast | Thrown | Parry
             )
             || (action == Idle && cued && self.last.is_some())
         {
@@ -376,7 +434,7 @@ impl AttackFeet {
             let Some(parent) = pose.rig.parent(node) else {
                 continue;
             };
-            let pole = facing.rotate(Vec3::new(if i == 0 { 0.15 } else { -0.15 }, 0., 1.));
+            let pole = pelvis_knee_pole(pose, side).1;
             ik.solve_leg(
                 pose,
                 target,
@@ -423,7 +481,7 @@ impl AttackFeet {
                 continue;
             };
             let ankle = pose.placed.transform_point(pose.worlds[node].translation());
-            let pole = facing.rotate(Vec3::new(if i == 0 { 0.15 } else { -0.15 }, 0., 1.));
+            let pole = pelvis_knee_pole(pose, side).1;
             ik.solve_leg(
                 pose,
                 ankle + shift,
@@ -444,6 +502,57 @@ impl AttackFeet {
     }
 }
 
+/// World-space forward knee pole derived from the posed pelvis so spinning clips
+/// (such as victory dances or spin slashes) never bend knees backwards.
+fn pelvis_knee_pole(pose: &IkPose<'_>, side: LegSide) -> (Vec3, Vec3) {
+    let facing = pose.placed.rotation_quat();
+    let pelvis_front = pose
+        .profile
+        .bone_front(StandardBone::Hips, pose.worlds)
+        .map(|f| facing.rotate(f))
+        .and_then(|v| Vec3::new(v.x, 0.0, v.z).normalized())
+        .unwrap_or_else(|| facing.rotate(Vec3::new(0.0, 0.0, 1.0)));
+    let left = Vec3::UP
+        .cross(pelvis_front)
+        .normalized()
+        .unwrap_or(Vec3::new(1.0, 0.0, 0.0));
+    let turnout = if side == LegSide::Left { 0.15 } else { -0.15 };
+    let natural = (pelvis_front + left * turnout)
+        .normalized()
+        .unwrap_or(pelvis_front);
+    (pelvis_front, natural)
+}
+
+/// Preserves a valid forward-bent knee plane from the posed leg, falling back to
+/// `pelvis_knee_pole` whenever the leg is nearly straight or spun opposite the root.
+fn knee_pole(
+    pose: &IkPose<'_>,
+    side: LegSide,
+    thigh: StandardBone,
+    lower: StandardBone,
+    ankle: Vec3,
+) -> Vec3 {
+    let (pelvis_front, natural) = pelvis_knee_pole(pose, side);
+    let point = |bone| {
+        let joint = pose.profile.node(bone)?;
+        Some(
+            pose.placed
+                .transform_point(pose.worlds[joint].translation()),
+        )
+    };
+    if let (Some(hip), Some(knee)) = (point(thigh), point(lower)) {
+        let bend = knee - (hip + ankle) * 0.5;
+        let len = bend.length();
+        if len > 0.03 {
+            let dir = bend * (1.0 / len);
+            if dir.dot(pelvis_front) > 0.15 {
+                return dir;
+            }
+        }
+    }
+    natural
+}
+
 /// Shift the root to the lower supporting tread. Flex only the leg over
 /// the higher tread, preserving the clip's rolling foot and the swing arc.
 pub(crate) fn fit(
@@ -455,6 +564,14 @@ pub(crate) fn fit(
     floor: impl Fn(f32, f32) -> f32,
     arc: [f32; 2],
 ) -> f32 {
+    // Tilt planted ankles to the local terrain normal first so sole probes and per-leg IK
+    // measure and seat the already-conformed boot plane against the slope.
+    let tilted = align_ankles_to_floor(pose, &floor, arc);
+    let desired_foot_world: [Option<Quat>; 2] = std::array::from_fn(|i| {
+        let node = pose.profile.node(SIDES[i].1)?;
+        Some((pose.placed.rotation_quat() * pose.worlds[node].rotation_quat()).normalized())
+    });
+
     // Compare each sole with the terrain under it plus its planned
     // swing. A downhill boot can still be lower than the planted one
     // after toe-off. Pulling it down to the lower tread erases the arc.
@@ -485,28 +602,18 @@ pub(crate) fn fit(
     let shift = support.clamp(-cap, cap);
     pose.placed.0[13] += shift;
     let mut adjusted = false;
-    for ((side, foot, thigh), (_, rise)) in SIDES.into_iter().zip(feet) {
-        let delta = (rise - shift).min(cap);
-        if delta <= 0.002 {
+    for (i, ((side, foot, thigh), (_, rise))) in SIDES.into_iter().zip(feet).enumerate() {
+        let allow_lower = tilted && arc[i] <= 0.001;
+        let delta = (rise - shift).clamp(-cap, cap);
+        if delta <= 0.0005 && !(allow_lower && delta.abs() > 0.0005) {
             continue;
         }
         let Some(node) = pose.profile.node(foot) else {
             continue;
         };
         let ankle = pose.placed.transform_point(pose.worlds[node].translation());
-        // A second (terrain) pass must keep the solved knee plane.
-        let point = |bone| {
-            let joint = pose.profile.node(bone)?;
-            Some(
-                pose.placed
-                    .transform_point(pose.worlds[joint].translation()),
-            )
-        };
         let lower = LOWER[usize::from(side == LegSide::Right)].0;
-        let pole = point(thigh)
-            .zip(point(lower))
-            .and_then(|(hip, knee)| (knee - (hip + ankle) * 0.5).normalized())
-            .unwrap_or_else(|| pose.placed.rotation_quat().rotate(Vec3::new(0., 0., 1.)));
+        let pole = knee_pole(pose, side, thigh, lower, ankle);
         ik.solve_leg(
             pose,
             ankle + Vec3::UP * delta,
@@ -516,6 +623,19 @@ pub(crate) fn fit(
                 ..Default::default()
             },
         );
+        // Preserve the slope-conformed world foot orientation after the knee/shin bend.
+        if let Some(target_world) = desired_foot_world[i] {
+            let placed_rot = pose.placed.rotation_quat();
+            let parent_world = pose
+                .rig
+                .parent(node)
+                .map_or(Quat::IDENTITY, |p| pose.worlds[p].rotation_quat());
+            let target_rig = (placed_rot.inverse() * target_world).normalized();
+            pose.locals[node].rotation = (parent_world.inverse() * target_rig).normalized();
+            let mut worlds = Vec::with_capacity(pose.worlds.len());
+            pose.rig.world_matrices(pose.locals, &mut worlds);
+            pose.worlds.copy_from_slice(&worlds);
+        }
         adjusted = true;
     }
     if !adjusted {

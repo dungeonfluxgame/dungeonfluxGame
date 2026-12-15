@@ -24,14 +24,28 @@ impl Floor<'_> {
     pub fn height(&self, x: f32, z: f32) -> f32 {
         crate::dice_floor::surface(self.grid, x, z).unwrap_or(self.fallback)
     }
+
+    /// Surface normal estimated by central finite differences across roughly half a boot length,
+    /// clamping sudden vertical ledges so walls and steps never invert an ankle.
+    pub fn normal(&self, x: f32, z: f32) -> Vec3 {
+        const STEP_M: f32 = 0.16;
+        const LEDGE_M: f32 = 0.28;
+        let h0 = self.height(x, z);
+        let sample = |nx, nz| {
+            let h = self.height(nx, nz);
+            if (h - h0).abs() > LEDGE_M { h0 } else { h }
+        };
+        let dx = (sample(x + STEP_M, z) - sample(x - STEP_M, z)) / (2.0 * STEP_M);
+        let dz = (sample(x, z + STEP_M) - sample(x, z - STEP_M)) / (2.0 * STEP_M);
+        Vec3::new(-dx, 1.0, -dz).normalized().unwrap_or(Vec3::UP)
+    }
 }
 
 impl TerrainSurface for Floor<'_> {
     fn sample(&self, x: f32, z: f32) -> SurfaceHit {
-        // The backend builds its own triangle normals from these heights.
         SurfaceHit {
             height_y_m: self.height(x, z),
-            normal: Vec3::UP,
+            normal: self.normal(x, z),
             walkable: true,
         }
     }

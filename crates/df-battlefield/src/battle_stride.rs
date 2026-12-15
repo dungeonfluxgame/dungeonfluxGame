@@ -25,6 +25,7 @@ pub struct Stride {
     orientation: [Option<df_rig::Quat>; 2],
     toes: [Option<df_rig::Quat>; 2],
     contact: [Option<(usize, Vec3)>; 2],
+    ended_at: Option<f64>,
 }
 
 fn ankles(frame: &FootPlacementFrame<'_>, worlds: &[Mat4]) -> [Option<Vec3>; 2] {
@@ -103,7 +104,19 @@ impl Stride {
             self.orientation = [None; 2];
             self.toes = [None; 2];
             self.contact = [None; 2];
+            self.ended_at = None;
         }
+        let settle_s = if travel.ended {
+            let since = *self.ended_at.get_or_insert(now_ms);
+            let t = ((now_ms - since) / 260.0).clamp(0.0, 1.0) as f32;
+            t * t * (3.0 - 2.0 * t)
+        } else {
+            self.ended_at = None;
+            0.0
+        };
+        // Snapshot the raw (pre-stride) ankle world positions so stopping smoothly eases out
+        // of the stride lock into the grounded idle stance with zero handoff jolt.
+        let raw_ankles = ankles(&frame, worlds);
         self.last = Some((travel.started_ms, now_ms, ground));
         frame.dt_s = dt;
         // A gait blend can briefly reclassify a newly grounded sole as
@@ -134,6 +147,7 @@ impl Stride {
         // position, or the foot pivots about the ankle and the heel slides.
         let mut changed = false;
         let root = frame.figure_placed.rotation_quat();
+        let mut settled_rot = [None; 2];
         for (i, foot) in [report.left, report.right].into_iter().enumerate() {
             let Some(node) = frame.profile.node(FEET[i]) else {
                 continue;
@@ -144,12 +158,37 @@ impl Stride {
             let current = (root * worlds[node].rotation_quat()).normalized();
             if foot.planted {
                 let held = self.orientation[i].get_or_insert(current);
+                let target_rot = if settle_s > 0.0 {
+                    // Blend smoothly toward the floor-aligned idle ankle rotation so the handoff
+                    // to `sole_contact::fit` at the end of settling has zero rotation jump.
+                    let ankle_world = frame
+                        .figure_placed
+                        .transform_point(worlds[node].translation());
+                    let sample = frame.terrain.sample(ankle_world.x, ankle_world.z);
+                    let normal = sample.normal.normalized().unwrap_or(Vec3::UP);
+                    let idle_rot = if normal.y < 0.9999 && normal.y > 0.5 {
+                        (df_rig::Quat::from_to(Vec3::UP, normal) * current).normalized()
+                    } else {
+                        current
+                    };
+                    let blended = (*held).slerp(idle_rot, settle_s);
+                    settled_rot[i] = Some(blended);
+                    blended
+                } else {
+                    *held
+                };
                 locals[node].rotation =
-                    ((root * worlds[parent].rotation_quat()).inverse() * *held).normalized();
+                    ((root * worlds[parent].rotation_quat()).inverse() * target_rot).normalized();
                 // Keep the toe joint from curling against the held sole.
                 let toe = [StandardBone::LeftToes, StandardBone::RightToes][i];
                 if let Some(joint) = frame.profile.node(toe) {
-                    locals[joint].rotation = *self.toes[i].get_or_insert(locals[joint].rotation);
+                    let raw_toe = locals[joint].rotation;
+                    let held_toe = *self.toes[i].get_or_insert(raw_toe);
+                    locals[joint].rotation = if settle_s > 0.0 {
+                        held_toe.slerp(raw_toe, settle_s)
+                    } else {
+                        held_toe
+                    };
                 }
                 changed = true;
             } else {
@@ -198,11 +237,17 @@ impl Stride {
             }
             let ankle = pose.placed.transform_point(pose.worlds[node].translation());
             let target = if foot.planted {
-                Vec3::new(
-                    foot.target_ankle.x,
-                    ankle.y + 0.004 - gap[i],
-                    foot.target_ankle.z,
-                )
+                let (tx, tz) = if settle_s > 0.0
+                    && let Some(raw) = raw_ankles[i]
+                {
+                    (
+                        foot.target_ankle.x + (raw.x - foot.target_ankle.x) * settle_s,
+                        foot.target_ankle.z + (raw.z - foot.target_ankle.z) * settle_s,
+                    )
+                } else {
+                    (foot.target_ankle.x, foot.target_ankle.z)
+                };
+                Vec3::new(tx, ankle.y + 0.004 * (1.0 - settle_s) - gap[i], tz)
             } else {
                 ankle + Vec3::UP * (height * 0.022 - gap[i]).max(0.)
             };
@@ -252,6 +297,22 @@ impl Stride {
                     ..Default::default()
                 },
             );
+            // Re-apply the blended floor-aligned world foot rotation after leg IK during settle
+            // so `solve_leg` shin rotation does not pop the boot angle back before handoff.
+            if let Some(want_rot) = settled_rot[i]
+                && let Some(node) = pose.profile.node(FEET[i])
+                && let Some(parent) = pose.rig.parent(node)
+            {
+                let parent_world = (root * pose.worlds[parent].rotation_quat()).normalized();
+                pose.locals[node].rotation = (parent_world.inverse() * want_rot).normalized();
+                pose.worlds[node] = pose.worlds[parent] * pose.locals[node].matrix();
+                let toe = [StandardBone::LeftToes, StandardBone::RightToes][i];
+                if let Some(joint) = pose.profile.node(toe)
+                    && pose.rig.parent(joint) == Some(node)
+                {
+                    pose.worlds[joint] = pose.worlds[node] * pose.locals[joint].matrix();
+                }
+            }
         }
         // A sole may cross a contour as the ankle moves laterally.
         // Recheck the skin after the turn and lift only a buried foot.
@@ -284,7 +345,10 @@ impl Stride {
         // Some soles blend weights from the shin. Even a stationary ankle
         // can then drag the lowest part of the boot as the knee bends.
         for (i, foot) in [report.left, report.right].into_iter().enumerate() {
-            if !foot.planted {
+            if !foot.planted || settle_s > 0.0 {
+                if settle_s > 0.0 {
+                    self.contact[i] = None;
+                }
                 continue;
             }
             let side = if i == 0 {
