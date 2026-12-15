@@ -42,8 +42,8 @@ M.CHOICES = {
         thrown = { { move = "overhand_throw" }, { move = "sidearm_throw" }, { move = "thrown_weapon" } },
         -- At close range a thrown-class item stays in the hand. Never
         -- borrow a release from the thrown or bow families for this case.
-        close = { { move = "thrust" }, { move = "overhead_strike" },
-            { move = "opportunity_strike" } },
+        close = { { move = "thrust" }, { move = "opportunity_strike" },
+            { move = "overhead_strike" } },
         ranged = { { move = "loose" }, { move = "aim_and_fire" }, { move = "bow_shot" } },
     },
     -- A miss: the kinds of answer (host.motion.answers) the target prefers, by the attack.
@@ -106,6 +106,8 @@ local function standing(id)
     local view = view_of(id)
     return uses_humanoid_rig(view) and (view.health.hp or 0) > 0 and not view.conditions.prone
         and not view.conditions.unconscious and not view.conditions.dead
+        and not view.conditions.paralyzed and not view.conditions.petrified
+        and not view.conditions.stunned
 end
 
 local function copy(spec, extra)
@@ -356,8 +358,10 @@ local function unarmed_contest(seq, payload, history, action_kind)
                 or varied(history, payload.target, nil, fallback, extra_def, nil)
         end
     else
-        -- Reaction clips have no release marker; pass nil release so next_take never drops them.
-        local extra_hit = { event = seq, target = payload.who }
+        -- Reaction clips have no release marker; pass nil release so next_take never drops them,
+        -- and align onset to the attacker's shove contact via extra_hit.delay_ms.
+        local extra_hit = { event = seq, target = payload.who,
+            delay_ms = blow and blow.release_ms or nil }
         local pushed = { { move = "stagger", direction = "front" },
             { move = "flinch", direction = "front" } }
         if not varied(history, payload.target, class_held, pushed, extra_hit, nil) then
@@ -390,7 +394,8 @@ function HANDLERS.damage(seq, payload, blows, history)
     end
     local target_view = view_of(payload.target)
     if target_view and target_view.conditions
-        and (target_view.conditions.paralyzed or target_view.conditions.petrified)
+        and (target_view.conditions.paralyzed or target_view.conditions.petrified
+            or target_view.conditions.stunned or target_view.conditions.restrained)
     then
         -- Keep rigid immobilizing condition holds intact across non-lethal hits so the
         -- defender never snaps back into an active combat crouch.
@@ -424,12 +429,25 @@ function HANDLERS.damage(seq, payload, blows, history)
     end
     side = side or "front"
     local extra = { event = seq, target = payload.source }
-    -- Ripple multi-target AoE flinches outward so victims react across ~250 ms alongside staggered cries.
+    -- Ripple multi-target AoE flinches outward by distance from the blast/source so closer
+    -- victims react first and no two victims clump on an identical clamp ceiling.
     if not blows[payload.target] then
-        local n = (blows._aoe_count or 0) + 1
-        blows._aoe_count = n
-        if n > 1 then
-            extra.delay_ms = math.min((n - 1) * 55, 275)
+        local origin = payload.source and view_of(payload.source)
+        if origin and origin.pos and target_view and target_view.pos then
+            local dc = (target_view.pos.col or 0) - (origin.pos.col or 0)
+            local dr = (target_view.pos.row or 0) - (origin.pos.row or 0)
+            local dist = math.sqrt(dc * dc + dr * dr)
+            local n = (blows._aoe_count or 0) + 1
+            blows._aoe_count = n
+            if n > 1 or dist > 2.0 then
+                extra.delay_ms = math.min(math.floor(dist * 28 + (n - 1) * 18), 380)
+            end
+        else
+            local n = (blows._aoe_count or 0) + 1
+            blows._aoe_count = n
+            if n > 1 then
+                extra.delay_ms = math.min((n - 1) * 48, 380)
+            end
         end
     end
     local choices = { { move = family, direction = side } }

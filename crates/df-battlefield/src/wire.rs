@@ -1334,7 +1334,7 @@ impl Default for GradeSettings {
             gain: [1.0; 3],
             tonemap: Tonemap::Aces,
             vignette: 0.16,
-            split_shadows: [0.97, 1.0, 1.04],
+            split_shadows: [0.99, 1.0, 1.01],
             split_highlights: [1.03, 1.0, 0.97],
             split_balance: 0.0,
         }

@@ -305,22 +305,22 @@ fn print_gamut(y: f32, chroma: vec3f) -> vec3f {
 // toward silver. Keep warmth local to bronze, skin and golden light.
 fn high_fantasy(x: f32, rgb: vec3f, chroma: vec3f, pigment: f32) -> vec3f {
     let black = 0.0004;
-    let t = x * (0.84 + 0.26 * smoothstep(0.045, 0.35, x));
-    let response = t * (0.16 + 6.0 * t) / (1.0 + 1.02 * t + 6.08 * t * t);
+    let t = x * (0.86 + 0.34 * smoothstep(0.045, 0.38, x));
+    let response = t * (0.16 + 6.4 * t) / (1.0 + 0.96 * t + 6.12 * t * t);
     let rg = rgb.r - rgb.g;
     let gb = rgb.g - rgb.b;
-    let leaf = smoothstep(0.12, 0.60, gb) * (1.0 - smoothstep(-0.06, 0.11, rg));
+    let leaf = smoothstep(0.12, 0.50, gb) * (1.0 - smoothstep(0.10, 0.30, rg));
     let forest = leaf * smoothstep(0.08, 0.50, -rg);
     let y = black + response * (1.0 - 0.098 * forest);
     // Keep both shaded and sunlit meadow foliage rich emerald rather than straw-ochre.
-    let foliage = mix(vec3f(-0.116,0.026,0.032), vec3f(-0.015,0.028,-0.025),
-                      smoothstep(0.25, 0.68, y));
+    let foliage = mix(vec3f(-0.12,0.03,0.03), vec3f(-0.085,0.065,-0.025),
+                      smoothstep(0.20, 0.68, y));
     let gold = smoothstep(0.03, 0.32, rg) * smoothstep(-0.04, 0.17, gb)
-             * (1.0 - smoothstep(0.45, 0.90, rg - 0.55 * gb));
+             * (1.0 - smoothstep(0.45, 0.90, rg - 0.55 * gb)) * (1.0 - leaf);
     let shadow = 1.0 - smoothstep(0.012, 0.14, y);
     let silver = smoothstep(0.43, 0.81, y);
-    let sun = smoothstep(0.065, 0.37, y) * (1.0 - silver);
-    let light = shadow * vec3f(-0.26,-0.02,0.42) + silver * vec3f(-0.022,0.0,0.047)
+    let sun = smoothstep(0.065, 0.37, y) * (1.0 - silver) * (1.0 - leaf);
+    let light = shadow * vec3f(-0.09,-0.01,0.14) + silver * vec3f(-0.022,0.0,0.047)
               + sun * vec3f(0.093,0.012,-0.14);
     let stain = light * (1.0 - 0.76 * pigment) * (1.0 - 0.75 * gold)
               + leaf * foliage
@@ -349,7 +349,7 @@ fn film_response(input: vec3f, uv: vec2f) -> vec3f {
     let corner = length((uv - vec2f(0.5)) * vec2f(aspect, 1.0));
     let vignette = 1.0 - 0.12 * smoothstep(0.35, 1.0, corner);
     if look.film.y > 0.5 {
-        return high_fantasy(x, rgb, chroma, pigment) * vignette;
+        return high_fantasy(x, rgb, chroma, pigment);
     }
     // Desert 65 mm. A gentle toe, a steeper middle and a long white shoulder.
     let black = 0.0020;

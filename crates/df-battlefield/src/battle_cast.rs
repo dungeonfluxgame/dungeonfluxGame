@@ -73,11 +73,8 @@ pub fn render_size(
     if native || lock != crate::pacing::FrameLock::Fps30 {
         return (width, height);
     }
-    let area = if count > 6 && wide_shot {
-        1440. * 810.
-    } else {
-        1920. * 1080.
-    };
+    let _ = (count, wide_shot);
+    let area = 1920. * 1080.;
     let ratio = (area / (width as f64 * height as f64)).sqrt().min(1.);
     let scaled = |n: u32| ((n as f64 * ratio).round() as u32).max(1);
     (scaled(width), scaled(height))
@@ -259,7 +256,7 @@ mod tests {
         assert_eq!(render_size(1920, 1080, 5, Fps30, false, false), (1920, 1080));
         assert_eq!(render_size(1080, 1920, 8, Fps30, false, false), (1080, 1920));
         assert_eq!(render_size(2240, 1260, 8, Fps30, false, false), (1920, 1080));
-        assert_eq!(render_size(2240, 1260, 8, Fps30, false, true), (1440, 810));
+        assert_eq!(render_size(2240, 1260, 8, Fps30, false, true), (1920, 1080));
         assert_eq!(render_size(2560, 1440, 8, Fps30, true, true), (2560, 1440));
         assert_eq!(
             render_size(2560, 1440, 8, Unlocked, false, true),
