@@ -7320,11 +7320,28 @@ impl App {
         now_ms: f64,
     ) {
         let impacts = std::mem::take(&mut self.models.gear_impacts);
+        let body_impacts = std::mem::take(&mut self.models.body_impacts);
         let Some(audio) = &mut self.audio else {
             return;
         };
         if !impacts.is_empty() {
             audio.scatter(impacts.into_iter().map(|hit| hit.play(stage_ms)).collect());
+        }
+        if !body_impacts.is_empty() {
+            audio.scatter(
+                body_impacts
+                    .into_iter()
+                    .map(|pt| crate::audio_cues::Play {
+                        sound: "body_fall".to_owned(),
+                        at_ms: stage_ms,
+                        anchor: Anchor::Point(pt),
+                        gain_db: 0.0,
+                        seq: None,
+                        cause: "died",
+                        visual: true,
+                    })
+                    .collect(),
+            );
         }
         // The music's battle-start stinger waits for the opening's call for initiative.
         audio.hold_battle_start(self.intro.before_call());

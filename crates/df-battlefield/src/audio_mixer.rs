@@ -135,7 +135,7 @@ impl Graph {
         pre_shaper.gain().set_value(0.5);
         let shaper = context.create_wave_shaper().ok()?;
         let knee = 0.60_f32;
-        let headroom = 0.25_f32; // knee + headroom = 0.85 (-1.4 dBTP ceiling, safe after AAC)
+        let headroom = 0.23_f32; // knee + headroom = 0.83 (-1.6 dBTP, keeps AAC < -1.2 dBTP)
         let mut curve = vec![0.0_f32; 4097];
         for (i, sample) in curve.iter_mut().enumerate() {
             let x = (i as f32 / 2048.0) - 1.0; // maps [-1, 1] after 0.5x pad => [-2, 2] (+6 dBFS)
@@ -248,7 +248,11 @@ pub struct BattleAudio {
     variants: Variants,
     drop_sounds: BTreeMap<Material, AudioBuffer>,
     felt: BTreeMap<(crate::dice_sound::Felt, u32), AudioBuffer>,
+    /// The sounds playing on each bus, so none piles up.
     limit: VoiceLimit,
+    /// Last scheduled AoE/combat pain cry time (across all voice families) so mixed-family
+    /// group hits (e.g. Shatter male + female) stagger cleanly by 75 ms instead of colliding.
+    last_pain_ms: Option<f64>,
     shuffle: Shuffle,
     music: MusicFollower,
     performance: Performance,
@@ -344,6 +348,7 @@ impl BattleAudio {
             drop_sounds: BTreeMap::new(),
             felt: BTreeMap::new(),
             limit: VoiceLimit::default(),
+            last_pain_ms: None,
             shuffle: Shuffle::new(seed()),
             music: MusicFollower::default(),
             performance: Performance::default(),
@@ -887,9 +892,17 @@ impl BattleAudio {
         } else {
             0.0
         };
+        // WebGPU render + compositor presentation lags stage_ms by ~2-3 frames (~105 ms),
+        // while MediaStreamAudioDestinationNode delivers WebAudio immediately. Offset visual
+        // cues onto the presented frame so strikes/bursts/thuds lock within +-2 frames.
+        const VISUAL_PRESENT_OFFSET_MS: f64 = 105.0;
         let delay_ms = (play.at_ms - stage_ms).max(0.0);
-        let mut lead_ms = (delay_ms - latency_ms).max(0.0);
-        let mut heard_ms = page_ms + lead_ms + latency_ms;
+        let mut lead_ms = if play.visual {
+            delay_ms + VISUAL_PRESENT_OFFSET_MS
+        } else {
+            (delay_ms - latency_ms).max(0.0)
+        };
+        let mut heard_ms = page_ms + lead_ms + if play.visual { 0.0 } else { latency_ms };
         let bus = sound.category.bus();
         let admit_res = if critical_beat {
             let mut res = self
@@ -908,6 +921,14 @@ impl BattleAudio {
             }
             res
         } else if play.cause == "pain" {
+            // Cross-family AoE stagger: space any pain cries arriving within 75 ms of each other.
+            if let Some(prev) = self.last_pain_ms
+                && heard_ms < prev + 75.0
+            {
+                let bump = (prev + 75.0) - heard_ms;
+                lead_ms += bump;
+                heard_ms += bump;
+            }
             let mut res = self
                 .limit
                 .admit(bus, &play.sound, heard_ms, heard_ms + length_ms);
@@ -915,12 +936,14 @@ impl BattleAudio {
                 if !matches!(res, Err(crate::audio_cues::DropReason::TooSoon)) {
                     break;
                 }
-                // AoE pain stagger: space simultaneous pain cries by 75 ms so group hits read.
                 lead_ms += 75.0;
                 heard_ms += 75.0;
                 res = self
                     .limit
                     .admit(bus, &play.sound, heard_ms, heard_ms + length_ms);
+            }
+            if res.is_ok() {
+                self.last_pain_ms = Some(heard_ms);
             }
             res
         } else {
@@ -1572,7 +1595,9 @@ async fn load_library(director: Rc<RefCell<Option<CueDirector>>>) {
         (Ok(sounds), Ok(effects)) => match sounds.validate() {
             Ok(()) => {
                 let count = sounds.sounds.len();
-                *director.borrow_mut() = Some(CueDirector::new(sounds, effects, seed()));
+                let mut cue_director = CueDirector::new(sounds, effects, seed());
+                cue_director.set_physical_falls(true);
+                *director.borrow_mut() = Some(cue_director);
                 web_sys::console::info_1(&format!("BATTLE audio library sounds={count}").into());
             }
             Err(error) => web_sys::console::warn_1(&format!("BATTLE audio library {error}").into()),

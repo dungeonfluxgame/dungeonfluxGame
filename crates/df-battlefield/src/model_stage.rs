@@ -478,6 +478,7 @@ pub struct ModelStage {
     /// Live swinging blade hilt-to-tip samples for every held blade in an attack swing this frame.
     blade_swings: BTreeMap<(String, WeaponSlotKind), BladeSwingSample>,
     pub(crate) gear_impacts: Vec<dropped_gear::Impact>,
+    pub(crate) body_impacts: Vec<[f32; 3]>,
     /// World-space centre and radius of each planted boot for the shadow atlas.
     pub(crate) contacts: Vec<[f32; 4]>,
     /// Live world-space bowstring endpoints for archers carrying an active bow.
@@ -738,6 +739,7 @@ impl ModelStage {
             weapon_anchors: BTreeMap::new(),
             blade_swings: BTreeMap::new(),
             gear_impacts: Vec::new(),
+            body_impacts: Vec::new(),
             contacts: Vec::new(),
             bowstrings: BTreeMap::new(),
             slings: Vec::new(),
@@ -1562,6 +1564,7 @@ impl ModelStage {
         // reuse every actor id and begin with a different set of survivors.
         self.drawn.clear();
         self.gear_impacts.clear();
+        self.body_impacts.clear();
         self.weapon_anchors.clear();
         self.blade_swings.clear();
         self.loadout_states.clear();
@@ -2622,6 +2625,16 @@ impl ModelStage {
                 base = ground.to_array();
                 placed = physical.placed;
                 frame.ground_body(&mut placed, &self.worlds, height_m, &mut self.contacts);
+                if let Some(state) = old_drawn.get_mut(figure.id)
+                    && let Some(pt) = state.falls.check_body_impact(
+                        &character.profile,
+                        &self.worlds,
+                        placed,
+                        &frame.floor,
+                    )
+                {
+                    self.body_impacts.push(pt);
+                }
                 if figure.pose == Pose::Dead
                     && let Some(state) = old_drawn.get_mut(figure.id)
                     && let Some([left, right]) = state.falls.fit_fallen_boots(
@@ -2653,6 +2666,16 @@ impl ModelStage {
             }
             if rolling && physical.is_none() {
                 frame.ground_body(&mut placed, &self.worlds, height_m, &mut self.contacts);
+                if let Some(state) = old_drawn.get_mut(figure.id)
+                    && let Some(pt) = state.falls.check_body_impact(
+                        &character.profile,
+                        &self.worlds,
+                        placed,
+                        &frame.floor,
+                    )
+                {
+                    self.body_impacts.push(pt);
+                }
             }
             let figure_rot = placed.rotation_quat();
             // A figure its machine poses holds its weapons by the rig library's hold

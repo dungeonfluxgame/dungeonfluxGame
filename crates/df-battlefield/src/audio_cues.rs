@@ -167,7 +167,7 @@ pub const SAME_SOUND_GAP_MS: f64 = 45.0;
 pub fn most_voices(bus: Bus) -> usize {
     match bus {
         Bus::Sfx => 14,
-        Bus::Voice => 3,
+        Bus::Voice => 5,
         Bus::Ui => 3,
         Bus::Ambience => 3,
         Bus::Music => 4,
@@ -365,6 +365,8 @@ pub struct CueDirector {
     /// When the last critical hit stinger sounded per `(actor, target)` pair, to avoid
     /// stinger fatigue on chained paralysis auto-crits without muting other fighters' crits.
     last_critical_ms: Option<f64>,
+    /// When true, ragdoll ground-contact events drive `body_fall` instead of a fixed delay.
+    physical_falls: bool,
 }
 
 impl CueDirector {
@@ -385,7 +387,13 @@ impl CueDirector {
             shuffle: Shuffle::new(seed),
             landed: Vec::new(),
             last_critical_ms: None,
+            physical_falls: false,
         }
+    }
+
+    /// Enables physical ragdoll ground-contact body-fall thuds in place of the fixed-delay cue.
+    pub fn set_physical_falls(&mut self, enabled: bool) {
+        self.physical_falls = enabled;
     }
 
     pub fn manifest(&self) -> &AudioManifest {
@@ -536,7 +544,9 @@ impl CueDirector {
                 self.queue(&events.death_save, now_ms, anchor, line, DEATH_SAVE_EVENT);
             }
             DIED_EVENT => {
-                if let Some(id) = actor {
+                if !self.physical_falls
+                    && let Some(id) = actor
+                {
                     self.fall(fresh, index, &id, &events.fall, now_ms, DIED_EVENT);
                 }
             }

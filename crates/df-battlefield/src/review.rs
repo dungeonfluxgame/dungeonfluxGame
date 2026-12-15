@@ -515,13 +515,14 @@ impl Review {
 
     #[cfg(target_arch = "wasm32")]
     pub fn flush(&mut self, level: &str) {
-        let interval = if self.pending.len() >= 192 { 80. } else { 400. };
+        let interval = if self.pending.len() >= 80 { 40. } else { 250. };
         if self.pending.is_empty() || self.busy.get() || self.page - self.sent < interval {
             return;
         }
         self.sent = self.page;
-        // Stay below both the log route's entry limit and its request body limit.
-        let entries = self.pending.drain(..self.pending.len().min(192)).collect();
+        // Stay safely below both the log route's entry limit (512) and its 64 KiB body limit
+        // even when 5-digit record indices and 6-digit timestamps expand per-entry JSON size.
+        let entries = self.pending.drain(..self.pending.len().min(80)).collect();
         let Ok(body) = serde_json::to_string(&crate::wire::VfxLogReport { entries }) else {
             return;
         };

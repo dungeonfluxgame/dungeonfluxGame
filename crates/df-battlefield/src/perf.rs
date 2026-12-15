@@ -94,11 +94,11 @@ impl Presents {
         }
     }
 
-    /// The presented rate over the recent window: its frames over the time their intervals
+    /// The presented rate over `window_ms`: its frames over the time their intervals
     /// span, so a steady 30 fps reads 30 whichever frames the window's edge cuts.
-    fn rate(&self, now_ms: f64) -> f64 {
+    fn window_rate(&self, now_ms: f64, window_ms: f64) -> f64 {
         let (count, span_ms) = self
-            .recent(now_ms)
+            .in_window(now_ms, window_ms)
             .fold((0.0, 0.0), |(count, span), frame| {
                 (count + 1.0, span + frame.interval_ms)
             });
@@ -109,10 +109,18 @@ impl Presents {
         }
     }
 
-    fn recent(&self, now_ms: f64) -> impl Iterator<Item = &Presented> {
+    fn rate(&self, now_ms: f64) -> f64 {
+        self.window_rate(now_ms, RECENT_MS)
+    }
+
+    fn in_window(&self, now_ms: f64, window_ms: f64) -> impl Iterator<Item = &Presented> {
         self.frames
             .iter()
-            .filter(move |frame| now_ms - frame.at_ms < RECENT_MS)
+            .filter(move |frame| now_ms - frame.at_ms < window_ms)
+    }
+
+    fn recent(&self, now_ms: f64) -> impl Iterator<Item = &Presented> {
+        self.in_window(now_ms, RECENT_MS)
     }
 }
 
@@ -376,20 +384,23 @@ impl PerfPanel {
             return Vec::new();
         }
         self.logged_ms = now_ms;
-        let recent: Vec<f64> = self
+        let window: Vec<f64> = self
             .presents
-            .recent(now_ms)
+            .in_window(now_ms, PERF_LOG_MS)
             .map(|frame| frame.interval_ms)
             .collect();
         let mut parts = vec![
-            ("presented-fps".to_owned(), self.presents.rate(now_ms)),
+            (
+                "presented-fps".to_owned(),
+                self.presents.window_rate(now_ms, PERF_LOG_MS),
+            ),
             (
                 "interval-us".to_owned(),
                 self.presents.smoothed_ms.unwrap_or(0.0) * 1000.0,
             ),
             (
                 "worst-us".to_owned(),
-                recent.iter().copied().fold(0.0, f64::max) * 1000.0,
+                window.iter().copied().fold(0.0, f64::max) * 1000.0,
             ),
             ("cpu-us".to_owned(), cpu_ms * 1000.0),
         ];

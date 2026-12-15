@@ -102,6 +102,7 @@ struct Fall {
     entering: Option<Arc<StandardClip>>,
     recovery: Option<Recovery>,
     settled_boots: Option<SettledBoots>,
+    thud_emitted: bool,
 }
 
 struct SettledBoots {
@@ -300,6 +301,7 @@ impl Falls {
             reflex,
             recovery: None,
             settled_boots: None,
+            thud_emitted: false,
         }))
     }
 
@@ -341,6 +343,37 @@ impl Falls {
             self.fall = None;
         }
         result
+    }
+
+    /// Emits a one-shot world-space impact point on the exact frame a collapsing body's hips or
+    /// chest reaches the floor, so kneel-and-fold and backward falls time their thud accurately.
+    pub fn check_body_impact(
+        &mut self,
+        profile: &RigProfile,
+        worlds: &[Mat4],
+        placed: Mat4,
+        floor: &Floor<'_>,
+    ) -> Option<[f32; 3]> {
+        let fall = self.fall.as_mut()?;
+        if fall.thud_emitted || fall.elapsed < 0.14 || fall.recovery.is_some() {
+            return None;
+        }
+        let sample = |bone| {
+            let joint = profile.node(bone)?;
+            let at = placed.transform_point(worlds.get(joint)?.translation());
+            let fy = floor.height(at.x, at.z);
+            Some((at, at.y - fy, fy))
+        };
+        let hips = sample(StandardBone::Hips);
+        let chest = sample(StandardBone::Chest);
+        let hips_hit = hips.is_some_and(|(_, gap, _)| gap <= 0.32);
+        let chest_hit = chest.is_some_and(|(_, gap, _)| gap <= 0.42);
+        if hips_hit || chest_hit || fall.elapsed >= 1.10 {
+            fall.thud_emitted = true;
+            let (at, _, fy) = chest.or(hips)?;
+            return Some([at.x, fy, at.z]);
+        }
+        None
     }
 }
 
