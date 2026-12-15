@@ -29,7 +29,7 @@ impl Take {
                 } else {
                     [
                         ("duel", 62., 1.9, 0.21, 0.26, 0.28, 0.16, 1700.),
-                        ("counter", 44., 2.1, 0.34, -0.60, -0.26, 0.14, 1760.),
+                        ("counter", 44., 2.1, 0.26, -0.60, -0.26, 0.14, 1760.),
                         ("shoulder", 74., 1.8, 0.17, 0.70, 0.18, 0.11, 1660.),
                         ("profile", 70., 1.9, 0.17, -0.18, -0.22, 0.11, 1730.),
                     ][index]
@@ -698,9 +698,9 @@ fn spell_pass(
     // Elevated three-quarter mid-wide for dense area casts so defenders and
     // the detonation ring stay readable instead of shrinking into a drone view.
     let pitches = if wide {
-        [0.54, 0.60, 0.66, 0.72]
+        [0.34, 0.40, 0.46, 0.50]
     } else {
-        [take.pitch, 0.29, 0.42, 0.61]
+        [take.pitch, 0.26, 0.34, 0.44]
     };
     let mut projected = Vec::with_capacity(group.len());
     for lean in leans {
@@ -730,7 +730,7 @@ fn spell_pass(
                     target: between(0.96),
                     yaw: yaw - side * if wide { 0.38 } else { take.arc },
                     pitch: if wide {
-                        (pitch - 0.085).max(0.48)
+                        (pitch - 0.085).max(0.30)
                     } else {
                         (pitch - 0.077).max(0.11)
                     },
@@ -1102,6 +1102,9 @@ impl Coverage {
             // Keep paws and the full muzzle above the lower-left result card.
             safe.left = safe.left.max(0.10);
             safe.bottom = safe.bottom.min(0.77);
+        } else if draw {
+            // Keep archers and ranged casters clear of the lower-left attack card.
+            safe.bottom = safe.bottom.min(0.80);
         }
         let mut best = None;
         // The eye stays ahead of the draw hand. Show the face on long shots,
@@ -1133,7 +1136,7 @@ impl Coverage {
             } else if animal {
                 [-0.065, 0., 0.085]
             } else {
-                [0., 0.16, 0.32]
+                [0., 0.08, 0.16]
             } {
                 let base = Pose {
                     target: point,
@@ -1234,7 +1237,7 @@ impl Coverage {
                             + room.scenery.backdrop(end) * 5
                             + (masked * 80.) as usize
                             + rank * 2
-                            + ((lift + if animal { 0.065 } else { 0. }) * 25.) as usize
+                            + ((lift + if animal { 0.065 } else { 0. }) * 90.) as usize
                             + usize::from(amount == 0.0) * 3,
                     );
                     if best.is_none_or(|(old, _, _)| key < old) {

@@ -793,6 +793,7 @@
       "assassin": {"file": "sprites/assassin.webp", "faces": "front", "source": "assets/battle/models/assassin/assassin-rigged.glb, front 3D PBR cutout"},
       "berserker": {"file": "sprites/berserker.webp", "faces": "front", "source": "assets/battle/models/berserker/berserker-rigged.glb, front 3D PBR cutout"},
       "knight": {"file": "sprites/knight.webp", "faces": "front", "source": "assets/battle/models/knight/knight-rigged.glb, front 3D PBR cutout"},
+      "iris": {"file": "sprites/iris.webp", "faces": "right", "source": "derived frost-sorceress portrait from wren.webp"},
       "silhouette-biped": {"file": "sprites/silhouette-biped.webp", "faces": "front", "source": "assets/playground/media/pose-medium.png, outline only", "silhouette": true},
       "silhouette-beast": {"file": "sprites/silhouette-beast.webp", "faces": "front", "source": "drawn: a four-legged beast's outline", "silhouette": true}
     },
@@ -806,7 +807,7 @@
       "warband_kuro": "hero-2",
       "warband_veyra": "shop-soldier",
       "warband_vex": "vex",
-      "warband_iris": "maren",
+      "warband_iris": "iris",
       "warband_orion": "courier",
       "warband_aldric": "hero-1",
       "warband_drav": "hero-3",

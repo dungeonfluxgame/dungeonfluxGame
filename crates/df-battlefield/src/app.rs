@@ -4119,11 +4119,13 @@ impl App {
             let left = mover.walk.finished_ms() - now_ms;
             let lift = follow::arrival_lift(left);
             if lift > 0.
-                && let Some((fitted, destination)) =
-                    self.planned_shot.as_ref().and_then(|plan| plan.arrival)
+                && let Some(plan) = self.planned_shot.as_ref()
+                && now_ms - plan.since_ms >= 250.
+                && let Some((fitted, destination)) = plan.arrival
             {
                 let lens = follow::ARRIVAL_FOV;
-                let wide = follow::arrive(fitted, destination, left);
+                let mut wide = follow::arrive(fitted, destination, left);
+                wide.distance_m = wide.distance_m.min(pose.distance_m * 1.45);
                 arrival = lift;
                 *pose = follow::Take::travel(*pose, wide, lift);
                 self.camera.fov += (lens - self.camera.fov) * lift;
@@ -5559,8 +5561,15 @@ impl App {
             Focus::Combatant(id) => return Some((id.clone(), Subject::Idle(figure(&id)?))),
             Focus::Follow => {
                 // Keep end-of-turn saving throws framed on their roller through reveal
-                // even after the server advances `battle.active` to the next combatant.
-                if let Some(roller) = self.dice.active_save_roller()
+                // even after the server advances `battle.active` to the next combatant,
+                // unless the active caster is still performing their spell chant.
+                let active_acting = self
+                    .told_active
+                    .as_deref()
+                    .or(battle.active.as_deref())
+                    .is_some_and(|id| self.models.is_acting(id, now_ms));
+                if !active_acting
+                    && let Some(roller) = self.dice.active_save_roller()
                     && battle.active.as_deref() != Some(roller)
                     && let Some(saving) = figure(roller)
                 {
@@ -5769,6 +5778,11 @@ impl App {
                 }));
             }
             let shot = self.camera_shot.as_ref()?;
+            if planned.key != shot.key {
+                // Held shot (e.g. idle_flash): keep focus locked on the held shot's target
+                // instead of pulling focus to the incoming unshown subject.
+                return Some(planned.pose.target);
+            }
             let subject = &shot.subject;
             if take.impact_strength() > 0.
                 && let Some((actor, target)) = shot

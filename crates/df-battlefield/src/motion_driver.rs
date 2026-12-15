@@ -108,7 +108,8 @@ impl MotionLibrary {
     /// for the actor's current loadout could finish.
     pub fn startup_files(&self) -> Vec<MotionFetch> {
         use df_anim::CombatMove::{
-            DeathCollapse, GetUpFromBack, GetUpFromFront, Heal, Knockdown, Victory,
+            Backstep, Brace, DeathCollapse, DodgeGuard, Duck, GetUpFromBack, GetUpFromFront, Heal,
+            Knockdown, Sidestep, Victory,
         };
         let files = self
             .database
@@ -118,8 +119,18 @@ impl MotionLibrary {
                 matches!(
                     record.motion,
                     MotionMove::Combat(
-                        Knockdown | DeathCollapse | GetUpFromBack | GetUpFromFront | Victory | Heal
-                    )
+                        Knockdown
+                            | DeathCollapse
+                            | GetUpFromBack
+                            | GetUpFromFront
+                            | Victory
+                            | Heal
+                            | Brace
+                            | DodgeGuard
+                            | Sidestep
+                            | Duck
+                            | Backstep
+                    ) | MotionMove::Spell(df_anim::SpellMove::Chant)
                 )
             })
             .flat_map(|record| {
@@ -391,8 +402,15 @@ pub fn fit_cue(cue: &MotionCueView, resolved: ResolvedCue, moment: &CueMoment) -
     let release_ms = resolved.release_ms.filter(|release_ms| *release_ms > 0.0);
     let act_release_ms = moment.act_release_ms.filter(|act_ms| *act_ms > 0.0);
     // The pace that brings a key moment `release_ms` into the move down to `room_ms`.
+    // Long incantations (`spell_chant-v4` peaks at 3.8s) hurry further so the gesture
+    // peaks on spell release rather than trailing the effect by >1s.
+    let max_hurry = if resolved.key.starts_with("spell_") {
+        2.65
+    } else {
+        HURRY_RATE
+    };
     let hurried =
-        |release_ms: f64, room_ms: f64| (release_ms / room_ms.max(1.0)).clamp(1.0, HURRY_RATE);
+        |release_ms: f64, room_ms: f64| (release_ms / room_ms.max(1.0)).clamp(1.0, max_hurry);
     let (at_ms, rate, late_ms) = match (moment.role, release_ms, act_release_ms) {
         (Some(Role::Actor), Some(release_ms), Some(act_ms)) => {
             let rate = hurried(release_ms, act_ms);

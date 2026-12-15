@@ -1748,10 +1748,15 @@ fn shots(
                     FOLLOW_PITCH
                 };
                 let pose = composed(subject, yaw, pitch, view, frame);
+                let max_pitch = if take.is_some_and(|t| t.name == "landing") {
+                    0.56
+                } else {
+                    HIGHEST_PITCH
+                };
                 let pose = raised(
                     |pitch| composed(subject, yaw, pitch, view, frame),
                     pose,
-                    (room.lowest_eye_m, HIGHEST_PITCH),
+                    (room.lowest_eye_m, max_pitch),
                 );
                 (pose, in_band(&pose))
             })
@@ -1797,6 +1802,7 @@ fn shots(
                 | "profile_crit"
                 | "second_cut"
                 | "duel"
+                | "counter"
                 | "shoulder"
                 | "profile"
                 | "engage"
