@@ -9,3 +9,8 @@ linker = "rust-lld"
 
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld"
+
+# Give browser WASM a 4 MiB shadow stack (default 1 MiB) so fast non-LTO dev builds never trap on
+# deep WebGPU / rig / cloth setup frames.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=-z", "-C", "link-arg=stack-size=4194304"]

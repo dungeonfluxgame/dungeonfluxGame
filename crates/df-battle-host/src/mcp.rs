@@ -731,6 +731,104 @@ fn tool_definitions() -> Value {
                 "required": ["profit_margin_bps"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "battle_state",
+            "description": "Inspect live runtime battle state: active map, preset, available maps, running arenas, turn order, and combatants.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "level": { "type": "string", "description": "Optional level id (defaults to active level)" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "battle_config_set",
+            "description": "Switch active map (level) and/or encounter preset at runtime without restarting df-battle.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "level": { "type": "string", "description": "Level id to make active (e.g. b0ff3cb9, fb3b5ed5, 34eb266d, 58d333ae, 942c5f7e)" },
+                    "preset": { "type": "string", "description": "Encounter preset name (e.g. duel_1v1, warband, spell_duel, default); empty string clears to script default" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "battle_control",
+            "description": "Control live battle playback: pause, resume, step one turn, or reset.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["pause", "resume", "step", "reset"] },
+                    "level": { "type": "string", "description": "Optional level id (defaults to active level)" }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "battle_combatant_add",
+            "description": "Spawn a hero or enemy into a running battle at runtime and splice it into initiative order.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "level": { "type": "string", "description": "Optional level id (defaults to active level)" },
+                    "side": { "type": "string", "enum": ["heroes", "enemies"] },
+                    "entry": { "type": "object", "description": "Combatant entry ({ id, name, class/level or kind, optional col/row })" }
+                },
+                "required": ["side", "entry"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "battle_combatant_remove",
+            "description": "Remove any combatant from a running battle at runtime.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "level": { "type": "string", "description": "Optional level id (defaults to active level)" },
+                    "id": { "type": "string", "description": "Combatant id to remove" }
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "battle_player_control",
+            "description": "Claim, release, inspect legal choices, act, or roll for any hero at runtime.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "level": { "type": "string", "description": "Optional level id (defaults to active level)" },
+                    "action": { "type": "string", "enum": ["view", "claim", "release", "act", "roll"] },
+                    "hero": { "type": "string", "description": "Hero id (optional for view)" },
+                    "option": { "description": "OptionId for action=act (from view's legal choices)" },
+                    "roll": { "type": "integer", "description": "Roll stamp for action=roll" }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "battle_replays",
+            "description": "List saved test replays, load a replay onto a level, seek by step/event/turns/end, or resume live play.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "load", "seek", "resume"] },
+                    "level": { "type": "string", "description": "Optional level id (defaults to active level)" },
+                    "id": { "type": "string", "description": "Replay id for action=load" },
+                    "step": { "type": "integer", "minimum": 0 },
+                    "event": { "type": "integer", "minimum": 0 },
+                    "steps": { "type": "integer" },
+                    "turns": { "type": "integer" },
+                    "end": { "type": "boolean" }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -788,6 +886,74 @@ struct LogsQueryArgs {
 #[serde(deny_unknown_fields)]
 struct PricingMarginSetArgs {
     profit_margin_bps: u32,
+}
+
+#[derive(Default, Deserialize)]
+struct BattleStateArgs {
+    #[serde(default)]
+    level: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct BattleConfigSetArgs {
+    #[serde(default)]
+    level: Option<String>,
+    #[serde(default)]
+    preset: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct BattleControlArgs {
+    action: String,
+    #[serde(default)]
+    level: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct BattleCombatantAddArgs {
+    #[serde(default)]
+    level: Option<String>,
+    side: String,
+    entry: Value,
+}
+
+#[derive(Deserialize)]
+struct BattleCombatantRemoveArgs {
+    #[serde(default)]
+    level: Option<String>,
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct BattlePlayerControlArgs {
+    #[serde(default)]
+    level: Option<String>,
+    action: String,
+    #[serde(default)]
+    hero: Option<String>,
+    #[serde(default)]
+    option: Option<df_battle_hand::wire::OptionId>,
+    #[serde(default)]
+    roll: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct BattleReplaysArgs {
+    action: String,
+    #[serde(default)]
+    level: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    step: Option<u32>,
+    #[serde(default)]
+    event: Option<u64>,
+    #[serde(default)]
+    steps: Option<i32>,
+    #[serde(default)]
+    turns: Option<i32>,
+    #[serde(default)]
+    end: Option<bool>,
 }
 
 fn tool_ok(payload: Value) -> Value {
@@ -969,6 +1135,266 @@ async fn dispatch_tool_call(
                     }))
                 }
                 Err(error) => tool_error(error.to_string()),
+            },
+            Err(error) => tool_error(error),
+        },
+        "battle_state" => match parse_args::<BattleStateArgs>(call.arguments) {
+            Ok(args) => {
+                let catalog_levels: Vec<Value> = host
+                    .catalog()
+                    .list()
+                    .levels
+                    .into_iter()
+                    .map(|l| json!({ "id": l.id, "name": l.name }))
+                    .collect();
+                let running_levels = host.running_level_ids().await;
+                match host.ensure_level_arena(args.level.as_deref()).await {
+                    Ok((level, arena)) => match arena.snapshot().await {
+                        Ok(snap) => tool_ok(json!({
+                            "active_level": host.active_level(),
+                            "active_preset": host.active_preset(),
+                            "levels": catalog_levels,
+                            "running_levels": running_levels,
+                            "level": level,
+                            "paused": arena.paused(),
+                            "preset": arena.preset(),
+                            "snapshot": snap,
+                        })),
+                        Err(error) => tool_error(error.to_string()),
+                    },
+                    Err(error) => tool_error(error),
+                }
+            }
+            Err(error) => tool_error(error),
+        },
+        "battle_config_set" => match parse_args::<BattleConfigSetArgs>(call.arguments) {
+            Ok(args) => {
+                let mut switched_level = None;
+                if let Some(raw_level) = args.level.as_deref() {
+                    let trimmed = raw_level.trim();
+                    let next = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                    if let Err(error) = host.set_active_level(next.clone()) {
+                        return JsonRpcResponse::ok(id, tool_error(error));
+                    }
+                    switched_level = next;
+                }
+                if let Some(raw_preset) = args.preset.as_deref() {
+                    let trimmed = raw_preset.trim();
+                    host.set_active_preset((!trimmed.is_empty()).then(|| trimmed.to_owned()));
+                }
+                let restarted = if let Some(level) = switched_level.as_deref() {
+                    host.restart_running(Some(level)).await
+                } else if args.preset.is_some() {
+                    host.restart_running(None).await
+                } else {
+                    Ok(Vec::new())
+                };
+                match restarted {
+                    Ok(restarted) => {
+                        host.notify_state_changed();
+                        tool_ok(json!({
+                            "active_level": host.active_level(),
+                            "active_preset": host.active_preset(),
+                            "restarted": restarted,
+                        }))
+                    }
+                    Err(error) => tool_error(error),
+                }
+            }
+            Err(error) => tool_error(error),
+        },
+        "battle_control" => match parse_args::<BattleControlArgs>(call.arguments) {
+            Ok(args) => match host.ensure_level_arena(args.level.as_deref()).await {
+                Ok((level, arena)) => match args.action.as_str() {
+                    "pause" => {
+                        let paused = arena.set_paused(Some(true));
+                        host.notify_state_changed();
+                        tool_ok(json!({ "level": level, "paused": paused }))
+                    }
+                    "resume" => {
+                        let paused = arena.set_paused(Some(false));
+                        host.notify_state_changed();
+                        tool_ok(json!({ "level": level, "paused": paused }))
+                    }
+                    "step" => match arena.step().await {
+                        Ok(()) => {
+                            host.notify_state_changed();
+                            tool_ok(json!({ "level": level, "stepped": true }))
+                        }
+                        Err(error) => tool_error(error.to_string()),
+                    },
+                    "reset" => match host.restart_running(Some(&level)).await {
+                        Ok(levels) => {
+                            host.notify_state_changed();
+                            tool_ok(json!({ "level": level, "reset": levels }))
+                        }
+                        Err(error) => tool_error(error),
+                    },
+                    other => tool_error(format!("unknown control action {other:?}")),
+                },
+                Err(error) => tool_error(error),
+            },
+            Err(error) => tool_error(error),
+        },
+        "battle_combatant_add" => match parse_args::<BattleCombatantAddArgs>(call.arguments) {
+            Ok(args) => match host.ensure_level_arena(args.level.as_deref()).await {
+                Ok((level, arena)) => match arena.add_combatant(args.entry, args.side).await {
+                    Ok(combatant) => {
+                        host.notify_state_changed();
+                        tool_ok(json!({ "level": level, "combatant": combatant }))
+                    }
+                    Err(error) => tool_error(error.to_string()),
+                },
+                Err(error) => tool_error(error),
+            },
+            Err(error) => tool_error(error),
+        },
+        "battle_combatant_remove" => {
+            match parse_args::<BattleCombatantRemoveArgs>(call.arguments) {
+                Ok(args) => match host.ensure_level_arena(args.level.as_deref()).await {
+                    Ok((level, arena)) => match arena.remove_combatant(args.id).await {
+                        Ok(removed) => {
+                            host.notify_state_changed();
+                            tool_ok(json!({ "level": level, "removed": removed }))
+                        }
+                        Err(error) => tool_error(error.to_string()),
+                    },
+                    Err(error) => tool_error(error),
+                },
+                Err(error) => tool_error(error),
+            }
+        }
+        "battle_player_control" => match parse_args::<BattlePlayerControlArgs>(call.arguments) {
+            Ok(args) => match host.ensure_level_arena(args.level.as_deref()).await {
+                Ok((level, arena)) => {
+                    let input = match args.action.as_str() {
+                        "view" => Ok(None),
+                        "claim" => Ok(Some(crate::hand::HandInput::Claim)),
+                        "release" => Ok(Some(crate::hand::HandInput::Release)),
+                        "act" => args
+                            .option
+                            .map(|opt| Some(crate::hand::HandInput::Act(opt)))
+                            .ok_or_else(|| "action=act requires option".to_owned()),
+                        "roll" => args
+                            .roll
+                            .map(|stamp| Some(crate::hand::HandInput::Roll(stamp)))
+                            .ok_or_else(|| "action=roll requires roll".to_owned()),
+                        other => Err(format!("unknown player control action {other:?}")),
+                    };
+                    match input {
+                        Ok(input) => match arena.hand(args.hero, input).await {
+                            Ok(answer) => {
+                                if answer.outcome.is_ok() {
+                                    host.notify_state_changed();
+                                }
+                                let outcome = match answer.outcome {
+                                    Ok(()) => json!("ok"),
+                                    Err(error) => json!({ "error": error.to_string() }),
+                                };
+                                tool_ok(json!({
+                                    "level": level,
+                                    "outcome": outcome,
+                                    "view": answer.view,
+                                }))
+                            }
+                            Err(error) => tool_error(error.to_string()),
+                        },
+                        Err(error) => tool_error(error),
+                    }
+                }
+                Err(error) => tool_error(error),
+            },
+            Err(error) => tool_error(error),
+        },
+        "battle_replays" => match parse_args::<BattleReplaysArgs>(call.arguments) {
+            Ok(args) => match args.action.as_str() {
+                "list" => {
+                    let dir = host.replays_directory();
+                    let level = args.level.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        crate::replay::list_replays(&dir, level.as_deref())
+                    })
+                    .await
+                    {
+                        Ok(list) => tool_ok(json!({ "replays": list })),
+                        Err(error) => tool_error(error.to_string()),
+                    }
+                }
+                "load" => {
+                    let Some(replay_id) = args.id.as_deref().filter(|s| !s.is_empty()) else {
+                        return JsonRpcResponse::ok(id, tool_error("action=load requires id"));
+                    };
+                    let level = match args
+                        .level
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                        .or_else(|| host.active_level())
+                        .or_else(|| {
+                            host.catalog()
+                                .list()
+                                .levels
+                                .into_iter()
+                                .next()
+                                .map(|l| l.id)
+                        }) {
+                        Some(level) => level,
+                        None => return JsonRpcResponse::ok(id, tool_error("no levels available")),
+                    };
+                    match host.load_replay_by_id(&level, replay_id).await {
+                        Ok(arena) => match arena.timeline().await {
+                            Ok(view) => {
+                                host.notify_state_changed();
+                                tool_ok(json!({ "level": level, "timeline": view }))
+                            }
+                            Err(error) => tool_error(error.to_string()),
+                        },
+                        Err(error) => tool_error(error),
+                    }
+                }
+                "seek" => {
+                    let target = if args.end == Some(true) {
+                        Some(df_battlefield::timeline::SeekTarget::End)
+                    } else if let Some(step) = args.step {
+                        Some(df_battlefield::timeline::SeekTarget::Step(step))
+                    } else if let Some(event) = args.event {
+                        Some(df_battlefield::timeline::SeekTarget::Event(event))
+                    } else if let Some(steps) = args.steps {
+                        Some(df_battlefield::timeline::SeekTarget::Steps(steps))
+                    } else {
+                        args.turns.map(df_battlefield::timeline::SeekTarget::Turns)
+                    };
+                    let Some(target) = target else {
+                        return JsonRpcResponse::ok(
+                            id,
+                            tool_error(
+                                "action=seek requires step, event, steps, turns, or end=true",
+                            ),
+                        );
+                    };
+                    match host.ensure_level_arena(args.level.as_deref()).await {
+                        Ok((level, arena)) => match arena.seek(target).await {
+                            Ok(view) => {
+                                host.notify_state_changed();
+                                tool_ok(json!({ "level": level, "timeline": view }))
+                            }
+                            Err(error) => tool_error(error.to_string()),
+                        },
+                        Err(error) => tool_error(error),
+                    }
+                }
+                "resume" => match host.ensure_level_arena(args.level.as_deref()).await {
+                    Ok((level, arena)) => match arena.resume().await {
+                        Ok(view) => {
+                            host.notify_state_changed();
+                            tool_ok(json!({ "level": level, "timeline": view }))
+                        }
+                        Err(error) => tool_error(error.to_string()),
+                    },
+                    Err(error) => tool_error(error),
+                },
+                other => tool_error(format!("unknown replays action {other:?}")),
             },
             Err(error) => tool_error(error),
         },

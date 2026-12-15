@@ -9,6 +9,22 @@ Use [development/tooling.md](development/tooling.md) for the shared local comman
 review. The coordinator owns integration, commits, and `CHANGELOG.md`. Product
 version impact and release steps are in [planning/versioning-policy.md](planning/versioning-policy.md).
 
+### Fast Local Iteration (Battle WASM, Lua Hot-Reload & Runtime Controls)
+
+- **Prefer Lua (`assets/battle/`) for gameplay, encounters, presets, and tuning:** Saved Lua edits
+  hot-reload live in `df-battle` with zero Rust compilation. Use `assets/battle/scripts/control.lua`
+  and `POST /mcp` (`battle_state`, `battle_config_set`, `battle_control`, `battle_combatant_add`,
+  `battle_combatant_remove`, `battle_player_control`, `battle_replays`) or `/dev/battle/config` to
+  switch maps, presets, combatants, and replays at runtime without restarting `df-battle`.
+- **Fast incremental battle WASM profile (`battle-wasm-dev`):** Local builds in `development/battle.sh`
+  default to `[profile.battle-wasm-dev]` (`opt-level = 1`, `debug = false`, `lto = false`,
+  `codegen-units = 16`, `incremental = true`) with a 4 MiB WASM shadow stack in `.cargo/config.toml`
+  (`-C link-arg=-z -C link-arg=stack-size=4194304`) so dev WASM builds never trap on the 1 MiB
+  default stack and rebuild in seconds instead of waiting on single-unit full LTO. Use
+  `DF_BATTLE_WASM_PROFILE=battle-wasm` only for release/production bundles.
+- **Consolidated local 3D maps:** All local CounterSplat/SuperSplat `.sog` levels live in the
+  gitignored/Docker-ignored folder `assets/battle/levels/` (auto-selected by `development/battle.sh`).
+
 ### Mandatory SemVer, Pre-Commit Hook & Docker CI/CD
 
 - **Single version source:** Root [Cargo.toml](Cargo.toml) (`[workspace.package] version`, baseline

@@ -309,6 +309,20 @@ impl Battle {
             .map_err(|message| BattleError::Script { message })
     }
 
+    /// Adds a combatant to the live battle (`rules.add_combatant`).
+    pub(crate) fn add_combatant(&self, entry: &Value, side: &str) -> Result<Value, BattleError> {
+        self.engine
+            .add_combatant(entry, side)
+            .map_err(|message| BattleError::Script { message })
+    }
+
+    /// Removes a combatant from the live battle (`rules.remove_combatant`).
+    pub(crate) fn remove_combatant(&self, id: &str) -> Result<Value, BattleError> {
+        self.engine
+            .remove_combatant(id)
+            .map_err(|message| BattleError::Script { message })
+    }
+
     pub(crate) fn resource(&self, name: &str) -> Option<Value> {
         self.engine
             .state()

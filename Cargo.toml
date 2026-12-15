@@ -7,7 +7,7 @@ exclude = ["crates/df-rpc-bridge/vendor/h2"]
 edition = "2024"
 rust-version = "1.98"
 license = "MIT"
-version = "0.8.0"
+version = "0.9.0"
 
 [workspace.dependencies]
 bytes = "1.11"
@@ -83,3 +83,13 @@ opt-level = 3
 inherits = "release"
 lto = true
 codegen-units = 1
+
+# Fast local iteration profile for battle WASM pages: skips single-unit LTO and DWARF emission
+# while keeping opt-level = 1 so stack frames stay small and incremental rebuilds finish in ~5-8s.
+[profile.battle-wasm-dev]
+inherits = "dev"
+opt-level = 1
+debug = false
+lto = false
+codegen-units = 16
+incremental = true

@@ -58,7 +58,8 @@ local function build(entry, side)
         local build_id = entry.build or heroes.default_build[class]
         local build, class_data
         combatant_stats, build, class_data = stats.hero(class, build_id, entry.level or 1, entry.kit)
-        hp = build.hp[combatant_stats.level]
+        if entry.ac then combatant_stats.ac, combatant_stats.base_ac = entry.ac, entry.ac end
+        hp = entry.hp or build.hp[combatant_stats.level]
         kind, level = class, combatant_stats.level
         start = stats.starting_resources(combatant_stats, build, class_data, nil)
     else
@@ -422,6 +423,156 @@ function M.pending()
     if not pending or not pending.offers or #pending.offers == 0 then return nil end
     local offer = pending.offers[1]
     return { mover = pending.mover, reactor = offer.reactor, kind = offer.kind, attacks = offer.attacks }
+end
+
+local function find_open_square(ctx, side, width)
+    local grid = require("rules.grid")
+    local cols, rows = host.grid.size()
+    local used = state.all(ctx)
+    local mid = math.floor(rows / 2)
+    local row_order = { mid }
+    for offset = 1, rows do
+        if mid - offset >= 0 then row_order[#row_order + 1] = mid - offset end
+        if mid + offset <= rows - width then row_order[#row_order + 1] = mid + offset end
+    end
+    local col_order = {}
+    if side == "heroes" then
+        for col = 0, cols - width do col_order[#col_order + 1] = col end
+    else
+        for col = cols - width, 0, -1 do col_order[#col_order + 1] = col end
+    end
+    for _, col in ipairs(col_order) do
+        for _, row in ipairs(row_order) do
+            if row >= 0 and row <= rows - width
+                and grid.space_open(ctx, col, row, width)
+                and not grid.occupied(col, row, width, used)
+            then
+                return col, row
+            end
+        end
+    end
+    return nil, nil
+end
+
+--- Add one combatant to a running battle and splice it into initiative order.
+--- `side` is "heroes" or "enemies". If `entry.col` or `entry.row` is omitted, an open square is picked.
+function M.add_combatant(entry, side)
+    assert(type(entry) == "table", "add_combatant needs an entry table")
+    side = (side == "heroes" or side == "enemies") and side or "heroes"
+    local roster = state.rules_resource()
+    assert(roster and roster.index, "battle is not started")
+    local copy = util.copy(entry)
+    assert(type(copy.id) == "string" and copy.id ~= "", "combatant needs an id")
+    assert(not roster.index[copy.id], "duplicate combatant id " .. copy.id)
+    local ctx = state.new_ctx()
+    if type(copy.col) ~= "number" or type(copy.row) ~= "number" then
+        local col, row = find_open_square(ctx, side, 1)
+        assert(col ~= nil and row ~= nil, "no open square available for " .. copy.id)
+        copy.col, copy.row = col, row
+    end
+    local entity = M.spawn(copy, side)
+    roster.index[copy.id] = entity
+    roster.ids[#roster.ids + 1] = copy.id
+    state.set_rules_resource(roster)
+    ctx.list = nil
+    local view = state.get(ctx, copy.id)
+    local current = state.turn()
+    if current then
+        local _, rolled = initiative.roll(ctx, { view }, {})
+        local roll = rolled[copy.id]
+        local at = 1
+        while current.order[at] do
+            local existing = current.initiative[current.order[at]]
+            if existing and existing.total >= roll.total then
+                at = at + 1
+            else
+                break
+            end
+        end
+        table.insert(current.order, at, copy.id)
+        current.initiative[copy.id] = roll
+        if current.index and at <= current.index then
+            current.index = current.index + 1
+        end
+        state.set_turn(current)
+    end
+    M.publish()
+    return {
+        id = view.id,
+        name = view.info.name,
+        side = view.info.side,
+        col = view.pos.col,
+        row = view.pos.row,
+        hp = view.health.hp,
+        max_hp = view.health.max,
+    }
+end
+
+--- Remove one combatant from a running battle, cleaning up roster, initiative and hand claims.
+function M.remove_combatant(id)
+    assert(type(id) == "string" and id ~= "", "remove_combatant needs an id")
+    local roster = state.rules_resource()
+    assert(roster and roster.index, "battle is not started")
+    local entity = roster.index[id]
+    assert(entity, "unknown combatant id " .. id)
+    ecs.despawn(entity)
+    roster.index[id] = nil
+    for i = #roster.ids, 1, -1 do
+        if roster.ids[i] == id then table.remove(roster.ids, i) end
+    end
+    state.set_rules_resource(roster)
+    local sources = ecs.get_resource(STAT_SOURCES)
+    if type(sources) == "table" then
+        sources[id] = nil
+        ecs.set_resource(STAT_SOURCES, sources)
+    end
+    local hand_res = ecs.get_resource("battle.hand")
+    if type(hand_res) == "table" and type(hand_res.controlled) == "table" and hand_res.controlled[id] ~= nil then
+        hand_res.controlled[id] = nil
+        ecs.set_resource("battle.hand", hand_res)
+    end
+    local current = state.turn()
+    if current then
+        local was_active = current.active == id
+        local removed_pos = nil
+        for i, cid in ipairs(current.order) do
+            if cid == id then
+                removed_pos = i
+                table.remove(current.order, i)
+                break
+            end
+        end
+        if current.initiative then current.initiative[id] = nil end
+        if current.pending and (current.pending.mover == id or current.acting == id) then
+            current.pending = nil
+            current.acting = nil
+        end
+        if #current.order == 0 then
+            current.index = 1
+            current.active = nil
+            state.set_turn(current)
+        elseif was_active then
+            local next_idx = removed_pos or current.index or 1
+            if next_idx > #current.order then
+                next_idx = 1
+                current.round = (current.round or 1) + 1
+            end
+            current.index = next_idx
+            current.active = current.order[next_idx]
+            state.set_turn(current)
+            local ctx = state.new_ctx()
+            if not outcome.decided(ctx) then
+                turn.begin(ctx, current.active)
+            end
+        elseif removed_pos and current.index and removed_pos < current.index then
+            current.index = current.index - 1
+            state.set_turn(current)
+        else
+            state.set_turn(current)
+        end
+    end
+    M.publish()
+    return { id = id, removed = true }
 end
 
 return M

@@ -235,6 +235,43 @@ impl Engine {
         .map_err(|error| script_message(&error))
     }
 
+    /// Spawns a combatant into the running battle (`rules.add_combatant`).
+    pub(crate) fn add_combatant(
+        &self,
+        entry: &serde_json::Value,
+        side: &str,
+    ) -> Result<serde_json::Value, String> {
+        let lua = self.runtime.lua();
+        let entry = lua
+            .to_value(entry)
+            .map_err(|error| script_message(&error))?;
+        let answer: mlua::Value = self.call_internal_returning("add_combatant", (entry, side))?;
+        lua_value_to_json_bounded(
+            lua,
+            answer,
+            MAX_JSON_DEPTH,
+            MAX_JSON_NODES,
+            MAX_JSON_BYTES,
+            true,
+        )
+        .map_err(|error| script_message(&error))
+    }
+
+    /// Removes a combatant from the running battle (`rules.remove_combatant`).
+    pub(crate) fn remove_combatant(&self, id: &str) -> Result<serde_json::Value, String> {
+        let lua = self.runtime.lua();
+        let answer: mlua::Value = self.call_internal_returning("remove_combatant", id)?;
+        lua_value_to_json_bounded(
+            lua,
+            answer,
+            MAX_JSON_DEPTH,
+            MAX_JSON_NODES,
+            MAX_JSON_BYTES,
+            true,
+        )
+        .map_err(|error| script_message(&error))
+    }
+
     /// Runs a Lua file's top level as a chunk named after the file, returning what it returns.
     #[cfg(test)]
     pub(crate) fn run_file<R: mlua::FromLuaMulti>(

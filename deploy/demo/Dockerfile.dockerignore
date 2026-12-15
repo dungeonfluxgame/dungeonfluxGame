@@ -36,6 +36,7 @@ private
 scratch
 run_scan.json
 vendor/nedo
+assets/battle/levels
 assets/battle/models/concepts
 assets/battle/models/models.json
 assets/battle/weapons/concepts

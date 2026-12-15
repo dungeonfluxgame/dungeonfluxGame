@@ -38,6 +38,9 @@ function M.start(encounter)
     state.turn_id = nil
     encounter = encounter or require("encounter")
     if type(encounter.rebuild) == "function" then encounter = encounter.rebuild() end
+    state.round_cap = (type(encounter.max_rounds) == "number" and encounter.max_rounds > 0)
+        and math.floor(encounter.max_rounds) or ROUND_CAP
+    ecs.set_resource("battle.driver", state)
     rules.begin(encounter)
     return true
 end
@@ -69,8 +72,9 @@ local function tick()
         return "ended"
     end
     local turn = ecs.get_resource("battle.turn")
-    if turn.round > ROUND_CAP then
-        finish("round cap " .. ROUND_CAP, "draw")
+    local round_cap = state.round_cap or ROUND_CAP
+    if turn.round > round_cap then
+        finish("round cap " .. round_cap, "draw")
         return "ended"
     end
 

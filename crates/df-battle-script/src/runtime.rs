@@ -110,6 +110,12 @@ enum Command {
         serde_json::Value,
         Reply<Result<serde_json::Value, BattleError>>,
     ),
+    AddCombatant(
+        serde_json::Value,
+        String,
+        Reply<Result<serde_json::Value, BattleError>>,
+    ),
+    RemoveCombatant(String, Reply<Result<serde_json::Value, BattleError>>),
     SyncHeroStates(Vec<HeroBattleState>, Reply<Result<usize, BattleError>>),
 }
 
@@ -128,6 +134,8 @@ impl Command {
             | Command::SetResource(..)
             | Command::ScriptRevision(_)
             | Command::Query(..)
+            | Command::AddCombatant(..)
+            | Command::RemoveCombatant(..)
             | Command::SyncHeroStates(..) => true,
             Command::Snapshot(_) | Command::Checkpoint(_) | Command::Resource(..) => false,
         }
@@ -250,6 +258,22 @@ impl BattleRuntime {
         self.ask(|reply| Command::Query(name, args, reply))?
     }
 
+    /// Spawns a combatant into the running battle (`rules.add_combatant`).
+    pub fn add_combatant(
+        &self,
+        entry: serde_json::Value,
+        side: &str,
+    ) -> Result<serde_json::Value, BattleError> {
+        let side = side.to_owned();
+        self.ask(|reply| Command::AddCombatant(entry, side, reply))?
+    }
+
+    /// Removes a combatant from the running battle (`rules.remove_combatant`).
+    pub fn remove_combatant(&self, id: &str) -> Result<serde_json::Value, BattleError> {
+        let id = id.to_owned();
+        self.ask(|reply| Command::RemoveCombatant(id, reply))?
+    }
+
     /// Synchronizes tabletop hero states (HP, temporary HP, spell slots, Pact Magic slots,
     /// ammunition, Exhaustion level, active Concentration, and costly material components) into
     /// the live battle ECS world. Returns the number of matching hero entities updated.
@@ -354,6 +378,12 @@ fn run_owner(
             }
             Command::ScriptRevision(reply) => answer(&reply, battle.script_revision()),
             Command::Query(name, args, reply) => answer(&reply, battle.query(&name, &args)),
+            Command::AddCombatant(entry, side, reply) => {
+                answer(&reply, battle.add_combatant(&entry, &side));
+            }
+            Command::RemoveCombatant(id, reply) => {
+                answer(&reply, battle.remove_combatant(&id));
+            }
             Command::SyncHeroStates(states, reply) => {
                 answer(&reply, battle.sync_hero_states(&states));
             }

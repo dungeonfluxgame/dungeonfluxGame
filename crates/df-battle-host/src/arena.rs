@@ -476,6 +476,11 @@ impl Arena {
         &self.source.party
     }
 
+    /// The encounter preset the battle started with (`None` means the script's default).
+    pub fn preset(&self) -> Option<&str> {
+        self.source.preset.as_deref()
+    }
+
     pub fn paused(&self) -> bool {
         self.paused.load(Ordering::Relaxed)
     }
@@ -637,6 +642,30 @@ impl Arena {
         self.mark_active_for_ticks();
         self.notify();
         Ok(())
+    }
+
+    /// Spawns a combatant into this running battle and splices it into initiative order.
+    pub async fn add_combatant(
+        &self,
+        entry: serde_json::Value,
+        side: String,
+    ) -> Result<serde_json::Value, ArenaError> {
+        let added = self
+            .with_timeline(move |runtime, _timeline| Ok(runtime.add_combatant(entry, &side)?))
+            .await?;
+        self.mark_active_for_ticks();
+        self.notify();
+        Ok(added)
+    }
+
+    /// Removes a combatant from this running battle.
+    pub async fn remove_combatant(&self, id: String) -> Result<serde_json::Value, ArenaError> {
+        let removed = self
+            .with_timeline(move |runtime, _timeline| Ok(runtime.remove_combatant(&id)?))
+            .await?;
+        self.mark_active_for_ticks();
+        self.notify();
+        Ok(removed)
     }
 
     /// Starts the battle again from its seed, in a new recording; heroes played by phones stay

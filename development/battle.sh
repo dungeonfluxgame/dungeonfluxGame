@@ -13,10 +13,19 @@ export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/artifacts/build/battle}
 PACKAGE_DIRECTORY=${DF_BATTLE_PACKAGE_DIR:-$ROOT/artifacts/battle/pkg}
 # The battle's Lua scripts, rules and data (planning/battle-lua.md); saved edits reload live.
 export DF_BATTLE_ASSETS_DIR=${DF_BATTLE_ASSETS_DIR:-$ROOT/assets/battle}
-# The levels folder (catalog.json and one folder per level id); set it to use another checkout.
-export DF_BATTLE_LEVELS_DIR=${DF_BATTLE_LEVELS_DIR:-$HOME/Desktop/CounterSplat/assets/levels}
-# The pages' build profile (root Cargo.toml): release with link-time optimization, for size.
-PAGE_PROFILE=battle-wasm
+# The levels folder (catalog.json and one folder per level id); prefer the consolidated local
+# folder when present, else fall back to the sibling CounterSplat checkout.
+if [[ -z "${DF_BATTLE_LEVELS_DIR:-}" ]]; then
+  if [[ -f "$ROOT/assets/battle/levels/catalog.json" ]]; then
+    DF_BATTLE_LEVELS_DIR="$ROOT/assets/battle/levels"
+  else
+    DF_BATTLE_LEVELS_DIR="$HOME/Desktop/CounterSplat/assets/levels"
+  fi
+fi
+export DF_BATTLE_LEVELS_DIR
+# Default to the fast incremental WASM profile (`battle-wasm-dev`) for local iteration; set
+# DF_BATTLE_WASM_PROFILE=battle-wasm for LTO release bundles.
+PAGE_PROFILE=${DF_BATTLE_WASM_PROFILE:-battle-wasm-dev}
 # The generator must match the wasm-bindgen crate in Cargo.lock.
 WASM_BINDGEN_VERSION=0.2.129
 GENERATOR=${WASM_BINDGEN:-$ROOT/artifacts/cache/wasm-bindgen-$WASM_BINDGEN_VERSION/bin/wasm-bindgen}

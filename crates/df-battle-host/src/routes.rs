@@ -152,7 +152,11 @@ pub struct BattleHost {
     floors: BTreeMap<String, Arc<FloorGrid>>,
     /// The level the pages show when they ask for none (a scene manifest's `default`), listed
     /// first.
-    default_level: Option<String>,
+    /// The default level id served first in `GET /levels`; mutable at runtime via dev routes so
+    /// switching maps never requires restarting `df-battle`.
+    active_level: std::sync::RwLock<Option<String>>,
+    /// The active encounter preset for newly launched/restarted battles; mutable at runtime.
+    active_preset: std::sync::RwLock<Option<String>>,
     /// One battle per level the page has shown, started on its first state request.
     arenas: tokio::sync::Mutex<BTreeMap<String, Arc<Arena>>>,
     settings: BattleSettings,
@@ -359,11 +363,13 @@ rows={rows}",
         }
         let default_level =
             default_level(&settings.assets_directory).filter(|level| floors.contains_key(level));
+        let active_preset = settings.preset.clone();
         let srd_monsters = SrdMonsterCatalog::load(&settings.assets_directory);
         Self {
             catalog,
             floors,
-            default_level,
+            active_level: std::sync::RwLock::new(default_level),
+            active_preset: std::sync::RwLock::new(active_preset),
             arenas: tokio::sync::Mutex::new(BTreeMap::new()),
             settings,
             package_directory,
@@ -394,6 +400,104 @@ rows={rows}",
     pub fn with_spend_ledger(mut self, spend_ledger: Arc<crate::spend::BattleSpendLedger>) -> Self {
         self.spend_ledger = spend_ledger;
         self
+    }
+
+    /// Returns the currently active default level id (served first by `GET /levels`).
+    pub fn active_level(&self) -> Option<String> {
+        self.active_level
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Switches the active default level id at runtime without restarting the host.
+    pub fn set_active_level(&self, level: Option<String>) -> Result<(), String> {
+        if let Some(id) = level.as_deref()
+            && !self.floors.contains_key(id)
+        {
+            return Err(format!("unknown level {id:?}"));
+        }
+        *self
+            .active_level
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = level;
+        self.host_revision.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    /// Returns the currently active encounter preset (`None` means the script's default).
+    pub fn active_preset(&self) -> Option<String> {
+        self.active_preset
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Switches the active encounter preset at runtime without restarting the host.
+    pub fn set_active_preset(&self, preset: Option<String>) {
+        *self
+            .active_preset
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = preset;
+        self.host_revision.fetch_add(1, Ordering::Release);
+    }
+
+    /// Resolves `level` (or the active default level, or the first catalog level) and returns its
+    /// running [`Arena`], starting it if needed.
+    pub(crate) async fn ensure_level_arena(
+        &self,
+        level: Option<&str>,
+    ) -> Result<(String, Arc<Arena>), String> {
+        let id = level
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| self.active_level())
+            .or_else(|| self.catalog.list().levels.into_iter().next().map(|l| l.id))
+            .ok_or_else(|| "no levels available".to_owned())?;
+        let arena = self
+            .arena(&id)
+            .await
+            .map_err(|error| format!("level {id}: {error:?}"))?;
+        Ok((id, arena))
+    }
+
+    /// Returns the level ids that currently have a live arena.
+    pub(crate) async fn running_level_ids(&self) -> Vec<String> {
+        self.arenas.lock().await.keys().cloned().collect()
+    }
+
+    /// Directory where battle replays are stored.
+    pub(crate) fn replays_directory(&self) -> PathBuf {
+        self.settings.replays_directory.clone()
+    }
+
+    /// Loads a saved replay `id` onto `level`.
+    pub(crate) async fn load_replay_by_id(
+        &self,
+        level: &str,
+        id: &str,
+    ) -> Result<Arc<Arena>, String> {
+        self.load_replay(level, id)
+            .await
+            .map_err(|error| format!("{error:?}"))
+    }
+
+    /// Restarts `level` (if running) or all currently running arenas.
+    pub(crate) async fn restart_running(&self, level: Option<&str>) -> Result<Vec<String>, String> {
+        let targets = if let Some(id) = level.map(str::trim).filter(|id| !id.is_empty()) {
+            let arena = self.arenas.lock().await.get(id).cloned();
+            arena.into_iter().collect::<Vec<_>>()
+        } else {
+            self.arenas.lock().await.values().cloned().collect()
+        };
+        let mut restarted = Vec::with_capacity(targets.len());
+        for arena in targets {
+            let id = arena.level().to_owned();
+            self.restart(&arena).await?;
+            restarted.push(id);
+        }
+        Ok(restarted)
     }
 
     /// Returns the shared spend & session-pool ledger for this host.
@@ -650,7 +754,7 @@ rows={rows}",
             claimed_heroes,
             ..LaunchInit::default()
         };
-        self.start_with_launch_init(level, self.settings.preset.clone(), party, init)
+        self.start_with_launch_init(level, self.active_preset(), party, init)
             .await
     }
 
@@ -805,7 +909,9 @@ rows={rows}",
     /// Restarts `level`'s battle: a new one when the party changed since it started, else the
     /// running one from its start.
     async fn restart(&self, arena: &Arena) -> Result<(), String> {
-        if arena.party() == self.party().as_slice() {
+        if arena.party() == self.party().as_slice()
+            && arena.preset() == self.active_preset().as_deref()
+        {
             return arena.reset().await.map_err(|error| error.to_string());
         }
         self.arenas.lock().await.remove(arena.level());
@@ -896,13 +1002,8 @@ rows={rows}",
         level: &str,
         party: Vec<serde_json::Value>,
     ) -> Result<Arc<Arena>, BattleHostError> {
-        self.launch_with_preset_and_init(
-            level,
-            self.settings.preset.clone(),
-            party,
-            LaunchInit::default(),
-        )
-        .await
+        self.launch_with_preset_and_init(level, self.active_preset(), party, LaunchInit::default())
+            .await
     }
 
     async fn launch_with_preset_and_init(
@@ -1351,6 +1452,12 @@ pub fn dev_router(host: Arc<BattleHost>) -> Router {
         .route(crate::mcp::MCP_PATH, post(crate::mcp::handle_mcp))
         .route(path::RESET, post(dev_reset))
         .route(
+            "/dev/battle/config",
+            get(dev_config_get).post(dev_config_set),
+        )
+        .route("/dev/battle/combatant/add", post(dev_combatant_add))
+        .route("/dev/battle/combatant/remove", post(dev_combatant_remove))
+        .route(
             "/dev/battle/hero-states/{level}",
             get(dev_battle_hero_states),
         )
@@ -1533,8 +1640,8 @@ async fn creator_page(State(host): State<Arc<BattleHost>>, headers: HeaderMap) -
 /// Lightweight splat stage metadata for the Character Creator (no gameplay arena started).
 async fn creator_stage(State(host): State<Arc<BattleHost>>) -> Response {
     let mut list = host.catalog.list();
-    if let Some(default) = &host.default_level {
-        list.levels.sort_by_key(|level| &level.id != default);
+    if let Some(default) = host.active_level() {
+        list.levels.sort_by_key(|level| level.id != default);
     }
     let mut stages = Vec::with_capacity(list.levels.len());
     for mut level in list.levels {
@@ -1677,8 +1784,8 @@ async fn package_file(
 /// The served levels, the default level first: the pages show the first when asked for none.
 async fn levels(State(host): State<Arc<BattleHost>>) -> Response {
     let mut list = host.catalog.list();
-    if let Some(default) = &host.default_level {
-        list.levels.sort_by_key(|level| &level.id != default);
+    if let Some(default) = host.active_level() {
+        list.levels.sort_by_key(|level| level.id != default);
     }
     for level in &mut list.levels {
         if let Some(floor) = host.floors.get(&level.id) {
@@ -2280,6 +2387,8 @@ async fn dev_battle_hero_states(
 #[derive(Default, Deserialize)]
 pub struct ResetBody {
     #[serde(default)]
+    pub level: Option<String>,
+    #[serde(default)]
     pub preset: Option<String>,
     #[serde(default)]
     pub party: Option<Vec<serde_json::Value>>,
@@ -2348,7 +2457,7 @@ async fn launch_or_reset_level(
         .map(str::trim)
         .filter(|preset| !preset.is_empty())
         .map(ToOwned::to_owned)
-        .or_else(|| host.settings.preset.clone());
+        .or_else(|| host.active_preset());
     let init = LaunchInit {
         fresh_seed: live_launch,
         hero_states,
@@ -2414,9 +2523,28 @@ async fn dev_reset(
         Ok(parsed) => parsed,
         Err(error) => return error.into_response(),
     };
-    if let Some(level) = query.level.as_deref()
+    if let Some(raw_level) = parsed.level.as_deref() {
+        let trimmed = raw_level.trim();
+        let next = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        if let Err(error) = host.set_active_level(next) {
+            return (StatusCode::BAD_REQUEST, error).into_response();
+        }
+    }
+    if let Some(raw_preset) = parsed.preset.as_deref() {
+        let trimmed = raw_preset.trim();
+        host.set_active_preset((!trimmed.is_empty()).then(|| trimmed.to_owned()));
+    }
+    let body_level = parsed
+        .level
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(ToOwned::to_owned);
+    let target_level = query.level.as_deref().or(body_level.as_deref());
+    if let Some(level) = target_level
         && (parsed.party.is_some()
             || parsed.preset.is_some()
+            || parsed.level.is_some()
             || parsed.hero_states.is_some()
             || parsed.claimed_heroes.is_some()
             || parsed.encounter.is_some()
@@ -2425,6 +2553,150 @@ async fn dev_reset(
         return launch_or_reset_level(&host, level, parsed, false).await;
     }
     dev_action(State(host), Query(query), DevAction::Reset).await
+}
+
+#[derive(Serialize)]
+struct DevConfigReply {
+    level: Option<String>,
+    preset: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct DevConfigRequest {
+    #[serde(default)]
+    level: Option<String>,
+    #[serde(default)]
+    preset: Option<String>,
+}
+
+async fn dev_config_get(State(host): State<Arc<BattleHost>>) -> Response {
+    Json(DevConfigReply {
+        level: host.active_level(),
+        preset: host.active_preset(),
+    })
+    .into_response()
+}
+
+async fn dev_config_set(State(host): State<Arc<BattleHost>>, body: axum::body::Bytes) -> Response {
+    let req: DevConfigRequest = if body.is_empty() {
+        DevConfigRequest::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(req) => req,
+            Err(error) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    format!("invalid config JSON body: {error}"),
+                )
+                    .into_response();
+            }
+        }
+    };
+    let mut switched_level = None;
+    if let Some(raw_level) = req.level.as_deref() {
+        let trimmed = raw_level.trim();
+        let next = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        if let Err(error) = host.set_active_level(next.clone()) {
+            return (StatusCode::BAD_REQUEST, error).into_response();
+        }
+        switched_level = next;
+    }
+    if let Some(raw_preset) = req.preset.as_deref() {
+        let trimmed = raw_preset.trim();
+        host.set_active_preset((!trimmed.is_empty()).then(|| trimmed.to_owned()));
+    }
+    if let Some(level) = switched_level {
+        let arena = host.arenas.lock().await.get(&level).cloned();
+        if let Some(arena) = arena {
+            let _ = host.restart(&arena).await;
+        }
+    } else if req.preset.is_some() {
+        let running: Vec<Arc<Arena>> = host.arenas.lock().await.values().cloned().collect();
+        for arena in running {
+            let _ = host.restart(&arena).await;
+        }
+    }
+    Json(DevConfigReply {
+        level: host.active_level(),
+        preset: host.active_preset(),
+    })
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct DevCombatantAddRequest {
+    #[serde(default = "default_hero_side")]
+    side: String,
+    #[serde(flatten)]
+    entry: serde_json::Map<String, serde_json::Value>,
+}
+
+fn default_hero_side() -> String {
+    "heroes".to_owned()
+}
+
+#[derive(Deserialize)]
+struct DevCombatantRemoveRequest {
+    id: String,
+}
+
+async fn dev_combatant_add(
+    State(host): State<Arc<BattleHost>>,
+    Query(query): Query<DevQuery>,
+    body: axum::body::Bytes,
+) -> Response {
+    let req: DevCombatantAddRequest = match serde_json::from_slice(&body) {
+        Ok(req) => req,
+        Err(error) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                format!("invalid combatant JSON body: {error}"),
+            )
+                .into_response();
+        }
+    };
+    let (level, arena) = match host.ensure_level_arena(query.level.as_deref()).await {
+        Ok(pair) => pair,
+        Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
+    };
+    match arena
+        .add_combatant(serde_json::Value::Object(req.entry), req.side)
+        .await
+    {
+        Ok(added) => {
+            host.notify_state_changed();
+            Json(serde_json::json!({ "level": level, "combatant": added })).into_response()
+        }
+        Err(error) => (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
+    }
+}
+
+async fn dev_combatant_remove(
+    State(host): State<Arc<BattleHost>>,
+    Query(query): Query<DevQuery>,
+    body: axum::body::Bytes,
+) -> Response {
+    let req: DevCombatantRemoveRequest = match serde_json::from_slice(&body) {
+        Ok(req) => req,
+        Err(error) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                format!("invalid combatant remove JSON body: {error}"),
+            )
+                .into_response();
+        }
+    };
+    let (level, arena) = match host.ensure_level_arena(query.level.as_deref()).await {
+        Ok(pair) => pair,
+        Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
+    };
+    match arena.remove_combatant(req.id).await {
+        Ok(removed) => {
+            host.notify_state_changed();
+            Json(serde_json::json!({ "level": level, "removed": removed })).into_response()
+        }
+        Err(error) => (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
+    }
 }
 
 async fn dev_step(host: State<Arc<BattleHost>>, query: Query<DevQuery>) -> Response {

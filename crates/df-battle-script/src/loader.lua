@@ -106,6 +106,14 @@ function internals.query(name, args)
     return require("rules").query(name, args)
 end
 
+function internals.add_combatant(entry, side)
+    return require("rules").add_combatant(entry, side)
+end
+
+function internals.remove_combatant(id)
+    return require("rules").remove_combatant(id)
+end
+
 function internals.start()
     local turns = require("turns")
     turns.start(require("encounter"))
