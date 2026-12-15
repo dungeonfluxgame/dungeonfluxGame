@@ -446,21 +446,27 @@ impl CameraFeel {
             self.stage_ms = page_ms;
             return page_ms;
         };
-        // Clamp per-frame stage advance to <= 67 ms (2 frames at 30 FPS) so a transient OS or
-        // compositor stall never vaults past a lethal contact frame or its impact audio cue.
+        // Clamp per-frame stage advance to <= 67 ms (2 frames at 30 FPS) and measure slowdown
+        // loss over the exact clamped window `[page_ms - elapsed_ms, page_ms]` so overlapping
+        // hit-stop / death-beat slow-downs never push `advanced_ms` negative or rewind `stage_ms`.
         let elapsed_ms = (page_ms - last_ms).clamp(0.0, 67.0);
+        let window_start_ms = page_ms - elapsed_ms;
         let lost_ms = self
             .slow_downs
             .iter()
-            .map(|slow| slow.lost_ms(last_ms, page_ms))
-            .fold(0.0, f64::max);
+            .map(|slow| slow.lost_ms(window_start_ms, page_ms))
+            .fold(0.0, f64::max)
+            .min(elapsed_ms);
         let behind_ms = last_ms - self.stage_ms;
-        let advanced_ms = if lost_ms > 0.0 || behind_ms <= 0.0 {
+        let raw_advanced_ms = if lost_ms > 0.0 || behind_ms <= 0.0 {
             elapsed_ms - lost_ms
         } else {
             elapsed_ms * self.tuning.catch_up_rate
         };
-        self.stage_ms = (self.stage_ms + advanced_ms).min(page_ms);
+        let advanced_ms = raw_advanced_ms.clamp(0.0, 67.0);
+        self.stage_ms = (self.stage_ms + advanced_ms)
+            .max(self.stage_ms)
+            .min(page_ms);
         self.slow_downs
             .retain(|slow| page_ms < slow.envelope.end_ms());
         // The frame's time wears down what already played; a kick due now starts whole.

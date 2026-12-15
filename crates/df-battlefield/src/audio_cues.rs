@@ -26,7 +26,7 @@ pub const CRY_HOLD_MS: f64 = 700.0;
 /// A vocal cry or condition cue sounds this long after the blow that caused it, in milliseconds.
 pub const AFTER_BLOW_MS: f64 = 90.0;
 /// A heavy body-fall thud lands at the collapse clip's ground-contact moment, in milliseconds.
-pub const BODY_FALL_CONTACT_MS: f64 = 1050.0;
+pub const BODY_FALL_CONTACT_MS: f64 = 450.0;
 /// A cry of pain follows its blow by this much, in milliseconds.
 const PAIN_AFTER_MS: f64 = 60.0;
 /// A sound with no blow to wait for plays this long after the read, in milliseconds.

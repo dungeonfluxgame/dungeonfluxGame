@@ -439,20 +439,20 @@ impl BattleScene {
         self.actors.retain(|_, a| a.present);
         self.arcs.retain(|_, a| a.present);
         // In large crowd battles, enforce a strict 4-slot cloth step budget per frame:
-        // 1) visible newly fallen corpses settling over 10 frames x 6 substeps = 1.0 s of zero-wind
-        //    gravity drape (so 4 featured actors can never starve a settling corpse),
+        // 1) newly fallen corpses settling over 15 frames x 6 substeps = 1.5 s of zero-wind
+        //    gravity drape (allowed even off-screen so corpses are fully settled before cuts),
         // 2) visible featured actors, 3) overdue starved actors, 4) nearest visible actors.
-        // Off-screen corpses keep their settled buffers (`present = true`) without stealing slots.
+        // Already-settled off-screen corpses keep their buffers (`present = true`) without slots.
         const MAX_CROWD_CLOTH_STEPS: usize = 4;
         let allowed_cloth: Option<Vec<String>> = if self.crowd {
             let mut candidates: Vec<(bool, bool, bool, f32, String)> = self
                 .actors
                 .iter()
                 .filter_map(|(id, actor)| {
-                    if !actor.visible {
+                    let needs_fall_burst = actor.settle_frames_left > 0 && actor.still_s >= 0.05;
+                    if !actor.visible && !needs_fall_burst {
                         return None;
                     }
-                    let needs_fall_burst = actor.settle_frames_left > 0 && actor.still_s >= 0.05;
                     let max_still = if actor.featured { 0.8 } else { 0.45 };
                     let starved = actor.moved_since_step && actor.skipped_ticks >= 4;
                     let eligible = actor.still_s < max_still || needs_fall_burst || starved;

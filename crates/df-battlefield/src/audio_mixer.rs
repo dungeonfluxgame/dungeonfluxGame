@@ -121,8 +121,8 @@ impl Graph {
     fn new(context: AudioContext) -> Option<Self> {
         let master = context.create_gain().ok()?;
         // +2.8 dB theatrical make-up gain into a gentle 6:1 / -3 dB compressor so loud impacts
-        // (Fireball, Shatter, Criticals, Greataxe) retain wide dynamic punch (LRA ~7-9 LU) above
-        // the ambience bed while the 4x-oversampled soft-knee shaper caps true peak at -1.4 dBTP.
+        // retain dynamic punch while the 4x-oversampled soft-knee shaper caps PCM at -1.4 dBTP
+        // (keeping AAC-encoded true peak safely below -1.0 dBTP).
         let makeup = context.create_gain().ok()?;
         makeup.gain().set_value(1.38);
         let limiter = context.create_dynamics_compressor().ok()?;
@@ -905,6 +905,22 @@ impl BattleAudio {
                 res = self
                     .limit
                     .admit_priority(bus, &play.sound, heard_ms, heard_ms + length_ms);
+            }
+            res
+        } else if play.cause == "pain" {
+            let mut res = self
+                .limit
+                .admit(bus, &play.sound, heard_ms, heard_ms + length_ms);
+            for _ in 0..3 {
+                if !matches!(res, Err(crate::audio_cues::DropReason::TooSoon)) {
+                    break;
+                }
+                // AoE pain stagger: space simultaneous pain cries by 75 ms so group hits read.
+                lead_ms += 75.0;
+                heard_ms += 75.0;
+                res = self
+                    .limit
+                    .admit(bus, &play.sound, heard_ms, heard_ms + length_ms);
             }
             res
         } else {
