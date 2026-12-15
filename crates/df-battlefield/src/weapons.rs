@@ -1068,7 +1068,7 @@ impl LoadoutStance {
 }
 
 /// Which slot of [`WeaponLoadout`] produced a placement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WeaponSlotKind {
     /// An extra attack prop not represented by any of the four inventory slots.
     Action,
@@ -2511,12 +2511,30 @@ pub fn held_weapon_frame(
     })
 }
 
+/// Whether `class` is a bladed weapon that emits a live blade-tip swing smear ribbon.
+#[must_use]
+pub const fn is_blade_class(class: WeaponClass) -> bool {
+    matches!(
+        class,
+        WeaponClass::OneHandedBlade | WeaponClass::TwoHandedBlade | WeaponClass::Dagger
+    )
+}
+
 /// Live world-space VFX anchors for a combatant's active primary weapon (metres).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WeaponAnchors {
     pub grip_world_pos: [f32; 3],
     pub blade_base_world_pos: [f32; 3],
     pub tip_world_pos: [f32; 3],
+}
+
+/// One live swinging blade's world-space hilt-to-tip positions for this frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BladeSwingSample {
+    pub slot: WeaponSlotKind,
+    pub blade_base_world_pos: [f32; 3],
+    pub tip_world_pos: [f32; 3],
+    pub at_ms: f64,
 }
 
 /// Live world-space bowstring endpoints for an active bow (`top -> nock -> bottom`).
@@ -2547,7 +2565,7 @@ pub struct WeaponTrailSample {
 }
 
 /// Fixed-capacity ring buffer of recent blade positions for one combatant (`MAX_TRAIL_SAMPLES`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct WeaponTrail {
     samples: Vec<WeaponTrailSample>,
 }

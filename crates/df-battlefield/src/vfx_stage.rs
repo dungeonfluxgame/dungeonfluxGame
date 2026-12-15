@@ -27,7 +27,7 @@ use crate::status::{Bearer, BodyLook, PictureLook, Status, add_shadow, add_statu
 use crate::vfx::{MAX_FAMILIES, Shader, VfxManifest};
 use crate::vfx_play::{Aim, Landing, Place, ShotPreview, Staged, StagedArea, VfxPlay};
 use crate::vfx_shapes::{Mask, Paint, SpellAura, SpellCast, VfxVertex, billboard};
-use crate::weapons::BowstringDraw;
+use crate::weapons::{BladeSwingSample, BowstringDraw, WeaponSlotKind};
 use crate::wire::{
     CombatantView, CreatureSize, CueKind, FeedLine, GridView, Side, VFX_MANIFEST_FILE, VfxLogEntry,
     VfxLogReport, VfxPhase, vfx_file_address, vfx_log_address,
@@ -1060,6 +1060,18 @@ impl VfxStage {
                 .map_or(STATUS_FAMILY, String::as_str);
             self.family_colour(self.family(family)).unwrap_or([1.0; 3])
         })
+    }
+
+    /// Records live swinging blade samples (all held blades — one-handed, two-handed, daggers,
+    /// main-hand and off-hand) so `VfxPlay` emits `Mask::Swing` (`swing_mask`) crescent trails.
+    pub fn set_blade_swings(
+        &mut self,
+        swings: &BTreeMap<(String, WeaponSlotKind), BladeSwingSample>,
+    ) {
+        let steel = self.family("steel");
+        for ((id, _), sample) in swings {
+            self.play.record_blade_swing(id, *sample, steel);
+        }
     }
 
     /// Blade exposure is handled by BattleScene once, after camera blur.

@@ -355,6 +355,41 @@ pub fn ribbon(out: &mut Vec<VfxVertex>, points: &[[f32; 3]], half_width: f32, pa
     }
 }
 
+/// A swept blade ribbon through `(blade_base, tip)` world-space pairs (`Expand::Fixed`):
+/// `u` runs along the trail from its oldest tail (`0.0`) to its live head (`1.0`), and `v` runs
+/// across the blade from its inner edge (`0.0`, just past the hilt) through its hot cutting line
+/// (`0.5`, in the fast-moving outer third) to just past its tip (`1.0`), so `Mask::Swing`
+/// (`swing_mask` in `vfx.wgsl`) forms a crescent blade trail automatically scaled to every blade.
+pub fn blade_ribbon(out: &mut Vec<VfxVertex>, edges: &[([f32; 3], [f32; 3])], paint: &Paint) {
+    if edges.len() < 2 {
+        return;
+    }
+    let stretches = (edges.len() - 1) as f32;
+    let span_point = |base: [f32; 3], tip: [f32; 3], share: f32| -> [f32; 3] {
+        std::array::from_fn(|axis| base[axis] + (tip[axis] - base[axis]) * share)
+    };
+    let corner = |position: [f32; 3], u: f32, v: f32| {
+        vertex(position, [0.0; 2], [0.0; 3], Expand::Fixed, [u, v], paint)
+    };
+    for (index, pair) in edges.windows(2).enumerate() {
+        let ((base_a, tip_a), (base_b, tip_b)) = (pair[0], pair[1]);
+        let (u0, u1) = (index as f32 / stretches, (index + 1) as f32 / stretches);
+        let inner_a = span_point(base_a, tip_a, 0.22);
+        let outer_a = span_point(base_a, tip_a, 1.12);
+        let inner_b = span_point(base_b, tip_b, 0.22);
+        let outer_b = span_point(base_b, tip_b, 1.12);
+        quad(
+            out,
+            [
+                corner(inner_a, u0, 0.0),
+                corner(inner_b, u1, 0.0),
+                corner(outer_b, u1, 1.0),
+                corner(outer_a, u0, 1.0),
+            ],
+        );
+    }
+}
+
 /// A flat piece through `corners` (in order round it), u along the first side and v along the
 /// last.
 pub fn decal(out: &mut Vec<VfxVertex>, corners: [[f32; 3]; 4], paint: &Paint) {

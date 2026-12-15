@@ -1095,3 +1095,136 @@ fn sustained_frost_ray_follows_the_hand_even_after_the_initial_flash() {
     }
     let _ = run(&mut play, 2110.);
 }
+
+#[test]
+fn live_blade_swings_emit_swing_mask_for_all_blade_sizes_and_dissolve() {
+    use crate::vfx_shapes::Expand;
+    use crate::weapons::{BladeSwingSample, WeaponSlotKind, is_blade_class};
+    use df_rig::WeaponClass;
+
+    // Closed blade class check covers one-handed blades, two-handed blades, and daggers.
+    assert!(is_blade_class(WeaponClass::OneHandedBlade));
+    assert!(is_blade_class(WeaponClass::TwoHandedBlade));
+    assert!(is_blade_class(WeaponClass::Dagger));
+    assert!(!is_blade_class(WeaponClass::Bow));
+    assert!(!is_blade_class(WeaponClass::Shield));
+    assert!(!is_blade_class(WeaponClass::Staff));
+    assert!(!is_blade_class(WeaponClass::OneHandedHafted));
+
+    // Test dagger (0.28m), one-handed sword (0.85m), and two-handed greatsword (1.25m).
+    for (actor, blade_len_m) in [
+        ("dagger-wielder", 0.28_f32),
+        ("sword-wielder", 0.85),
+        ("greatsword-wielder", 1.25),
+    ] {
+        let mut play = VfxPlay::default();
+        // Slow wind-up drift should not ignite a smear.
+        for step in 0..3 {
+            let t = step as f64 * 16.0;
+            let angle = (step as f32) * 0.01;
+            let (s, c) = angle.sin_cos();
+            play.record_blade_swing(
+                actor,
+                BladeSwingSample {
+                    slot: WeaponSlotKind::MainHand,
+                    blade_base_world_pos: [0.0, 1.2, 0.0],
+                    tip_world_pos: [s * blade_len_m, 1.2, c * blade_len_m],
+                    at_ms: t,
+                },
+                3,
+            );
+        }
+        assert!(
+            play.build(32.0, 16.0).quads.is_empty(),
+            "{actor} slow drift must not emit a swing smear"
+        );
+
+        // Fast slash arc ignites `Mask::Swing` (`swing_mask`) ribbon quads in `Expand::Fixed`.
+        for step in 0..5 {
+            let t = 100.0 + step as f64 * 16.0;
+            let angle = -0.8 + (step as f32) * 0.4;
+            let (s, c) = angle.sin_cos();
+            play.record_blade_swing(
+                actor,
+                BladeSwingSample {
+                    slot: WeaponSlotKind::MainHand,
+                    blade_base_world_pos: [0.0, 1.2, 0.0],
+                    tip_world_pos: [s * blade_len_m, 1.2, c * blade_len_m],
+                    at_ms: t,
+                },
+                3,
+            );
+        }
+        let active = play.build(164.0, 148.0);
+        let swings: Vec<&VfxVertex> = active
+            .quads
+            .iter()
+            .filter(|v| mask_of(v) == Mask::Swing as u32 as f32)
+            .collect();
+        assert!(
+            swings.len() >= 18,
+            "{actor} fast swing emits smooth Mask::Swing ribbon quads (got {})",
+            swings.len()
+        );
+        assert!(
+            swings
+                .iter()
+                .all(|v| v[8] == Expand::Fixed as u32 as f32 && v[11] == 3.0 && v[15] > 0.0),
+            "{actor} ribbon uses world-space Expand::Fixed vertices with steel family"
+        );
+        // Dissolves smoothly after swing stops and cleans up completely.
+        let dissolving = play.build(234.0, 218.0);
+        assert!(
+            dissolving
+                .quads
+                .iter()
+                .any(|v| mask_of(v) == Mask::Swing as u32 as f32 && v[13] > 0.4),
+            "{actor} ribbon dissolves with rising life"
+        );
+        let expired = play.build(320.0, 304.0);
+        assert!(
+            expired.quads.is_empty(),
+            "{actor} ribbon clears after dissolve"
+        );
+        assert!(!play.any());
+    }
+}
+
+#[test]
+fn dual_wielding_blades_emit_independent_trails() {
+    use crate::weapons::{BladeSwingSample, WeaponSlotKind};
+
+    let mut play = VfxPlay::default();
+    for step in 0..4 {
+        let t = 50.0 + step as f64 * 16.0;
+        let x = -0.4 + step as f32 * 0.25;
+        play.record_blade_swing(
+            "rogue",
+            BladeSwingSample {
+                slot: WeaponSlotKind::MainHand,
+                blade_base_world_pos: [x, 1.1, 0.2],
+                tip_world_pos: [x, 1.1, 0.55],
+                at_ms: t,
+            },
+            3,
+        );
+        play.record_blade_swing(
+            "rogue",
+            BladeSwingSample {
+                slot: WeaponSlotKind::OffHand,
+                blade_base_world_pos: [-x, 1.1, -0.2],
+                tip_world_pos: [-x, 1.1, -0.55],
+                at_ms: t,
+            },
+            3,
+        );
+    }
+    let frame = play.build(98.0, 82.0);
+    let swing_quads = frame
+        .quads
+        .iter()
+        .filter(|v| mask_of(v) == Mask::Swing as u32 as f32)
+        .count();
+    // 4 samples -> 3 segments * 3 substeps = 9 quads * 6 verts = 54 verts per blade -> 108 total.
+    assert_eq!(swing_quads, 108);
+}
