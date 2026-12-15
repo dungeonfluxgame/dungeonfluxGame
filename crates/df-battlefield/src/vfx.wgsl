@@ -1209,7 +1209,7 @@ fn shade_piece(kind: u32, shader: u32, family: Family, uv: vec2f, life: f32, see
         let d = length(q)+0.28*(whirl-0.5);
         let shell = falloff(0.38,0.79,d)*falloff(0.77,0.98,length(q));
         let core = falloff(0.11,0.44,d);
-        let light = mix(vec3f(1.84,0.127,0.001),vec3f(5.3,3.93,1.07),core);
+        let light = mix(vec3f(1.42,0.14,0.004),vec3f(3.7,2.85,0.92),core);
         let hot = strength*shell;
         return luminous(light*hot,min(0.96,hot*1.28));
     }
@@ -1267,10 +1267,10 @@ fn shade_piece(kind: u32, shader: u32, family: Family, uv: vec2f, life: f32, see
         var tint = mix(family.edge.rgb, family.core.rgb, heat);
         let energy = shape.x * strength;
         if shader == 0u {
-            tint = mix(vec3f(0.88,0.037,0.002),vec3f(2.9,1.12,0.09),heat*heat);
+            tint = mix(vec3f(0.72,0.04,0.003),vec3f(2.15,0.92,0.12),heat*heat);
         } else if shader == 1u {
-            tint = mix(vec3f(0.03,0.42,1.25),vec3f(0.55,1.50,1.80),heat);
-            return luminous(tint * energy * (1.0 + 0.38 * heat), energy * 0.36);
+            tint = mix(vec3f(0.03,0.38,1.05),vec3f(0.50,1.38,1.58),heat);
+            return luminous(tint * energy * (1.0 + 0.34 * heat), energy * 0.34);
         }
         return luminous(tint * energy * (1.25 + 0.62 * heat), energy * 0.43);
     }

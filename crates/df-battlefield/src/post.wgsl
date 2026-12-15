@@ -107,15 +107,15 @@ fn blur_radius(uv: vec2f, clear: f32) -> f32 {
         let outside = max(max(dice.xy - uv, uv - dice.zw), vec2f(0.0));
         mask = smoothstep(0.0, 12.0, length(outside * size()));
     }
-    let disparity = 1.0 - lens.z * inverse_depth(uv);
+    let disparity = clamp(1.0 - lens.z * inverse_depth(uv), -1.25, 1.0);
     let coc = lens.w * abs(disparity);
-    let limit = mix(4.8, 10.0, clear) * clamp(size().y / 720.0, 0.75, 1.5);
+    let limit = mix(5.5, 14.5, clear) * clamp(size().y / 720.0, 0.75, 1.5);
     // The lens supplies a diameter. A nine-tap Gaussian has sigma
     // close to half its radius, while a disc's sigma is diameter / 4.
-    // Ease into defocus around the focal plane. On the near side retain
-    // enough texture for foot contact, even with the lens on the eyes.
-    let radius = coc * mix(0.26, 0.64, smoothstep(-0.08, 0.48, disparity))
-        * mix(0.64, 1.0, smoothstep(0.02, 0.26, abs(disparity)));
+    // Ease into defocus around the focal plane: keep near-field grass crisp
+    // while opening background bokeh cleanly on f/1.8-2.0 telephoto shots.
+    let radius = coc * mix(0.14, 0.92, smoothstep(-0.08, 0.36, disparity))
+        * mix(0.60, 1.0, smoothstep(0.02, 0.22, abs(disparity)));
     return max(tilt, min(limit, radius) * mask);
 }
 
@@ -310,15 +310,15 @@ fn high_fantasy(x: f32, rgb: vec3f, chroma: vec3f, pigment: f32) -> vec3f {
     let rg = rgb.r - rgb.g;
     let gb = rgb.g - rgb.b;
     let leaf = smoothstep(0.04, 0.30, gb) * (1.0 - smoothstep(0.35, 0.68, rg));
-    let warm_leaf = leaf * smoothstep(-0.10, 0.32, rg);
+    let warm_leaf = leaf * smoothstep(-0.30, 0.12, rg);
     let forest = leaf * smoothstep(0.08, 0.50, -rg);
     let y = black + response * (1.0 - 0.098 * forest - 0.16 * leaf
                                 - 0.06 * warm_leaf * smoothstep(0.35, 0.70, response));
-    // Rotate warm yellow-green grass into deep emerald without pastel blue lift in shade.
-    let chroma_rot = chroma + warm_leaf * vec3f(-0.24, 0.095, -0.015)
-                   + leaf * vec3f(-0.05, 0.025, -0.010);
-    let foliage = mix(vec3f(-0.08, 0.04, -0.008), vec3f(-0.12, 0.055, -0.012),
-                      smoothstep(0.20, 0.68, y));
+    // Rotate yellow-green/olive grass into deep cinema emerald with zero blue lift in shade.
+    let chroma_rot = chroma + warm_leaf * vec3f(-0.28, 0.045, 0.0)
+                   + leaf * vec3f(-0.12, 0.02, 0.0);
+    let foliage = mix(vec3f(-0.14, 0.035, 0.0), vec3f(-0.17, 0.045, 0.012),
+                      smoothstep(0.28, 0.72, y));
     let gold = smoothstep(0.03, 0.32, rg) * smoothstep(-0.04, 0.17, gb)
              * (1.0 - smoothstep(0.45, 0.90, rg - 0.55 * gb))
              * smoothstep(0.28, 0.60, pigment) * (1.0 - leaf);
@@ -330,15 +330,22 @@ fn high_fantasy(x: f32, rgb: vec3f, chroma: vec3f, pigment: f32) -> vec3f {
     let stain = light * (1.0 - 0.76 * pigment) * (1.0 - 0.75 * gold)
               + leaf * foliage
               + gold * (1.0 - silver) * smoothstep(0.035, 0.22, y) * vec3f(0.08,0.018,-0.10);
+    let scene_peak = x * max(rgb.r, max(rgb.g, rgb.b));
+    let hot = max(smoothstep(0.76, 0.98, y), 0.75 * smoothstep(1.10, 3.00, scene_peak));
     let saturation = mix(1.0, 1.18, pigment) * (1.0 - 0.17 * gold)
+                   * (1.0 - 0.14 * warm_leaf)
                    * (1.0 - 0.14 * silver - 0.05 * shadow)
-                   * (1.0 - 0.48 * smoothstep(0.76, 0.98, y));
+                   * (1.0 - 0.52 * hot);
     let dye = chroma_rot * saturation * (y - black) + (stain - dot(stain, LUMA)) * y;
-    // Leave headroom for grain in bright windows. Roll the peak channel
-    // smoothly and scale the others equally to preserve the silver hue.
+    // Roll top peaks smoothly toward 0.985 so saturated spells never clip a flat 255 plateau.
     let result = print_gamut(y, dye);
-    let excess = max(max(result.r, max(result.g, result.b)) - 0.97, 0.0);
-    return result * (1.0 - 1.65 * excess * excess);
+    let peak = max(result.r, max(result.g, result.b));
+    if peak > 0.92 {
+        let excess = peak - 0.92;
+        let rolled = 0.92 + 0.065 * excess / (0.065 + excess);
+        return result * (rolled / peak);
+    }
+    return result;
 }
 
 // Battle and creator prints. Work directly from scene-linear HDR so the stage

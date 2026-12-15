@@ -4895,13 +4895,13 @@ impl ModelStage {
             }
             return;
         }
-        // Keep hardware 4x MSAA active with hysteresis (ON <= 17, OFF > 19 visible actors) plus
-        // a 30-frame (~1 s) hold so wide cuts never flicker AA, and never drop `self.layer`.
+        // Keep hardware 4x MSAA active with hysteresis (ON <= 15, OFF > 18 visible actors) plus
+        // a 30-frame (~1 s) hold so wide cuts never flicker AA while preserving 30 FPS headroom.
         let vis = self.visible_count();
         self.msaa_hold_frames = self.msaa_hold_frames.saturating_add(1);
-        let want_msaa = if vis <= 17 {
+        let want_msaa = if vis <= 15 {
             true
-        } else if vis > 19 {
+        } else if vis > 18 {
             false
         } else {
             self.msaa_active

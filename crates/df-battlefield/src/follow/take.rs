@@ -28,17 +28,17 @@ impl Take {
                     }
                 } else {
                     [
-                        ("duel", 49., 1.9, 0.22, 0.26, 0.32, 0.19, 1700.),
-                        ("counter", 35., 2.3, 0.40, -0.64, -0.30, 0.16, 1760.),
-                        ("shoulder", 45., 2.2, 0.24, 0.73, 0.22, 0.13, 1660.),
-                        ("profile", 57., 2.0, 0.19, -0.18, -0.25, 0.12, 1730.),
+                        ("duel", 62., 1.9, 0.21, 0.26, 0.28, 0.16, 1700.),
+                        ("counter", 44., 2.1, 0.34, -0.60, -0.26, 0.14, 1760.),
+                        ("shoulder", 74., 1.8, 0.17, 0.70, 0.18, 0.11, 1660.),
+                        ("profile", 70., 1.9, 0.17, -0.18, -0.22, 0.11, 1730.),
                     ][index]
                 }
             }
-            Subject::Area { .. } => ("crane", 36., 5.6, 0.56, 0., 0.12, 0.07, 2250.),
-            Subject::Move { .. } => ("track", 41., 3.5, 0.31, 0., -0.13, 0.05, 1400.),
-            Subject::Idle(_) if index == 0 => ("establish", 26., 5.6, 0.77, 0., 0.22, 0.18, 3400.),
-            Subject::Idle(_) => ("portrait", 44., 2.2, 0.32, 0., -0.23, 0.10, 3000.),
+            Subject::Area { .. } => ("crane", 32., 6.3, 0.56, 0., 0.12, 0.07, 2250.),
+            Subject::Move { .. } => ("track", 44., 3.2, 0.30, 0., -0.13, 0.05, 1400.),
+            Subject::Idle(_) if index == 0 => ("establish", 27., 7.1, 0.54, 0., 0.20, 0.14, 3400.),
+            Subject::Idle(_) => ("portrait", 65., 2.0, 0.24, 0., -0.18, 0.09, 3000.),
         };
         // 36 mm wide gate cropped to 16:9. Keep the vertical gate on narrow viewports.
         Self {
@@ -75,28 +75,21 @@ impl Take {
             (p.turn - self.turn).abs() < 0.37 || (p.pitch - self.pitch).abs() < 0.085
         });
         if critical {
-            if previous.is_some_and(|p| p.name == "low") {
-                Self {
-                    name: "cross",
-                    fov: 2. * (10.125_f32 / 52.).atan(),
-                    aperture: 2.0,
-                    pitch: 0.20,
-                    turn: -0.48,
-                    arc: -0.14,
-                    approach: 0.12,
-                    duration_ms: 1340.,
-                }
-            } else {
-                Self {
-                    name: "low",
-                    fov: 2. * (10.125_f32 / 35.).atan(),
-                    aperture: 2.0,
-                    pitch: 0.165,
-                    turn: 0.19,
-                    arc: 0.11,
-                    approach: 0.12,
-                    duration_ms: 1340.,
-                }
+            let (name, mm, aperture, pitch, turn, arc) = match previous.map(|p| p.name) {
+                Some("low") => ("cross", 58., 2.0, 0.21, -0.46, -0.14),
+                Some("cross") => ("ots_crit", 76., 1.8, 0.18, 0.62, 0.12),
+                Some("ots_crit") => ("profile_crit", 68., 1.9, 0.24, -0.18, -0.12),
+                _ => ("low", 36., 2.0, 0.17, 0.20, 0.11),
+            };
+            Self {
+                name,
+                fov: 2. * (10.125_f32 / mm).atan(),
+                aperture,
+                pitch,
+                turn,
+                arc,
+                approach: 0.11,
+                duration_ms: 1340.,
             }
         } else if repeated {
             let low = previous.is_some_and(|prev| prev.pitch > 0.33);
@@ -168,14 +161,14 @@ impl Take {
     pub fn close_exchange(previous: Option<Self>) -> Self {
         let second = previous.is_some_and(|t| t.name == "engage");
         let (name, mm, pitch, turn, arc) = if second {
-            ("answer", 61., 0.295, 0.015, 0.155)
+            ("answer", 78., 0.22, 0.015, 0.14)
         } else {
-            ("engage", 42., 0.535, -0.285, -0.24)
+            ("engage", 48., 0.42, -0.285, -0.22)
         };
         Self {
             name,
             fov: 2. * (10.125_f32 / mm).atan(),
-            aperture: if second { 2.8 } else { 2.2 },
+            aperture: if second { 1.8 } else { 2.1 },
             pitch,
             turn,
             arc,
@@ -258,16 +251,16 @@ impl Take {
         let (mm, pitch, turn, arc) = if reply {
             // The raised head of a heavy prop sweeps across the face
             // at a steep pitch. Stay below that line through the windup.
-            (49., 0.255, 0.52, 0.13)
+            (64., 0.23, 0.52, 0.12)
         } else {
             // See between the raised wrists before the edge comes
             // around. A stronger turn stacks one hand over the other.
-            (56., 0.180, -0.105, 0.23)
+            (72., 0.175, -0.105, 0.18)
         };
         Self {
             name: if reply { "second_cut" } else { "shoulder" },
             fov: 2. * (10.125_f32 / mm).atan(),
-            aperture: if reply { 2.4 } else { 2.0 },
+            aperture: if reply { 2.0 } else { 1.8 },
             pitch,
             turn,
             arc,
@@ -281,7 +274,7 @@ impl Take {
         let (name, mm, aperture, pitch, duration_ms) = if victory {
             ("victory", 47., 2.8, VICTORY_PITCH - 0.28, 4700.)
         } else {
-            ("landing", 42., 2.8, 0.42, 765.)
+            ("landing", 58., 2.0, 0.30, 765.)
         };
         Self {
             name,
@@ -368,7 +361,7 @@ impl Take {
             "parry" => 0.26,
             _ if self.unequal_pair() => 0.44,
             "engage" | "answer" => 0.48,
-            "counter" | "cross" | "shoulder" | "second_cut" => 0.43,
+            "counter" | "cross" | "ots_crit" | "profile_crit" | "shoulder" | "second_cut" => 0.43,
             _ => 0.,
         }
     }
@@ -436,7 +429,7 @@ impl Take {
             pose.distance_m += 0.29 * shift;
             0.065
         } else {
-            0.009
+            0.032
         };
         pose.target =
             std::array::from_fn(|i| pose.target[i] + (rise * up[i] - 0.030 * right[i]) * shift);
@@ -464,7 +457,7 @@ impl Take {
                     .filter(|f| {
                         [f.head(), f.feet].iter().any(|&p| {
                             close
-                                .project(p, self.fov * (1. - 0.28 * self.impact_strength()), aspect)
+                                .project(p, self.fov * (1. - 0.16 * self.impact_strength()), aspect)
                                 .is_none_or(|[x, y]| {
                                     let (u, v) = (0.5 + x * 0.5, 0.5 - y * 0.5);
                                     u < frame.left + 0.04
@@ -1000,11 +993,11 @@ impl Coverage {
 
     pub fn take(self) -> Take {
         let (name, mm, aperture, pitch, arc, duration_ms) = match self {
-            Self::Pass => ("pass", 39., 4.0, 0.18, 0.24, 1060.),
-            Self::Draw => ("draw", 62., 2.2, 0.175, 0.17, 1330.),
-            Self::Bow => ("draw", 54., 3.2, 0.135, 0.11, 1420.),
-            Self::BowReturn => ("draw", 69., 2.5, 0.24, -0.14, 1210.),
-            Self::Receive => ("receive", 47., 2.5, 0.26, -0.13, 1300.),
+            Self::Pass => ("pass", 39., 4.0, 0.18, 0.20, 1750.),
+            Self::Draw => ("draw", 72., 1.9, 0.175, 0.15, 1330.),
+            Self::Bow => ("draw", 64., 2.2, 0.145, 0.11, 1420.),
+            Self::BowReturn => ("draw", 82., 2.0, 0.22, -0.14, 1210.),
+            Self::Receive => ("receive", 56., 2.2, 0.24, -0.13, 1300.),
         };
         Take {
             name,

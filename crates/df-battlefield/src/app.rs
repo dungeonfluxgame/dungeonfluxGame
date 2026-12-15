@@ -825,8 +825,8 @@ impl PlannedShot {
                 // the reaction and the next die. Headroom limits the crop.
                 pose = take.impact_pose(pose, now_ms - contact);
                 let punch = take.impact_zoom(now_ms - contact) * take.impact_strength();
-                fov *= 1. - 0.28 * punch;
-                aperture += 0.55 * punch;
+                fov *= 1. - 0.16 * punch;
+                aperture += 0.40 * punch;
             }
         }
         camera.fov = self.lens_from[0] + (fov - self.lens_from[0]) * zoom;
@@ -4681,7 +4681,7 @@ impl App {
                 .and_then(|b| b.feed.iter().find(|l| l.seq == seq))
                 .and_then(|l| l.cue.as_ref())
                 .is_some_and(|c| c.spell.is_some());
-            let track = !magic && aspect >= 1.2 && impact - release >= 480. && crossing >= 7.;
+            let track = !magic && aspect >= 1.2 && impact - release >= 860. && crossing >= 11.;
             let mut angle = if track && now_ms >= release {
                 if now_ms < impact - follow::Coverage::reverse_lead(release, impact) {
                     follow::Coverage::Pass
@@ -4877,7 +4877,12 @@ impl App {
         } else if focus == Focus::Follow && !overview {
             let (subject_key, subject) = subject?;
             let mut room = self.camera_room(css, Some(subject));
-            room.frame.top = room.frame.top.max(0.125);
+            let top_pad = if matches!(subject, Subject::TwoShot { .. }) {
+                0.165
+            } else {
+                0.125
+            };
+            room.frame.top = room.frame.top.max(top_pad);
             room.frame.bottom = room.frame.bottom.min(0.90);
             let others = self.bystanders(subject, now_ms);
             if let (Some((angle, _)), Subject::TwoShot { actor, target }) = (flight, subject) {
@@ -5041,13 +5046,14 @@ impl App {
                         take.melee(critical, last)
                     };
                 }
-                // Compose against the same cast the renderer actually shows.
-                // Hidden extras otherwise force both cuts to the same overhead view.
-                let visible = if take.impact_strength() > 0. {
-                    &[][..]
+                // Compose against the same solid cast the renderer actually shows: normal-sized
+                // bystanders (<= 2.0 m) stay opaque in-frame, so include them in melee framing.
+                let solid_others: Vec<_> = if take.impact_strength() > 0. {
+                    others.iter().copied().filter(|f| f.height_m <= 2.0).collect()
                 } else {
-                    &others[..]
+                    others.clone()
                 };
+                let visible = &solid_others[..];
                 let yaw_from = if let Subject::TwoShot { actor, target } = subject
                     && let Some(plan) = previous
                     && let Some(partner) = plan.fall_partner.as_deref()
@@ -5227,7 +5233,8 @@ impl App {
                 || flight.is_some()
                 || victory
                 || landing
-                || (self.dice.focus().is_none()
+                || ((self.dice.focus().is_none()
+                    || follow::Take::requires_cut(self.camera.pose(), start))
                     && follow::Take::requires_cut(self.camera.pose(), start)))
         {
             self.director.cut(now_ms);
@@ -6530,7 +6537,33 @@ impl App {
             && self
                 .exchange
                 .continues_roll(stage_ms, attack.or_else(|| self.dice.damage_source()));
+        let dramatic_take = self
+            .planned_shot
+            .as_ref()
+            .and_then(|p| p.take)
+            .is_some_and(|t| {
+                matches!(
+                    t.name,
+                    "low"
+                        | "cross"
+                        | "ots_crit"
+                        | "profile_crit"
+                        | "duel"
+                        | "counter"
+                        | "shoulder"
+                        | "second_cut"
+                        | "profile"
+                        | "parry"
+                        | "engage"
+                        | "answer"
+                        | "pass"
+                        | "receive"
+                        | "landing"
+                        | "crane"
+                )
+            });
         let letterbox = (reacting || continuing || self.exchange.letterbox(stage_ms))
+            && dramatic_take
             && self.gallery.is_none()
             && !self.intro.is_playing()
             && self

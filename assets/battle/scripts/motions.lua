@@ -372,10 +372,13 @@ local function unarmed_contest(seq, payload, history, action_kind)
         -- and align onset to the attacker's shove contact via extra_hit.delay_ms.
         local extra_hit = { event = seq, target = payload.who,
             delay_ms = blow and blow.release_ms or nil }
-        local pushed = { { move = "stagger", direction = "front" },
-            { move = "flinch", direction = "front" } }
-        if not varied(history, payload.target, class_held, pushed, extra_hit, nil) then
-            varied(history, payload.target, nil, pushed, extra_hit, nil)
+        local pushed_heavy = { { move = "stagger", direction = "front" } }
+        local pushed_light = { { move = "flinch", direction = "front" } }
+        if not (varied(history, payload.target, class_held, pushed_heavy, extra_hit, nil)
+            or varied(history, payload.target, nil, pushed_heavy, extra_hit, nil)
+            or varied(history, payload.target, class_held, pushed_light, extra_hit, nil))
+        then
+            varied(history, payload.target, nil, pushed_light, extra_hit, nil)
         end
     end
 end
@@ -419,14 +422,18 @@ function HANDLERS.damage(seq, payload, blows, history)
             if uses_humanoid_rig(tv) then
                 local cls = host.motion.weapon_class(payload.target)
                 local shield_first = { { move = "shield_block" } }
-                local defend = { { move = "shield_block" }, { move = "brace" }, { move = "parry" } }
+                local brace_only = { { move = "brace" } }
+                local parry_only = { { move = "parry" } }
                 local fallback = { { move = "flinch", direction = "front" } }
                 local extra_brace = { event = seq, target = payload.source, delay_ms = aoe_delay(tv) }
-                local cued = (tv.info and tv.info.shield
-                        and varied(history, payload.target, "shield", shield_first, extra_brace, nil))
-                    or varied(history, payload.target, cls, defend, extra_brace, nil)
-                    or varied(history, payload.target, "shield", defend, extra_brace, nil)
-                    or varied(history, payload.target, nil, defend, extra_brace, nil)
+                local has_shield = tv.stats and tv.stats.shield
+                local cued = (has_shield
+                        and (varied(history, payload.target, "shield", shield_first, extra_brace, nil)
+                            or varied(history, payload.target, cls, shield_first, extra_brace, nil)))
+                    or varied(history, payload.target, cls, brace_only, extra_brace, nil)
+                    or varied(history, payload.target, nil, brace_only, extra_brace, nil)
+                    or varied(history, payload.target, cls, parry_only, extra_brace, nil)
+                    or varied(history, payload.target, nil, parry_only, extra_brace, nil)
                 if not cued then
                     if not varied(history, payload.target, cls, fallback, extra_brace, nil) then
                         varied(history, payload.target, nil, fallback, extra_brace, nil)

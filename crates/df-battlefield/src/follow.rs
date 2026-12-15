@@ -1238,13 +1238,13 @@ pub fn compose_take(
                 let obstructed = others
                     .iter()
                     .any(|o| crosses_action(o, &filmed, &shot, view));
-                // Keep a third face out of the lower centre of a low two-shot.
+                // Keep a third face out of the centre/foreground of melee two-shots.
                 let intrudes = others.iter().any(|other| {
                     screen_box(other, &shot, view).is_some_and(|b| {
-                        b.depth < shot.distance_m * 0.86
+                        b.depth < shot.distance_m * 0.92
                             && b.max[1] > -0.84
-                            && b.min[0] < 0.26
-                            && b.max[0] > -0.62
+                            && b.min[0] < 0.45
+                            && b.max[0] > -0.65
                     })
                 });
                 let target_size = figure_share(target, &shot, view.0, view.1);
@@ -1278,7 +1278,7 @@ pub fn compose_take(
                         0
                     }
                     + 42 * usize::from(obstructed)
-                    + 36 * usize::from(intrudes)
+                    + 180 * usize::from(intrudes)
                     + 90 * usize::from(flip)
                     + ((turn - take.turn).abs() * if take.contact_angle() { 150. } else { 24. }
                         + (shot.pitch - take.pitch).abs() * height_penalty
@@ -1287,11 +1287,25 @@ pub fn compose_take(
             (Some(_), Subject::Move { walker, ahead }) => {
                 let angle = (ahead[0] - walker.feet[0]).atan2(ahead[2] - walker.feet[2]);
                 let across = (angle - shot.yaw).sin().abs();
+                let flip_cost = if wrapped(shot.yaw - yaw_now).abs() > 1.92 {
+                    250
+                } else {
+                    0
+                };
                 // A three-quarter profile keeps heel strikes visible against
                 // the floor. Keep alternate angles for obstructed paths.
-                16 * room.scenery.edges(shot, view) + ((0.94 - across).abs() * 58.) as usize
+                flip_cost
+                    + 16 * room.scenery.edges(shot, view)
+                    + ((0.94 - across).abs() * 58.) as usize
             }
-            (Some(_), _) => 16 * room.scenery.edges(shot, view),
+            (Some(_), _) => {
+                let flip_cost = if wrapped(shot.yaw - yaw_now).abs() > 1.92 {
+                    250
+                } else {
+                    0
+                };
+                flip_cost + 16 * room.scenery.edges(shot, view)
+            }
             _ => 0,
         };
         // A short target can be hidden by a neighbour's gear even if their
