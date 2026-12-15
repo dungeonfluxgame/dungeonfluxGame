@@ -106,7 +106,7 @@ pub struct Pictures {
 /// Number of progressive HDR bloom pyramid levels (1/2 -> 1/4 -> 1/8 -> 1/16 -> 1/32).
 const BLOOM_LEVELS: usize = 5;
 /// Default cinema bloom composite intensity (subtle photographic halation around HDR highlights).
-const DEFAULT_BLOOM_STRENGTH: f32 = 0.18;
+const DEFAULT_BLOOM_STRENGTH: f32 = 0.14;
 /// Default linear HDR luminance threshold where soft-knee bloom begins.
 const DEFAULT_BLOOM_THRESHOLD: f32 = 1.35;
 

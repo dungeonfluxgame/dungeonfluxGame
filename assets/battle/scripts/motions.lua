@@ -378,22 +378,16 @@ function HANDLERS.shove(seq, payload, _, history)
     unarmed_contest(seq, payload, history, "shove")
 end
 
+function HANDLERS.stone_endurance(_, payload, blows)
+    if (payload.reduced or 0) > 0 and payload.who then
+        blows._reduced = blows._reduced or {}
+        blows._reduced[payload.who] = true
+    end
+end
+
 -- Damage: a flinch or a stagger from the side the blow came from, or the fall at 0 hit points.
 function HANDLERS.damage(seq, payload, blows, history)
     if not payload.target then return end
-    if (payload.total or 0) <= 0 then
-        -- When a reaction (e.g. Stone's Endurance) absorbs an incoming blow down to 0, still cue a
-        -- crisp brace/block so the defender visibly answers the blast instead of standing frozen.
-        if (payload.reduced or 0) > 0 and standing(payload.target) then
-            local cls = host.motion.weapon_class(payload.target)
-            local brace = { { move = "block" }, { move = "parry" }, { move = "flinch", direction = "front" } }
-            varied(history, payload.target, cls, brace, { event = seq, target = payload.source }, nil)
-        end
-        return
-    end
-    if not uses_humanoid_rig(view_of(payload.target)) then return end
-    local class = host.motion.weapon_class(payload.target)
-    local before, after = payload.hp_before or 0, payload.hp_after or 0
     local function aoe_delay(target_view)
         if not blows._spell_area or not target_view or not target_view.pos then return nil end
         local cx, cy = blows._blast_col, blows._blast_row
@@ -404,6 +398,28 @@ function HANDLERS.damage(seq, payload, blows, history)
         local rel = math.max(0, dist - (blows._blast_min_dist or 0))
         return math.min(math.floor(rel * 45), 180)
     end
+    if (payload.total or 0) <= 0 then
+        -- When a reaction (e.g. Stone's Endurance) absorbs an incoming blow down to 0, still cue a
+        -- crisp brace/block so the defender visibly answers the blast instead of hitting fallback.
+        local absorbed = (payload.reduced or 0) > 0
+            or (blows._reduced and blows._reduced[payload.target])
+        if absorbed and blows._reduced then blows._reduced[payload.target] = nil end
+        if absorbed and standing(payload.target) then
+            local tv = view_of(payload.target)
+            if uses_humanoid_rig(tv) then
+                local cls = host.motion.weapon_class(payload.target)
+                local brace = { { move = "block" }, { move = "parry" }, { move = "flinch", direction = "front" } }
+                local extra_brace = { event = seq, target = payload.source, delay_ms = aoe_delay(tv) }
+                if not varied(history, payload.target, cls, brace, extra_brace, nil) then
+                    varied(history, payload.target, nil, brace, extra_brace, nil)
+                end
+            end
+        end
+        return
+    end
+    if not uses_humanoid_rig(view_of(payload.target)) then return end
+    local class = host.motion.weapon_class(payload.target)
+    local before, after = payload.hp_before or 0, payload.hp_after or 0
     if after <= 0 then
         if before <= 0 then return end
         local target_view = view_of(payload.target)
@@ -469,6 +485,7 @@ end
 
 -- A cast: a move picked by the spell's own data.
 function HANDLERS.spell_cast(seq, payload, blows, history)
+    blows._spell_area = false
     if not payload.caster or not payload.spell then return end
     if not uses_humanoid_rig(view_of(payload.caster)) then return end
     local spell = require("data.spells")[payload.spell]

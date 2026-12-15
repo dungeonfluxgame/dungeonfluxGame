@@ -147,7 +147,7 @@ fn blur_radius(uv: vec2f, clear: f32) -> f32 {
 // --- 5-level Physical Jimenez HDR Cinema Bloom Pyramid (Karis-weighted) ---
 
 fn bloom_sample(uv: vec2f) -> vec3f {
-    return clamp(textureSampleLevel(source, smooth_sampler, uv, 0.0).rgb, vec3f(0.0), vec3f(24.0));
+    return clamp(textureSampleLevel(source, smooth_sampler, uv, 0.0).rgb, vec3f(0.0), vec3f(9.0));
 }
 
 fn karis_weight(c: vec3f) -> f32 {
@@ -155,7 +155,7 @@ fn karis_weight(c: vec3f) -> f32 {
 }
 
 fn soft_threshold(c: vec3f, threshold: f32) -> vec3f {
-    let knee = 0.55;
+    let knee = 0.25;
     let br = max(c.r, max(c.g, c.b));
     let soft = clamp(br - (threshold - knee), 0.0, 2.0 * knee);
     let rq = (soft * soft) / max(4.0 * knee, 1e-4);
@@ -305,19 +305,20 @@ fn print_gamut(y: f32, chroma: vec3f) -> vec3f {
 // toward silver. Keep warmth local to bronze, skin and golden light.
 fn high_fantasy(x: f32, rgb: vec3f, chroma: vec3f, pigment: f32) -> vec3f {
     let black = 0.0004;
-    let t = x * (0.64 + 0.44 * smoothstep(0.06, 0.48, x));
+    let t = x * (0.56 + 0.30 * smoothstep(0.06, 0.55, x));
     let response = t * (0.13 + 6.2 * t) / (1.0 + 1.12 * t + 6.00 * t * t);
     let rg = rgb.r - rgb.g;
     let gb = rgb.g - rgb.b;
-    let leaf = smoothstep(0.10, 0.45, gb) * (1.0 - smoothstep(0.18, 0.42, rg));
+    let leaf = smoothstep(0.05, 0.32, gb) * (1.0 - smoothstep(0.26, 0.54, rg));
     let forest = leaf * smoothstep(0.08, 0.50, -rg);
-    let y = black + response * (1.0 - 0.098 * forest - 0.16 * leaf);
-    // Rotate sunlit straw-yellow meadow chroma explicitly into rich emerald (strong -R, +G, +B).
-    let chroma_rot = chroma + leaf * vec3f(-0.185, 0.055, 0.055);
-    let foliage = mix(vec3f(-0.12,0.04,0.06), vec3f(-0.14,0.05,0.07),
+    let y = black + response * (1.0 - 0.098 * forest - 0.14 * leaf);
+    // Rotate sunlit meadow chroma into deep, uniform emerald without pastel blue lift.
+    let chroma_rot = chroma + leaf * vec3f(-0.20, 0.06, 0.025);
+    let foliage = mix(vec3f(-0.12,0.04,0.02), vec3f(-0.15,0.055,0.02),
                       smoothstep(0.20, 0.68, y));
     let gold = smoothstep(0.03, 0.32, rg) * smoothstep(-0.04, 0.17, gb)
-             * (1.0 - smoothstep(0.45, 0.90, rg - 0.55 * gb)) * (1.0 - leaf);
+             * (1.0 - smoothstep(0.45, 0.90, rg - 0.55 * gb))
+             * smoothstep(0.28, 0.60, pigment) * (1.0 - leaf);
     let shadow = 1.0 - smoothstep(0.012, 0.14, y);
     let silver = smoothstep(0.43, 0.81, y);
     let sun = smoothstep(0.065, 0.37, y) * (1.0 - silver) * (1.0 - leaf);

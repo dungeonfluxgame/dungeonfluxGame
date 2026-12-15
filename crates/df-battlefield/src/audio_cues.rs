@@ -749,9 +749,9 @@ impl CueDirector {
                     if let Some(family) = self.manifest.families.get(&facts.family) {
                         let area = family.area.clone();
                         // Align area-spell detonation boom with the expanding burst ring
-                        // (~120 ms after release launch) so sound never precedes the blast.
+                        // (~30 ms after release launch) so sound lands within 1-2 frames of flash.
                         let mut detonation = landing.clone();
-                        detonation.at_ms += 120.0;
+                        detonation.at_ms += 30.0;
                         self.landed(&area, &detonation, at, 0.0, "release");
                     }
                 }

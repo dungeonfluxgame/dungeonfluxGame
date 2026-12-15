@@ -4891,9 +4891,9 @@ impl ModelStage {
             }
             return;
         }
-        // Keep hardware 4x MSAA active on close/medium hero takes (<= 14 visible actors) at
+        // Keep hardware 4x MSAA active on close/medium-wide takes (<= 17 visible actors) at
         // full 1080p, and never drop `self.layer` on wide-shot bypass to prevent buffer churn.
-        if self.aa_mode() == AaMode::Off || self.visible_count() > 14 {
+        if self.aa_mode() == AaMode::Off || self.visible_count() > 17 {
             let mut pass = begin_scene_pass(encoder, "battlefield models", targets);
             pass.set_pipeline(&self.pipeline);
             self.draw_figures(&mut pass);
