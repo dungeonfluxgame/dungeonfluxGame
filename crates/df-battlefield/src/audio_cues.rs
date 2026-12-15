@@ -167,7 +167,7 @@ pub const SAME_SOUND_GAP_MS: f64 = 45.0;
 pub fn most_voices(bus: Bus) -> usize {
     match bus {
         Bus::Sfx => 14,
-        Bus::Voice => 6,
+        Bus::Voice => 8,
         Bus::Ui => 3,
         Bus::Ambience => 3,
         Bus::Music => 4,

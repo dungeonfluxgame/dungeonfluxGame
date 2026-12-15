@@ -108,7 +108,7 @@ const BLOOM_LEVELS: usize = 5;
 /// Default cinema bloom composite intensity (subtle photographic halation around HDR highlights).
 const DEFAULT_BLOOM_STRENGTH: f32 = 0.18;
 /// Default linear HDR luminance threshold where soft-knee bloom begins.
-const DEFAULT_BLOOM_THRESHOLD: f32 = 1.05;
+const DEFAULT_BLOOM_THRESHOLD: f32 = 1.35;
 
 /// The pass's pictures at one size.
 struct Targets {

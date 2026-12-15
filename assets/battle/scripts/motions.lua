@@ -277,6 +277,7 @@ local HANDLERS = {}
 -- An attack: the attacker's blow, and on a miss the target's answer, begun so that its evasion
 -- peaks as the blow lands. A spell's attack was shown by its cast.
 function HANDLERS.attack_roll(seq, payload, blows, history)
+    blows._spell_area = false
     if not payload.attacker then return end
     if payload.spell then
         -- A spell's cast already animates the caster; on a missed spell attack, still have the
@@ -379,7 +380,17 @@ end
 
 -- Damage: a flinch or a stagger from the side the blow came from, or the fall at 0 hit points.
 function HANDLERS.damage(seq, payload, blows, history)
-    if not payload.target or (payload.total or 0) <= 0 then return end
+    if not payload.target then return end
+    if (payload.total or 0) <= 0 then
+        -- When a reaction (e.g. Stone's Endurance) absorbs an incoming blow down to 0, still cue a
+        -- crisp brace/block so the defender visibly answers the blast instead of standing frozen.
+        if (payload.reduced or 0) > 0 and standing(payload.target) then
+            local cls = host.motion.weapon_class(payload.target)
+            local brace = { { move = "block" }, { move = "parry" }, { move = "flinch", direction = "front" } }
+            varied(history, payload.target, cls, brace, { event = seq, target = payload.source }, nil)
+        end
+        return
+    end
     if not uses_humanoid_rig(view_of(payload.target)) then return end
     local class = host.motion.weapon_class(payload.target)
     local before, after = payload.hp_before or 0, payload.hp_after or 0
@@ -462,10 +473,13 @@ function HANDLERS.spell_cast(seq, payload, blows, history)
     if not uses_humanoid_rig(view_of(payload.caster)) then return end
     local spell = require("data.spells")[payload.spell]
     if type(spell) ~= "table" then return end
+    blows._spell_area = spell.area ~= nil
     if spell.area ~= nil then
-        blows._spell_area = true
         local cx, cy = nil, nil
-        if type(payload.point) == "table" and payload.point.col and payload.point.row then
+        if spell.range == "self" then
+            local cv = view_of(payload.caster)
+            if cv and cv.pos then cx, cy = cv.pos.col, cv.pos.row end
+        elseif type(payload.point) == "table" and payload.point.col and payload.point.row then
             cx, cy = payload.point.col, payload.point.row
         elseif type(payload.center) == "table" and payload.center.col and payload.center.row then
             cx, cy = payload.center.col, payload.center.row

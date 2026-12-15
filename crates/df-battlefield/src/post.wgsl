@@ -305,15 +305,16 @@ fn print_gamut(y: f32, chroma: vec3f) -> vec3f {
 // toward silver. Keep warmth local to bronze, skin and golden light.
 fn high_fantasy(x: f32, rgb: vec3f, chroma: vec3f, pigment: f32) -> vec3f {
     let black = 0.0004;
-    let t = x * (0.72 + 0.36 * smoothstep(0.06, 0.45, x));
-    let response = t * (0.14 + 5.8 * t) / (1.0 + 1.08 * t + 5.75 * t * t);
+    let t = x * (0.64 + 0.44 * smoothstep(0.06, 0.48, x));
+    let response = t * (0.13 + 6.2 * t) / (1.0 + 1.12 * t + 6.00 * t * t);
     let rg = rgb.r - rgb.g;
     let gb = rgb.g - rgb.b;
-    let leaf = smoothstep(0.12, 0.50, gb) * (1.0 - smoothstep(0.10, 0.32, rg));
+    let leaf = smoothstep(0.10, 0.45, gb) * (1.0 - smoothstep(0.18, 0.42, rg));
     let forest = leaf * smoothstep(0.08, 0.50, -rg);
-    let y = black + response * (1.0 - 0.098 * forest - 0.14 * leaf);
-    // Shift both shaded and sunlit meadow foliage into rich emerald with non-negative blue.
-    let foliage = mix(vec3f(-0.14,0.05,0.04), vec3f(-0.17,0.095,0.015),
+    let y = black + response * (1.0 - 0.098 * forest - 0.16 * leaf);
+    // Rotate sunlit straw-yellow meadow chroma explicitly into rich emerald (strong -R, +G, +B).
+    let chroma_rot = chroma + leaf * vec3f(-0.185, 0.055, 0.055);
+    let foliage = mix(vec3f(-0.12,0.04,0.06), vec3f(-0.14,0.05,0.07),
                       smoothstep(0.20, 0.68, y));
     let gold = smoothstep(0.03, 0.32, rg) * smoothstep(-0.04, 0.17, gb)
              * (1.0 - smoothstep(0.45, 0.90, rg - 0.55 * gb)) * (1.0 - leaf);
@@ -325,9 +326,9 @@ fn high_fantasy(x: f32, rgb: vec3f, chroma: vec3f, pigment: f32) -> vec3f {
     let stain = light * (1.0 - 0.76 * pigment) * (1.0 - 0.75 * gold)
               + leaf * foliage
               + gold * (1.0 - silver) * smoothstep(0.035, 0.22, y) * vec3f(0.08,0.018,-0.10);
-    let saturation = mix(1.0, 1.18, pigment) * (1.0 - 0.17 * gold + 0.12 * leaf)
+    let saturation = mix(1.0, 1.18, pigment) * (1.0 - 0.17 * gold)
                    * (1.0 - 0.14 * silver - 0.05 * shadow);
-    let dye = chroma * saturation * (y - black) + (stain - dot(stain, LUMA)) * y;
+    let dye = chroma_rot * saturation * (y - black) + (stain - dot(stain, LUMA)) * y;
     // Leave headroom for grain in bright windows. Roll the peak channel
     // smoothly and scale the others equally to preserve the silver hue.
     let result = print_gamut(y, dye);
@@ -488,7 +489,7 @@ fn patina(colour_in: vec3f, uv: vec2f, clear: f32) -> vec3f {
     let aspect = size().x / max(size().y, 1.0);
     let reach = length(vec2f(aspect, 1.0) * 0.5);
     let corner = length((uv - vec2f(0.5)) * vec2f(aspect, 1.0)) / reach;
-    let depth = clamp(look.patina_amounts.w + look.patina_edge.w, 0.0, 1.0);
+    let depth = clamp(look.patina_edge.w, 0.0, 1.0);
     let edge = smoothstep(0.35, 1.0, corner) * depth;
     return colour * mix(vec3f(1.0), look.patina_edge.xyz, edge) * (1.0 - 0.6 * edge);
 }
@@ -548,7 +549,7 @@ fn smooth_scene_edge(uv: vec2f, centre: vec3f) -> vec3f {
     let wide = mix(pair, far_pair, 0.36);
     let value = edge_light(wide);
     let filtered = select(pair, wide, value >= low && value <= high);
-    let bend = smoothstep(0.08, 0.55, minor / contrast);
+    let bend = smoothstep(0.01, 0.35, minor / contrast);
     let confidence = smoothstep(threshold, 2.0 * threshold, contrast);
     let limit = min(1.0, 0.32 * contrast / max(0.001, abs(edge_light(filtered) - m)));
     return mix(centre, filtered, look.film.z * confidence * bend * limit);
