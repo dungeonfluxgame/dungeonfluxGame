@@ -61,11 +61,12 @@ fn invalid(cause: HoldCause) -> RigError {
 /// time; `wanted` itself on the first frame (`from` is `None`) and after a jump in time.
 fn eased(from: Option<f32>, wanted: f32, most_per_s: f32, dt_s: f32) -> f32 {
     match from {
-        Some(from) if dt_s.abs() <= MOST_EASED_STEP_S => {
-            let most = most_per_s * dt_s.abs();
+        Some(from) if dt_s.is_finite() && dt_s.abs() > 0.0 => {
+            let most = most_per_s * dt_s.abs().min(MOST_EASED_STEP_S);
             from + (wanted - from).clamp(-most, most)
         }
-        _ => wanted,
+        Some(from) => from,
+        None => wanted,
     }
 }
 

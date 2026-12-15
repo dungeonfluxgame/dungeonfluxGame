@@ -232,9 +232,9 @@ function M.resolve_condition_drop(seq, condition)
     end
     if condition == "paralyzed" or condition == "petrified" then
         return {
-            { move = "restrained", priority = 1, loop = true },
-            { move = "stunned", priority = 2, loop = true },
-            { move = "stagger_front", priority = 3, loop = true },
+            { move = "stunned", priority = 1, loop = true },
+            { move = "stagger_front", priority = 2, loop = true },
+            { move = "restrained", priority = 3, loop = true },
         }
     end
     if condition == "stunned" then

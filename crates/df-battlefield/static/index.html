@@ -1476,19 +1476,6 @@
   </svg>
   <span>Preparing the battlefield…</span>
 </div>
-<script>
-if (typeof PerformanceObserver !== 'undefined') {
-  try {
-    new PerformanceObserver((list) => {
-      for (const e of list.getEntries()) {
-        if (e.duration >= 80) {
-          console.info(`BATTLE longtask start=${e.startTime.toFixed(1)} dur=${e.duration.toFixed(1)} name=${e.name}`);
-        }
-      }
-    }).observe({ type: 'longtask', buffered: true });
-  } catch (_) {}
-}
-</script>
-<script type="module" src="./pkg/battle-boot.js?v=audioscape-271"></script>
+<script type="module" src="./pkg/battle-boot.js?v=audioscape-272"></script>
 </body>
 </html>

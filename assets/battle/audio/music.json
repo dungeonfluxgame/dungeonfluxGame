@@ -16,8 +16,8 @@
     "momentum_deadband_permille": 40
   },
   "director": {
-    "min_dwell_ms": 6000,
-    "hold_margin_permille": 60,
+    "min_dwell_ms": 14000,
+    "hold_margin_permille": 120,
     "stinger_gap_ms": 8000,
     "confirm_ms": 2000
   },
@@ -42,7 +42,7 @@
     { "kind": "boss_down", "impulse_permille": 560 },
     { "kind": "critical", "impulse_permille": 520 },
     { "kind": "fumble", "impulse_permille": 40 },
-    { "kind": "big_spell", "impulse_permille": 200 },
+    { "kind": "big_spell", "impulse_permille": 360 },
     { "kind": "heal", "impulse_permille": -60 },
     { "kind": "victory", "impulse_permille": -400, "release": true },
     { "kind": "defeat", "impulse_permille": -200, "release": true }

@@ -600,7 +600,7 @@ impl Posed<'_> {
         let b = across(goal);
         let angle = axis.dot(a.cross(b)).atan2(a.dot(b) + 0.015);
         let correction = if let Some(previous) = previous {
-            let step = super::eased(*previous, angle.clamp(-1.35, 1.35), 6., dt_s);
+            let step = super::eased(*previous, angle.clamp(-1.35, 1.35), 6., dt_s.min(0.067));
             *previous = Some(step);
             step
         } else {

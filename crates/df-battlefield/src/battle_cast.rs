@@ -68,11 +68,14 @@ pub fn render_size(
     count: usize,
     lock: crate::pacing::FrameLock,
     native: bool,
+    wide_shot: bool,
 ) -> (u32, u32) {
     if native || lock != crate::pacing::FrameLock::Fps30 {
         return (width, height);
     }
-    let area = if count > 6 {
+    let area = if count > 6 && wide_shot {
+        960. * 540.
+    } else if count > 6 {
         1152. * 648.
     } else {
         1600. * 900.
@@ -255,11 +258,15 @@ mod tests {
     #[test]
     fn frame_budget_only_scales_large_locked_battles() {
         use crate::pacing::FrameLock::{Fps30, Unlocked};
-        assert_eq!(render_size(1920, 1080, 5, Fps30, false), (1600, 900));
-        assert_eq!(render_size(1080, 1920, 8, Fps30, false), (648, 1152));
-        assert_eq!(render_size(1280, 720, 8, Fps30, false), (1152, 648));
-        assert_eq!(render_size(2560, 1440, 8, Fps30, true), (2560, 1440));
-        assert_eq!(render_size(2560, 1440, 8, Unlocked, false), (2560, 1440));
+        assert_eq!(render_size(1920, 1080, 5, Fps30, false, false), (1600, 900));
+        assert_eq!(render_size(1080, 1920, 8, Fps30, false, false), (648, 1152));
+        assert_eq!(render_size(1280, 720, 8, Fps30, false, false), (1152, 648));
+        assert_eq!(render_size(1280, 720, 8, Fps30, false, true), (960, 540));
+        assert_eq!(render_size(2560, 1440, 8, Fps30, true, true), (2560, 1440));
+        assert_eq!(
+            render_size(2560, 1440, 8, Unlocked, false, true),
+            (2560, 1440)
+        );
     }
     #[test]
     fn battle_replaces_only_known_roles() {

@@ -28,6 +28,7 @@ struct Dressed {
     wardrobe: Wardrobe,
     still_s: f32,
     cloth_dt: f32,
+    dist2: f32,
     present: bool,
 }
 
@@ -242,13 +243,12 @@ impl BattleScene {
         if crate::aa::screen_rect(&self.vp, [reach], self.size).is_none() {
             return false;
         }
-        let featured = acting
-            || centre
-                .iter()
-                .zip(self.eye)
-                .map(|(&x, y)| (x - y) * (x - y))
-                .sum::<f32>()
-                < 16.;
+        let dist2: f32 = centre
+            .iter()
+            .zip(self.eye)
+            .map(|(&x, y)| (x - y) * (x - y))
+            .sum();
+        let featured = acting || dist2 < 16.;
         if !self.cloth.has_weights() || figure.model_url.is_some() || figure.look.fade < 0.7 {
             return false;
         }
@@ -266,6 +266,7 @@ impl BattleScene {
                     wardrobe: outfit(name, figure),
                     still_s: 0.,
                     cloth_dt: 0.,
+                    dist2,
                     featured,
                     elapsed: 0.,
                     present: true,
@@ -275,6 +276,7 @@ impl BattleScene {
         let Some(actor) = self.actors.get_mut(figure.id) else {
             return false;
         };
+        actor.dist2 = dist2;
         actor.present = true;
         actor.featured = featured;
         if figure.pose == Pose::Standing {
@@ -379,9 +381,37 @@ impl BattleScene {
     ) {
         self.actors.retain(|_, a| a.present);
         self.arcs.retain(|_, a| a.present);
-        for (idx, actor) in self.actors.values_mut().enumerate() {
+        // In large crowd battles, cap cloth compute passes to the 4 highest-priority visible
+        // figures (featured actors first, then nearest to the camera) so GPU cloth time stays
+        // bounded instead of spiking past 18 ms on 20-figure wide shots.
+        const MAX_CROWD_CLOTH_STEPS: usize = 4;
+        let allowed_cloth: Option<Vec<String>> = if self.crowd {
+            let mut candidates: Vec<(bool, f32, String)> = self
+                .actors
+                .iter()
+                .filter_map(|(id, actor)| {
+                    let max_still = if actor.featured { 0.8 } else { 0.35 };
+                    (actor.still_s < max_still && actor.rig.is_some())
+                        .then(|| (!actor.featured, actor.dist2, id.clone()))
+                })
+                .collect();
+            candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+            Some(
+                candidates
+                    .into_iter()
+                    .take(MAX_CROWD_CLOTH_STEPS)
+                    .map(|(_, _, id)| id)
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        for (id, actor) in &mut self.actors {
             actor.cloth_dt += self.dt;
-            if self.crowd && !actor.featured && (idx + self.tick) % 2 != 0 {
+            if let Some(allowed) = &allowed_cloth
+                && !allowed.iter().any(|k| k == id)
+            {
+                actor.cloth_dt = 0.;
                 continue;
             }
             let max_still = if self.crowd && !actor.featured {
@@ -396,13 +426,13 @@ impl BattleScene {
                 actor.cloth.set_settings(ClothSimSettings {
                     gameplay: true,
                     iterations: if actor.featured {
-                        5
+                        4
                     } else if self.crowd {
                         1
                     } else {
                         3
                     },
-                    substeps: if actor.featured { 2 } else { 1 },
+                    substeps: if actor.featured && !self.crowd { 2 } else { 1 },
                     paused: step_dt <= 0.,
                     ..Default::default()
                 });

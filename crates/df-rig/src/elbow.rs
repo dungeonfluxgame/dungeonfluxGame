@@ -131,9 +131,9 @@ impl ElbowGuard {
         };
         if let Some((joint, time, prev)) = history
             && joint == hand
-            && (0. ..=180.).contains(&(now_ms - time))
+            && now_ms > time
         {
-            let dt = (now_ms - time) as f32 * 0.001;
+            let dt = ((now_ms - time) as f32 * 0.001).min(0.067);
             let step = prev.angle_to(target);
             if step > 6. * dt && step > 1e-6 {
                 target = prev.slerp(target, 6. * dt / step);
@@ -284,10 +284,13 @@ fn guard_arm(
     let raw = u - axis * u.dot(axis);
     let mut pole = raw.normalized().unwrap_or(natural);
     let history = previous
-        .filter(|p| (0.0..=180.).contains(&(time - p.time)))
+        .filter(|p| time > p.time)
         .and_then(|p| {
             let carried = Quat::from_to(p.axis, axis).rotate(p.pole);
-            Some((projected(carried, axis)?, (time - p.time) as f32 * 0.001))
+            Some((
+                projected(carried, axis)?,
+                ((time - p.time) as f32 * 0.001).min(0.067),
+            ))
         });
     // A palm solve can roll the upper-arm frame across the hinge while
     // the physical elbow continues its arc. Keep that measured plane and

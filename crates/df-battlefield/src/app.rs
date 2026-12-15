@@ -453,6 +453,7 @@ async fn run(document: &Document) -> Result<(), String> {
         battle.as_ref().map_or(0, |b| b.combatants.len()),
         lock,
         native_resolution,
+        false,
     );
     canvas.set_width(width);
     canvas.set_height(height);
@@ -6335,6 +6336,7 @@ impl App {
     /// An animation-frame tick: renders when the frame-rate lock's deadline is reached, and
     /// does no GPU work otherwise.
     fn tick(&mut self, now_ms: f64) -> Result<(), String> {
+        let tick_start_ms = self.window.performance().map(|clock| clock.now());
         let play_ms = self.pause.play_ms(now_ms);
         self.stage.set_play_clock(now_ms, play_ms);
         // HUD changes can precede the pacing decision, including on skipped ticks.
@@ -6435,7 +6437,7 @@ impl App {
                 due.late_ms
             )));
         }
-        self.frame(now_ms, due)
+        self.frame(now_ms, due, tick_start_ms)
     }
 
     /// Copies the page address, which holds the whole look, to the clipboard, and says so on the
@@ -6468,15 +6470,21 @@ impl App {
         remember_lock(&self.window, lock);
     }
 
-    fn frame(&mut self, now_ms: f64, due: Due) -> Result<(), String> {
+    fn frame(&mut self, now_ms: f64, due: Due, tick_start_ms: Option<f64>) -> Result<(), String> {
         let started_ms = self.window.performance().map(|clock| clock.now());
         let (width, height, css) = canvas_size(&self.window, &self.canvas);
+        let wide_shot = self
+            .planned_shot
+            .as_ref()
+            .and_then(|p| p.take)
+            .is_some_and(|t| matches!(t.name, "pass" | "low" | "establish" | "track" | "crane"));
         let (width, height) = crate::battle_cast::render_size(
             width,
             height,
             self.movers.len(),
             self.pacer.lock(),
             self.native_resolution,
+            wide_shot,
         );
         if (self.canvas.width(), self.canvas.height()) != (width, height) {
             self.canvas.set_width(width);
@@ -7160,14 +7168,19 @@ impl App {
                     self.scene_fx.active_cloth()
                 ),
             );
-            let arrive_gap_ms = started_ms.map_or(0.0, |s| (s - now_ms).max(0.0));
+            let arrive_gap_ms = tick_start_ms.map_or(0.0, |s| (s - now_ms).max(0.0));
+            let pre_pacer_ms = match (tick_start_ms, started_ms) {
+                (Some(t0), Some(t1)) => (t1 - t0).max(0.0),
+                _ => 0.0,
+            };
             if due.late_ms >= 80.0 || arrive_gap_ms >= 40.0 {
                 let late_ms = due.late_ms;
                 self.review.note(
                     self.acted_seq,
                     "stall",
                     format!(
-                        "stage:{stage_ms:.1}/arrive_gap:{arrive_gap_ms:.1}/cpu:{cpu_ms:.1}/\
+                        "stage:{stage_ms:.1}/arrive_gap:{arrive_gap_ms:.1}/\
+                         pre:{pre_pacer_ms:.1}/cpu:{cpu_ms:.1}/\
                          pose:{pose_cost:.2}/late:{late_ms:.1}/take:{take}"
                     ),
                 );
