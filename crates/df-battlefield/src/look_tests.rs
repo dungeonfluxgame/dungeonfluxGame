@@ -10,11 +10,12 @@ use crate::wire::{GradeSettings, TiltShiftSettings, Tonemap};
 #[test]
 fn both_film_prints_preserve_the_mix_across_copied_urls() {
     use crate::look::FilmPrint;
-    assert_eq!(FilmPrint::read(query(&[])).strength, 0.62);
+    assert_eq!(FilmPrint::read(query(&[])).strength, 0.85);
+    assert!(FilmPrint::read(query(&[])).fantasy);
     for (name, strength) in [("off", 0.), ("stage", 0.), ("desert", 1.), ("fantasy", 1.)] {
         let print = FilmPrint::read(query(&[("film", name)]));
         assert_eq!(print.strength, strength);
-        assert_eq!(print.fantasy, name == "fantasy");
+        assert_eq!(print.fantasy, name != "desert");
         let custom = FilmPrint {
             strength: 0.41,
             ..print
@@ -25,7 +26,7 @@ fn both_film_prints_preserve_the_mix_across_copied_urls() {
             custom
         );
     }
-    for (raw, mix) in [("1.5", 1.), ("-1", 0.), ("NaN", 0.62)] {
+    for (raw, mix) in [("1.5", 1.), ("-1", 0.), ("NaN", 0.85)] {
         assert_eq!(FilmPrint::read(query(&[("filmMix", raw)])).strength, mix);
     }
 }

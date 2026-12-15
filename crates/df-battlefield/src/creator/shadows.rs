@@ -2,7 +2,7 @@
 use super::*;
 use crate::{camera::CameraFrame, cloth_stage::CLOTH_VERTEX_STRIDE};
 
-const SIDE: u32 = 1024;
+const SIDE: u32 = 2048;
 const CONTACTS: usize = 64;
 const LEVELS: u32 = 6;
 const MASK: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;

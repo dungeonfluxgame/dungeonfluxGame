@@ -312,8 +312,8 @@ fn high_fantasy(x: f32, rgb: vec3f, chroma: vec3f, pigment: f32) -> vec3f {
     let leaf = smoothstep(0.12, 0.60, gb) * (1.0 - smoothstep(-0.06, 0.11, rg));
     let forest = leaf * smoothstep(0.08, 0.50, -rg);
     let y = black + response * (1.0 - 0.098 * forest);
-    // Keep the shaded leaves green and let sunlit tips go warm.
-    let foliage = mix(vec3f(-0.116,0.026,0.032), vec3f(0.045,0.005,-0.048),
+    // Keep both shaded and sunlit meadow foliage rich emerald rather than straw-ochre.
+    let foliage = mix(vec3f(-0.116,0.026,0.032), vec3f(-0.015,0.028,-0.025),
                       smoothstep(0.25, 0.68, y));
     let gold = smoothstep(0.03, 0.32, rg) * smoothstep(-0.04, 0.17, gb)
              * (1.0 - smoothstep(0.45, 0.90, rg - 0.55 * gb));
@@ -331,7 +331,7 @@ fn high_fantasy(x: f32, rgb: vec3f, chroma: vec3f, pigment: f32) -> vec3f {
     // Leave headroom for grain in bright windows. Roll the peak channel
     // smoothly and scale the others equally to preserve the silver hue.
     let result = print_gamut(y, dye);
-    let excess = max(max(result.r, max(result.g, result.b)) - 0.94, 0.0);
+    let excess = max(max(result.r, max(result.g, result.b)) - 0.97, 0.0);
     return result * (1.0 - 1.65 * excess * excess);
 }
 

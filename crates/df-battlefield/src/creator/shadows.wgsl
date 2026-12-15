@@ -132,7 +132,7 @@ fn support_height(xz: vec2f, slope: vec2f) -> f32 {
     let blocker = overview.g / max(overview.r, 0.001);
     let height = select(blocker * 3.0, blocker * 12.0 - 5.0 - receiver_y, frame.slope.w > 0.5);
     if height < -0.04 && overview.b < 0.0001 { return colour; }
-    let penumbra = mix(0.024, 0.062, step(0.5, frame.slope.w));
+    let penumbra = mix(0.014, 0.044, step(0.5, frame.slope.w));
     let radius = (0.005 + max(0.0, height) * penumbra) * frame.extent.w;
     let lod = clamp(log2(max(radius / texel, 1.0)), 0.0, 5.0);
     let offset = radius / frame.extent.xy;
@@ -160,7 +160,7 @@ fn support_height(xz: vec2f, slope: vec2f) -> f32 {
     let lit = max(0.0, 1.0 - 0.040 / max(luminance, 0.001));
     let direct = cover * mix(0.17, 1.0, lit) * frame.centre.w
         * select(1., 0.87, frame.slope.w > 0.5);
-    let occlusion = (1.0 - (1.0 - direct) * (1.0 - 0.62 * contact))
+    let occlusion = (1.0 - (1.0 - direct) * (1.0 - 0.78 * contact))
                   * receiver * frame.extent.z;
     let tint = mix(vec3f(1.0), vec3f(1.0,0.985,0.949), lit);
     return vec4f(colour.rgb * (1.0 - occlusion * tint), colour.a);

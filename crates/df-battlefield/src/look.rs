@@ -42,7 +42,7 @@ impl FilmPrint {
         let default = match stock.as_deref() {
             Some("off" | "stage") => 0.,
             Some(_) => 1.,
-            None => 0.62,
+            None => 0.85,
         };
         Self {
             fantasy,

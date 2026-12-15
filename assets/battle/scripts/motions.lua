@@ -360,8 +360,9 @@ local function unarmed_contest(seq, payload, history, action_kind)
         local extra_hit = { event = seq, target = payload.who }
         local pushed = { { move = "stagger", direction = "front" },
             { move = "flinch", direction = "front" } }
-        varied(history, payload.target, class_held, pushed, extra_hit, nil)
-            or varied(history, payload.target, nil, pushed, extra_hit, nil)
+        if not varied(history, payload.target, class_held, pushed, extra_hit, nil) then
+            varied(history, payload.target, nil, pushed, extra_hit, nil)
+        end
     end
 end
 
@@ -409,7 +410,7 @@ function HANDLERS.damage(seq, payload, blows, history)
             if target_view.facing then
                 fx = math.cos(target_view.facing)
                 fy = math.sin(target_view.facing)
-            elseif target_view.side == "monsters" then
+            elseif target_view.info and target_view.info.side == "enemies" then
                 fx, fy = -1, 0
             end
             local cross = fx * dy - fy * dx
@@ -423,6 +424,14 @@ function HANDLERS.damage(seq, payload, blows, history)
     end
     side = side or "front"
     local extra = { event = seq, target = payload.source }
+    -- Ripple multi-target AoE flinches outward so victims react across ~250 ms alongside staggered cries.
+    if not blows[payload.target] then
+        local n = (blows._aoe_count or 0) + 1
+        blows._aoe_count = n
+        if n > 1 then
+            extra.delay_ms = math.min((n - 1) * 55, 275)
+        end
+    end
     local choices = { { move = family, direction = side } }
     if not varied(history, payload.target, class, choices, extra) and side ~= "front" then
         varied(history, payload.target, class, { { move = family, direction = "front" } }, extra)

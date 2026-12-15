@@ -905,10 +905,11 @@ fn status_mask(kind: u32, uv: vec2f, seed: f32, time: f32) -> vec3f {
 }
 
 // Keep a little local opacity in the brightest strokes so their colour
-// survives over pale stone. Compress only the peak, preserving hue in HDR.
+// survives over pale stone. Compress only extreme peaks (> 2.5) so spell cores
+// emit 3.5-6.5 linear HDR into the 5-level bloom pyramid while preserving hue.
 fn luminous(light: vec3f, opacity: f32) -> vec4f {
     let peak = max(light.r, max(light.g, light.b));
-    let scale = 1.0 / (1.0 + 0.47 * max(peak - 0.21, 0.0));
+    let scale = 1.0 / (1.0 + 0.12 * max(peak - 2.5, 0.0));
     return vec4f(light * scale, clamp(opacity, 0.0, 0.86));
 }
 

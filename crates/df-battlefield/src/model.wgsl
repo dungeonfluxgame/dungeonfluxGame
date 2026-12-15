@@ -1080,7 +1080,8 @@ fn shade(
     let in_shade = 1.0 - smoothstep(0.06, 0.38, shade_level);
     let bounce_dir = normalize(view + vec3f(0.0, 0.48, 0.0));
     let wrap = clamp(0.36 + 0.64 * dot(diffuse_n, bounce_dir), 0.0, 1.0);
-    let bounce = albedo * vec3f(0.135, 0.149, 0.175) * wrap * in_shade
+    let ground_bounce = max(-diffuse_n.y, 0.0) * vec3f(0.24, 0.27, 0.14);
+    let bounce = albedo * (vec3f(0.135, 0.149, 0.175) * wrap + ground_bounce) * in_shade
         * (1.0 - metallic) * ao_skin * (0.55 + 1.2 * sss_weight);
     // Soft, warm return on shadowed faces. Position is measured on the
     // bind body so the light stays on the face when a character crouches.

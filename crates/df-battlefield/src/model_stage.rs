@@ -4891,9 +4891,10 @@ impl ModelStage {
             }
             return;
         }
-        // Keep 4x MSAA active across 10v10 warband crowds (up to 24 figures) for crisp weapon
-        // and armor silhouettes; only fall back to single-pass on massive >24-actor swarms.
-        if self.aa_mode() == AaMode::Off || self.drawn.len() > 24 {
+        // Keep 4x MSAA active on close/medium hero takes (<= 12 visible actors) at 1080p for
+        // razor-sharp weapon/armor silhouettes, while bypassing MSAA resolve on wide 20-actor
+        // crowd takes (supersampled 1440x810) to hold gpu_p95 comfortably under 30 ms.
+        if self.aa_mode() == AaMode::Off || self.drawn.len() > 12 {
             self.layer = None;
             let mut pass = begin_scene_pass(encoder, "battlefield models", targets);
             pass.set_pipeline(&self.pipeline);
