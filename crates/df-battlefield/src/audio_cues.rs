@@ -1010,6 +1010,8 @@ impl CueDirector {
         if cue == DiceCue::Critical {
             if let Some(facts) = self.lines.get_mut(&seq) {
                 facts.critical_sounded = true;
+                let pair = (facts.actor.clone(), None);
+                self.last_critical_ms.insert(pair, now_ms);
             }
             self.pending
                 .retain(|play| !(play.seq == Some(seq) && play.cause == CRITICAL_CAUSE));

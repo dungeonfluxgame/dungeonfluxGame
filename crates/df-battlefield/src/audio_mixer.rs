@@ -107,6 +107,7 @@ struct Graph {
     master: GainNode,
     _makeup: GainNode,
     _limiter: web_sys::DynamicsCompressorNode,
+    _pre_shaper: GainNode,
     _shaper: web_sys::WaveShaperNode,
     _capture: Option<web_sys::MediaStreamAudioDestinationNode>,
     buses: BTreeMap<Bus, (GainNode, GainNode)>,
@@ -119,29 +120,40 @@ struct Graph {
 impl Graph {
     fn new(context: AudioContext) -> Option<Self> {
         let master = context.create_gain().ok()?;
-        // +5.5 dB broadcast make-up gain into a tight 20:1 compressor and 4x oversampled tanh
-        // brickwall ceiling (-1.2 dBTP) so TV playback sits near -20..-16 LUFS and never clips.
+        // +4.0 dB broadcast make-up gain into a 20:1 / 1 ms compressor, then a 0.5x pre-pad
+        // into a 4097-point 4x-oversampled soft-knee curve that is strictly linear up to
+        // -4.4 dBFS (0.60) and asymptotically approaches -1.0 dBTP (0.89) with +6 dBFS headroom.
         let makeup = context.create_gain().ok()?;
-        makeup.gain().set_value(1.88);
+        makeup.gain().set_value(1.58);
         let limiter = context.create_dynamics_compressor().ok()?;
         limiter.threshold().set_value(-6.0);
         limiter.knee().set_value(0.0);
         limiter.ratio().set_value(20.0);
         limiter.attack().set_value(0.001);
         limiter.release().set_value(0.12);
+        let pre_shaper = context.create_gain().ok()?;
+        pre_shaper.gain().set_value(0.5);
         let shaper = context.create_wave_shaper().ok()?;
-        let ceiling = 0.82_f32;
-        let mut curve = [0.0_f32; 257];
+        let knee = 0.60_f32;
+        let headroom = 0.29_f32; // knee + headroom = 0.89 (-1.0 dBTP ceiling)
+        let mut curve = vec![0.0_f32; 4097];
         for (i, sample) in curve.iter_mut().enumerate() {
-            let x = (i as f32 / 128.0) - 1.0;
-            *sample = ceiling * (x / ceiling).tanh();
+            let x = (i as f32 / 2048.0) - 1.0; // maps [-1, 1] after 0.5x pad => [-2, 2] (+6 dBFS)
+            let u = 2.0 * x;
+            let mag = u.abs();
+            *sample = if mag <= knee {
+                u
+            } else {
+                u.signum() * (knee + headroom * ((mag - knee) / headroom).tanh())
+            };
         }
         #[allow(deprecated, reason = "web-sys WaveShaperNode::set_curve")]
         shaper.set_curve(Some(&mut curve));
         shaper.set_oversample(web_sys::OverSampleType::N4x);
         master.connect_with_audio_node(&makeup).ok()?;
         makeup.connect_with_audio_node(&limiter).ok()?;
-        limiter.connect_with_audio_node(&shaper).ok()?;
+        limiter.connect_with_audio_node(&pre_shaper).ok()?;
+        pre_shaper.connect_with_audio_node(&shaper).ok()?;
         shaper
             .connect_with_audio_node(&context.destination())
             .ok()?;
@@ -173,6 +185,7 @@ impl Graph {
             master,
             _makeup: makeup,
             _limiter: limiter,
+            _pre_shaper: pre_shaper,
             _shaper: shaper,
             _capture: capture,
             buses,

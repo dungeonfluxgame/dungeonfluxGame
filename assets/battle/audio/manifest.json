@@ -35,7 +35,7 @@
         "ui/arrow-impact.mp3",
         "battle/sfx/pierce-hit-1.mp3"
       ],
-      "gain_db": 1.5,
+      "gain_db": -1.0,
       "pitch_jitter": 0.04
     },
     "arrow_miss": {
@@ -52,7 +52,7 @@
         "battle/sfx/axe-hit-1.mp3",
         "ui/blade-hit-2.mp3"
       ],
-      "gain_db": 0.5,
+      "gain_db": -1.0,
       "pitch_jitter": 0.04
     },
     "barn_bed_rain": {
@@ -159,7 +159,7 @@
       "files": [
         "ui/body-fall.mp3"
       ],
-      "gain_db": 2,
+      "gain_db": -1.0,
       "pitch_jitter": 0.04,
       "ducks": true
     },
@@ -510,7 +510,7 @@
         "battle/sfx/pierce-hit-1.mp3",
         "ui/arrow-impact.mp3"
       ],
-      "gain_db": 1.5,
+      "gain_db": -1.0,
       "pitch_jitter": 0.04
     },
     "poison_bubble": {

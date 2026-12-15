@@ -436,22 +436,13 @@ function HANDLERS.stand(seq, payload, _, history)
     end
 end
 
--- Knocked Prone, Fainted (Unconscious), or afflicted with a major immobilising condition
--- (Paralyzed, Stunned, Petrified, Restrained, Frightened): play data-driven Lua choreography.
-local CONDITION_REACTIONS = {
-    prone = true,
-    unconscious = true,
-    paralyzed = true,
-    stunned = true,
-    petrified = true,
-    restrained = true,
-    frightened = true,
-}
-
+-- Data-driven condition pose/reaction choreography (`data/choreography.lua` owns the table).
 function HANDLERS.condition_added(seq, payload, _, history)
     local who = payload.who or payload.target
     local cond = payload.condition
-    if not who or not CONDITION_REACTIONS[cond] then return end
+    if not who or not cond then return end
+    local drops = choreography.resolve_condition_drop(seq, cond)
+    if #drops == 0 then return end
     local target = view_of(who)
     if not target or not uses_humanoid_rig(target) then return end
     -- Skip if already downed at 0 HP or dead (HANDLERS.damage already cued the drop);
@@ -461,10 +452,18 @@ function HANDLERS.condition_added(seq, payload, _, history)
     then
         return
     end
+    local src = payload.source and view_of(payload.source) and payload.source or nil
+    varied(history, who, host.motion.weapon_class(who), drops, { event = seq, target = src })
+end
+
+-- Release looping condition holds (paralyzed/stunned/petrified) when the condition clears.
+function HANDLERS.condition_removed(seq, payload)
+    local who = payload.who or payload.target
+    local cond = payload.condition
+    if not who or not cond then return end
     local drops = choreography.resolve_condition_drop(seq, cond)
-    if #drops > 0 then
-        local src = payload.source and view_of(payload.source) and payload.source or nil
-        varied(history, who, host.motion.weapon_class(who), drops, { event = seq, target = src })
+    if #drops > 0 and drops[1].loop then
+        host.motion.stop(who, { event = seq })
     end
 end
 

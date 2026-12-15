@@ -4221,25 +4221,6 @@ impl App {
             .as_ref()
             .and_then(|shot| shot.take)
             .map(|take| take.name);
-        let single = match take {
-            Some("draw") => self.battle.as_ref().and_then(|b| b.active.as_deref()),
-            Some("receive") => self
-                .camera_shot
-                .as_ref()
-                .and_then(|s| s.key.split_once(TARGET_KEY))
-                .map(|(_, id)| id),
-            Some("landing" | "entrance" | "cast_portrait") => match self.director.focus() {
-                Focus::Combatant(id) => Some(id.as_str()),
-                _ => None,
-            },
-            _ => None,
-        };
-        let whole_table = matches!(self.director.focus(), Focus::Battle)
-            || (matches!(take, Some("track" | "return")) && pose.pitch > 0.68)
-            || self
-                .camera_shot
-                .as_ref()
-                .is_some_and(|shot| shot.key.contains(SURVIVORS_KEY));
         let Some(battle) = self.battle.as_ref() else {
             return;
         };
@@ -4279,10 +4260,13 @@ impl App {
                 && pose
                     .project(figure.middle(), self.camera.fov, aspect)
                     .is_some_and(|p| p[0].abs() < 1.15 && p[1] < -0.12);
-            // Keep surrounding combatants solid during continuous tracking/follow moves so
-            // fighters never dissolve into stippled ghosts and pop back mid-shot; only clear
-            // genuine foreground extras on isolated casualty inserts or victory shots.
-            let isolate = (!partner && single.is_some_and(|id| id != combatant.id))
+            // Keep normal-sized surrounding combatants and prior casualties solid across all
+            // shots (including casualty inserts) so the battlefield never empties mid-fight;
+            // only clear giant foreground occluders (> 2 m tall) or fallen bodies on victory.
+            let giant_blocks = !own
+                && figure.height_m > 2.0
+                && follow::blocks_subject(&figure, &filmed, &pose, (self.camera.fov, aspect));
+            let isolate = giant_blocks
                 || (take == Some("victory") && combatant.hit_points <= 0);
             let goal = if isolate || foreground {
                 IN_THE_WAY_FADE

@@ -345,6 +345,12 @@ local function rules_legal_and_apply_roundtrip()
     motions_mod.tick()
     host.motion.play = orig_play
     assert(played == 0, "0-HP prone/unconscious must not cue a duplicate fall clip, got " .. tostring(played))
+
+    -- 13. Lua-driven condition reactions return non-empty moves for all immobilising/fear conditions.
+    for _, cond in ipairs({ "prone", "unconscious", "paralyzed", "stunned", "petrified", "restrained", "frightened" }) do
+        local c = choreo.resolve_condition_drop(77, cond)
+        assert(#c > 0 and c[1].move ~= nil, "choreography.resolve_condition_drop missing move for " .. cond)
+    end
 end
 
 return {

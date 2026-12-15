@@ -214,8 +214,9 @@ function M.resolve_drop(seq, payload, blow_move, defender_view)
     }
 end
 
---- Resolve a faint/prone collapse when a standing creature receives `prone` or `unconscious`
---- (e.g. shoved prone, tripped, put to sleep, or fainted without a direct damage blow).
+--- Resolve a condition pose/reaction when a standing creature receives a major condition
+--- (`prone`, `unconscious`, `paralyzed`, `stunned`, `petrified`, `restrained`, `frightened`).
+--- Immobilising conditions (`paralyzed`, `stunned`, `petrified`) loop until `condition_removed`.
 function M.resolve_condition_drop(seq, condition)
     if condition == "unconscious" then
         return {
@@ -224,22 +225,15 @@ function M.resolve_condition_drop(seq, condition)
         }
     end
     if condition == "prone" then
-        local pick = (seq * 7919) % 2
-        if pick == 0 then
-            return {
-                { move = "knockdown", priority = 1 },
-                { move = "death_collapse", priority = 2 },
-            }
-        end
+        -- Living prone fighters use knockdown (never death_collapse, which reads as dead).
         return {
-            { move = "death_collapse", priority = 1 },
-            { move = "knockdown", priority = 2 },
+            { move = "knockdown", priority = 1 },
         }
     end
     if condition == "paralyzed" or condition == "stunned" or condition == "petrified" then
         return {
-            { move = "stagger", priority = 1 },
-            { move = "flinch", priority = 2 },
+            { move = "stagger", priority = 1, loop = true },
+            { move = "flinch", priority = 2, loop = true },
         }
     end
     if condition == "restrained" or condition == "frightened" then

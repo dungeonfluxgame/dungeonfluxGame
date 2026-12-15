@@ -73,7 +73,7 @@ pub fn render_size(
         return (width, height);
     }
     let area = if count > 6 {
-        1440. * 810.
+        1280. * 720.
     } else {
         1600. * 900.
     };
@@ -256,7 +256,7 @@ mod tests {
     fn frame_budget_only_scales_large_locked_battles() {
         use crate::pacing::FrameLock::{Fps30, Unlocked};
         assert_eq!(render_size(1920, 1080, 5, Fps30, false), (1600, 900));
-        assert_eq!(render_size(1080, 1920, 8, Fps30, false), (810, 1440));
+        assert_eq!(render_size(1080, 1920, 8, Fps30, false), (720, 1280));
         assert_eq!(render_size(1280, 720, 8, Fps30, false), (1280, 720));
         assert_eq!(render_size(2560, 1440, 8, Fps30, true), (2560, 1440));
         assert_eq!(render_size(2560, 1440, 8, Unlocked, false), (2560, 1440));
