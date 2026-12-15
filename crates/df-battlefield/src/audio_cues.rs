@@ -23,8 +23,10 @@ pub const MOST_PENDING: usize = 256;
 pub const MOST_STEPS: usize = 12;
 /// How long one creature's cry holds its voice, in milliseconds: no second cry starts before.
 pub const CRY_HOLD_MS: f64 = 700.0;
-/// A fall or a condition sounds this long after the blow that caused it, in milliseconds.
+/// A vocal cry or condition cue sounds this long after the blow that caused it, in milliseconds.
 pub const AFTER_BLOW_MS: f64 = 90.0;
+/// A heavy body-fall thud lands at the collapse clip's ground-contact moment, in milliseconds.
+pub const BODY_FALL_CONTACT_MS: f64 = 440.0;
 /// A cry of pain follows its blow by this much, in milliseconds.
 const PAIN_AFTER_MS: f64 = 60.0;
 /// A sound with no blow to wait for plays this long after the read, in milliseconds.
@@ -339,7 +341,7 @@ pub struct CueDirector {
     landed: Vec<(u64, f64)>,
     /// When the last critical hit stinger sounded per `(actor, target)` pair, to avoid
     /// stinger fatigue on chained paralysis auto-crits without muting other fighters' crits.
-    last_critical_ms: BTreeMap<(Option<String>, Option<String>), f64>,
+    last_critical_ms: BTreeMap<Option<String>, f64>,
 }
 
 impl CueDirector {
@@ -792,13 +794,13 @@ impl CueDirector {
             self.landed(&sound, landing, anchor.clone(), gain_db, "strike");
         }
         if landing.critical && !missed && !facts.critical_sounded {
-            let pair = (facts.actor.clone(), landing.target.clone());
-            let recent = self.last_critical_ms.get(&pair).is_some_and(|&prev| {
+            let actor = facts.actor.clone();
+            let recent = self.last_critical_ms.get(&actor).is_some_and(|&prev| {
                 landing.at_ms >= prev && landing.at_ms - prev < CRITICAL_STINGER_COOLDOWN_MS
             });
             if !recent {
                 let critical = self.manifest.events.critical.clone();
-                self.last_critical_ms.insert(pair, landing.at_ms);
+                self.last_critical_ms.insert(actor, landing.at_ms);
                 self.landed(&critical, landing, anchor, 0.0, CRITICAL_CAUSE);
             }
         }
@@ -813,9 +815,14 @@ impl CueDirector {
             .collect();
         let falls = !waiting.is_empty();
         for (id, sound, cause, decided_ms) in waiting {
+            let delay_ms = if sound == self.manifest.events.fall {
+                BODY_FALL_CONTACT_MS
+            } else {
+                AFTER_BLOW_MS
+            };
             self.push(Play {
                 sound,
-                at_ms: landing.at_ms.max(decided_ms) + AFTER_BLOW_MS,
+                at_ms: landing.at_ms.max(decided_ms) + delay_ms,
                 anchor: Anchor::Combatant(id),
                 gain_db: 0.0,
                 seq: Some(landing.seq),
@@ -1007,11 +1014,19 @@ impl CueDirector {
     /// the page to play at once (the beat is already on screen). A natural 20's beat is the
     /// critical's one sound: its strike then sounds none of its own.
     pub fn dice(&mut self, seq: u64, cue: DiceCue, now_ms: f64) -> Play {
+        let mut crit_suppressed = false;
         if cue == DiceCue::Critical {
+            let actor = self.lines.get(&seq).and_then(|facts| facts.actor.clone());
+            let recent = self.last_critical_ms.get(&actor).is_some_and(|&prev| {
+                now_ms >= prev && now_ms - prev < CRITICAL_STINGER_COOLDOWN_MS
+            });
+            if recent {
+                crit_suppressed = true;
+            } else {
+                self.last_critical_ms.insert(actor, now_ms);
+            }
             if let Some(facts) = self.lines.get_mut(&seq) {
                 facts.critical_sounded = true;
-                let pair = (facts.actor.clone(), None);
-                self.last_critical_ms.insert(pair, now_ms);
             }
             self.pending
                 .retain(|play| !(play.seq == Some(seq) && play.cause == CRITICAL_CAUSE));
@@ -1021,6 +1036,7 @@ impl CueDirector {
             DiceCue::Throw => &sounds.throw,
             DiceCue::Breath => &sounds.breath,
             DiceCue::Reveal => &sounds.reveal,
+            DiceCue::Critical if crit_suppressed => &sounds.reveal,
             DiceCue::Critical => &sounds.critical,
             DiceCue::Fumble => &sounds.fumble,
         };

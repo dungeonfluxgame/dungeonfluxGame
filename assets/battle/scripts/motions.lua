@@ -456,15 +456,31 @@ function HANDLERS.condition_added(seq, payload, _, history)
     varied(history, who, host.motion.weapon_class(who), drops, { event = seq, target = src })
 end
 
--- Release looping condition holds (paralyzed/stunned/petrified) when the condition clears.
+-- Release looping condition holds (paralyzed/stunned/petrified/restrained) when cleared,
+-- preserving the hold if the combatant is dead/down or still carries another immobilizing condition.
+local LOOPING_CONDITIONS = { "paralyzed", "stunned", "petrified", "restrained" }
+
 function HANDLERS.condition_removed(seq, payload)
     local who = payload.who or payload.target
     local cond = payload.condition
     if not who or not cond then return end
     local drops = choreography.resolve_condition_drop(seq, cond)
-    if #drops > 0 and drops[1].loop then
-        host.motion.stop(who, { event = seq })
+    if #drops == 0 or not drops[1].loop then return end
+    local target = view_of(who)
+    if not target or not uses_humanoid_rig(target) then return end
+    if (target.health and (target.health.hp or 0) <= 0)
+        or (target.conditions and target.conditions.dead)
+    then
+        return
     end
+    if target.conditions then
+        for _, other in ipairs(LOOPING_CONDITIONS) do
+            if other ~= cond and target.conditions[other] then
+                return
+            end
+        end
+    end
+    host.motion.stop(who, { event = seq })
 end
 
 -- The battle's end: the winners still on their feet cheer. The cues ride the newest feed event.

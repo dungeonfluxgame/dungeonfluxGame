@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use crate::audio::{AudioManifest, AudioManifestError, Bus};
 use crate::audio_cues::{
-    AFTER_BLOW_MS, AMBIENCE_GAP_MS, AmbienceClock, Anchor, CueDirector, DropReason, Play, Shuffle,
+    AFTER_BLOW_MS, AMBIENCE_GAP_MS, AmbienceClock, Anchor, BODY_FALL_CONTACT_MS, CueDirector,
+    DropReason, Play, Shuffle,
     Variants, VoiceLimit, most_voices,
 };
 use crate::dice_moment::DiceCue;
@@ -544,8 +545,9 @@ fn a_death_falls_after_the_blow_that_felled_it_and_without_one_shortly_after_the
     )]);
     let heard = heard(&mut director);
     let after = 1400.0 + AFTER_BLOW_MS;
+    let thud = 1400.0 + BODY_FALL_CONTACT_MS;
     assert!(
-        heard.contains(&("body_fall".to_owned(), after)),
+        heard.contains(&("body_fall".to_owned(), thud)),
         "{heard:?}"
     );
     assert!(
@@ -841,9 +843,9 @@ fn a_death_never_sounds_before_the_damage_die_that_decides_it_lands() {
         false,
     )]);
     let heard = heard(&mut director);
-    let after = 3400.0 + AFTER_BLOW_MS;
+    let thud = 3400.0 + BODY_FALL_CONTACT_MS;
     assert!(
-        heard.contains(&("body_fall".to_owned(), after)),
+        heard.contains(&("body_fall".to_owned(), thud)),
         "{heard:?}"
     );
 }
@@ -917,4 +919,35 @@ fn only_substantial_downward_contacts_make_a_die_tap() {
     assert_eq!(die_contact([301, 298, 300]), None);
     assert_eq!(die_contact([491, 416, 448]), None);
     assert_eq!(die_contact([356, 320, 302]), None);
+}
+
+#[test]
+fn critical_stinger_cooldown_is_shared_across_dice_and_strike_paths() {
+    let mut d = director();
+    let sword = || Some(cue(CueKind::Melee, Some("longsword"), None, "slashing"));
+    let a1 = line(10, "attack_roll", "hero-1", sword(), &[("goblin_1", true)]);
+    let a2 = line(11, "attack_roll", "hero-1", sword(), &[("goblin_1", true)]);
+    let a3 = line(12, "attack_roll", "hero-1", sword(), &[("goblin_1", true)]);
+    let a4 = line(13, "attack_roll", "hero-1", sword(), &[("goblin_1", true)]);
+    d.read(&[&a1, &a2, &a3, &a4], &party(), 1000.0);
+    // Dice crit at 1000 ms plays the critical stinger.
+    let first = d.dice(10, DiceCue::Critical, 1000.0);
+    assert_eq!(first.sound, "stinger_critical");
+    // Strike crit 5999 ms later is suppressed by the shared actor cooldown.
+    d.landings(&[landing(11, LandingKind::Strike, "goblin_1", 6999.0, true, true)]);
+    let during = d.due(8000.0, 0.0);
+    assert!(
+        during.iter().all(|p| p.sound != "stinger_critical"),
+        "expected cooldown suppression at +5999 ms, got {during:?}"
+    );
+    // Strike crit at +6000 ms (7000 ms) sounds again.
+    d.landings(&[landing(12, LandingKind::Strike, "goblin_1", 7000.0, true, true)]);
+    let after = d.due(8000.0, 0.0);
+    assert!(
+        after.iter().any(|p| p.sound == "stinger_critical"),
+        "expected stinger after 6000 ms cooldown, got {after:?}"
+    );
+    // Dice crit 3000 ms after the strike crit (10000 ms) falls back to the normal reveal sound.
+    let suppressed_dice = d.dice(13, DiceCue::Critical, 10000.0);
+    assert_ne!(suppressed_dice.sound, "stinger_critical");
 }

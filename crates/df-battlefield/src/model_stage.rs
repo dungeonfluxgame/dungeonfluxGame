@@ -1939,9 +1939,9 @@ impl ModelStage {
             let action_seq =
                 waiting_draw.map_or_else(|| animator.action_sequence(), |(seq, _, _)| seq);
             let is_acting = animator.is_acting(now_ms);
-            // In large crowd battles, throttle quiet idle bystanders to 15 Hz (visible) or
-            // 7.5 Hz (off-screen) so skeletal retargeting and foot IK stay well inside the
-            // 30 FPS CPU frame budget without affecting acting or moving combatants.
+            // In large crowd battles, throttle quiet idle bystanders (10 Hz visible, 2 Hz
+            // off-screen) and settled corpses (2 Hz) with a deterministic per-figure stagger
+            // so skeletal retargeting and foot IK never spike on a single frame.
             if figures.len() > 6
                 && !is_acting
                 && figure.moving.is_none()
@@ -1953,14 +1953,26 @@ impl ModelStage {
                 && figure.duck <= 0.0
                 && figure.look.flash <= 0.0
                 && figure.look.fade >= 0.99
-                && matches!(anim_state, AnimState::Idle)
+                && matches!(anim_state, AnimState::Idle | AnimState::Down)
                 && waiting_draw.is_none()
                 && animator.cued_move().is_none()
                 && let Some(old) = old_drawn.get(figure.id)
                 && old.character == name
                 && old.in_take == (figure.look.fade > 0.0)
             {
-                let interval_ms = if old.visible { 64.0 } else { 130.0 };
+                let base_interval_ms = if matches!(anim_state, AnimState::Down) || !old.visible {
+                    500.0
+                } else {
+                    96.0
+                };
+                let phase_ms = f64::from(
+                    figure
+                        .id
+                        .bytes()
+                        .fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(u32::from(b)))
+                        % 5,
+                ) * 16.0;
+                let interval_ms = base_interval_ms + phase_ms;
                 if now_ms >= old.posed_at_ms
                     && now_ms - old.posed_at_ms < interval_ms
                     && let Some(kept) = old_drawn.remove(figure.id)
@@ -3004,6 +3016,14 @@ impl ModelStage {
                 let in_hand: Vec<_> = placements
                     .iter()
                     .filter(|placement| {
+                        // During spell casting, let the authored cast clip drive one-handed
+                        // arms directly so WeaponHold::aim never twists a sickle/wand elbow
+                        // above the shoulder.
+                        if matches!(anim_state, AnimState::Cast)
+                            && placement.mode == WeaponUseMode::OneHanded
+                        {
+                            return false;
+                        }
                         matches!(
                             placement.mode,
                             WeaponUseMode::OneHanded
@@ -3209,7 +3229,15 @@ impl ModelStage {
                     character
                         .profile
                         .socket_frames(&self.worlds, &placed, figure_rot);
-                if grip_class == Some(df_rig::WeaponClass::Dagger) {
+                if matches!(
+                    grip_class,
+                    Some(
+                        df_rig::WeaponClass::Dagger
+                            | df_rig::WeaponClass::OneHandedBlade
+                            | df_rig::WeaponClass::OneHandedHafted
+                            | df_rig::WeaponClass::Wand
+                    )
+                ) {
                     let gripping = crate::weapon_hold::HeldPose::gripping(&held);
                     for (i, (side, socket)) in [
                         (ArmSide::Right, WeaponSocket::RightHand),

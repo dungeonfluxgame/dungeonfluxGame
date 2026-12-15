@@ -1725,7 +1725,7 @@
       "beds": [
         {
           "sound": "church_bed_wind",
-          "gain_db": 4.0
+          "gain_db": 3.0
         }
       ],
       "one_shots": [

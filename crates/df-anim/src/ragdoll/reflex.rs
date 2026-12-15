@@ -173,7 +173,7 @@ fn muscle_gains(body: RagdollBody) -> (f32, f32) {
 /// The share of full muscle stiffness, and of its damping, that an unconscious body's tissue
 /// keeps: enough that a limp body slumps and settles like a person rather than folding every
 /// joint to its stop.
-const TISSUE_SHARE: f32 = 0.08;
+const TISSUE_SHARE: f32 = 0.012;
 const TISSUE_DAMPING_SHARE: f32 = 0.35;
 
 /// The passive tone of a figure of standing world hip height `hip_height_m`: a faint pull of

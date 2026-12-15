@@ -328,7 +328,11 @@ impl Posed<'_> {
                     Some(&mut wrists.primary_roll),
                     dt_s,
                 );
-                pole = Some(self.turn.inverse().rotate(out * 1.65 - up + front * 0.4));
+                pole = Some(
+                    self.turn
+                        .inverse()
+                        .rotate(out * 0.55 - up * 1.15 + front * 0.25),
+                );
             }
         }
         let at = |pose: &Self| {

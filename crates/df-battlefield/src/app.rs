@@ -136,7 +136,6 @@ const CAMERA_SETTLE_MS: f64 = 200.0;
 /// milliseconds, and back as it clears; its name plate dims under `PLATE_FADED_UNDER`. It goes
 /// whole: a figure's fade dithers it away, and one left part faded reads as a stipple patch.
 const IN_THE_WAY_FADE: f32 = 0.0;
-const IN_THE_WAY_GLIDE_MS: f64 = 165.0;
 const PLATE_FADED_UNDER: f32 = 0.6;
 /// The gallery's feed lines are numbered from here, clear of the battle's own.
 const GALLERY_FIRST_SEQ: u64 = 1 << 40;
@@ -4190,8 +4189,6 @@ impl App {
     /// for the shot filmed at `now_ms` on a view `aspect` wide; the figures are drawn again while
     /// any fade moves. Only a followed shot fades anyone.
     fn fade_in_the_way(&mut self, now_ms: f64, aspect: f32) {
-        let step = ((now_ms - self.in_the_way_ms) / IN_THE_WAY_GLIDE_MS).clamp(0.0, 1.0) as f32
-            * (1.0 - IN_THE_WAY_FADE);
         self.in_the_way_ms = now_ms;
         let pose = self.camera.pose();
         let filmed: Vec<_> = if let Some(group) = &self.reinforcement_shot {
@@ -4251,38 +4248,16 @@ impl App {
                 || filmed
                     .iter()
                     .any(|shown| same_spot(shown.feet, figure.feet));
-            // On an insert keep the casualty visible and clear standing extras
-            // whose upper body would enter the lower foreground.
-            let foreground = casualty
-                && !partner
-                && !filmed.iter().any(|f| same_spot(f.feet, figure.feet))
-                && figure.height_m > 0.9
-                && pose
-                    .project(figure.middle(), self.camera.fov, aspect)
-                    .is_some_and(|p| p[0].abs() < 1.15 && p[1] < -0.12);
             // Keep normal-sized surrounding combatants and prior casualties solid across all
-            // shots (including casualty inserts) so the battlefield never empties mid-fight;
-            // only clear giant foreground occluders (> 2 m tall) or fallen bodies on victory.
+            // shots (including casualty inserts) so the battlefield never empties or stipples
+            // mid-fight; only hide giant occluders (> 2 m) or fallen bodies on victory.
             let giant_blocks = !own
                 && figure.height_m > 2.0
                 && follow::blocks_subject(&figure, &filmed, &pose, (self.camera.fov, aspect));
             let isolate = giant_blocks
                 || (take == Some("victory") && combatant.hit_points <= 0);
-            let goal = if isolate || foreground {
-                IN_THE_WAY_FADE
-            } else {
-                1.0
-            };
+            let next = if isolate { IN_THE_WAY_FADE } else { 1.0 };
             let shown = self.in_the_way.get(&combatant.id).copied().unwrap_or(1.0);
-            // Commit visibility changes cleanly without stepping through half-transparent
-            // stippled intermediate frames during continuous camera moves.
-            let next = if isolate || self.previous_view.is_none() || goal == 1. {
-                goal
-            } else if own && !foreground {
-                1.0
-            } else {
-                shown + (goal - shown).clamp(-step, step)
-            };
             if (next - shown).abs() > f32::EPSILON {
                 moving = true;
             }

@@ -511,11 +511,11 @@ impl Floor<'_> {
             if !gap.is_finite() || gap <= 0. {
                 return 0.;
             }
-            let near = ease((0.065 - gap / height) / 0.025);
+            let near = ease((0.24 - gap / height) / 0.06);
             gap * (1. - settle * near)
         });
         let limits =
-            std::array::from_fn::<_, 2, _>(|i| (lowest[i].0 - desired[i]).abs().min(height * 0.16));
+            std::array::from_fn::<_, 2, _>(|i| (lowest[i].0 - desired[i]).abs().min(height * 0.28));
         // Skin weights can pull a toe along with the shin. Reproject once
         // after bending to keep the weighted surface at its target.
         for pass in 0..2 {

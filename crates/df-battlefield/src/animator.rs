@@ -1151,7 +1151,7 @@ impl Animator {
                 let hold = ease(age / 115.) * (1. - ease((age - 330.) / 400.));
                 ease((3.8 - x.hypot(z)) / 1.35).max(hold)
             } else if hafted {
-                ease((3.8 - x.hypot(z)) / 1.35)
+                ease((2.2 - x.hypot(z)) / 0.85)
             } else {
                 ease((2.5 - x.hypot(z)) / 0.86)
             }
@@ -1185,7 +1185,7 @@ impl Animator {
             let bearing = if low_hit {
                 -0.96 + 0.42 * give
             } else if hafted {
-                -0.96
+                -0.38
             } else {
                 -0.92
             };

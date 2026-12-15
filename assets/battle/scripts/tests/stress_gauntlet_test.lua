@@ -346,11 +346,22 @@ local function rules_legal_and_apply_roundtrip()
     host.motion.play = orig_play
     assert(played == 0, "0-HP prone/unconscious must not cue a duplicate fall clip, got " .. tostring(played))
 
-    -- 13. Lua-driven condition reactions return non-empty moves for all immobilising/fear conditions.
+    -- 13. Lua-driven condition reactions resolve to valid catalog moves and drive motions.tick() cleanly.
     for _, cond in ipairs({ "prone", "unconscious", "paralyzed", "stunned", "petrified", "restrained", "frightened" }) do
         local c = choreo.resolve_condition_drop(77, cond)
         assert(#c > 0 and c[1].move ~= nil, "choreography.resolve_condition_drop missing move for " .. cond)
+        for _, entry in ipairs(c) do
+            local ok, err = pcall(host.motion.info, nil, entry.move)
+            assert(ok, "unknown catalog move '" .. tostring(entry.move) .. "' for condition " .. cond .. ": " .. tostring(err))
+        end
     end
+    -- Apply paralyzed to a living fighter via battle.feed -> motions.tick(), then remove it.
+    local cond_feed = ecs.get_resource("battle.feed") or {}
+    local cseq = (cond_feed[#cond_feed] and cond_feed[#cond_feed].seq or 0) + 1
+    cond_feed[#cond_feed + 1] = { seq = cseq, name = "condition_added", payload = { who = "e1", condition = "paralyzed" } }
+    cond_feed[#cond_feed + 1] = { seq = cseq + 1, name = "condition_removed", payload = { who = "e1", condition = "paralyzed" } }
+    ecs.set_resource("battle.feed", cond_feed)
+    motions_mod.tick()
 end
 
 return {

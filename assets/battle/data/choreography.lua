@@ -230,16 +230,29 @@ function M.resolve_condition_drop(seq, condition)
             { move = "knockdown", priority = 1 },
         }
     end
-    if condition == "paralyzed" or condition == "stunned" or condition == "petrified" then
+    if condition == "paralyzed" or condition == "petrified" then
         return {
-            { move = "stagger", priority = 1, loop = true },
-            { move = "flinch", priority = 2, loop = true },
+            { move = "restrained", priority = 1, loop = true },
+            { move = "stunned", priority = 2, loop = true },
+            { move = "stagger_front", priority = 3, loop = true },
         }
     end
-    if condition == "restrained" or condition == "frightened" then
+    if condition == "stunned" then
         return {
-            { move = "flinch", priority = 1 },
-            { move = "stagger", priority = 2 },
+            { move = "stunned", priority = 1, loop = true },
+            { move = "stagger_front", priority = 2, loop = true },
+        }
+    end
+    if condition == "restrained" then
+        return {
+            { move = "restrained", priority = 1, loop = true },
+            { move = "flinch_front", priority = 2 },
+        }
+    end
+    if condition == "frightened" then
+        return {
+            { move = "cower", priority = 1 },
+            { move = "flinch_front", priority = 2 },
         }
     end
     return {}
