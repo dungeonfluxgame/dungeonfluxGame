@@ -50,6 +50,9 @@ pub(crate) struct BattleScene {
     vp: [f32; 16],
     eye: [f32; 3],
     size: [u32; 2],
+    /// Hysteresis-damped shadow atlas span (metres) so lunge/sway motion near a quantum boundary
+    /// never rescales the orthographic shadow map frame-to-frame.
+    shadow_span: f32,
 }
 
 fn outfit(name: &str, figure: &ModelInput<'_>) -> Wardrobe {
@@ -171,6 +174,7 @@ impl BattleScene {
             vp: [0.; 16],
             eye: [0.; 3],
             size: [1; 2],
+            shadow_span: 0.0,
         }
     }
 
@@ -410,10 +414,16 @@ impl BattleScene {
             return;
         }
         let centre = std::array::from_fn(|i| (lo[i] + hi[i]) * 0.5);
-        // Quantize the shadow atlas span in 2 m increments so minor footstep/turn motion does
-        // not rescale the orthographic shadow map every frame and cause shadow-edge swimming.
+        // Quantize the shadow atlas span in 2 m increments with 3.5 m shrink hysteresis so minor
+        // footstep/lunge motion never toggles the orthographic shadow map scale frame-to-frame.
         let raw_span = (hi[0] - lo[0]).max(hi[2] - lo[2]) + 4. + (hi[1] - lo[1]) * 2.;
-        let span = (raw_span * 0.5).ceil().max(1.0) * 2.0;
+        if self.shadow_span <= 0.0
+            || raw_span > self.shadow_span
+            || raw_span < self.shadow_span - 3.5
+        {
+            self.shadow_span = (raw_span * 0.5).ceil().max(1.0) * 2.0;
+        }
+        let span = self.shadow_span;
         self.background.capture(gpu, encoder, scene);
         if let Some(saved) = &self.background.targets {
             self.shadows.draw_group(

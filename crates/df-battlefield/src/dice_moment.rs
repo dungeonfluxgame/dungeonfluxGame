@@ -199,6 +199,8 @@ pub fn moment_times(pace: DicePace, settle_ms: u32) -> MomentTimes {
         let reveal_ms = settle_ms.min(DAMAGE_THROW_MS);
         let hold = if pace == (DicePace::Volley { last: false }) {
             170.
+        } else if pace == DicePace::AreaDamage {
+            2400.
         } else {
             1130.
         };
@@ -566,7 +568,12 @@ impl DiceQueue {
             // A late contact can outlast the usual tray hold. Never reveal
             // health early just to fit that hold, even on an in-flight roll.
             let reveal = ((*at - start) as f32).max(minimum);
-            let extra = (reveal + 160. - times.leave_ms).max(0.);
+            let min_read = if pace == DicePace::AreaDamage {
+                2200.
+            } else {
+                750.
+            };
+            let extra = (reveal + min_read - times.leave_ms).max(0.);
             times.leave_ms += extra;
             times.end_ms += extra;
             times.track_rate = roll.settle_ms as f32 / reveal.max(1.);

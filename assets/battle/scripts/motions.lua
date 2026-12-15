@@ -436,11 +436,22 @@ function HANDLERS.stand(seq, payload, _, history)
     end
 end
 
--- Knocked Prone or Fainted (Unconscious) by shove, trip, or spell: play varied fall/faint clips.
+-- Knocked Prone, Fainted (Unconscious), or afflicted with a major immobilising condition
+-- (Paralyzed, Stunned, Petrified, Restrained, Frightened): play data-driven Lua choreography.
+local CONDITION_REACTIONS = {
+    prone = true,
+    unconscious = true,
+    paralyzed = true,
+    stunned = true,
+    petrified = true,
+    restrained = true,
+    frightened = true,
+}
+
 function HANDLERS.condition_added(seq, payload, _, history)
     local who = payload.who or payload.target
     local cond = payload.condition
-    if not who or (cond ~= "prone" and cond ~= "unconscious") then return end
+    if not who or not CONDITION_REACTIONS[cond] then return end
     local target = view_of(who)
     if not target or not uses_humanoid_rig(target) then return end
     -- Skip if already downed at 0 HP or dead (HANDLERS.damage already cued the drop);

@@ -4279,35 +4279,20 @@ impl App {
                 && pose
                     .project(figure.middle(), self.camera.fov, aspect)
                     .is_some_and(|p| p[0].abs() < 1.15 && p[1] < -0.12);
-            let blocks_subject = (!whole_table || take == Some("track"))
-                && !own
-                && follow::blocks_subject(&figure, &filmed, &pose, (self.camera.fov, aspect));
-            // A track may follow a tight casualty insert. Keep the near
-            // rank out of the dolly when it would obscure the walker or
-            // leave only a head at the foot of the frame.
-            let near_track = matches!(take, Some("track" | "return"))
-                && !own
-                && !whole_table
-                && (follow::in_the_way(&figure, &filmed, &pose, (self.camera.fov, aspect))
-                    || pose
-                        .project(figure.middle(), self.camera.fov, aspect)
-                        .is_some_and(|p| p[0].abs() < 1.18 && p[1] < -0.61));
-            let isolate = near_track
-                || (!partner && single.is_some_and(|id| id != combatant.id))
+            // Keep surrounding combatants solid during continuous tracking/follow moves so
+            // fighters never dissolve into stippled ghosts and pop back mid-shot; only clear
+            // genuine foreground extras on isolated casualty inserts or victory shots.
+            let isolate = (!partner && single.is_some_and(|id| id != combatant.id))
                 || (take == Some("victory") && combatant.hit_points <= 0);
-            let goal = if isolate || foreground || blocks_subject {
+            let goal = if isolate || foreground {
                 IN_THE_WAY_FADE
             } else {
                 1.0
             };
             let shown = self.in_the_way.get(&combatant.id).copied().unwrap_or(1.0);
-            // An isolated insert removes the extras in one frame. Restore
-            // them together immediately when un-occluded, avoiding half-transparent
-            // stippled ghosts during camera moves.
-            let next = if isolate
-                || self.previous_view.is_none()
-                || (shown <= IN_THE_WAY_FADE && goal == 1.)
-            {
+            // Commit visibility changes cleanly without stepping through half-transparent
+            // stippled intermediate frames during continuous camera moves.
+            let next = if isolate || self.previous_view.is_none() || goal == 1. {
                 goal
             } else if own && !foreground {
                 1.0

@@ -107,6 +107,7 @@ struct Graph {
     master: GainNode,
     _makeup: GainNode,
     _limiter: web_sys::DynamicsCompressorNode,
+    _shaper: web_sys::WaveShaperNode,
     _capture: Option<web_sys::MediaStreamAudioDestinationNode>,
     buses: BTreeMap<Bus, (GainNode, GainNode)>,
     /// The master's tap, then each bus's in [`Bus::ALL`] order.
@@ -118,33 +119,47 @@ struct Graph {
 impl Graph {
     fn new(context: AudioContext) -> Option<Self> {
         let master = context.create_gain().ok()?;
-        // +8.0 dB broadcast make-up gain before the -1.5 dBTP limiter so TV playback sits near
-        // -18..-14 LUFS while muted master (0.0) remains strictly silent.
+        // +5.5 dB broadcast make-up gain into a tight 20:1 compressor and 4x oversampled tanh
+        // brickwall ceiling (-1.2 dBTP) so TV playback sits near -20..-16 LUFS and never clips.
         let makeup = context.create_gain().ok()?;
-        makeup.gain().set_value(2.51);
+        makeup.gain().set_value(1.88);
         let limiter = context.create_dynamics_compressor().ok()?;
-        limiter.threshold().set_value(-1.5);
-        limiter.knee().set_value(3.0);
-        limiter.ratio().set_value(12.0);
-        limiter.attack().set_value(0.003);
-        limiter.release().set_value(0.15);
+        limiter.threshold().set_value(-6.0);
+        limiter.knee().set_value(0.0);
+        limiter.ratio().set_value(20.0);
+        limiter.attack().set_value(0.001);
+        limiter.release().set_value(0.12);
+        let shaper = context.create_wave_shaper().ok()?;
+        let ceiling = 0.82_f32;
+        let mut curve = [0.0_f32; 257];
+        for (i, sample) in curve.iter_mut().enumerate() {
+            let x = (i as f32 / 128.0) - 1.0;
+            *sample = ceiling * (x / ceiling).tanh();
+        }
+        #[allow(deprecated, reason = "web-sys WaveShaperNode::set_curve")]
+        shaper.set_curve(Some(&mut curve));
+        shaper.set_oversample(web_sys::OverSampleType::N4x);
         master.connect_with_audio_node(&makeup).ok()?;
         makeup.connect_with_audio_node(&limiter).ok()?;
-        limiter
+        limiter.connect_with_audio_node(&shaper).ok()?;
+        shaper
             .connect_with_audio_node(&context.destination())
             .ok()?;
         let capture = web_sys::window()
             .and_then(|w| w.location().search().ok())
-            .filter(|q| q.contains("rev=") || q.contains("audio_tap"))
+            .and_then(|q| web_sys::UrlSearchParams::new_with_str(&q).ok())
+            .filter(|params| params.has("audio_tap"))
             .and_then(|_| context.create_media_stream_destination().ok());
         if let Some(ref dest) = capture
-            && limiter.connect_with_audio_node(dest).is_ok()
+            && shaper.connect_with_audio_node(dest).is_ok()
             && let Some(window) = web_sys::window()
+            && let Err(err) =
+                js_sys::Reflect::set(&window, &"__dfAudioStream".into(), &dest.stream())
         {
-            let _ = js_sys::Reflect::set(&window, &"__dfAudioStream".into(), &dest.stream());
+            web_sys::console::warn_1(&err);
         }
         let mut buses = BTreeMap::new();
-        let mut taps = vec![Tap::new(&context, &limiter)?];
+        let mut taps = vec![Tap::new(&context, &shaper)?];
         for bus in Bus::ALL {
             let volume = context.create_gain().ok()?;
             let duck = context.create_gain().ok()?;
@@ -158,6 +173,7 @@ impl Graph {
             master,
             _makeup: makeup,
             _limiter: limiter,
+            _shaper: shaper,
             _capture: capture,
             buses,
             taps,
