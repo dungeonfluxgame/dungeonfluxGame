@@ -466,3 +466,73 @@ fn multi_strike_batch_emits_individual_damage_numbers_from_rolls() {
         Some(2540.0)
     );
 }
+
+#[test]
+fn single_strike_waits_for_damage_reveal_not_attack_reveal() {
+    use crate::dice_roll::{HealthChange, RollKind, RollMode, RollView};
+    let before = [combatant("sable", 80, &[])];
+    let after = [combatant("sable", 72, &[])];
+    let lines = [(4, "attack_roll"), (5, "damage")].map(|(seq, kind)| FeedLine {
+        seq,
+        kind: kind.into(),
+        text: String::new(),
+        actor: Some("kuro".into()),
+        target: Some("sable".into()),
+        path: Vec::new(),
+        shots: Vec::new(),
+        area: None,
+        cue: None,
+        motions: Vec::new(),
+    });
+    let fresh: Vec<&FeedLine> = lines.iter().collect();
+    let rolls = [RollView {
+        seq: 5,
+        kind: RollKind::Damage,
+        area_cast: None,
+        roller: Some("kuro".into()),
+        target: Some("sable".into()),
+        headline: "Kuro deals 8".into(),
+        detail: None,
+        need: None,
+        mode: RollMode::Normal,
+        dice: Vec::new(),
+        chips: Vec::new(),
+        total: 8,
+        natural: None,
+        outcome: None,
+        margin: None,
+        health: Some(HealthChange {
+            name: "Sable".into(),
+            before: 80,
+            after: 72,
+            maximum: 80,
+        }),
+        throw: None,
+        settle_ms: 0,
+        moment_ms: 0,
+    }];
+    let rumbles = |_: u32| false;
+    let chest_of = |_: &str| Some([0.0, 1.0, 0.0]);
+    let moved = |_: &CombatantView, _: &CombatantView| None;
+    let context = BeatContext {
+        now_ms: 1000.0,
+        rumbles: &rumbles,
+        chest_of: &chest_of,
+        moved: &moved,
+        rolls: &rolls,
+    };
+    let out = beats(
+        &before,
+        &after,
+        &fresh,
+        &[strike("sable", 1500.0, Some(true), false)],
+        &context,
+    );
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].roll_seq, Some(5));
+    let reveals = [(4_u64, 1000.0), (5_u64, 2200.0)];
+    assert_eq!(
+        crate::dice_moment::outcome_at(&reveals, out[0].roll_seq.unwrap()),
+        Some(2200.0)
+    );
+}

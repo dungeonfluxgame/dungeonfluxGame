@@ -45,12 +45,12 @@
       "audio": {
         "ambience": "coastal_marsh",
         "mix": {
-          "ambience": -3.0,
-          "master": -3.0,
-          "music": -8.0,
-          "sfx": -2.0,
-          "ui": -6.0,
-          "voice": -1.0
+          "ambience": 0.0,
+          "master": 0.0,
+          "music": -3.0,
+          "sfx": 0.0,
+          "ui": -4.0,
+          "voice": 1.0
         }
       },
       "footsteps": {

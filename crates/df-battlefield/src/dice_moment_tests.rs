@@ -799,3 +799,59 @@ fn each_dart_reveals_its_own_damage_as_it_hits() {
         queue.advance(at + 15., &|_| None);
     }
 }
+
+#[test]
+fn told_by_holds_active_turn_until_pending_attack_reveals() {
+    use crate::wire::Side;
+    let mut view = battle(
+        vec![
+            combatant("kuro", Side::Heroes, "monk"),
+            combatant("veyra", Side::Heroes, "fighter"),
+        ],
+        Some("veyra"),
+    );
+    view.feed = vec![
+        FeedLine {
+            seq: 10,
+            kind: "turn_start".into(),
+            text: "Kuro's turn".into(),
+            actor: Some("kuro".into()),
+            target: None,
+            path: Vec::new(),
+            shots: Vec::new(),
+            area: None,
+            cue: None,
+            motions: Vec::new(),
+        },
+        FeedLine {
+            seq: 11,
+            kind: "attack_roll".into(),
+            text: "Kuro attacks".into(),
+            actor: Some("kuro".into()),
+            target: Some("veyra".into()),
+            path: Vec::new(),
+            shots: Vec::new(),
+            area: None,
+            cue: None,
+            motions: Vec::new(),
+        },
+        FeedLine {
+            seq: 12,
+            kind: "turn_start".into(),
+            text: "Veyra's turn".into(),
+            actor: Some("veyra".into()),
+            target: None,
+            path: Vec::new(),
+            shots: Vec::new(),
+            area: None,
+            cue: None,
+            motions: Vec::new(),
+        },
+    ];
+    let told = view.combatants.clone();
+    let reveals = [(11_u64, 5000.0)];
+    let before_reveal = crate::dice_moment::told_by(&view, &told, &reveals, 2000.0);
+    assert_eq!(before_reveal.active.as_deref(), Some("kuro"));
+    let after_reveal = crate::dice_moment::told_by(&view, &told, &reveals, 5000.0);
+    assert_eq!(after_reveal.active.as_deref(), Some("veyra"));
+}

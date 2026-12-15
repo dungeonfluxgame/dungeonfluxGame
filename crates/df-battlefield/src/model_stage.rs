@@ -283,6 +283,9 @@ struct Drawn {
     closed: Option<ClosedSkinGpu>,
     /// Stage clock (ms) when this figure's skeleton was last posed and uploaded.
     posed_at_ms: f64,
+    /// Cached ground contact shadow discs from the last pose, re-emitted on 15 Hz skip frames
+    /// so bystander contact shadows never flicker.
+    cached_contacts: Vec<[f32; 4]>,
 }
 
 impl Drawn {
@@ -1949,6 +1952,7 @@ impl ModelStage {
                 && !figure.introducing
                 && figure.duck <= 0.0
                 && figure.look.flash <= 0.0
+                && figure.look.fade >= 0.99
                 && matches!(anim_state, AnimState::Idle)
                 && waiting_draw.is_none()
                 && animator.cued_move().is_none()
@@ -1961,6 +1965,7 @@ impl ModelStage {
                     && now_ms - old.posed_at_ms < interval_ms
                     && let Some(kept) = old_drawn.remove(figure.id)
                 {
+                    self.contacts.extend_from_slice(&kept.cached_contacts);
                     scene.keep_present(figure.id);
                     self.drawn.insert(figure.id.to_owned(), kept);
                     continue;
@@ -4187,6 +4192,7 @@ impl ModelStage {
             }
             state.reach = (reach_centre, reach_radius);
             state.posed_at_ms = now_ms;
+            state.cached_contacts = self.contacts[contact_start..].to_vec();
             self.drawn.insert(key, state);
         }
         if !new_weapon_requests.is_empty() {
@@ -4259,6 +4265,7 @@ impl ModelStage {
             weapons: Vec::new(),
             closed: None,
             posed_at_ms: f64::NEG_INFINITY,
+            cached_contacts: Vec::new(),
         }
     }
 

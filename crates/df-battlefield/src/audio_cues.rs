@@ -337,8 +337,9 @@ pub struct CueDirector {
     /// When each roll still to land reveals (`dice_moment::DiceQueue::reveals`): a fall's sounds
     /// wait for the roll that decides it.
     landed: Vec<(u64, f64)>,
-    /// When the last critical hit stinger sounded, to avoid stinger fatigue on chained crits.
-    last_critical_ms: Option<f64>,
+    /// When the last critical hit stinger sounded per `(actor, target)` pair, to avoid
+    /// stinger fatigue on chained paralysis auto-crits without muting other fighters' crits.
+    last_critical_ms: BTreeMap<(Option<String>, Option<String>), f64>,
 }
 
 impl CueDirector {
@@ -358,7 +359,7 @@ impl CueDirector {
             ambience: None,
             shuffle: Shuffle::new(seed),
             landed: Vec::new(),
-            last_critical_ms: None,
+            last_critical_ms: BTreeMap::new(),
         }
     }
 
@@ -397,6 +398,7 @@ impl CueDirector {
         self.next_banter_ms = 0.;
         self.silent.clear();
         self.landed.clear();
+        self.last_critical_ms.clear();
     }
 
     /// Reads `fresh`, the feed lines new since the last read, with the battle's `combatants`, at
@@ -789,16 +791,16 @@ impl CueDirector {
         if facts.kind != CueKind::Area {
             self.landed(&sound, landing, anchor.clone(), gain_db, "strike");
         }
-        if landing.critical
-            && !missed
-            && !facts.critical_sounded
-            && self
-                .last_critical_ms
-                .is_none_or(|prev| landing.at_ms - prev >= CRITICAL_STINGER_COOLDOWN_MS)
-        {
-            let critical = self.manifest.events.critical.clone();
-            self.last_critical_ms = Some(landing.at_ms);
-            self.landed(&critical, landing, anchor, 0.0, CRITICAL_CAUSE);
+        if landing.critical && !missed && !facts.critical_sounded {
+            let pair = (facts.actor.clone(), landing.target.clone());
+            let recent = self.last_critical_ms.get(&pair).is_some_and(|&prev| {
+                landing.at_ms >= prev && landing.at_ms - prev < CRITICAL_STINGER_COOLDOWN_MS
+            });
+            if !recent {
+                let critical = self.manifest.events.critical.clone();
+                self.last_critical_ms.insert(pair, landing.at_ms);
+                self.landed(&critical, landing, anchor, 0.0, CRITICAL_CAUSE);
+            }
         }
         let Some(target) = &landing.target else {
             return;

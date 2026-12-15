@@ -912,6 +912,17 @@ pub fn told_by(
         .feed
         .retain(|line| outcome_at(reveals, line.seq).is_none_or(|at_ms| at_ms <= now_ms));
     if last_reveal(reveals).is_some_and(|at_ms| at_ms > now_ms) {
+        // Hold turn ownership to the last turn_start line that survived the reveal gate so
+        // banner, turn-order rail, and camera never jump ahead of pending attacks or saves.
+        if let Some(turn_actor) = shown
+            .feed
+            .iter()
+            .rev()
+            .find(|line| line.kind == TURN_EVENT)
+            .and_then(|line| line.actor.clone())
+        {
+            shown.active = Some(turn_actor);
+        }
         // Nor does the battle end before the die that ends it lands.
         shown.winner = None;
         if shown.phase == ENDED_PHASE {

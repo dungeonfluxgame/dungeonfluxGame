@@ -342,8 +342,7 @@ struct App {
     told: Vec<CombatantView>,
     told_reveals: Vec<(u64, f64)>,
     told_at_ms: f64,
-    told_save_roller: Option<String>,
-    last_active_turn: Option<String>,
+    told_active: Option<String>,
     /// The play clock, which stands still while the battle is paused, the pause screen and what
     /// it tells (`pause`, `pause_page`).
     pause: PauseClock,
@@ -680,8 +679,7 @@ async fn run(document: &Document) -> Result<(), String> {
         told: Vec::new(),
         told_reveals: Vec::new(),
         told_at_ms: 0.0,
-        told_save_roller: None,
-        last_active_turn: None,
+        told_active: None,
         pause: PauseClock::default(),
         pause_page,
         pause_told: None,
@@ -2906,11 +2904,6 @@ impl App {
             battle.visibility.as_ref(),
             fow_mapping,
         );
-        if let Some(prev_active) = self.battle.as_ref().and_then(|b| b.active.as_deref())
-            && battle.active.as_deref() != Some(prev_active)
-        {
-            self.last_active_turn = Some(prev_active.to_owned());
-        }
         self.battle = Some(battle);
         self.told_reveals = reveals;
         self.tell(now_ms);
@@ -2923,19 +2916,8 @@ impl App {
         let Some(battle) = &self.battle else {
             return;
         };
-        let mut told = told_by(battle, &self.told, &self.told_reveals, now_ms);
-        // Only hold the turn banner/rail on a saving combatant when it is their own end-of-turn
-        // save (they owned the turn that just ended), never on cast-time saves forced during
-        // another combatant's turn (e.g. Orion's Hold Person on Sable).
-        let save_roller = self
-            .dice
-            .active_save_roller()
-            .filter(|roller| self.last_active_turn.as_deref() == Some(*roller))
-            .map(str::to_owned);
-        if let Some(ref roller) = save_roller {
-            told.active = Some(roller.clone());
-        }
-        self.told_save_roller = save_roller;
+        let told = told_by(battle, &self.told, &self.told_reveals, now_ms);
+        self.told_active = told.active.clone();
         // A row's status glyphs changing is logged as `feel:status_glyphs`.
         if self.review.enabled {
             for c in &told.combatants {
@@ -3044,12 +3026,7 @@ impl App {
         if expired {
             self.reinforcement_notice = None;
         }
-        let active_end_save = self
-            .dice
-            .active_save_roller()
-            .filter(|roller| self.last_active_turn.as_deref() == Some(*roller));
-        let save_changed = self.told_save_roller.as_deref() != active_end_save;
-        if landed || expired || save_changed {
+        if landed || expired {
             self.tell(now_ms);
         }
     }
@@ -4281,9 +4258,10 @@ impl App {
                     .as_ref()
                     .and_then(|s| s.fall_partner.as_deref())
                     == Some(combatant.id.as_str());
+            let active_id = self.told_active.as_deref().or(battle.active.as_deref());
             let own = partner
                 || (take == Some("pass") && blast.is_some_and(|a| a.intersects(combatant)))
-                || battle.active.as_deref() == Some(combatant.id.as_str())
+                || active_id == Some(combatant.id.as_str())
                 || self
                     .camera_shot
                     .as_ref()
@@ -4316,7 +4294,6 @@ impl App {
                         .is_some_and(|p| p[0].abs() < 1.18 && p[1] < -0.61));
             let isolate = near_track
                 || (!partner && single.is_some_and(|id| id != combatant.id))
-                || (take == Some("pass") && !own)
                 || (take == Some("victory") && combatant.hit_points <= 0);
             let goal = if isolate || foreground || blocks_subject {
                 IN_THE_WAY_FADE
@@ -4325,13 +4302,11 @@ impl App {
             };
             let shown = self.in_the_way.get(&combatant.id).copied().unwrap_or(1.0);
             // An isolated insert removes the extras in one frame. Restore
-            // them together at the overview cut, avoiding a crowd of
-            // half-transparent bodies while the camera pulls back.
+            // them together immediately when un-occluded, avoiding half-transparent
+            // stippled ghosts during camera moves.
             let next = if isolate
                 || self.previous_view.is_none()
-                || (shown <= IN_THE_WAY_FADE
-                    && goal == 1.
-                    && (whole_table || take == Some("return")))
+                || (shown <= IN_THE_WAY_FADE && goal == 1.)
             {
                 goal
             } else if own && !foreground {
@@ -5601,7 +5576,7 @@ impl App {
                 {
                     return Some((format!("save/{roller}"), Subject::Idle(saving)));
                 }
-                battle.active.as_deref()?
+                self.told_active.as_deref().or(battle.active.as_deref())?
             }
             Focus::Battle | Focus::Free => return None,
         };

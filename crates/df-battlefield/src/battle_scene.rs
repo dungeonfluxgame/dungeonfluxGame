@@ -410,7 +410,10 @@ impl BattleScene {
             return;
         }
         let centre = std::array::from_fn(|i| (lo[i] + hi[i]) * 0.5);
-        let span = (hi[0] - lo[0]).max(hi[2] - lo[2]) + 4. + (hi[1] - lo[1]) * 2.;
+        // Quantize the shadow atlas span in 2 m increments so minor footstep/turn motion does
+        // not rescale the orthographic shadow map every frame and cause shadow-edge swimming.
+        let raw_span = (hi[0] - lo[0]).max(hi[2] - lo[2]) + 4. + (hi[1] - lo[1]) * 2.;
+        let span = (raw_span * 0.5).ceil().max(1.0) * 2.0;
         self.background.capture(gpu, encoder, scene);
         if let Some(saved) = &self.background.targets {
             self.shadows.draw_group(

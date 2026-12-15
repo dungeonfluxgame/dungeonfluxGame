@@ -359,9 +359,15 @@ impl Shadows {
         data[..16].copy_from_slice(&camera.inverse_view_projection());
         data[16..19].copy_from_slice(&camera.eye);
         data[19] = elevation_span;
+        // Snap the atlas origin to integer shadow-map texels in world space to eliminate
+        // sub-texel shadow edge shimmering as combatants move.
+        let step_x = (width / SIDE as f32).max(1e-4);
+        let step_z = (length / SIDE as f32).max(1e-4);
+        let origin_x = ((point[0] + 1.5 * shift[0]) / step_x).round() * step_x;
+        let origin_z = ((point[2] + 1.5 * shift[1]) / step_z).round() * step_z;
         data[20..32].copy_from_slice(&[
-            point[0] + 1.5 * shift[0],
-            point[2] + 1.5 * shift[1],
+            origin_x,
+            origin_z,
             point[1],
             key,
             width,

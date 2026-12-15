@@ -335,19 +335,15 @@ pub fn beats(
                 strikes.sort_by(|a, b| a.at_ms.total_cmp(&b.at_ms));
                 let each = share / strikes.len() as f32;
                 let last = strikes.last().map(|landing| landing.at_ms);
-                let target_damage_rolls: Vec<&RollView> = if strikes.len() > 1 {
-                    context
-                        .rolls
-                        .iter()
-                        .filter(|roll| {
-                            roll.kind == RollKind::Damage
-                                && roll.target.as_deref() == Some(now.id.as_str())
-                                && fresh.iter().any(|line| line.seq == roll.seq)
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                };
+                let target_damage_rolls: Vec<&RollView> = context
+                    .rolls
+                    .iter()
+                    .filter(|roll| {
+                        roll.kind == RollKind::Damage
+                            && roll.target.as_deref() == Some(now.id.as_str())
+                            && fresh.iter().any(|line| line.seq == roll.seq)
+                    })
+                    .collect();
                 let split_per_strike =
                     strikes.len() > 1 && target_damage_rolls.len() == strikes.len();
                 for (idx, landing) in strikes.iter().enumerate() {
@@ -412,7 +408,7 @@ pub fn beats(
                     let roll_seq = if split_per_strike {
                         Some(target_damage_rolls[idx].seq)
                     } else {
-                        Some(landing.seq)
+                        target_damage_rolls.last().map(|r| r.seq)
                     };
                     out.push(Beat {
                         at_ms: landing.at_ms,
