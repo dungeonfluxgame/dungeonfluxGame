@@ -4117,19 +4117,21 @@ impl App {
             && let Some(pose) = &mut goal
         {
             let left = mover.walk.finished_ms() - now_ms;
-            let lift = follow::arrival_lift(left);
-            if lift > 0.
-                && let Some(plan) = self.planned_shot.as_ref()
-                && now_ms - plan.since_ms >= 250.
+            if let Some(plan) = self.planned_shot.as_ref()
                 && let Some((fitted, destination)) = plan.arrival
             {
-                let lens = follow::ARRIVAL_FOV;
-                let mut wide = follow::arrive(fitted, destination, left);
-                wide.distance_m = wide.distance_m.min(pose.distance_m * 1.45);
-                arrival = lift;
-                *pose = follow::Take::travel(*pose, wide, lift);
-                self.camera.fov += (lens - self.camera.fov) * lift;
-                self.camera.aperture += (3.2 - self.camera.aperture) * lift;
+                let age_ramp = (((now_ms - plan.since_ms - 100.) / 300.) as f32).clamp(0., 1.);
+                let smooth = age_ramp * age_ramp * (3. - 2. * age_ramp);
+                let lift = follow::arrival_lift(left) * smooth;
+                if lift > 0. {
+                    let lens = follow::ARRIVAL_FOV;
+                    let mut wide = follow::arrive(fitted, destination, left);
+                    wide.distance_m = wide.distance_m.min(pose.distance_m * 1.45);
+                    arrival = lift;
+                    *pose = follow::Take::travel(*pose, wide, lift);
+                    self.camera.fov += (lens - self.camera.fov) * lift;
+                    self.camera.aperture += (3.2 - self.camera.aperture) * lift;
+                }
             }
         }
         if let Some(panel) = &self.tilt_controls {

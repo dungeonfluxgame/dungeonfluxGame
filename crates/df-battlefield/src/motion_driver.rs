@@ -32,6 +32,9 @@ const HANDOVER_MS: f32 = 200.0;
 /// move plays at its own pace or this much faster, never slower; what the hurry cannot make up
 /// is logged as lateness ([`CueFit::late_ms`]).
 const HURRY_RATE: f64 = 1.25;
+/// Incantations (`spell_chant`) may hurry up to this rate so their release peaks on the spell
+/// effect without fast-forwarding unrelated spells.
+const CHANT_HURRY_RATE: f64 = 2.05;
 /// The longest step of the machine in one frame, in seconds: a tab left in the background
 /// comes back to a pose, not to a fast-forward.
 const LONGEST_STEP_S: f32 = 0.1;
@@ -247,18 +250,26 @@ impl MotionLibrary {
         } else {
             (MotionFit::WholeBody, MotionFit::Overlay)
         };
-        let answer = |fit| {
+        let answer_var = |fit, variation| {
             self.database
-                .answer(weapon, motion, fit, cue.variation)
+                .answer(weapon, motion, fit, variation)
                 .map_err(|error| {
-                    let missing = self
-                        .database
-                        .missing_for_move(weapon, motion, cue.variation);
+                    let missing = self.database.missing_for_move(weapon, motion, variation);
                     miss(error, fetches(missing))
                 })
         };
-        let standing = answer(standing_fit)?;
-        let moving = answer(moving_fit)?;
+        let mut variation = cue.variation;
+        let mut standing = answer_var(standing_fit, variation)?;
+        // Long chant takes (e.g. `spell_chant-v4`, key moment at 3.8s) cannot peak inside
+        // a 1.1s cast window without fast-forwarding; prefer a tighter chant take (`v3`, 2.15s).
+        if motion == MotionMove::Spell(df_anim::SpellMove::Chant)
+            && standing.key_moment_s().is_some_and(|at_s| at_s > 2.5)
+            && let Ok(shorter) = answer_var(standing_fit, 3)
+        {
+            variation = 3;
+            standing = shorter;
+        }
+        let moving = answer_var(moving_fit, variation)?;
         // A move with no looping form of its own goes round whole until its stop.
         let action = |answer: &df_anim::MotionAnswer<'_>| {
             let action = answer
@@ -402,10 +413,9 @@ pub fn fit_cue(cue: &MotionCueView, resolved: ResolvedCue, moment: &CueMoment) -
     let release_ms = resolved.release_ms.filter(|release_ms| *release_ms > 0.0);
     let act_release_ms = moment.act_release_ms.filter(|act_ms| *act_ms > 0.0);
     // The pace that brings a key moment `release_ms` into the move down to `room_ms`.
-    // Long incantations (`spell_chant-v4` peaks at 3.8s) hurry further so the gesture
-    // peaks on spell release rather than trailing the effect by >1s.
-    let max_hurry = if resolved.key.starts_with("spell_") {
-        2.65
+    // Only `spell_chant` may use `CHANT_HURRY_RATE`; all other moves stay within `HURRY_RATE`.
+    let max_hurry = if resolved.key == "spell_chant" {
+        CHANT_HURRY_RATE
     } else {
         HURRY_RATE
     };

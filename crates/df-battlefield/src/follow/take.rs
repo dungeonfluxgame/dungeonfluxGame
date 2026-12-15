@@ -1103,7 +1103,8 @@ impl Coverage {
             safe.left = safe.left.max(0.10);
             safe.bottom = safe.bottom.min(0.77);
         } else if draw {
-            // Keep archers and ranged casters clear of the lower-left attack card.
+            // Keep archers and ranged casters clear of the lower-left attack card and left edge.
+            safe.left = safe.left.max(0.12);
             safe.bottom = safe.bottom.min(0.80);
         }
         let mut best = None;

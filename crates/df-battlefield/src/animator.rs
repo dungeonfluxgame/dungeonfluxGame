@@ -1569,6 +1569,7 @@ impl Animator {
                 .playing
                 .until_ms
                 .is_some_and(|until_ms| now_ms < until_ms)
+            || self.engine.as_ref().is_some_and(EngineDriver::busy)
     }
 
     /// Whether the figure is acting now or finished a finite action within `window_ms`.

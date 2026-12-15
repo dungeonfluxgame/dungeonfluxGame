@@ -23,6 +23,7 @@ pub fn battle_art<'a>(id: &str, kind: &'a str, sprite: Option<&'a str>) -> Optio
         sprite,
         Some(
             "maren"
+                | "iris"
                 | "kaelen"
                 | "wren"
                 | "vex"

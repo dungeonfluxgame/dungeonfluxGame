@@ -694,6 +694,16 @@ impl CueDirector {
                     }
                     cast
                 }
+                "rise" if !facts.cast_played => {
+                    let Some(family) = self.manifest.families.get(&facts.family) else {
+                        continue;
+                    };
+                    let cast = family.cast.clone();
+                    if let Some(remembered) = self.lines.get_mut(&entry.seq) {
+                        remembered.cast_played = true;
+                    }
+                    cast
+                }
                 "teleport" => self.manifest.teleport.clone(),
                 "summon" => self.manifest.summon.clone(),
                 _ => continue,

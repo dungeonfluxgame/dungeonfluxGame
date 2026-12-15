@@ -1750,6 +1750,8 @@ fn shots(
                 let pose = composed(subject, yaw, pitch, view, frame);
                 let max_pitch = if take.is_some_and(|t| t.name == "landing") {
                     0.56
+                } else if take.is_some_and(|t| t.name == "return") {
+                    0.52
                 } else {
                     HIGHEST_PITCH
                 };
