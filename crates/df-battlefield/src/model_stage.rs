@@ -1891,8 +1891,23 @@ impl ModelStage {
         let mut old_drawn = std::mem::take(&mut self.drawn);
         let mut new_weapon_requests: Vec<String> = Vec::new();
         let mut new_motion_requests: Vec<MotionFetch> = Vec::new();
+        const MAX_IDLE_POSES_PER_FRAME: usize = 4;
+        // Pre-select the oldest overdue idle figures (by `posed_at_ms` ascending) so fixed
+        // iteration order never starves later visible crowd members.
+        let mut overdue_visible: Vec<(f64, String)> = old_drawn
+            .iter()
+            .filter(|(_, old)| {
+                old.visible && now_ms >= old.posed_at_ms && now_ms - old.posed_at_ms >= 48.0
+            })
+            .map(|(id, old)| (old.posed_at_ms, id.clone()))
+            .collect();
+        overdue_visible.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let idle_refresh_allow: Vec<String> = overdue_visible
+            .into_iter()
+            .take(MAX_IDLE_POSES_PER_FRAME)
+            .map(|(_, id)| id)
+            .collect();
         let mut idle_refreshes_this_frame: usize = 0;
-        const MAX_IDLE_POSES_PER_FRAME: usize = 3;
         for figure in figures {
             let Some(name) = self.character_key(figure.art, figure.model_url) else {
                 continue;
@@ -1975,7 +1990,9 @@ impl ModelStage {
                 };
                 let within_interval =
                     now_ms >= old.posed_at_ms && now_ms - old.posed_at_ms < interval_ms;
-                let over_frame_budget = idle_refreshes_this_frame >= MAX_IDLE_POSES_PER_FRAME;
+                let prioritized = idle_refresh_allow.iter().any(|id| id == figure.id);
+                let over_frame_budget = idle_refreshes_this_frame >= MAX_IDLE_POSES_PER_FRAME
+                    || (!idle_refresh_allow.is_empty() && !prioritized);
                 if (within_interval || over_frame_budget)
                     && let Some(kept) = old_drawn.remove(figure.id)
                 {

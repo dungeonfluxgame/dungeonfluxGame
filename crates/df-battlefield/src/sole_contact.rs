@@ -591,14 +591,20 @@ pub(crate) fn fit(
     let highest = feet[0].1.max(feet[1].1);
     // As a boot lifts, stop treating its air gap as a negative floor height.
     // The blend also avoids a jump at the toe-off threshold.
-    let support = feet
-        .iter()
-        .filter(|(y, _)| y.is_finite())
-        .map(|(y, rise)| {
-            let swing = super::ease((y - low) / (height * 0.035));
-            rise + (highest - rise) * swing
-        })
-        .fold(highest, f32::min);
+    // When both feet are planted idle (`arc <= 0.001`), anchor pelvis drop to the lower
+    // downhill sole so wide-stance Large rigs (e.g. ogre) never clamp short of the floor.
+    let both_planted = arc[0] <= 0.001 && arc[1] <= 0.001;
+    let support = if both_planted && feet[0].1.is_finite() && feet[1].1.is_finite() {
+        feet[0].1.min(feet[1].1)
+    } else {
+        feet.iter()
+            .filter(|(y, _)| y.is_finite())
+            .map(|(y, rise)| {
+                let swing = super::ease((y - low) / (height * 0.035));
+                rise + (highest - rise) * swing
+            })
+            .fold(highest, f32::min)
+    };
     let shift = support.clamp(-cap, cap);
     pose.placed.0[13] += shift;
     let mut adjusted = false;

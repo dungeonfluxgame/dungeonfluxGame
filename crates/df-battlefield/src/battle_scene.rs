@@ -27,6 +27,7 @@ struct Dressed {
     rig: Option<Box<BodyRigFrame>>,
     wardrobe: Wardrobe,
     still_s: f32,
+    cloth_dt: f32,
     present: bool,
 }
 
@@ -264,6 +265,7 @@ impl BattleScene {
                     rig: None,
                     wardrobe: outfit(name, figure),
                     still_s: 0.,
+                    cloth_dt: 0.,
                     featured,
                     elapsed: 0.,
                     present: true,
@@ -378,6 +380,7 @@ impl BattleScene {
         self.actors.retain(|_, a| a.present);
         self.arcs.retain(|_, a| a.present);
         for (idx, actor) in self.actors.values_mut().enumerate() {
+            actor.cloth_dt += self.dt;
             if self.crowd && !actor.featured && (idx + self.tick) % 2 != 0 {
                 continue;
             }
@@ -389,11 +392,7 @@ impl BattleScene {
             if actor.still_s < max_still
                 && let Some(rig) = actor.rig.as_deref()
             {
-                let step_dt = if self.crowd && !actor.featured {
-                    (self.dt * 2.0).min(0.067)
-                } else {
-                    self.dt
-                };
+                let step_dt = std::mem::take(&mut actor.cloth_dt).min(0.067);
                 actor.cloth.set_settings(ClothSimSettings {
                     gameplay: true,
                     iterations: if actor.featured {
@@ -404,10 +403,12 @@ impl BattleScene {
                         3
                     },
                     substeps: if actor.featured { 2 } else { 1 },
-                    paused: self.dt <= 0.,
+                    paused: step_dt <= 0.,
                     ..Default::default()
                 });
                 actor.cloth.step(&gpu.queue, encoder, rig, step_dt, None);
+            } else {
+                actor.cloth_dt = 0.;
             }
         }
         let mut lo = [f32::INFINITY; 3];

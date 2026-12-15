@@ -314,11 +314,13 @@ impl Posed<'_> {
                         },
                     );
                 }
+                let frame = self.weapon_frame(hold, &main);
                 let aimed = frame.basis().1;
+                let rest_pitch = if wrists.resting { 0.45 } else { 0.0 };
                 let guide = aimed
                     + front * (0.50 - aimed.dot(front)).max(0.)
                     - out * (aimed.dot(out) + 0.1).max(0.)
-                    - up * 0.45;
+                    - up * rest_pitch;
                 self.match_roll(
                     (
                         hold.side,
@@ -385,6 +387,16 @@ impl Posed<'_> {
                     + front * shift
                     + out * (0.06 * other.length_m - (target - mid).dot(out)).max(0.);
                 let mut turn = Quat::IDENTITY.slerp(Quat::from_to(ray, aim), weight * forward_fit);
+                let max_swivel = 0.65;
+                let angle = Quat::IDENTITY.angle_to(turn);
+                if angle > max_swivel {
+                    turn = Quat::IDENTITY.slerp(turn, max_swivel / angle);
+                }
+                let pre_shaft = self.weapon_frame(hold, &main).basis().1;
+                let post_shaft = turn.rotate(pre_shaft);
+                if pre_shaft.dot(front) >= 0.0 && post_shaft.dot(front) < -0.15 {
+                    turn = Quat::IDENTITY;
+                }
                 if let Some(old) = wrists.swivel
                     && (0. ..0.18).contains(&dt_s)
                 {

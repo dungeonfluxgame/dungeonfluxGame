@@ -60,7 +60,7 @@ impl Review {
         );
         for (i, chunk) in detail.as_bytes().chunks(94).enumerate() {
             self.index += 1;
-            if self.pending.len() >= 2048 {
+            if self.pending.len() >= 16384 {
                 continue;
             } // detectable hole in record numbers
             self.pending.push(VfxLogEntry {

@@ -16,7 +16,7 @@
     "momentum_deadband_permille": 40
   },
   "director": {
-    "min_dwell_ms": 15000,
+    "min_dwell_ms": 6000,
     "hold_margin_permille": 60,
     "stinger_gap_ms": 8000,
     "confirm_ms": 2000
@@ -39,7 +39,7 @@
     { "kind": "hero_dead", "impulse_permille": 350 },
     { "kind": "foe_down", "impulse_permille": 40 },
     { "kind": "boss_turn", "impulse_permille": 90 },
-    { "kind": "boss_down", "impulse_permille": 150 },
+    { "kind": "boss_down", "impulse_permille": 260 },
     { "kind": "critical", "impulse_permille": 180 },
     { "kind": "fumble", "impulse_permille": 40 },
     { "kind": "big_spell", "impulse_permille": 200 },

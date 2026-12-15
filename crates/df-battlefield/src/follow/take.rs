@@ -628,6 +628,7 @@ pub enum Coverage {
 /// Score the path on the actual lens curve, including its near plane.
 fn spell_pass(
     group: &[Figure],
+    bystanders: &[Figure],
     staff_focus: Option<[f32; 3]>,
     actor: Figure,
     target: Figure,
@@ -740,6 +741,7 @@ fn spell_pass(
                             || room.scenery.covers(eye)
                             || nearest_m(&actor, eye) < 1.1
                             || nearest_m(&target, eye) < 1.1
+                            || bystanders.iter().any(|other| nearest_m(other, eye) < 1.1)
                             || staff_focus.is_some_and(|tip| {
                                 let d = [eye[0] - tip[0], eye[1] - tip[1], eye[2] - tip[2]];
                                 d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 1.21
@@ -748,7 +750,11 @@ fn spell_pass(
                     obstructed += usize::from(
                         room.scenery.blocks(eye, b, &|_| false)
                             || room.scenery.blocks(eye, target.head(), &|_| false)
-                            || (step == 0 && room.scenery.blocks(eye, a, &|_| false)),
+                            || (step == 0 && room.scenery.blocks(eye, a, &|_| false))
+                            || (!bystanders.is_empty()
+                                && (hidden_share(&target, bystanders, &p, view) > 0.08
+                                    || (step == 0
+                                        && hidden_share(&actor, bystanders, &p, view) > 0.08))),
                     );
                     let outside = |point| {
                         p.project(point, view.0, aspect).is_none_or(|[x, y]| {
@@ -848,7 +854,16 @@ impl Coverage {
         room: &Room,
         staff_focus: Option<[f32; 3]>,
     ) -> (Pose, Pose) {
-        spell_pass(group, staff_focus, pair[0], pair[1], from_yaw, aspect, room)
+        spell_pass(
+            group,
+            &[],
+            staff_focus,
+            pair[0],
+            pair[1],
+            from_yaw,
+            aspect,
+            room,
+        )
     }
     /// Wait long enough after release to see the launched prop clear the
     /// hand. The second camera catches the last part of the flight and holds.
@@ -1011,7 +1026,7 @@ impl Coverage {
     ) -> (Pose, Pose) {
         let [actor, target] = pair;
         if self == Self::Pass {
-            return spell_pass(&[], None, actor, target, from_yaw, aspect, room);
+            return spell_pass(&[], extras, None, actor, target, from_yaw, aspect, room);
         }
         let primary = self.figure(actor, target);
         let secondary = self.figure(target, actor);
