@@ -909,7 +909,7 @@ fn status_mask(kind: u32, uv: vec2f, seed: f32, time: f32) -> vec3f {
 // emit 3.5-6.5 linear HDR into the 5-level bloom pyramid while preserving hue.
 fn luminous(light: vec3f, opacity: f32) -> vec4f {
     let peak = max(light.r, max(light.g, light.b));
-    let scale = 1.0 / (1.0 + 0.12 * max(peak - 2.5, 0.0));
+    let scale = 1.0 / (1.0 + 0.22 * max(peak - 1.8, 0.0));
     return vec4f(light * scale, clamp(opacity, 0.0, 0.86));
 }
 

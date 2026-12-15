@@ -426,6 +426,7 @@ pub struct ModelStage {
     /// The mode last logged as `feel:aa`.
     aa_logged: Option<AaMode>,
     aa_toggle: Option<Toggle>,
+    msaa_active: bool,
     layer: Option<Layer>,
     /// Where the figures are on the screen this frame (`aa::screen_rect`).
     layer_rect: Option<[u32; 4]>,
@@ -706,6 +707,7 @@ impl ModelStage {
             aa_mode: AaMode::default(),
             aa_logged: None,
             aa_toggle: None,
+            msaa_active: true,
             layer: None,
             layer_rect: None,
             showcase_fit: None,
@@ -4891,9 +4893,15 @@ impl ModelStage {
             }
             return;
         }
-        // Keep hardware 4x MSAA active on close/medium-wide takes (<= 17 visible actors) at
-        // full 1080p, and never drop `self.layer` on wide-shot bypass to prevent buffer churn.
-        if self.aa_mode() == AaMode::Off || self.visible_count() > 17 {
+        // Keep hardware 4x MSAA active with hysteresis (ON <= 14, OFF > 17 visible actors) at
+        // full 1080p, and never drop `self.layer` on wide-shot bypass to prevent AA flicker.
+        let vis = self.visible_count();
+        if vis <= 14 {
+            self.msaa_active = true;
+        } else if vis > 17 {
+            self.msaa_active = false;
+        }
+        if self.aa_mode() == AaMode::Off || !self.msaa_active {
             let mut pass = begin_scene_pass(encoder, "battlefield models", targets);
             pass.set_pipeline(&self.pipeline);
             self.draw_figures(&mut pass);

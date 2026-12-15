@@ -195,8 +195,8 @@ local function varied(history, actor, class, list, extra, release)
     local key = salt(actor, class, extra)
     for _, spec in ipairs(list) do
         local move = spec.direction and (spec.move .. "_" .. spec.direction) or spec.move
-        local info = host.motion.info(class, move)
-        if info and info.action and not seen[info.clip] then
+        local ok, info = pcall(host.motion.info, class, move)
+        if ok and info and info.action and not seen[info.clip] then
             seen[info.clip] = true
             local previous = used[info.clip]
             if previous and (not last or previous.seq > last) then last = previous.seq end
@@ -352,7 +352,8 @@ local function unarmed_contest(seq, payload, history, action_kind)
         local answered = varied(history, payload.target, class_held, responses,
             extra_def, blow and blow.release_ms)
         if not answered then
-            local fallback = { { move = "evade" }, { move = "block" }, { move = "parry" } }
+            local fallback = { { move = "sidestep" }, { move = "backstep" },
+                { move = "block_front" }, { move = "parry" } }
             answered = varied(history, payload.target, nil, fallback,
                 extra_def, blow and blow.release_ms)
                 or varied(history, payload.target, nil, fallback, extra_def, nil)
@@ -408,7 +409,8 @@ function HANDLERS.damage(seq, payload, blows, history)
             local tv = view_of(payload.target)
             if uses_humanoid_rig(tv) then
                 local cls = host.motion.weapon_class(payload.target)
-                local brace = { { move = "block" }, { move = "parry" }, { move = "flinch", direction = "front" } }
+                local brace = { { move = "shield_block" }, { move = "block_front" },
+                    { move = "brace" }, { move = "parry" }, { move = "flinch", direction = "front" } }
                 local extra_brace = { event = seq, target = payload.source, delay_ms = aoe_delay(tv) }
                 if not varied(history, payload.target, cls, brace, extra_brace, nil) then
                     varied(history, payload.target, nil, brace, extra_brace, nil)
@@ -660,7 +662,10 @@ function M.tick(review)
         end
         local handler = HANDLERS[event.name]
         if event.seq > mark.seq and handler then
-            handler(event.seq, event.payload or {}, blows, history)
+            local ok, err = pcall(handler, event.seq, event.payload or {}, blows, history)
+            if not ok then
+                host.log("motion_error", { seq = event.seq, kind = event.name, error = tostring(err) })
+            end
         end
     end
     if newest ~= mark.seq and next(history) then
