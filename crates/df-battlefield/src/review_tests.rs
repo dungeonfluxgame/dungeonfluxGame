@@ -137,11 +137,11 @@ fn long_records_respect_the_sink_and_overflow_is_detectable() {
             .collect::<String>(),
         "abc".repeat(84)
     );
-    for _ in 0..2100 {
+    for _ in 0..16400 {
         r.note(7, "frame", "f".into());
     }
-    assert_eq!(r.pending.len(), 2048);
+    assert_eq!(r.pending.len(), 16384);
     r.pending.clear();
     r.note(8, "frame", "f".into());
-    assert_eq!(r.pending[0].recipe, "review:1:0:2104:frame:0");
+    assert_eq!(r.pending[0].recipe, "review:1:0:16404:frame:0");
 }

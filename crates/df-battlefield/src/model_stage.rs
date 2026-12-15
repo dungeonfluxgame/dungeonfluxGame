@@ -1892,17 +1892,16 @@ impl ModelStage {
         let mut new_weapon_requests: Vec<String> = Vec::new();
         let mut new_motion_requests: Vec<MotionFetch> = Vec::new();
         const MAX_IDLE_POSES_PER_FRAME: usize = 4;
-        // Pre-select the oldest overdue idle figures (by `posed_at_ms` ascending) so fixed
-        // iteration order never starves later visible crowd members.
-        let mut overdue_visible: Vec<(f64, String)> = old_drawn
+        // Pre-select the oldest overdue idle figures (by `posed_at_ms` ascending) across ALL
+        // figures—including newly revealed ones on camera cuts—so a 3->20 reveal never spikes
+        // `pose_ms` to 50-85 ms on the cut frame.
+        let mut overdue_idle: Vec<(f64, String)> = old_drawn
             .iter()
-            .filter(|(_, old)| {
-                old.visible && now_ms >= old.posed_at_ms && now_ms - old.posed_at_ms >= 48.0
-            })
+            .filter(|(_, old)| now_ms >= old.posed_at_ms && now_ms - old.posed_at_ms >= 48.0)
             .map(|(id, old)| (old.posed_at_ms, id.clone()))
             .collect();
-        overdue_visible.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let idle_refresh_allow: Vec<String> = overdue_visible
+        overdue_idle.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let idle_refresh_allow: Vec<String> = overdue_idle
             .into_iter()
             .take(MAX_IDLE_POSES_PER_FRAME)
             .map(|(_, id)| id)

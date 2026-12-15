@@ -515,7 +515,8 @@ impl Review {
 
     #[cfg(target_arch = "wasm32")]
     pub fn flush(&mut self, level: &str) {
-        if self.pending.is_empty() || self.busy.get() || self.page - self.sent < 400. {
+        let interval = if self.pending.len() >= 192 { 80. } else { 400. };
+        if self.pending.is_empty() || self.busy.get() || self.page - self.sent < interval {
             return;
         }
         self.sent = self.page;

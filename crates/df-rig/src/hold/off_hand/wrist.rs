@@ -25,6 +25,8 @@ pub struct GripWrists {
     primary_roll: Option<f32>,
     lead: Option<[Quat; 2]>,
     swivel: Option<Quat>,
+    /// Smoothed downward resting pitch bias for `TwoHandedHafted` idle transitions.
+    rest_pitch: f32,
     /// Authored lateral guard as the opponent enters the reach of the prop.
     pub guard: f32,
 }
@@ -316,11 +318,18 @@ impl Posed<'_> {
                 }
                 let frame = self.weapon_frame(hold, &main);
                 let aimed = frame.basis().1;
-                let rest_pitch = if wrists.resting { 0.45 } else { 0.0 };
+                let target_pitch = if wrists.resting { 0.45 } else { 0.0 };
+                let pitch_step = if (0. ..0.18).contains(&dt_s) {
+                    2.5 * dt_s
+                } else {
+                    0.45
+                };
+                let delta = (target_pitch - wrists.rest_pitch).clamp(-pitch_step, pitch_step);
+                wrists.rest_pitch += delta;
                 let guide = aimed
                     + front * (0.50 - aimed.dot(front)).max(0.)
                     - out * (aimed.dot(out) + 0.1).max(0.)
-                    - up * rest_pitch;
+                    - up * wrists.rest_pitch;
                 self.match_roll(
                     (
                         hold.side,
@@ -356,7 +365,7 @@ impl Posed<'_> {
                 && (0. ..0.18).contains(&dt_s)
             {
                 let angle = last[0].angle_to(turns[0]).max(last[1].angle_to(turns[1]));
-                let max = 11. * dt_s;
+                let max = 5.5 * dt_s;
                 if angle > max {
                     for i in 0..2 {
                         turns[i] = last[i].slerp(turns[i], max / angle);

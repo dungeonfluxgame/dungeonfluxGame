@@ -867,7 +867,12 @@ impl BattleAudio {
                 .between(-sound.pitch_jitter, sound.pitch_jitter);
         let length_ms = buffer.duration() * 1000.0 / f64::from(rate);
         // Discard the backlog when a spectator enables sound in the middle of a fight.
-        if stage_ms - play.at_ms > if play.visual { MOST_LATE_MS } else { 420. } {
+        let max_late = if play.visual && play.cause != "strike" {
+            MOST_LATE_MS
+        } else {
+            420.
+        };
+        if stage_ms - play.at_ms > max_late {
             let entry = dropped(&play.sound, play.seq, "late", page_ms, visual_ms, pan);
             self.log.entries.push(entry);
             return;
