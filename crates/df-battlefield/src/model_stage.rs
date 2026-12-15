@@ -970,7 +970,12 @@ impl ModelStage {
             return None;
         };
         // The act it replaces starts at the figure's moment, so the wait ends there.
-        let delay_ms = moment.fallback.map_or(f64::from(cue.delay_ms), |_| 0.0);
+        // Non-fallback cues (dodge, disengage, chants) get a short fetch grace window so
+        // first-use clips finish loading instead of dropping on frame 0.
+        let grace_ms = if moment.fallback.is_none() { 450.0 } else { 0.0 };
+        let delay_ms = moment
+            .fallback
+            .map_or(f64::from(cue.delay_ms).max(grace_ms), |_| 0.0);
         let waits = now_ms < moment.at_ms + delay_ms;
         let (why, missing) = match &self.motions {
             None => ("no_machine", Vec::new()),

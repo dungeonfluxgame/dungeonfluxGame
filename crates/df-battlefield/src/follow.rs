@@ -1291,7 +1291,7 @@ pub fn compose_take(
                     }
                     + 42 * usize::from(obstructed)
                     + 180 * usize::from(intrudes)
-                    + 90 * usize::from(flip)
+                    + 500 * usize::from(flip)
                     + 280 * usize::from(stale_crit)
                     + ((turn - take.turn).abs() * turn_weight
                         + (shot.pitch - take.pitch).abs() * height_penalty
@@ -1805,6 +1805,8 @@ fn shots(
         ) {
             [t.pitch, (t.pitch + 0.08).min(0.32), 0.36]
         } else if t.name == "receive" {
+            [t.pitch, (t.pitch + 0.08).min(0.36), 0.40]
+        } else if t.name == "pass" {
             [t.pitch, (t.pitch + 0.10).min(0.42), 0.48]
         } else {
             [t.pitch, (t.pitch + 0.19).min(FOLLOW_PITCH), FOLLOW_PITCH]

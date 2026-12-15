@@ -5233,9 +5233,19 @@ impl App {
                 .planned_shot
                 .as_ref()
                 .is_some_and(|old| now_ms - old.since_ms < 550.);
+        if idle_flash
+            && !wave_cut
+            && !new_pair
+            && card.is_none()
+            && flight.is_none()
+            && !victory
+            && !landing
+            && let Some(old) = &self.planned_shot
+        {
+            return Some(old.sample(&mut self.camera, old.feet, now_ms, glide));
+        }
         if let Some(setup) = take
             && !follow_fall
-            && !idle_flash
             && self.planned_shot.is_some()
             && (wave_cut
                 || new_pair

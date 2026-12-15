@@ -491,7 +491,7 @@ impl Take {
         // aggressively as the high overview.
         if matches!(
             self.name,
-            "draw" | "receive" | "entrance" | "cast_portrait" | "victory" | "landing"
+            "draw" | "receive" | "entrance" | "cast_portrait" | "victory" | "landing" | "return"
         ) {
             return self.fov * (1. + 0.065 * (1. - phase));
         }
@@ -584,11 +584,11 @@ impl Take {
             }
             "pass" => {
                 let u = ease(950., 4600.);
-                (0.27 * u, 0.13 * u, 1. + 0.11 * u)
+                (0.27 * u, 0.06 * u, 1. + 0.11 * u)
             }
             "receive" => {
                 let u = ease(0., 3600.);
-                (-0.21 * u, 0.095 * u, 1. + 0.115 * u)
+                (-0.21 * u, 0.05 * u, 1. + 0.115 * u)
             }
             "landing" => {
                 // Preserve the contact frame on entry. Tilt with the drop
