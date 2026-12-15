@@ -42,7 +42,7 @@ M.CHOICES = {
         thrown = { { move = "overhand_throw" }, { move = "sidearm_throw" }, { move = "thrown_weapon" } },
         -- At close range a thrown-class item stays in the hand. Never
         -- borrow a release from the thrown or bow families for this case.
-        close = { { move = "thrust" }, { move = "slash" }, { move = "overhead_strike" },
+        close = { { move = "thrust" }, { move = "overhead_strike" },
             { move = "opportunity_strike" } },
         ranged = { { move = "loose" }, { move = "aim_and_fire" }, { move = "bow_shot" } },
     },
@@ -350,13 +350,18 @@ local function unarmed_contest(seq, payload, history, action_kind)
         local answered = varied(history, payload.target, class_held, responses,
             extra_def, blow and blow.release_ms)
         if not answered then
-            varied(history, payload.target, nil,
-                { { move = "evade" }, { move = "block" }, { move = "parry" } },
+            local fallback = { { move = "evade" }, { move = "block" }, { move = "parry" } }
+            answered = varied(history, payload.target, nil, fallback,
                 extra_def, blow and blow.release_ms)
+                or varied(history, payload.target, nil, fallback, extra_def, nil)
         end
     else
-        varied(history, payload.target, class_held, { { move = "flinch", direction = "front" } },
-            { event = seq, target = payload.who }, blow and blow.release_ms)
+        -- Reaction clips have no release marker; pass nil release so next_take never drops them.
+        local extra_hit = { event = seq, target = payload.who }
+        local pushed = { { move = "stagger", direction = "front" },
+            { move = "flinch", direction = "front" } }
+        varied(history, payload.target, class_held, pushed, extra_hit, nil)
+            or varied(history, payload.target, nil, pushed, extra_hit, nil)
     end
 end
 
@@ -394,13 +399,23 @@ function HANDLERS.damage(seq, payload, blows, history)
     local share = payload.total / math.max(1, payload.max or payload.total)
     local family = (payload.critical or share >= hit.stagger_share) and hit.heavy or hit.light
     local side = M.CHOICES.side[blows[payload.target] or ""]
-    if not side and payload.source and target_view then
+    if not side and payload.source and target_view and target_view.pos then
         local src = view_of(payload.source)
-        if src and src.col and target_view.col then
-            local dx = src.col - target_view.col
-            local dy = (src.row or 0) - (target_view.row or 0)
-            if math.abs(dx) > math.abs(dy) then
-                side = dx > 0 and "right" or "left"
+        if src and src.pos then
+            local dx = (src.pos.col or 0) - (target_view.pos.col or 0)
+            local dy = (src.pos.row or 0) - (target_view.pos.row or 0)
+            -- Use target-relative facing when available; head-on blows stay deterministically front.
+            local fx, fy = 1, 0
+            if target_view.facing then
+                fx = math.cos(target_view.facing)
+                fy = math.sin(target_view.facing)
+            elseif target_view.side == "monsters" then
+                fx, fy = -1, 0
+            end
+            local cross = fx * dy - fy * dx
+            local dot = fx * dx + fy * dy
+            if math.abs(cross) > math.abs(dot) * 0.85 then
+                side = cross > 0 and "right" or "left"
             else
                 side = "front"
             end
@@ -409,10 +424,6 @@ function HANDLERS.damage(seq, payload, blows, history)
     side = side or "front"
     local extra = { event = seq, target = payload.source }
     local choices = { { move = family, direction = side } }
-    if side == "front" then
-        choices[2] = { move = family, direction = "left" }
-        choices[3] = { move = family, direction = "right" }
-    end
     if not varied(history, payload.target, class, choices, extra) and side ~= "front" then
         varied(history, payload.target, class, { { move = family, direction = "front" } }, extra)
     end

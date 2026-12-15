@@ -74,11 +74,11 @@ pub fn render_size(
         return (width, height);
     }
     let area = if count > 6 && wide_shot {
-        960. * 540.
-    } else if count > 6 {
-        1152. * 648.
-    } else {
         1600. * 900.
+    } else if count > 6 {
+        1920. * 1080.
+    } else {
+        1920. * 1080.
     };
     let ratio = (area / (width as f64 * height as f64)).sqrt().min(1.);
     let scaled = |n: u32| ((n as f64 * ratio).round() as u32).max(1);

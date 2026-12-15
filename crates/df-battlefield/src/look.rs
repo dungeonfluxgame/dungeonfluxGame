@@ -38,7 +38,7 @@ pub struct FilmPrint {
 impl FilmPrint {
     pub fn read(get: impl Fn(&str) -> Option<String>) -> Self {
         let stock = get("film");
-        let fantasy = stock.as_deref() == Some("fantasy");
+        let fantasy = stock.as_deref() != Some("desert");
         let default = match stock.as_deref() {
             Some("off" | "stage") => 0.,
             Some(_) => 1.,

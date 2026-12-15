@@ -304,7 +304,7 @@ fn print_gamut(y: f32, chroma: vec3f) -> vec3f {
 // Preserve texture through a steeper middle by rolling the bright end
 // toward silver. Keep warmth local to bronze, skin and golden light.
 fn high_fantasy(x: f32, rgb: vec3f, chroma: vec3f, pigment: f32) -> vec3f {
-    let black = 0.0019;
+    let black = 0.0004;
     let t = x * (0.84 + 0.26 * smoothstep(0.045, 0.35, x));
     let response = t * (0.16 + 6.0 * t) / (1.0 + 1.02 * t + 6.08 * t * t);
     let rg = rgb.r - rgb.g;
@@ -331,8 +331,8 @@ fn high_fantasy(x: f32, rgb: vec3f, chroma: vec3f, pigment: f32) -> vec3f {
     // Leave headroom for grain in bright windows. Roll the peak channel
     // smoothly and scale the others equally to preserve the silver hue.
     let result = print_gamut(y, dye);
-    let excess = max(max(result.r, max(result.g, result.b)) - 0.88, 0.0);
-    return result * (1.0 - 2.35 * excess * excess);
+    let excess = max(max(result.r, max(result.g, result.b)) - 0.94, 0.0);
+    return result * (1.0 - 1.65 * excess * excess);
 }
 
 // Battle and creator prints. Work directly from scene-linear HDR so the stage

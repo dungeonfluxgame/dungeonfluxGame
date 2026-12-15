@@ -247,12 +247,13 @@ fn reflected_light(base: vec3f, world: vec3f, eye_ray: vec3f, floor_hit: bool) -
         * (1.0 - smoothstep(55.0, 95.0, plane_t))
         * smoothstep(0.0, 0.45, eye.y - floor_y);
     if (battlefield) {
-        // Keep the same horizon on rays with and without measured depth.
-        // A bounded backdrop avoids projecting the mist to the far clip.
+        // Preserve real hardware depth for foreground figures so aerial fog never washes out
+        // heroes standing 2-6 m from the lens; fall back to the floor plane in splat holes.
         let backdrop = clamp(length(atmo.focus_dust.xyz - eye) + 9.0, 9.0, 40.0);
         let haze_t = mix(backdrop, min(plane_t, backdrop), plane_share);
-        dist = haze_t;
-        world_pos = eye + ray_dir * haze_t;
+        let has_depth = raw_depth < 0.99998;
+        dist = select(haze_t, min(dist, haze_t), has_depth);
+        world_pos = eye + ray_dir * dist;
         surface_share = max(plane_share, smoothstep(-0.18, 0.08, -ray_dir.y));
     }
 

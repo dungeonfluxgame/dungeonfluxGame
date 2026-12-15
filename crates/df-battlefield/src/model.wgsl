@@ -1128,13 +1128,13 @@ fn shade(
         // The stowed shaft lies in the shade of its harness.
         base *= vec3f(0.62, 0.60, 0.58);
     }
-    // Compress the rare glancing reflection on a held prop before bloom.
-    // Preserve hue and let the explicit hit flash bypass this shoulder.
+    // Soft-clamp only extreme fireflies on held props while allowing steel bevels (up to 2.2)
+    // to legitimately trigger cinema bloom glints.
     if (!is_character) {
         let peak = max(max(base.r, base.g), base.b);
-        let over = max(0.0, peak - 0.74);
-        let rolled = min(peak, 0.74) + over / (1.0 + 1.45 * over);
-        base *= select(1.0, rolled / max(peak, 1e-4), peak > 0.74);
+        let over = max(0.0, peak - 2.2);
+        let rolled = min(peak, 2.2) + over / (1.0 + 0.85 * over);
+        base *= select(1.0, rolled / max(peak, 1e-4), peak > 2.2);
     }
     let grey = dot(base, vec3f(0.2126, 0.7152, 0.0722));
     base = mix(base, vec3f(grey), clamp(figure.flash.w, 0.0, 1.0));

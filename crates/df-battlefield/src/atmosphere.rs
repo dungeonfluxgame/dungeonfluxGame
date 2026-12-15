@@ -52,10 +52,10 @@ impl Default for AtmosphereSettings {
     fn default() -> Self {
         Self {
             portrait: false,
-            fog_density: 0.015,
+            fog_density: 0.006,
             fog_height_falloff: 0.45,
-            fog_start_m: 3.2,
-            fog_mist_amount: 0.24,
+            fog_start_m: 8.0,
+            fog_mist_amount: 0.10,
             fog_sun_scatter: 0.55,
             fog_colour: [0.24, 0.29, 0.38],
             dust_amount: 0.52,

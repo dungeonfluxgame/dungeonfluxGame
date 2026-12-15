@@ -4891,9 +4891,9 @@ impl ModelStage {
             }
             return;
         }
-        // In large crowd battles (> 6 figures), use the single-pass model pipeline instead of
-        // 4x MSAA + full second motion redraw to stay comfortably inside the 33.3 ms frame budget.
-        if self.aa_mode() == AaMode::Off || self.drawn.len() > 6 {
+        // Keep 4x MSAA active across 10v10 warband crowds (up to 24 figures) for crisp weapon
+        // and armor silhouettes; only fall back to single-pass on massive >24-actor swarms.
+        if self.aa_mode() == AaMode::Off || self.drawn.len() > 24 {
             self.layer = None;
             let mut pass = begin_scene_pass(encoder, "battlefield models", targets);
             pass.set_pipeline(&self.pipeline);
