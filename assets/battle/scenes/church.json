@@ -34,7 +34,7 @@
       "outdoors": true,
       "level_id": "34eb266d",
       "title": "The Church",
-      "default": true,
+      "default": false,
       "grid": {
         "cols": 16,
         "rows": 16,

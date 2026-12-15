@@ -4,8 +4,8 @@
 local SETUP = {
     -- Used when the host's `battle.config` names no level and scene (the host names the level the
     -- page shows; the demo is the scene manifest with `default: true`, the Church).
-    level_id = "34eb266d", -- Church of the Holy Apostles
-    scene_id = "church",
+    level_id = "74a03f36", -- Slufter - Texel
+    scene_id = "scan-74a03f36",
     seed = 20261207,
     preset = "default", -- one of PRESETS below
     -- Used when `battle.party` is empty.

@@ -33,7 +33,7 @@
       "scene_id": "scan-74a03f36",
       "level_id": "74a03f36",
       "title": "Slufter - Texel",
-      "default": false,
+      "default": true,
       "grid": {
         "cols": 16,
         "rows": 16,
