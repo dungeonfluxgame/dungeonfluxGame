@@ -196,6 +196,8 @@ impl OffHandHold {
                 .is_some_and(|run| run[usize::from(along_m > 0.)] >= along_m.abs());
         let slide_limit_m = if continuous {
             (along_m.abs() * hold.size - 0.8 * off_hand.length_m).max(0.)
+        } else if meta.class == WeaponClass::TwoHandedHafted && hold.wielder_height_m > 2.0 {
+            (along_m.abs() * hold.size * 0.45).max(0.)
         } else {
             0.
         };

@@ -1000,6 +1000,12 @@ impl Animator {
         // that interval waiting for a floor pose, with no Hurt act at all.
         // Give it a reaction now, and keep a defender's arms close to the
         // existing guard instead of turning a stagger into an answering swing.
+        let immobilized = self
+            .cued_move()
+            .is_some_and(|key| matches!(key, "restrained" | "stunned"));
+        if immobilized {
+            return;
+        }
         let reacting = self
             .cued_move()
             .is_some_and(|key| key.starts_with("stagger") || key.starts_with("flinch"));
@@ -1319,18 +1325,21 @@ impl Animator {
             None,
         ) {
             let held = guard.sample((now_ms * 0.001) as f32);
+            let share = ease(self.shield_share);
             for bone in [
                 StandardBone::LeftShoulder,
                 StandardBone::LeftUpperArm,
                 StandardBone::LeftLowerArm,
-                StandardBone::LeftHand,
             ] {
-                pose.set_rotation(
-                    bone,
-                    pose.rotation(bone)
-                        .slerp(held.rotation(bone), ease(self.shield_share)),
-                );
+                pose.set_rotation(bone, pose.rotation(bone).slerp(held.rotation(bone), share));
             }
+            // Keep the strapped-shield wrist neutral along the forearm instead of copying
+            // the idle clip's steep wrist droop.
+            pose.set_rotation(
+                StandardBone::LeftHand,
+                pose.rotation(StandardBone::LeftHand)
+                    .slerp(Quat::IDENTITY, share),
+            );
         }
     }
 }

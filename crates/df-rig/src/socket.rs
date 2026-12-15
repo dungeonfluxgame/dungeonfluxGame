@@ -35,7 +35,7 @@ const MAXIMUM_WEAPON_SCALE: f32 = 4.0;
 
 /// How far off the forearm bone, in forearm lengths, a shield's inner face sits (about 0.08 m
 /// on a 0.26 m forearm: 0.04 m of forearm and at least 0.03 m of strap and padding).
-pub(crate) const SHIELD_STANDOFF: f32 = 0.3;
+pub(crate) const SHIELD_STANDOFF: f32 = 0.17;
 
 /// Anatomical wrist-to-tip ratio below which a single hand tip node is classified as an MCP
 /// knuckle (`HandMiddle1`) rather than a fingertip (`HandMiddle4`).

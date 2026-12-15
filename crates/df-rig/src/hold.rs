@@ -282,7 +282,7 @@ impl ShieldStrap {
     fn face(&mut self, turned_rad: f32) {
         let faces = Quat::from_axis_angle(self.along, turned_rad).rotate(self.out);
         self.on_forearm.rotation = Quat::from_basis(self.along.cross(faces), self.along, faces);
-        self.on_forearm.translation = self.wrist * 0.5 + faces * self.standoff;
+        self.on_forearm.translation = self.wrist * 0.60 + faces * self.standoff;
     }
 
     /// Turns the shield about its forearm so its face looks away from the chest, on the pose

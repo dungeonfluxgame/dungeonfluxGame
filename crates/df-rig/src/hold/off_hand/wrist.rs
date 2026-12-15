@@ -315,8 +315,10 @@ impl Posed<'_> {
                     );
                 }
                 let aimed = frame.basis().1;
-                let guide = aimed + front * (0.85 - aimed.dot(front)).max(0.)
-                    - out * (aimed.dot(out) + 0.1).max(0.);
+                let guide = aimed
+                    + front * (0.50 - aimed.dot(front)).max(0.)
+                    - out * (aimed.dot(out) + 0.1).max(0.)
+                    - up * 0.45;
                 self.match_roll(
                     (
                         hold.side,

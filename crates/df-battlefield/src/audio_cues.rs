@@ -341,7 +341,7 @@ pub struct CueDirector {
     landed: Vec<(u64, f64)>,
     /// When the last critical hit stinger sounded per `(actor, target)` pair, to avoid
     /// stinger fatigue on chained paralysis auto-crits without muting other fighters' crits.
-    last_critical_ms: BTreeMap<Option<String>, f64>,
+    last_critical_ms: Option<f64>,
 }
 
 impl CueDirector {
@@ -361,7 +361,7 @@ impl CueDirector {
             ambience: None,
             shuffle: Shuffle::new(seed),
             landed: Vec::new(),
-            last_critical_ms: BTreeMap::new(),
+            last_critical_ms: None,
         }
     }
 
@@ -400,7 +400,7 @@ impl CueDirector {
         self.next_banter_ms = 0.;
         self.silent.clear();
         self.landed.clear();
-        self.last_critical_ms.clear();
+        self.last_critical_ms = None;
     }
 
     /// Reads `fresh`, the feed lines new since the last read, with the battle's `combatants`, at
@@ -794,13 +794,12 @@ impl CueDirector {
             self.landed(&sound, landing, anchor.clone(), gain_db, "strike");
         }
         if landing.critical && !missed && !facts.critical_sounded {
-            let actor = facts.actor.clone();
-            let recent = self.last_critical_ms.get(&actor).is_some_and(|&prev| {
-                landing.at_ms >= prev && landing.at_ms - prev < CRITICAL_STINGER_COOLDOWN_MS
-            });
+            let recent = self
+                .last_critical_ms
+                .is_some_and(|prev| (landing.at_ms - prev).abs() < CRITICAL_STINGER_COOLDOWN_MS);
             if !recent {
                 let critical = self.manifest.events.critical.clone();
-                self.last_critical_ms.insert(actor, landing.at_ms);
+                self.last_critical_ms = Some(landing.at_ms);
                 self.landed(&critical, landing, anchor, 0.0, CRITICAL_CAUSE);
             }
         }
@@ -1016,14 +1015,13 @@ impl CueDirector {
     pub fn dice(&mut self, seq: u64, cue: DiceCue, now_ms: f64) -> Play {
         let mut crit_suppressed = false;
         if cue == DiceCue::Critical {
-            let actor = self.lines.get(&seq).and_then(|facts| facts.actor.clone());
-            let recent = self.last_critical_ms.get(&actor).is_some_and(|&prev| {
-                now_ms >= prev && now_ms - prev < CRITICAL_STINGER_COOLDOWN_MS
-            });
+            let recent = self
+                .last_critical_ms
+                .is_some_and(|prev| (now_ms - prev).abs() < CRITICAL_STINGER_COOLDOWN_MS);
             if recent {
                 crit_suppressed = true;
             } else {
-                self.last_critical_ms.insert(actor, now_ms);
+                self.last_critical_ms = Some(now_ms);
             }
             if let Some(facts) = self.lines.get_mut(&seq) {
                 facts.critical_sounded = true;

@@ -377,7 +377,10 @@ impl BattleScene {
     ) {
         self.actors.retain(|_, a| a.present);
         self.arcs.retain(|_, a| a.present);
-        for actor in self.actors.values_mut() {
+        for (idx, actor) in self.actors.values_mut().enumerate() {
+            if self.crowd && !actor.featured && (idx + self.tick) % 2 != 0 {
+                continue;
+            }
             let max_still = if self.crowd && !actor.featured {
                 0.35
             } else {
@@ -386,6 +389,11 @@ impl BattleScene {
             if actor.still_s < max_still
                 && let Some(rig) = actor.rig.as_deref()
             {
+                let step_dt = if self.crowd && !actor.featured {
+                    (self.dt * 2.0).min(0.067)
+                } else {
+                    self.dt
+                };
                 actor.cloth.set_settings(ClothSimSettings {
                     gameplay: true,
                     iterations: if actor.featured {
@@ -399,7 +407,7 @@ impl BattleScene {
                     paused: self.dt <= 0.,
                     ..Default::default()
                 });
-                actor.cloth.step(&gpu.queue, encoder, rig, self.dt, None);
+                actor.cloth.step(&gpu.queue, encoder, rig, step_dt, None);
             }
         }
         let mut lo = [f32::INFINITY; 3];

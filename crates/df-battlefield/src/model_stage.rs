@@ -1891,6 +1891,8 @@ impl ModelStage {
         let mut old_drawn = std::mem::take(&mut self.drawn);
         let mut new_weapon_requests: Vec<String> = Vec::new();
         let mut new_motion_requests: Vec<MotionFetch> = Vec::new();
+        let mut idle_refreshes_this_frame: usize = 0;
+        const MAX_IDLE_POSES_PER_FRAME: usize = 3;
         for figure in figures {
             let Some(name) = self.character_key(figure.art, figure.model_url) else {
                 continue;
@@ -1939,10 +1941,15 @@ impl ModelStage {
             let action_seq =
                 waiting_draw.map_or_else(|| animator.action_sequence(), |(seq, _, _)| seq);
             let is_acting = animator.is_acting(now_ms);
-            // In large crowd battles, throttle quiet idle bystanders (10 Hz visible, 2 Hz
-            // off-screen) and settled corpses (2 Hz) with a deterministic per-figure stagger
-            // so skeletal retargeting and foot IK never spike on a single frame.
-            if figures.len() > 6
+            // In large crowd battles, reuse settled corpse poses (`Down`/`Death` once ragdoll
+            // sleeps) at 2 Hz, off-screen idle figures at 2 Hz, and visible idle bystanders at
+            // 20 Hz (48 ms) with a hard per-frame refresh cap so `pose_ms` never spikes.
+            let active_fall = old_drawn
+                .get(figure.id)
+                .is_some_and(|old| old.falls.is_active_physics());
+            let is_settled_body =
+                matches!(anim_state, AnimState::Down | AnimState::Death) && !active_fall;
+            let throttle_candidate = figures.len() > 6
                 && !is_acting
                 && figure.moving.is_none()
                 && figure.travel.is_none()
@@ -1953,28 +1960,23 @@ impl ModelStage {
                 && figure.duck <= 0.0
                 && figure.look.flash <= 0.0
                 && figure.look.fade >= 0.99
-                && matches!(anim_state, AnimState::Idle | AnimState::Down)
+                && (matches!(anim_state, AnimState::Idle) || is_settled_body)
                 && waiting_draw.is_none()
-                && animator.cued_move().is_none()
+                && animator.cued_move().is_none();
+            if throttle_candidate
                 && let Some(old) = old_drawn.get(figure.id)
                 && old.character == name
                 && old.in_take == (figure.look.fade > 0.0)
             {
-                let base_interval_ms = if matches!(anim_state, AnimState::Down) || !old.visible {
+                let interval_ms = if is_settled_body || !old.visible {
                     500.0
                 } else {
-                    96.0
+                    48.0
                 };
-                let phase_ms = f64::from(
-                    figure
-                        .id
-                        .bytes()
-                        .fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(u32::from(b)))
-                        % 5,
-                ) * 16.0;
-                let interval_ms = base_interval_ms + phase_ms;
-                if now_ms >= old.posed_at_ms
-                    && now_ms - old.posed_at_ms < interval_ms
+                let within_interval =
+                    now_ms >= old.posed_at_ms && now_ms - old.posed_at_ms < interval_ms;
+                let over_frame_budget = idle_refreshes_this_frame >= MAX_IDLE_POSES_PER_FRAME;
+                if (within_interval || over_frame_budget)
                     && let Some(kept) = old_drawn.remove(figure.id)
                 {
                     self.contacts.extend_from_slice(&kept.cached_contacts);
@@ -1982,6 +1984,7 @@ impl ModelStage {
                     self.drawn.insert(figure.id.to_owned(), kept);
                     continue;
                 }
+                idle_refreshes_this_frame += 1;
             }
             let clip_time_s = animator.action_clip_time_s(now_ms);
             let playing_clip = animator.playing_clip().cloned();

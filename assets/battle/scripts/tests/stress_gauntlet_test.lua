@@ -355,13 +355,42 @@ local function rules_legal_and_apply_roundtrip()
             assert(ok, "unknown catalog move '" .. tostring(entry.move) .. "' for condition " .. cond .. ": " .. tostring(err))
         end
     end
-    -- Apply paralyzed to a living fighter via battle.feed -> motions.tick(), then remove it.
+    -- Apply paralyzed to living fighter `m1` via battle.feed -> motions.tick(), verify play/stop
+    -- calls, and ensure overlapping immobilizing conditions hold until the last one clears.
+    local cond_plays, cond_stops = 0, 0
+    local orig_play2, orig_stop2 = host.motion.play, host.motion.stop
+    host.motion.play = function(who, spec)
+        if who == "m1" then cond_plays = cond_plays + 1 end
+        return orig_play2(who, spec)
+    end
+    host.motion.stop = function(who, spec)
+        if who == "m1" then cond_stops = cond_stops + 1 end
+        return orig_stop2(who, spec)
+    end
+    local m1_ent = state.by_id("m1")
+    local conds = ecs.get_component(m1_ent, "Conditions") or {}
+    conds.paralyzed = true
+    conds.stunned = true
+    ecs.set_component(m1_ent, "Conditions", conds)
     local cond_feed = ecs.get_resource("battle.feed") or {}
     local cseq = (cond_feed[#cond_feed] and cond_feed[#cond_feed].seq or 0) + 1
-    cond_feed[#cond_feed + 1] = { seq = cseq, name = "condition_added", payload = { who = "e1", condition = "paralyzed" } }
-    cond_feed[#cond_feed + 1] = { seq = cseq + 1, name = "condition_removed", payload = { who = "e1", condition = "paralyzed" } }
+    cond_feed[#cond_feed + 1] = { seq = cseq, name = "condition_added", payload = { who = "m1", condition = "paralyzed" } }
+    -- Removing paralyzed while stunned remains active must NOT stop the hold.
+    conds.paralyzed = nil
+    ecs.set_component(m1_ent, "Conditions", conds)
+    cond_feed[#cond_feed + 1] = { seq = cseq + 1, name = "condition_removed", payload = { who = "m1", condition = "paralyzed" } }
     ecs.set_resource("battle.feed", cond_feed)
     motions_mod.tick()
+    assert(cond_plays >= 1, "expected condition_added on living m1 to cue a motion, got " .. tostring(cond_plays))
+    assert(cond_stops == 0, "overlapping stunned condition must prevent premature stop, got " .. tostring(cond_stops))
+    -- Now clear stunned and verify stop fires once.
+    conds.stunned = nil
+    ecs.set_component(m1_ent, "Conditions", conds)
+    cond_feed[#cond_feed + 1] = { seq = cseq + 2, name = "condition_removed", payload = { who = "m1", condition = "stunned" } }
+    ecs.set_resource("battle.feed", cond_feed)
+    motions_mod.tick()
+    host.motion.play, host.motion.stop = orig_play2, orig_stop2
+    assert(cond_stops == 1, "clearing last immobilizing condition must stop hold once, got " .. tostring(cond_stops))
 end
 
 return {

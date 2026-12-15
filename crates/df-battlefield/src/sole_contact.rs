@@ -566,7 +566,7 @@ pub(crate) fn fit(
 ) -> f32 {
     // Tilt planted ankles to the local terrain normal first so sole probes and per-leg IK
     // measure and seat the already-conformed boot plane against the slope.
-    let tilted = align_ankles_to_floor(pose, &floor, arc);
+    let _ = align_ankles_to_floor(pose, &floor, arc);
     let desired_foot_world: [Option<Quat>; 2] = std::array::from_fn(|i| {
         let node = pose.profile.node(SIDES[i].1)?;
         Some((pose.placed.rotation_quat() * pose.worlds[node].rotation_quat()).normalized())
@@ -603,7 +603,7 @@ pub(crate) fn fit(
     pose.placed.0[13] += shift;
     let mut adjusted = false;
     for (i, ((side, foot, thigh), (_, rise))) in SIDES.into_iter().zip(feet).enumerate() {
-        let allow_lower = tilted && arc[i] <= 0.001;
+        let allow_lower = arc[i] <= 0.001;
         let delta = (rise - shift).clamp(-cap, cap);
         if delta <= 0.0005 && !(allow_lower && delta.abs() > 0.0005) {
             continue;

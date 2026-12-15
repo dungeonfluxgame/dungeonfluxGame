@@ -127,6 +127,13 @@ pub(crate) struct Falls {
 }
 
 impl Falls {
+    /// True while a ragdoll physics solver or get-up recovery clip is actively stepping.
+    pub(crate) fn is_active_physics(&self) -> bool {
+        self.fall
+            .as_ref()
+            .is_some_and(|fall| fall.solver.is_some() || fall.recovery.is_some())
+    }
+
     /// The condition change owns timing. A fall can land on either side,
     /// so the get-up cue supplies its take and the settled chest picks the side.
     pub fn cue(&mut self, key: &str, variation: u64) -> bool {

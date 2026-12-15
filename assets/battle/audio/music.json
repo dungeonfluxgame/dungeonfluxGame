@@ -5,11 +5,11 @@
     "decay_half_life_ms": 20000,
     "fatigue_half_life_ms": 45000,
     "fatigue_charge_permille": 120,
-    "fatigue_attenuation_permille": 450,
+    "fatigue_attenuation_permille": 220,
     "thresholds": [
-      220,
-      450,
-      700
+      180,
+      340,
+      460
     ],
     "hysteresis_permille": 50,
     "rest_permille": 100,

@@ -367,6 +367,14 @@ function HANDLERS.damage(seq, payload, blows, history)
         varied(history, payload.target, class, drops, extra)
         return
     end
+    local target_view = view_of(payload.target)
+    if target_view and target_view.conditions
+        and (target_view.conditions.paralyzed or target_view.conditions.petrified)
+    then
+        -- Keep rigid immobilizing condition holds intact across non-lethal hits so the
+        -- defender never snaps back into an active combat crouch.
+        return
+    end
     local hit = M.CHOICES.hit
     local share = payload.total / math.max(1, payload.max or payload.total)
     local family = share >= hit.stagger_share and hit.heavy or hit.light
