@@ -8,7 +8,8 @@
 //! action a state does not take is ignored.
 
 use crate::look::wire::{
-    ControlKind, ControlValue, HeroModelFit, HeroModelStage, LockState, LookControl, LookControls,
+    ControlKind, ControlValue, ExpressionManifestView, ExpressionSetEntryView,
+    ExpressionSetStatusView, HeroModelFit, HeroModelStage, LockState, LookControl, LookControls,
     LookDetails, LookDraft, LookRefineAsk, LookStartOptions, LookStudioView, LookVersion,
     NoPicture, StartCard, VersionState,
 };
@@ -196,6 +197,8 @@ pub struct LookPage {
     pub viewing: Option<String>,
     /// Whether the secondary-actions drawer above the compact dock bar is expanded.
     pub actions_open: bool,
+    /// The locked hero's expression & talking strip manifest, once fetched from the host.
+    pub expressions: Option<ExpressionManifestView>,
 }
 
 /// The number the player knows version `id` by: its place among this hero's versions, from 1.
@@ -289,6 +292,78 @@ fn model_block(studio: &LookStudioView, free: bool) -> Vec<Block> {
         | HeroModelStage::Rigging
         | HeroModelStage::FittingRig
         | HeroModelStage::AdvisingRigFit => {}
+    }
+    blocks
+}
+
+fn expression_label(key: &str) -> String {
+    let mut chars = key.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+fn ready_expression_entries(manifest: &ExpressionManifestView) -> Vec<&ExpressionSetEntryView> {
+    let mut entries: Vec<&ExpressionSetEntryView> = manifest
+        .sets
+        .values()
+        .filter(|entry| entry.status == ExpressionSetStatusView::Ready && !entry.frames.is_empty())
+        .collect();
+    entries.sort_by(|left, right| {
+        (left.key != "talking", left.tier, left.key.as_str()).cmp(&(
+            right.key != "talking",
+            right.tier,
+            right.key.as_str(),
+        ))
+    });
+    entries
+}
+
+/// Live progress and ready pose previews for a locked hero's expression & talking pack; empty when
+/// no manifest is present or no sets are scheduled.
+fn expressions_block(expressions: Option<&ExpressionManifestView>) -> Vec<Block> {
+    let Some(manifest) = expressions else {
+        return Vec::new();
+    };
+    let (ready, total) = manifest.ready_counts();
+    if total == 0 {
+        return Vec::new();
+    }
+    let summary = if manifest.tier1_complete && manifest.tier2_complete {
+        let poses: usize = manifest
+            .sets
+            .values()
+            .filter(|entry| entry.status == ExpressionSetStatusView::Ready)
+            .map(|entry| entry.frames.len())
+            .sum();
+        format!("Expressions & Talking Pack ready ({ready}/{total} sets — {poses} full-body poses)")
+    } else if manifest.tier1_complete {
+        format!(
+            "Expressions & Talking Pack: {ready}/{total} sets ready \
+             (Tier 1 complete, Tier 2 in background)"
+        )
+    } else {
+        format!("Expressions & Talking Pack: {ready}/{total} sets ready (Tier 1 core + talking)")
+    };
+    let mut blocks = vec![Block::Paragraph { text: summary }];
+    let items: Vec<StripItem> = ready_expression_entries(manifest)
+        .into_iter()
+        .filter_map(|entry| {
+            let frame = entry.frames.first()?.clone();
+            Some(StripItem {
+                label: expression_label(&entry.key),
+                action: Some(LookTap::View(frame.clone()).action()),
+                picture: Some(frame),
+                selected: false,
+            })
+        })
+        .collect();
+    if !items.is_empty() {
+        blocks.push(Block::Strip {
+            label: "Expression poses".to_owned(),
+            items,
+        });
     }
     blocks
 }
@@ -990,6 +1065,7 @@ impl LookPage {
             .into_iter()
             .chain(pair)
             .chain(model_block(studio, !self.sending))
+            .chain(expressions_block(self.expressions.as_ref()))
             .chain(self.notice_block())
             .collect(),
             buttons: match studio.lock.as_ref() {
@@ -1064,6 +1140,17 @@ impl LookPage {
                 label: "Reference sheet".to_owned(),
                 buttons: Vec::new(),
             });
+        }
+        if locked && let Some(manifest) = &self.expressions {
+            for entry in ready_expression_entries(manifest) {
+                if let Some(frame) = entry.frames.first() {
+                    items.push(ViewItem {
+                        picture: frame.clone(),
+                        label: expression_label(&entry.key),
+                        buttons: Vec::new(),
+                    });
+                }
+            }
         }
         items
     }

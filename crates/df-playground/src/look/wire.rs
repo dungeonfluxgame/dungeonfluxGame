@@ -824,3 +824,50 @@ pub struct Model3dRetryReply {
     pub hero_id: u64,
     pub outcome: String,
 }
+
+/// Lifecycle state of one mood/talking 3-frame expression set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExpressionSetStatusView {
+    Pending,
+    Generating,
+    Ready,
+    Failed,
+}
+
+/// One mood or talking strip entry in an [`ExpressionManifestView`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpressionSetEntryView {
+    pub key: String,
+    pub tier: u8,
+    pub status: ExpressionSetStatusView,
+    #[serde(default)]
+    pub frames: Vec<String>,
+}
+
+/// Wire view of a locked hero's persisted expression manifest (`GET /play/look/expressions`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpressionManifestView {
+    pub schema_version: u8,
+    pub actor_key: String,
+    pub portrait_revision: String,
+    pub tier1_complete: bool,
+    pub tier2_complete: bool,
+    #[serde(default)]
+    pub sets: BTreeMap<String, ExpressionSetEntryView>,
+}
+
+impl ExpressionManifestView {
+    /// Returns `(ready_sets, total_sets)` across all scheduled expression sets.
+    pub fn ready_counts(&self) -> (usize, usize) {
+        let total = self.sets.len();
+        let ready = self
+            .sets
+            .values()
+            .filter(|entry| {
+                entry.status == ExpressionSetStatusView::Ready && !entry.frames.is_empty()
+            })
+            .count();
+        (ready, total)
+    }
+}

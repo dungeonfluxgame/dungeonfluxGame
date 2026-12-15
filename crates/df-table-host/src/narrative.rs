@@ -563,6 +563,7 @@ struct DirectorState {
     harvester_task: Option<JoinHandle<()>>,
     world_atlas: Option<crate::world::atlas::WorldAtlas>,
     story_spine: StorySpineState,
+    prewarm_scheduler: Option<Arc<prewarm::LocationPrewarmScheduler>>,
     v2: Option<engine_v2::NarrativeV2State>,
     due_world_cues: Vec<String>,
     visual_mode: VisualDisplayMode,
@@ -623,6 +624,18 @@ impl NarrativeDirector {
     pub(crate) fn with_spine_mut<R>(&self, mutate: impl FnOnce(&mut StorySpineState) -> R) -> R {
         let mut guard = self.lock();
         mutate(&mut guard.story_spine)
+    }
+
+    /// Returns this session's [`prewarm::LocationPrewarmScheduler`], lazily loading
+    /// `<players_dir>/prewarm/pov-cache.json` once per session.
+    pub(crate) fn prewarm_scheduler(
+        &self,
+        app: &AppState,
+    ) -> Arc<prewarm::LocationPrewarmScheduler> {
+        let mut guard = self.lock();
+        Arc::clone(guard.prewarm_scheduler.get_or_insert_with(|| {
+            prewarm::LocationPrewarmScheduler::load_or_new(app.players_dir())
+        }))
     }
 
     /// Returns the active [`df_narrative::engine::NarrativeEngineConfig`] (loaded from env).
@@ -1137,15 +1150,19 @@ impl NarrativeDirector {
     /// Stops any active autonomous Storyteller loop, background spine bootstrap, and scene-plate
     /// render owned by this session.
     pub fn stop_dm_session(&self) {
-        let (existing, spine_task, harvester_task) = {
+        let (existing, spine_task, harvester_task, prewarm_scheduler) = {
             let mut guard = self.lock();
             guard.spine_ready_rx = None;
             (
                 guard.dm_session.take(),
                 guard.spine_bootstrap_task.take(),
                 guard.harvester_task.take(),
+                guard.prewarm_scheduler.as_ref().map(Arc::clone),
             )
         };
+        if let Some(scheduler) = prewarm_scheduler {
+            scheduler.cancel_all();
+        }
         if let Some(handle) = spine_task {
             handle.abort();
         }
@@ -1510,6 +1527,11 @@ impl NarrativeDirector {
             .and_then(|node| node.room_blueprint.as_ref().zip(node.room_state.as_ref()));
         if visual_strategy.is_composition() {
             let lighting_band = lighting_band_from_clock(Some(&opening_clock));
+            let stage_location_id = if opening_place_id.is_empty() {
+                clean_phrase(&opening.place)
+            } else {
+                opening_place_id.clone()
+            };
             let location_key = if opening_place_id.is_empty() {
                 opening.place.as_str()
             } else {
@@ -1552,6 +1574,15 @@ impl NarrativeDirector {
                     cache_key,
                 }),
             );
+            storybook_stage::sync_live_storybook_stage(
+                app,
+                &stage_location_id,
+                opening_shot.key(),
+                &opening_scene_npcs,
+                None,
+                0,
+            )
+            .await;
         } else {
             let heroes = collect_seated_hero_visuals(app).await;
             let cast_sheet_tags = resolve_cast_sheet_tags(app, &heroes, &[], false);

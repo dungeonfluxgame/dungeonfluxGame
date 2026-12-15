@@ -22,13 +22,13 @@ use crate::look::studio::{
     combine_refine_prompt,
 };
 use crate::look::wire::{
-    LookAgainAsk, LookControls, LookDetails, LookDetailsAsk, LookDraft, LookErrorKind, LookLockAsk,
-    LookRollAsk, LookStartAsk, LookStartOptions, LookStudioView, LookVersion, LookVersionAsk,
-    Model3dRetryAsk, Model3dRetryReply,
+    ExpressionManifestView, LockState, LookAgainAsk, LookControls, LookDetails, LookDetailsAsk,
+    LookDraft, LookErrorKind, LookLockAsk, LookRollAsk, LookStartAsk, LookStartOptions,
+    LookStudioView, LookVersion, LookVersionAsk, Model3dRetryAsk, Model3dRetryReply,
 };
 use crate::net::{Call, CallError};
 use crate::path::{
-    MODEL_3D_RETRY, PLAY_LOOK, PLAY_LOOK_AGAIN, PLAY_LOOK_CONTROLS, PLAY_LOOK_DETAILS,
+    EXPRESSIONS, MODEL_3D_RETRY, PLAY_LOOK, PLAY_LOOK_AGAIN, PLAY_LOOK_CONTROLS, PLAY_LOOK_DETAILS,
     PLAY_LOOK_DISCARD, PLAY_LOOK_KEEP, PLAY_LOOK_LOCK, PLAY_LOOK_REFINE, PLAY_LOOK_ROLL,
     PLAY_LOOK_START, SEAT_KEY_HEADER, scoped_path,
 };
@@ -155,18 +155,45 @@ async fn value<T>(answer: Answer<T>) -> Option<T> {
     }
 }
 
+fn is_locked(studio: &LookStudioView) -> bool {
+    matches!(
+        studio.lock.as_ref().map(|lock| &lock.state),
+        Some(LockState::Locked { .. })
+    )
+}
+
+/// Fetches the locked hero's expression manifest when locked, or clears it otherwise.
+async fn refresh_expressions(locked: bool) {
+    if !locked {
+        if read(|page| page.expressions.is_some()) {
+            change(|page| page.expressions = None);
+        }
+        return;
+    }
+    if let Ok(expressions) = get::<ExpressionManifestView>(EXPRESSIONS).await
+        && read(|page| page.expressions.as_ref() != Some(&expressions))
+    {
+        change(|page| page.expressions = Some(expressions));
+    }
+}
+
 /// Reads the studio again; draws it when it changed.
 async fn refresh() {
-    if let Ok(studio) = get::<LookStudioView>(PLAY_LOOK).await
-        && read(|page| page.studio.as_ref() != Some(&studio))
-    {
-        change(|page| {
-            let before = page.phase();
-            page.studio = Some(studio);
-            if page.phase() != before {
-                page.actions_open = false;
-            }
-        });
+    if let Ok(studio) = get::<LookStudioView>(PLAY_LOOK).await {
+        let locked = is_locked(&studio);
+        if read(|page| page.studio.as_ref() != Some(&studio)) {
+            change(|page| {
+                let before = page.phase();
+                page.studio = Some(studio);
+                if !locked {
+                    page.expressions = None;
+                }
+                if page.phase() != before {
+                    page.actions_open = false;
+                }
+            });
+        }
+        refresh_expressions(locked).await;
     }
 }
 
@@ -202,7 +229,16 @@ async fn open() {
     // A hero of the seat that is not locked in yet reopens its own studio, with or without a
     // version made; with no such hero (or a locked one) the player starts a new one.
     let open_hero = studio.has_hero && studio.lock.is_none();
-    change(|page| page.studio = Some(studio));
+    let locked = is_locked(&studio);
+    change(|page| {
+        page.studio = Some(studio);
+        if !locked {
+            page.expressions = None;
+        }
+    });
+    if locked {
+        refresh_expressions(true).await;
+    }
     if open_hero && load_controls().await {
         return;
     }
@@ -360,6 +396,7 @@ async fn ask(tap: LookTap) {
                 change(|page| {
                     page.studio = Some(studio);
                     page.options = None;
+                    page.expressions = None;
                     page.draft = LookDraft::default();
                     keep_draft(page);
                 });
@@ -473,6 +510,7 @@ async fn settle(answer: Answer<LookStudioView>, draft_of: Option<u64>) -> bool {
     let Some(studio) = value(answer).await else {
         return false;
     };
+    let locked = is_locked(&studio);
     change(|page| {
         if let Some(version) = studio
             .versions
@@ -484,9 +522,15 @@ async fn settle(answer: Answer<LookStudioView>, draft_of: Option<u64>) -> bool {
             keep_draft(page);
         }
         page.studio = Some(studio);
+        if !locked {
+            page.expressions = None;
+        }
         page.viewing = None;
         page.actions_open = false;
     });
+    if locked {
+        refresh_expressions(true).await;
+    }
     true
 }
 

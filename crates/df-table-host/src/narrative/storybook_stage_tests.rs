@@ -1,19 +1,31 @@
 //! Unit tests for deterministic Storybook Stage composition and expression pose resolution
 //! (Phase 4B).
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use df_playground::figure::{figure_facing_flipped, figure_mood, figure_speaking};
 use df_playground::fixture::{ElementShape, ElementView, PivotView};
+use df_table::canvas::{Canvas, CanvasEffect};
+use df_table::element::{ElementId, FieldName, FieldValue, KindName, Position};
+use df_table::kind::KindRegistry;
+use df_table::testkit::{MARKER_KIND, registry_from};
 use serde_json::Value;
 
 use super::storybook_stage::{
     HERO_STAGE_MAX_X, HERO_STAGE_MIN_X, LISTENER_STAGE_SCALE, NPC_STAGE_MAX_X, NPC_STAGE_MIN_X,
     SINGLE_ACTOR_CENTER_X, SPEAKER_STAGE_SCALE, StageSide, StagedActorInput, StagedFigurePlacement,
-    resolve_actor_pose_from_manifest, resolve_storybook_stage,
+    resolve_actor_pose_from_manifest, resolve_storybook_stage, stage_percent_to_canvas_position,
+    storybook_element_id, sync_storybook_stage_to_canvas,
 };
 use crate::creation::expressions::{
     EXPRESSION_TALKING_KEY, ExpressionManifest, ExpressionSetStatus,
     expression_frame_relative_path, hero_actor_key, save_expression_manifest,
 };
+use crate::event_log::EventLog;
+use crate::observe::{HostEventSink, WallClock};
+use crate::playground::PlaygroundFiles;
+use crate::state::AppState;
 
 fn mark_ready(manifest: &mut ExpressionManifest, key: &str) {
     let actor_key = manifest.actor_key.clone();
@@ -281,4 +293,209 @@ fn single_actor_centers_at_fifty_percent_and_empty_cast_returns_empty_plan() {
         plan.figures[0].picture.as_deref(),
         Some("portrait-vesper.png")
     );
+}
+
+const STORYBOOK_AVATAR_KIND: &str = r#"{
+  "name": "avatar",
+  "description": "Storybook figure with portrait and expression fields.",
+  "shape": "circle",
+  "width": 10,
+  "height": 10,
+  "label_field": "name",
+  "fields": [
+    { "name": "name", "type": "text", "maximum_length": 32, "required": true },
+    { "name": "portrait", "type": "text", "maximum_length": 120 },
+    { "name": "mood", "type": "text", "maximum_length": 32 },
+    { "name": "speaking", "type": "flag", "default": false },
+    { "name": "facing", "type": "text", "maximum_length": 16 }
+  ]
+}"#;
+
+fn test_app_with_registry(registry: KindRegistry) -> (tempfile::TempDir, Arc<AppState>) {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let log = Arc::new(EventLog::default());
+    let app = Arc::new(AppState::new(
+        Canvas::new(registry),
+        HostEventSink::new(log, Arc::new(WallClock)),
+        None,
+        dir.path().to_path_buf(),
+        PlaygroundFiles::new(dir.path().join("assets"), dir.path().join("pkg")),
+    ));
+    (dir, app)
+}
+
+#[tokio::test]
+async fn sync_storybook_stage_to_canvas_places_updates_and_removes_sb_figures_cleanly() {
+    let (_dir, app) = test_app_with_registry(registry_from(&[STORYBOOK_AVATAR_KIND, MARKER_KIND]));
+
+    // Place a non-storybook marker on the canvas to verify sync never touches non-`sb_*` elements.
+    {
+        let mut canvas = app.canvas();
+        canvas
+            .apply(
+                CanvasEffect::Spawn {
+                    id: ElementId::new("pin_1").expect("valid id"),
+                    kind: KindName::new("marker").expect("valid kind"),
+                    position: Position::new(10.0, 10.0),
+                    fields: BTreeMap::new(),
+                },
+                app.sink(),
+            )
+            .expect("spawn marker");
+    }
+
+    let first_actors = vec![
+        actor_input("hero-1", "Aria", "joy", false, 0, Some("ready-1.png"), true),
+        actor_input(
+            "npc-warden",
+            "Warden Bram",
+            "irritation",
+            true,
+            0,
+            Some("portrait-bram.png"),
+            false,
+        ),
+    ];
+    let first_plan =
+        resolve_storybook_stage(app.players_dir(), "lantern_gate", "approach", &first_actors);
+    let changes_before = app.change_count();
+    sync_storybook_stage_to_canvas(&app, &first_plan).await;
+    assert!(app.change_count() > changes_before);
+
+    let hero_id = storybook_element_id("hero-1").expect("hero element id");
+    let npc_id = storybook_element_id("npc-warden").expect("npc element id");
+    let portrait_field = FieldName::new("portrait").expect("portrait field");
+    let mood_field = FieldName::new("mood").expect("mood field");
+    let speaking_field = FieldName::new("speaking").expect("speaking field");
+    let facing_field = FieldName::new("facing").expect("facing field");
+
+    {
+        let canvas = app.canvas();
+        assert_eq!(canvas.len(), 3, "marker + 2 storybook figures");
+        let hero_el = canvas.element(&hero_id).expect("hero placed");
+        assert_eq!(
+            hero_el.position,
+            stage_percent_to_canvas_position(
+                first_plan.figures[0].x_percent,
+                first_plan.figures[0].y_percent,
+            )
+        );
+        assert_eq!(
+            hero_el.fields.get(&portrait_field),
+            Some(&FieldValue::Text("ready-1.png".to_owned()))
+        );
+        assert_eq!(
+            hero_el.fields.get(&mood_field),
+            Some(&FieldValue::Text("joy".to_owned()))
+        );
+        assert_eq!(
+            hero_el.fields.get(&speaking_field),
+            Some(&FieldValue::Flag(false))
+        );
+        assert_eq!(
+            hero_el.fields.get(&facing_field),
+            Some(&FieldValue::Text("right".to_owned()))
+        );
+
+        let npc_el = canvas.element(&npc_id).expect("npc placed");
+        assert_eq!(
+            npc_el.fields.get(&portrait_field),
+            Some(&FieldValue::Text("portrait-bram.png".to_owned()))
+        );
+        assert_eq!(
+            npc_el.fields.get(&mood_field),
+            Some(&FieldValue::Text("irritation".to_owned()))
+        );
+        assert_eq!(
+            npc_el.fields.get(&speaking_field),
+            Some(&FieldValue::Flag(true))
+        );
+        assert_eq!(
+            npc_el.fields.get(&facing_field),
+            Some(&FieldValue::Text("left".to_owned()))
+        );
+    }
+
+    // Second sync: NPC leaves, hero becomes sole centered speaker with a new mood/picture.
+    let second_actors = vec![actor_input(
+        "hero-1",
+        "Aria",
+        "fear",
+        true,
+        1,
+        Some("portrait-1.png"),
+        true,
+    )];
+    let second_plan = resolve_storybook_stage(
+        app.players_dir(),
+        "lantern_gate",
+        "interior",
+        &second_actors,
+    );
+    sync_storybook_stage_to_canvas(&app, &second_plan).await;
+
+    {
+        let canvas = app.canvas();
+        assert_eq!(canvas.len(), 2, "marker preserved + only hero remains");
+        assert!(
+            canvas
+                .element(&ElementId::new("pin_1").expect("valid id"))
+                .is_some(),
+            "non-storybook elements must be preserved"
+        );
+        assert!(
+            canvas.element(&npc_id).is_none(),
+            "stale sb_* figure must be despawned"
+        );
+        let hero_el = canvas.element(&hero_id).expect("hero updated in place");
+        assert_eq!(
+            hero_el.position,
+            stage_percent_to_canvas_position(
+                second_plan.figures[0].x_percent,
+                second_plan.figures[0].y_percent,
+            )
+        );
+        assert_eq!(
+            hero_el.fields.get(&portrait_field),
+            Some(&FieldValue::Text("portrait-1.png".to_owned()))
+        );
+        assert_eq!(
+            hero_el.fields.get(&mood_field),
+            Some(&FieldValue::Text("fear".to_owned()))
+        );
+        assert_eq!(
+            hero_el.fields.get(&speaking_field),
+            Some(&FieldValue::Flag(true))
+        );
+    }
+
+    let logged = app.log().newest(64);
+    assert!(
+        logged.iter().any(|line| {
+            line.text.contains(
+                "NARRATIVE storybook_stage_synced location=lantern_gate pov=interior figures=1",
+            )
+        }),
+        "expected concise diagnostic sync line in event log"
+    );
+}
+
+#[tokio::test]
+async fn sync_storybook_stage_to_canvas_noops_cleanly_without_portrait_kind() {
+    let (_dir, app) = test_app_with_registry(KindRegistry::default());
+    let actors = vec![actor_input(
+        "hero-1",
+        "Aria",
+        "joy",
+        false,
+        0,
+        Some("ready-1.png"),
+        true,
+    )];
+    let plan = resolve_storybook_stage(app.players_dir(), "courtyard", "establishing", &actors);
+
+    let before = app.change_count();
+    sync_storybook_stage_to_canvas(&app, &plan).await;
+    assert_eq!(app.change_count(), before);
+    assert!(app.canvas().is_empty());
 }

@@ -6836,6 +6836,27 @@ pub(super) async fn apply_storyteller_turn(
         }
     }
 
+    if visual_strategy.is_composition() {
+        let stage_location_id = if active_place_id.is_empty() {
+            state.current_location.as_str()
+        } else {
+            active_place_id.as_str()
+        };
+        let speaking_npc = effective_npc_speech
+            .as_ref()
+            .map(|npc| npc.speaker.as_str());
+        let speech_beat = usize::try_from(state.turn_number).unwrap_or(0);
+        super::storybook_stage::sync_live_storybook_stage(
+            app,
+            stage_location_id,
+            turn.camera_shot.key(),
+            &state.scene_npcs,
+            speaking_npc,
+            speech_beat,
+        )
+        .await;
+    }
+
     let npc_gender = effective_npc_speech
         .as_ref()
         .map_or("none", |npc| npc.voice_gender.key());
