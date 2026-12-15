@@ -167,7 +167,7 @@ pub const SAME_SOUND_GAP_MS: f64 = 45.0;
 pub fn most_voices(bus: Bus) -> usize {
     match bus {
         Bus::Sfx => 14,
-        Bus::Voice => 5,
+        Bus::Voice => 6,
         Bus::Ui => 3,
         Bus::Ambience => 3,
         Bus::Music => 4,
@@ -748,7 +748,11 @@ impl CueDirector {
                 LandingKind::Release { .. } => {
                     if let Some(family) = self.manifest.families.get(&facts.family) {
                         let area = family.area.clone();
-                        self.landed(&area, landing, at, 0.0, "release");
+                        // Align area-spell detonation boom with the expanding burst ring
+                        // (~120 ms after release launch) so sound never precedes the blast.
+                        let mut detonation = landing.clone();
+                        detonation.at_ms += 120.0;
+                        self.landed(&area, &detonation, at, 0.0, "release");
                     }
                 }
                 LandingKind::On => {

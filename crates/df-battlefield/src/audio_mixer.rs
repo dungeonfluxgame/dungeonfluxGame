@@ -120,10 +120,10 @@ struct Graph {
 impl Graph {
     fn new(context: AudioContext) -> Option<Self> {
         let master = context.create_gain().ok()?;
-        // +6.2 dB theatrical make-up gain into a 6:1 / -3 dB compressor so integrated loudness
-        // sits near -18 LUFS while the 4x-oversampled soft-knee shaper caps AAC true peak <= -1.3.
+        // +6.0 dB theatrical make-up gain into a 6:1 / -3 dB compressor so integrated loudness
+        // sits near -19 LUFS while the 4x-oversampled soft-knee shaper caps AAC true peak <= -1.4.
         let makeup = context.create_gain().ok()?;
-        makeup.gain().set_value(2.05);
+        makeup.gain().set_value(2.00);
         let limiter = context.create_dynamics_compressor().ok()?;
         limiter.threshold().set_value(-3.0);
         limiter.knee().set_value(4.0);
@@ -133,8 +133,8 @@ impl Graph {
         let pre_shaper = context.create_gain().ok()?;
         pre_shaper.gain().set_value(0.5);
         let shaper = context.create_wave_shaper().ok()?;
-        let knee = 0.54_f32;
-        let headroom = 0.21_f32; // knee + headroom = 0.75 (-2.5 dBFS, keeps AAC <= -1.4 dBTP)
+        let knee = 0.50_f32;
+        let headroom = 0.20_f32; // knee + headroom = 0.70 (-3.1 dBFS, keeps AAC <= -1.4 dBTP)
         let mut curve = vec![0.0_f32; 4097];
         for (i, sample) in curve.iter_mut().enumerate() {
             let x = (i as f32 / 2048.0) - 1.0; // maps [-1, 1] after 0.5x pad => [-2, 2] (+6 dBFS)
@@ -249,9 +249,10 @@ pub struct BattleAudio {
     felt: BTreeMap<(crate::dice_sound::Felt, u32), AudioBuffer>,
     /// The sounds playing on each bus, so none piles up.
     limit: VoiceLimit,
-    /// Last scheduled AoE/combat pain cry time (across all voice families) so mixed-family
-    /// group hits (e.g. Shatter male + female) stagger cleanly by 75 ms instead of colliding.
-    last_pain_ms: Option<f64>,
+    /// Origin timestamp of the current AoE pain burst (unpushed) and monotonic scheduled cursor
+    /// so every victim in a simultaneous burst gets a distinct 55-105 ms stagger without colliding.
+    last_pain_burst_ms: Option<f64>,
+    last_pain_scheduled_ms: Option<f64>,
     shuffle: Shuffle,
     music: MusicFollower,
     performance: Performance,
@@ -347,7 +348,8 @@ impl BattleAudio {
             drop_sounds: BTreeMap::new(),
             felt: BTreeMap::new(),
             limit: VoiceLimit::default(),
-            last_pain_ms: None,
+            last_pain_burst_ms: None,
+            last_pain_scheduled_ms: None,
             shuffle: Shuffle::new(seed()),
             music: MusicFollower::default(),
             performance: Performance::default(),
@@ -919,14 +921,18 @@ impl BattleAudio {
             }
             res
         } else if play.cause == "pain" {
-            // Cross-family AoE stagger with natural jitter (50-110 ms), bounded to active bursts.
-            if let Some(prev) = self.last_pain_ms
-                && heard_ms >= prev - 10.0
-                && heard_ms < prev + 600.0
+            // Cross-family AoE stagger with natural jitter (55-105 ms): compare raw arrival
+            // against burst origin, and advance monotonically past the previous scheduled cue.
+            let raw_heard_ms = heard_ms;
+            let in_burst = self
+                .last_pain_burst_ms
+                .is_some_and(|origin| (raw_heard_ms - origin).abs() <= 450.0);
+            if in_burst
+                && let Some(prev_sched) = self.last_pain_scheduled_ms
             {
-                let gap = f64::from(self.shuffle.between(50.0, 110.0));
-                if heard_ms < prev + gap {
-                    let bump = (prev + gap) - heard_ms;
+                let gap = f64::from(self.shuffle.between(55.0, 105.0));
+                if heard_ms < prev_sched + gap {
+                    let bump = (prev_sched + gap) - heard_ms;
                     lead_ms += bump;
                     heard_ms += bump;
                 }
@@ -946,7 +952,14 @@ impl BattleAudio {
                     .admit(bus, &play.sound, heard_ms, heard_ms + length_ms);
             }
             if res.is_ok() {
-                self.last_pain_ms = Some(heard_ms);
+                if !in_burst {
+                    self.last_pain_burst_ms = Some(raw_heard_ms);
+                }
+                self.last_pain_scheduled_ms = Some(
+                    self.last_pain_scheduled_ms
+                        .filter(|_| in_burst)
+                        .map_or(heard_ms, |prev| prev.max(heard_ms)),
+                );
             }
             res
         } else {

@@ -346,8 +346,14 @@ local function unarmed_contest(seq, payload, history, action_kind)
     local class_held = host.motion.weapon_class(payload.target)
     if payload.success == false then
         local responses = M.defence_choices(seq, blow, class_held, false, defender, action_kind)
-        varied(history, payload.target, class_held, responses,
-            { event = seq, target = payload.who }, blow and blow.release_ms)
+        local extra_def = { event = seq, target = payload.who }
+        local answered = varied(history, payload.target, class_held, responses,
+            extra_def, blow and blow.release_ms)
+        if not answered then
+            varied(history, payload.target, nil,
+                { { move = "evade" }, { move = "block" }, { move = "parry" } },
+                extra_def, blow and blow.release_ms)
+        end
     else
         varied(history, payload.target, class_held, { { move = "flinch", direction = "front" } },
             { event = seq, target = payload.who }, blow and blow.release_ms)
@@ -386,12 +392,23 @@ function HANDLERS.damage(seq, payload, blows, history)
     end
     local hit = M.CHOICES.hit
     local share = payload.total / math.max(1, payload.max or payload.total)
-    local family = share >= hit.stagger_share and hit.heavy or hit.light
-    local side = M.CHOICES.side[blows[payload.target] or ""] or "front"
+    local family = (payload.critical or share >= hit.stagger_share) and hit.heavy or hit.light
+    local side = M.CHOICES.side[blows[payload.target] or ""]
+    if not side and payload.source and target_view then
+        local src = view_of(payload.source)
+        if src and src.col and target_view.col then
+            local dx = src.col - target_view.col
+            local dy = (src.row or 0) - (target_view.row or 0)
+            if math.abs(dx) > math.abs(dy) then
+                side = dx > 0 and "right" or "left"
+            else
+                side = "front"
+            end
+        end
+    end
+    side = side or "front"
     local extra = { event = seq, target = payload.source }
     local choices = { { move = family, direction = side } }
-    -- A head-on impact can turn either shoulder. A directional cut
-    -- still requires the matching side whenever the pack supports it.
     if side == "front" then
         choices[2] = { move = family, direction = "left" }
         choices[3] = { move = family, direction = "right" }

@@ -694,10 +694,10 @@ fn spell_pass(
     } else {
         [0.83, 0.62, 1.02, 0.40, 0.20]
     };
-    // Rise above a dense cast without reversing its established direction.
-    // Smaller hits still cut to the low tracking lens.
+    // Elevated three-quarter mid-wide for dense area casts so defenders and
+    // the detonation ring stay readable instead of shrinking into a drone view.
     let pitches = if wide {
-        [0.87, 0.94, 1.00, 1.05]
+        [0.54, 0.60, 0.66, 0.72]
     } else {
         [take.pitch, 0.29, 0.42, 0.61]
     };

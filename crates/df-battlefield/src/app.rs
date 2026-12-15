@@ -2657,6 +2657,16 @@ impl App {
                     .filter(cued)
                     .find(|cue| cue.actor == act.id && !cue.stop);
                 let Some(cue) = cue else {
+                    let immobilized = act.role == crate::animator::Role::Target
+                        && battle.combatants.iter().any(|c| {
+                            c.id == act.id
+                                && c.conditions
+                                    .iter()
+                                    .any(|k| matches!(k.as_str(), "paralyzed" | "petrified"))
+                        });
+                    if immobilized {
+                        continue;
+                    }
                     if let Some((target, profile)) = figure {
                         let ready = walked(&act.id).map_or(now_ms, |(_, _, at)| at);
                         if self.review.enabled {

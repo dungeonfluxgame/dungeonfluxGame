@@ -527,14 +527,14 @@ fn smooth_scene_edge(uv: vec2f, centre: vec3f) -> vec3f {
     let low = min(m, min(min(n,s), min(w,e)));
     let high = max(m, max(max(n,s), max(w,e)));
     let contrast = high - low;
-    let threshold = max(0.036, 0.14 * high);
-    // Reuse the edge detector's four neighbours for a bounded luminance
-    // correction. Never boost a silhouette, bright spark or flat grain.
+    let threshold = max(0.036, 0.22 * high);
+    // Contrast-adaptive micro-detail sharpening using the four cardinal neighbours.
+    // Restores crisp texture on armor, faces, blades and terrain without haloing silhouettes.
     if contrast <= threshold {
         let detail = m - (n + s + w + e) * 0.25;
-        let window = smoothstep(0.006, 0.023, contrast)
-                   * (1.0 - smoothstep(threshold * 0.67, threshold, contrast));
-        let gain = clamp(0.72 * detail / max(0.09, m), -0.075, 0.075);
+        let window = smoothstep(0.005, 0.020, contrast)
+                   * (1.0 - smoothstep(threshold * 0.70, threshold, contrast));
+        let gain = clamp(1.15 * detail / max(0.08, m), -0.13, 0.13);
         return centre * (1.0 + look.film.z * gain * window);
     }
 
