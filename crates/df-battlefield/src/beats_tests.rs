@@ -449,9 +449,20 @@ fn multi_strike_batch_emits_individual_damage_numbers_from_rolls() {
     let out = beats(&before, &after, &fresh, &landings, &context);
     assert_eq!(out.len(), 2);
     assert_eq!(out[0].at_ms, 1500.0);
+    assert_eq!(out[0].roll_seq, Some(10));
     assert_eq!(out[0].number.as_ref().unwrap().kind, NumberKind::Damage(18));
     assert!(out[0].number.as_ref().unwrap().critical);
     assert_eq!(out[1].at_ms, 2500.0);
+    assert_eq!(out[1].roll_seq, Some(12));
     assert_eq!(out[1].number.as_ref().unwrap().kind, NumberKind::Damage(16));
     assert!(!out[1].number.as_ref().unwrap().critical);
+    let reveals = [(10_u64, 1520.0), (12_u64, 2540.0)];
+    assert_eq!(
+        crate::dice_moment::outcome_at(&reveals, out[0].roll_seq.unwrap()),
+        Some(1520.0)
+    );
+    assert_eq!(
+        crate::dice_moment::outcome_at(&reveals, out[1].roll_seq.unwrap()),
+        Some(2540.0)
+    );
 }

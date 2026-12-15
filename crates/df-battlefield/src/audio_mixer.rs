@@ -105,6 +105,8 @@ struct AudioLoader {
 struct Graph {
     context: AudioContext,
     master: GainNode,
+    _limiter: web_sys::DynamicsCompressorNode,
+    _capture: Option<web_sys::MediaStreamAudioDestinationNode>,
     buses: BTreeMap<Bus, (GainNode, GainNode)>,
     /// The master's tap, then each bus's in [`Bus::ALL`] order.
     taps: Vec<Tap>,
@@ -115,11 +117,25 @@ struct Graph {
 impl Graph {
     fn new(context: AudioContext) -> Option<Self> {
         let master = context.create_gain().ok()?;
-        master
+        let limiter = context.create_dynamics_compressor().ok()?;
+        limiter.threshold().set_value(-1.5);
+        limiter.knee().set_value(3.0);
+        limiter.ratio().set_value(12.0);
+        limiter.attack().set_value(0.003);
+        limiter.release().set_value(0.15);
+        master.connect_with_audio_node(&limiter).ok()?;
+        limiter
             .connect_with_audio_node(&context.destination())
             .ok()?;
+        let capture = context.create_media_stream_destination().ok();
+        if let Some(ref dest) = capture
+            && limiter.connect_with_audio_node(dest).is_ok()
+            && let Some(window) = web_sys::window()
+        {
+            let _ = js_sys::Reflect::set(&window, &"__dfAudioStream".into(), &dest.stream());
+        }
         let mut buses = BTreeMap::new();
-        let mut taps = vec![Tap::new(&context, &master)?];
+        let mut taps = vec![Tap::new(&context, &limiter)?];
         for bus in Bus::ALL {
             let volume = context.create_gain().ok()?;
             let duck = context.create_gain().ok()?;
@@ -131,6 +147,8 @@ impl Graph {
         Some(Self {
             context,
             master,
+            _limiter: limiter,
+            _capture: capture,
             buses,
             taps,
             ducks: BTreeMap::new(),

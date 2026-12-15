@@ -324,8 +324,11 @@ pub struct Bearer {
     pub standing: bool,
 }
 
-/// A piece over the head is centred this share of its size over its figure's top.
-const HEAD_LIFT_SHARE: f32 = 0.45;
+/// A piece over the head is centred this share of its size over its figure's top (kept low over
+/// the crown so steep camera tilts never project overhead markers onto a figure standing behind).
+const HEAD_LIFT_SHARE: f32 = 0.20;
+/// Half-size scale of an overhead status billboard relative to `layer.size * height_m`.
+const HEAD_SIZE_SCALE: f32 = 0.32;
 /// A lying figure's looks sit this low, as a share of its height.
 const LYING_SHARE: f32 = 0.28;
 /// Floor pieces lie this far above the floor (over the base).
@@ -375,7 +378,7 @@ pub fn add_status(
             Spot::Head => billboard(
                 out,
                 [x, y + tall + size * HEAD_LIFT_SHARE, z],
-                size * 0.5,
+                size * HEAD_SIZE_SCALE,
                 &paint,
             ),
             Spot::Eyes => billboard(out, [x, y + tall * 0.88, z], size * 0.5, &paint),
@@ -456,7 +459,7 @@ pub fn reach_over_head_m(conditions: &[String], height_m: f32) -> f32 {
         .filter_map(|condition| Status::of_condition(condition))
         .flat_map(|status| status.layers())
         .filter(|layer| layer.spot == Spot::Head)
-        .map(|layer| layer.size * height_m * (HEAD_LIFT_SHARE + 0.5))
+        .map(|layer| layer.size * height_m * (HEAD_LIFT_SHARE + HEAD_SIZE_SCALE))
         .fold(0.0, f32::max)
 }
 

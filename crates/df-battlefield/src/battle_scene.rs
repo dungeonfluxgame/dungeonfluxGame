@@ -211,6 +211,12 @@ impl BattleScene {
             .count()
     }
 
+    pub fn keep_present(&mut self, id: &str) {
+        if let Some(actor) = self.actors.get_mut(id) {
+            actor.present = true;
+        }
+    }
+
     // Custom rigs keep their authored wardrobe. Never leave cloth suspended
     // on an invisible or removed combatant. The caller excludes fallback clips.
     pub fn dress(

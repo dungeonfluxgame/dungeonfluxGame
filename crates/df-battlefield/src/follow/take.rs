@@ -701,8 +701,9 @@ fn spell_pass(
                 yaw,
                 pitch,
             };
+            let actor_share = if staff_focus.is_some() { 0.56 } else { 0.83 };
             opening.distance_m = fit_points(&establishing, &opening, view, &safe)
-                .max(sized(&actor, opening, view, 0.83).distance_m);
+                .max(sized(&actor, opening, view, actor_share).distance_m);
             let start = placed(opening, view, &safe);
             for push in if wide {
                 [1., 0.84, 0.65]
@@ -738,7 +739,11 @@ fn spell_pass(
                         eye[1] < room.lowest_eye_m
                             || room.scenery.covers(eye)
                             || nearest_m(&actor, eye) < 1.1
-                            || nearest_m(&target, eye) < 1.1,
+                            || nearest_m(&target, eye) < 1.1
+                            || staff_focus.is_some_and(|tip| {
+                                let d = [eye[0] - tip[0], eye[1] - tip[1], eye[2] - tip[2]];
+                                d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 1.21
+                            }),
                     );
                     obstructed += usize::from(
                         room.scenery.blocks(eye, b, &|_| false)

@@ -88,9 +88,12 @@ pub struct Cinema {
 /// When a read's rolls land, on the stage's clock: its hits' stop and shake wait for the first,
 /// its falls and numbers for the last (the damage).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Landed {
+pub struct Landed<'a> {
     pub first_ms: f64,
     pub last_ms: f64,
+    /// Per-roll reveal timestamps `(seq, at_ms)` so multi-strike batches release each floating
+    /// damage number on its own roll's reveal rather than waiting for the final strike.
+    pub reveals: &'a [(u64, f64)],
 }
 
 impl Cinema {
@@ -126,7 +129,7 @@ impl Cinema {
         fresh: &[&FeedLine],
         stage: &mut VfxStage,
         now_ms: f64,
-        landed: Landed,
+        landed: Landed<'_>,
     ) {
         stage.set_battle(&after.grid);
         let landings = stage.take_landings();
@@ -218,13 +221,17 @@ impl Cinema {
                 }
                 self.feel.add(at, kick);
             }
+            let reveal_ms = beat
+                .roll_seq
+                .and_then(|seq| crate::dice_moment::outcome_at(landed.reveals, seq))
+                .unwrap_or(landed.last_ms);
             if beat.number.as_ref().is_some_and(|n| n.kind.is_damage()) {
                 self.reactions
-                    .schedule(beat.at_ms, landed.last_ms, crate::beats::NUMBER_MS);
+                    .schedule(beat.at_ms, reveal_ms, crate::beats::NUMBER_MS);
             }
             if let (Some(number), Some(floaters)) = (beat.number, &mut self.floaters) {
                 let colour = number.family.and_then(|family| stage.family_colour(family));
-                floaters.add(beat.at_ms, landed.last_ms, number, colour);
+                floaters.add(beat.at_ms, reveal_ms, number, colour);
             }
         }
     }

@@ -281,6 +281,8 @@ struct Drawn {
     weapons: Vec<WeaponInstanceGpu>,
     /// Its own copy of its model's skin while a hold closes its fingers on a handle.
     closed: Option<ClosedSkinGpu>,
+    /// Stage clock (ms) when this figure's skeleton was last posed and uploaded.
+    posed_at_ms: f64,
 }
 
 impl Drawn {
@@ -1934,6 +1936,36 @@ impl ModelStage {
             let action_seq =
                 waiting_draw.map_or_else(|| animator.action_sequence(), |(seq, _, _)| seq);
             let is_acting = animator.is_acting(now_ms);
+            // In large crowd battles, throttle quiet idle bystanders to 15 Hz (visible) or
+            // 7.5 Hz (off-screen) so skeletal retargeting and foot IK stay well inside the
+            // 30 FPS CPU frame budget without affecting acting or moving combatants.
+            if figures.len() > 6
+                && !is_acting
+                && figure.moving.is_none()
+                && figure.travel.is_none()
+                && figure.contact.is_none()
+                && figure.incoming_blow.is_none()
+                && figure.cast_release_ms.is_none()
+                && !figure.introducing
+                && figure.duck <= 0.0
+                && figure.look.flash <= 0.0
+                && matches!(anim_state, AnimState::Idle)
+                && waiting_draw.is_none()
+                && animator.cued_move().is_none()
+                && let Some(old) = old_drawn.get(figure.id)
+                && old.character == name
+                && old.in_take == (figure.look.fade > 0.0)
+            {
+                let interval_ms = if old.visible { 64.0 } else { 130.0 };
+                if now_ms >= old.posed_at_ms
+                    && now_ms - old.posed_at_ms < interval_ms
+                    && let Some(kept) = old_drawn.remove(figure.id)
+                {
+                    scene.keep_present(figure.id);
+                    self.drawn.insert(figure.id.to_owned(), kept);
+                    continue;
+                }
+            }
             let clip_time_s = animator.action_clip_time_s(now_ms);
             let playing_clip = animator.playing_clip().cloned();
             let placements = figure.loadout.map(|loadout| {
@@ -4154,6 +4186,7 @@ impl ModelStage {
                 }
             }
             state.reach = (reach_centre, reach_radius);
+            state.posed_at_ms = now_ms;
             self.drawn.insert(key, state);
         }
         if !new_weapon_requests.is_empty() {
@@ -4225,6 +4258,7 @@ impl ModelStage {
             in_take: true,
             weapons: Vec::new(),
             closed: None,
+            posed_at_ms: f64::NEG_INFINITY,
         }
     }
 

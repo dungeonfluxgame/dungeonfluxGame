@@ -181,6 +181,8 @@ pub struct Beat {
     pub at_ms: f64,
     pub kick: Option<Kick>,
     pub number: Option<Number>,
+    /// Authoritative roll sequence governing when this beat's number may reveal.
+    pub roll_seq: Option<u64>,
 }
 
 /// What the beats need of the page.
@@ -259,6 +261,7 @@ pub fn beats(
                 at_ms: landing.at_ms,
                 kick: Some(Kick::Release { targets }),
                 number: None,
+                roll_seq: None,
             }),
             LandingKind::Strike if landing.hit == Some(false) && !grazed(landing) => {
                 out.push(Beat {
@@ -272,6 +275,7 @@ pub fn beats(
                         family: Some(landing.family),
                         point: landing.point,
                     }),
+                    roll_seq: Some(landing.seq),
                 })
             }
             _ => {}
@@ -323,6 +327,7 @@ pub fn beats(
                         family: None,
                         point,
                     }),
+                    roll_seq: None,
                 });
                 last_blow_ms = Some(untimed);
             } else {
@@ -404,6 +409,11 @@ pub fn beats(
                             },
                         })
                     };
+                    let roll_seq = if split_per_strike {
+                        Some(target_damage_rolls[idx].seq)
+                    } else {
+                        Some(landing.seq)
+                    };
                     out.push(Beat {
                         at_ms: landing.at_ms,
                         kick: Some(Kick::Hit {
@@ -412,6 +422,7 @@ pub fn beats(
                             rumble: (context.rumbles)(landing.family),
                         }),
                         number,
+                        roll_seq,
                     });
                 }
                 last_blow_ms = last;
@@ -436,6 +447,7 @@ pub fn beats(
                         family: None,
                         point,
                     }),
+                roll_seq: None,
             });
         }
         if fallen(now) && !fallen(then) {
@@ -445,6 +457,7 @@ pub fn beats(
                     + if crowd { AREA_FALL_MS } else { FALL_AFTER_MS },
                 kick: Some(Kick::Death { id: now.id.clone() }),
                 number: None,
+                roll_seq: None,
             };
             if crowd {
                 area_fall = Some(beat);
@@ -515,6 +528,7 @@ pub fn beats(
                 at_ms: context.now_ms,
                 kick: Some(Kick::Shove { direction }),
                 number: None,
+                roll_seq: None,
             });
         }
     }

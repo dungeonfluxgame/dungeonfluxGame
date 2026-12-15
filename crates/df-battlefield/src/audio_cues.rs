@@ -53,6 +53,8 @@ const CONDITION_EVENT: &str = "condition_added";
 const UNCONSCIOUS: &str = "unconscious";
 /// The log cause of a critical hit's sound over its strike.
 const CRITICAL_CAUSE: &str = "critical";
+/// Minimum gap between critical hit stingers so chained paralysis auto-crits do not spam stingers.
+const CRITICAL_STINGER_COOLDOWN_MS: f64 = 6_000.0;
 
 /// Where a sound comes from, for its stereo place.
 #[derive(Debug, Clone, PartialEq)]
@@ -335,6 +337,8 @@ pub struct CueDirector {
     /// When each roll still to land reveals (`dice_moment::DiceQueue::reveals`): a fall's sounds
     /// wait for the roll that decides it.
     landed: Vec<(u64, f64)>,
+    /// When the last critical hit stinger sounded, to avoid stinger fatigue on chained crits.
+    last_critical_ms: Option<f64>,
 }
 
 impl CueDirector {
@@ -354,6 +358,7 @@ impl CueDirector {
             ambience: None,
             shuffle: Shuffle::new(seed),
             landed: Vec::new(),
+            last_critical_ms: None,
         }
     }
 
@@ -784,8 +789,15 @@ impl CueDirector {
         if facts.kind != CueKind::Area {
             self.landed(&sound, landing, anchor.clone(), gain_db, "strike");
         }
-        if landing.critical && !missed && !facts.critical_sounded {
+        if landing.critical
+            && !missed
+            && !facts.critical_sounded
+            && self
+                .last_critical_ms
+                .is_none_or(|prev| landing.at_ms - prev >= CRITICAL_STINGER_COOLDOWN_MS)
+        {
             let critical = self.manifest.events.critical.clone();
+            self.last_critical_ms = Some(landing.at_ms);
             self.landed(&critical, landing, anchor, 0.0, CRITICAL_CAUSE);
         }
         let Some(target) = &landing.target else {

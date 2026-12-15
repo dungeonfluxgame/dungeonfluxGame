@@ -343,6 +343,7 @@ struct App {
     told_reveals: Vec<(u64, f64)>,
     told_at_ms: f64,
     told_save_roller: Option<String>,
+    last_active_turn: Option<String>,
     /// The play clock, which stands still while the battle is paused, the pause screen and what
     /// it tells (`pause`, `pause_page`).
     pause: PauseClock,
@@ -680,6 +681,7 @@ async fn run(document: &Document) -> Result<(), String> {
         told_reveals: Vec::new(),
         told_at_ms: 0.0,
         told_save_roller: None,
+        last_active_turn: None,
         pause: PauseClock::default(),
         pause_page,
         pause_told: None,
@@ -2876,6 +2878,7 @@ impl App {
                 .reduce(f64::min)
                 .unwrap_or(f64::MIN),
             last_ms: last_reveal(&reveals).unwrap_or(f64::MIN),
+            reveals: &reveals,
         };
         self.cinema.observe(
             self.battle.as_ref(),
@@ -2903,6 +2906,11 @@ impl App {
             battle.visibility.as_ref(),
             fow_mapping,
         );
+        if let Some(prev_active) = self.battle.as_ref().and_then(|b| b.active.as_deref())
+            && battle.active.as_deref() != Some(prev_active)
+        {
+            self.last_active_turn = Some(prev_active.to_owned());
+        }
         self.battle = Some(battle);
         self.told_reveals = reveals;
         self.tell(now_ms);
@@ -2916,7 +2924,14 @@ impl App {
             return;
         };
         let mut told = told_by(battle, &self.told, &self.told_reveals, now_ms);
-        let save_roller = self.dice.active_save_roller().map(str::to_owned);
+        // Only hold the turn banner/rail on a saving combatant when it is their own end-of-turn
+        // save (they owned the turn that just ended), never on cast-time saves forced during
+        // another combatant's turn (e.g. Orion's Hold Person on Sable).
+        let save_roller = self
+            .dice
+            .active_save_roller()
+            .filter(|roller| self.last_active_turn.as_deref() == Some(*roller))
+            .map(str::to_owned);
         if let Some(ref roller) = save_roller {
             told.active = Some(roller.clone());
         }
@@ -3029,8 +3044,11 @@ impl App {
         if expired {
             self.reinforcement_notice = None;
         }
-        let save_changed =
-            self.told_save_roller.as_deref() != self.dice.active_save_roller();
+        let active_end_save = self
+            .dice
+            .active_save_roller()
+            .filter(|roller| self.last_active_turn.as_deref() == Some(*roller));
+        let save_changed = self.told_save_roller.as_deref() != active_end_save;
         if landed || expired || save_changed {
             self.tell(now_ms);
         }
