@@ -216,10 +216,12 @@ impl WeaponHold {
     /// `wanted` as a thing with weight follows (a longer weapon slower) and no faster than a
     /// hard cut.
     fn trailing(&self, wanted: Vec3, dt_s: f32) -> Vec3 {
-        let since_s = dt_s.abs();
-        let Some(last) = self.pointed.filter(|_| since_s <= MOST_EASED_STEP_S) else {
+        let raw_s = dt_s.abs();
+        let Some(last) = self.pointed.filter(|_| raw_s > 0.0 && raw_s <= super::HISTORY_RESET_S)
+        else {
             return wanted;
         };
+        let since_s = raw_s.min(MOST_EASED_STEP_S);
         let turn_rad = angle_between(last, wanted);
         if turn_rad.is_nan() || turn_rad <= LEAST_TRAIL_RAD {
             return wanted;

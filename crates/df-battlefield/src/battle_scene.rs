@@ -29,6 +29,9 @@ struct Dressed {
     still_s: f32,
     cloth_dt: f32,
     dist2: f32,
+    last_pos: [f32; 3],
+    moved_since_step: bool,
+    skipped_ticks: u32,
     present: bool,
 }
 
@@ -55,6 +58,7 @@ pub(crate) struct BattleScene {
     /// Hysteresis-damped shadow atlas span (metres) so lunge/sway motion near a quantum boundary
     /// never rescales the orthographic shadow map frame-to-frame.
     shadow_span: f32,
+    stepped_cloth: usize,
 }
 
 fn outfit(name: &str, figure: &ModelInput<'_>) -> Wardrobe {
@@ -177,6 +181,7 @@ impl BattleScene {
             eye: [0.; 3],
             size: [1; 2],
             shadow_span: 0.0,
+            stepped_cloth: 0,
         }
     }
 
@@ -211,10 +216,7 @@ impl BattleScene {
     }
 
     pub fn active_cloth(&self) -> usize {
-        self.actors
-            .values()
-            .filter(|actor| actor.still_s < 0.8 && actor.rig.is_some())
-            .count()
+        self.stepped_cloth
     }
 
     pub fn keep_present(&mut self, id: &str) {
@@ -267,6 +269,9 @@ impl BattleScene {
                     still_s: 0.,
                     cloth_dt: 0.,
                     dist2,
+                    last_pos: figure.base,
+                    moved_since_step: true,
+                    skipped_ticks: 0,
                     featured,
                     elapsed: 0.,
                     present: true,
@@ -277,6 +282,16 @@ impl BattleScene {
             return false;
         };
         actor.dist2 = dist2;
+        let move_d2: f32 = figure
+            .base
+            .iter()
+            .zip(actor.last_pos)
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum();
+        if move_d2 > 0.01 || figure.pose != crate::figures::Pose::Standing {
+            actor.moved_since_step = true;
+        }
+        actor.last_pos = figure.base;
         actor.present = true;
         actor.featured = featured;
         if figure.pose == Pose::Standing {
@@ -382,47 +397,58 @@ impl BattleScene {
         self.actors.retain(|_, a| a.present);
         self.arcs.retain(|_, a| a.present);
         // In large crowd battles, cap cloth compute passes to the 4 highest-priority visible
-        // figures (featured actors first, then nearest to the camera) so GPU cloth time stays
-        // bounded instead of spiking past 18 ms on 20-figure wide shots.
+        // figures (featured first, then settling/falling figures, then nearest to camera), plus
+        // a 4-tick starvation guard so no moving/collapsing figure ever freezes with upright cloth.
         const MAX_CROWD_CLOTH_STEPS: usize = 4;
         let allowed_cloth: Option<Vec<String>> = if self.crowd {
-            let mut candidates: Vec<(bool, f32, String)> = self
+            let mut candidates: Vec<(bool, bool, f32, String)> = self
                 .actors
                 .iter()
                 .filter_map(|(id, actor)| {
-                    let max_still = if actor.featured { 0.8 } else { 0.35 };
+                    let max_still = if actor.featured { 0.8 } else { 0.45 };
+                    let settling = actor.still_s < 0.45 && actor.moved_since_step;
                     (actor.still_s < max_still && actor.rig.is_some())
-                        .then(|| (!actor.featured, actor.dist2, id.clone()))
+                        .then(|| (!actor.featured, !settling, actor.dist2, id.clone()))
                 })
                 .collect();
-            candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+            candidates.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.total_cmp(&b.2))
+            });
             Some(
                 candidates
                     .into_iter()
                     .take(MAX_CROWD_CLOTH_STEPS)
-                    .map(|(_, _, id)| id)
+                    .map(|(_, _, _, id)| id)
                     .collect(),
             )
         } else {
             None
         };
+        let mut stepped: usize = 0;
         for (id, actor) in &mut self.actors {
             actor.cloth_dt += self.dt;
-            if let Some(allowed) = &allowed_cloth
-                && !allowed.iter().any(|k| k == id)
-            {
+            let in_top = allowed_cloth
+                .as_ref()
+                .is_none_or(|allowed| allowed.iter().any(|k| k == id));
+            let starved = actor.moved_since_step && actor.skipped_ticks >= 4;
+            if !in_top && !starved {
+                if actor.moved_since_step {
+                    actor.skipped_ticks = actor.skipped_ticks.saturating_add(1);
+                }
                 actor.cloth_dt = 0.;
                 continue;
             }
             let max_still = if self.crowd && !actor.featured {
-                0.35
+                0.45
             } else {
                 0.8
             };
-            if actor.still_s < max_still
+            if (actor.still_s < max_still || starved)
                 && let Some(rig) = actor.rig.as_deref()
             {
-                let step_dt = std::mem::take(&mut actor.cloth_dt).min(0.067);
+                let step_dt = std::mem::take(&mut actor.cloth_dt).clamp(0.016, 0.067);
                 actor.cloth.set_settings(ClothSimSettings {
                     gameplay: true,
                     iterations: if actor.featured {
@@ -433,14 +459,20 @@ impl BattleScene {
                         3
                     },
                     substeps: if actor.featured && !self.crowd { 2 } else { 1 },
-                    paused: step_dt <= 0.,
+                    paused: false,
                     ..Default::default()
                 });
                 actor.cloth.step(&gpu.queue, encoder, rig, step_dt, None);
+                actor.skipped_ticks = 0;
+                if actor.still_s >= max_still {
+                    actor.moved_since_step = false;
+                }
+                stepped += 1;
             } else {
                 actor.cloth_dt = 0.;
             }
         }
+        self.stepped_cloth = stepped;
         let mut lo = [f32::INFINITY; 3];
         let mut hi = [f32::NEG_INFINITY; 3];
         for base in bases.clone() {

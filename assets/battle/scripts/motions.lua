@@ -161,14 +161,18 @@ local function next_take(item, class, key, release)
     end
 end
 
--- Prefer the least-used move, breaking ties by response type. At the
--- boundary between shuffles, avoid the move just played.
+-- Prefer the least-used move, breaking ties by response type (for looping condition holds,
+-- prefer priority first so immobilizing conditions keep their canonical stance while still
+-- varying takes). At the boundary between shuffles, avoid the move just played.
 local function choose(candidates, last, key)
     local pool, fewest, priority = {}, math.huge, math.huge
     for i, item in ipairs(candidates) do
         if #candidates == 1 or not item.previous or item.previous.seq ~= last then
             local rank = item.spec.priority or 1
-            if item.uses < fewest or (item.uses == fewest and rank < priority) then
+            local better = item.spec.loop
+                and (rank < priority or (rank == priority and item.uses < fewest))
+                or (not item.spec.loop and (item.uses < fewest or (item.uses == fewest and rank < priority)))
+            if better then
                 pool, fewest, priority = {}, item.uses, rank
             end
             if item.uses == fewest and rank == priority then pool[#pool + 1] = i end

@@ -1893,9 +1893,9 @@ impl ModelStage {
         let mut new_motion_requests: Vec<MotionFetch> = Vec::new();
         // Pre-select the oldest overdue idle figures past their own refresh interval, strictly
         // excluding active/recovering actors and classifying settled corpses at 500 ms so visible
-        // corpses never starve living visible bystanders. Cap at 4 idle poses per frame so
-        // `pose_ms` stays bounded (~8 ms median) without spiking past the 33.3 ms frame budget.
-        const MAX_IDLE_POSES_PER_FRAME: usize = 4;
+        // corpses never starve living visible bystanders. Cap at 3 idle poses per frame so
+        // wide-shot `pose_ms` stays bounded without spiking past the 33.3 ms frame budget.
+        const MAX_IDLE_POSES_PER_FRAME: usize = 3;
         let mut overdue_idle: Vec<(bool, f64, String)> = old_drawn
             .iter()
             .filter_map(|(id, old)| {

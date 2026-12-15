@@ -393,6 +393,9 @@ fn fill_row(element: &mut RowElement, row: &LadderRow, index: usize, battle: &Ba
     if row.reaction_used {
         class.push_str(" reacted");
     }
+    if index >= 6 {
+        class.push_str(" far");
+    }
     // The combatant whose turn just ended leaves the top and fades in at its new place rather
     // than sliding through the whole ladder.
     // Observe the actual slot change. Status-only updates keep the fade

@@ -1386,6 +1386,9 @@
     body.hero-impact:not(.dev-panels) .ladder-row {
       transition: none;
     }
+    body:not(.dev-panels) .ladder-row.far {
+      display: none;
+    }
     body.hero-impact:not(.dev-panels) :is(.ladder, .banner:not(.over), .turn-sweep, .sound-gate) {
       opacity: 0;
       transition: none;
@@ -1476,6 +1479,6 @@
   </svg>
   <span>Preparing the battlefield…</span>
 </div>
-<script type="module" src="./pkg/battle-boot.js?v=audioscape-272"></script>
+<script type="module" src="./pkg/battle-boot.js?v=audioscape-273"></script>
 </body>
 </html>

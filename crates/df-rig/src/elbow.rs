@@ -132,6 +132,7 @@ impl ElbowGuard {
         if let Some((joint, time, prev)) = history
             && joint == hand
             && now_ms > time
+            && now_ms - time <= 500.0
         {
             let dt = ((now_ms - time) as f32 * 0.001).min(0.067);
             let step = prev.angle_to(target);
@@ -284,7 +285,7 @@ fn guard_arm(
     let raw = u - axis * u.dot(axis);
     let mut pole = raw.normalized().unwrap_or(natural);
     let history = previous
-        .filter(|p| time > p.time)
+        .filter(|p| time > p.time && time - p.time <= 500.0)
         .and_then(|p| {
             let carried = Quat::from_to(p.axis, axis).rotate(p.pole);
             Some((

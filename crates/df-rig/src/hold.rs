@@ -51,22 +51,24 @@ const SHIELD_TURN_RAD_PER_S: f32 = 6.0;
 /// away from it, in world metres.
 const LEAST_AWAY_M: f32 = 0.05;
 /// A step of the motion's time longer than this (a scrub, a cut) takes an eased value at once.
-const MOST_EASED_STEP_S: f32 = 0.25;
+const MOST_EASED_STEP_S: f32 = 0.067;
+const HISTORY_RESET_S: f32 = 0.50;
 
 fn invalid(cause: HoldCause) -> RigError {
     RigError::InvalidHold { cause }
 }
 
-/// `from` moved toward `wanted` by at most `most_per_s` a second over `dt_s` of the motion's
-/// time; `wanted` itself on the first frame (`from` is `None`) and after a jump in time.
+/// `from` moved toward `wanted` by at most `most_per_s` a second over `dt_s` clamped to
+/// [`MOST_EASED_STEP_S`]; `wanted` itself on the first frame (`from` is `None`) or after a
+/// genuine cut/off-screen jump beyond [`HISTORY_RESET_S`].
 fn eased(from: Option<f32>, wanted: f32, most_per_s: f32, dt_s: f32) -> f32 {
     match from {
-        Some(from) if dt_s.is_finite() && dt_s.abs() > 0.0 => {
+        Some(from) if dt_s.is_finite() && dt_s.abs() > 0.0 && dt_s.abs() <= HISTORY_RESET_S => {
             let most = most_per_s * dt_s.abs().min(MOST_EASED_STEP_S);
             from + (wanted - from).clamp(-most, most)
         }
-        Some(from) => from,
-        None => wanted,
+        Some(from) if dt_s == 0.0 => from,
+        _ => wanted,
     }
 }
 

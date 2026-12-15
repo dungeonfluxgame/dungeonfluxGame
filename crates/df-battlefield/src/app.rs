@@ -6477,7 +6477,7 @@ impl App {
             .planned_shot
             .as_ref()
             .and_then(|p| p.take)
-            .is_some_and(|t| matches!(t.name, "pass" | "low" | "establish" | "track" | "crane"));
+            .is_some_and(|t| matches!(t.name, "pass" | "establish" | "track" | "crane"));
         let (width, height) = crate::battle_cast::render_size(
             width,
             height,

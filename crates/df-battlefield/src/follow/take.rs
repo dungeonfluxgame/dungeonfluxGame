@@ -75,15 +75,28 @@ impl Take {
             (p.turn - self.turn).abs() < 0.37 || (p.pitch - self.pitch).abs() < 0.085
         });
         if critical {
-            Self {
-                name: "low",
-                fov: 2. * (10.125_f32 / 35.).atan(),
-                aperture: 2.0,
-                pitch: 0.165,
-                turn: 0.19,
-                arc: 0.11,
-                approach: 0.12,
-                duration_ms: 1340.,
+            if previous.is_some_and(|p| p.name == "low") {
+                Self {
+                    name: "cross",
+                    fov: 2. * (10.125_f32 / 52.).atan(),
+                    aperture: 2.0,
+                    pitch: 0.20,
+                    turn: -0.48,
+                    arc: -0.14,
+                    approach: 0.12,
+                    duration_ms: 1340.,
+                }
+            } else {
+                Self {
+                    name: "low",
+                    fov: 2. * (10.125_f32 / 35.).atan(),
+                    aperture: 2.0,
+                    pitch: 0.165,
+                    turn: 0.19,
+                    arc: 0.11,
+                    approach: 0.12,
+                    duration_ms: 1340.,
+                }
             }
         } else if repeated {
             let low = previous.is_some_and(|prev| prev.pitch > 0.33);
