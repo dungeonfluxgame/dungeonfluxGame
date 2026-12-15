@@ -377,13 +377,17 @@ impl BattleScene {
         let stagger = id
             .bytes()
             .fold(self.tick, |t, b| t.wrapping_add(b as usize));
-        let cadence = if self.crowd { 4 } else { 2 };
+        let near = self
+            .actors
+            .get(id)
+            .is_some_and(|a| a.featured || a.dist2 < 64.0);
+        let cadence = if near { 1 } else { 2 };
         if !active
+            && cadence > 1
             && stagger % cadence != 0
             && let Some(previous) = self
                 .actors
                 .get(id)
-                .filter(|a| !a.featured)
                 .and_then(|a| a.rig.as_deref())
         {
             rig.reuse_surface(previous);
@@ -438,14 +442,11 @@ impl BattleScene {
     ) {
         self.actors.retain(|_, a| a.present);
         self.arcs.retain(|_, a| a.present);
-        // In large crowd battles, enforce a strict 4-slot cloth step budget per frame:
-        // 1) newly fallen corpses settling over 15 frames x 6 substeps = 1.5 s of zero-wind
-        //    gravity drape (allowed even off-screen so corpses are fully settled before cuts),
-        // 2) visible featured actors, 3) overdue starved actors, 4) nearest visible actors.
-        // Already-settled off-screen corpses keep their buffers (`present = true`) without slots.
-        const MAX_CROWD_CLOTH_STEPS: usize = 4;
+        // Step every visible standing cape every frame (up to 20) so cloth runs at full 30 FPS
+        // instead of round-robin 5-6 FPS stuttering; keep settled fallen corpses at 0 steps.
+        const MAX_CROWD_CLOTH_STEPS: usize = 20;
         let allowed_cloth: Option<Vec<String>> = if self.crowd {
-            let mut candidates: Vec<(bool, bool, bool, f32, String)> = self
+            let mut candidates: Vec<(bool, bool, f32, String)> = self
                 .actors
                 .iter()
                 .filter_map(|(id, actor)| {
@@ -454,30 +455,22 @@ impl BattleScene {
                         return None;
                     }
                     let max_still = if actor.featured { 0.8 } else { 0.45 };
-                    let starved = actor.moved_since_step && actor.skipped_ticks >= 4;
-                    let eligible = actor.still_s < max_still || needs_fall_burst || starved;
+                    let eligible = actor.still_s < max_still || needs_fall_burst;
                     (eligible && actor.rig.is_some()).then(|| {
-                        (
-                            !needs_fall_burst,
-                            !actor.featured,
-                            !starved,
-                            actor.dist2,
-                            id.clone(),
-                        )
+                        (!needs_fall_burst, !actor.featured, actor.dist2, id.clone())
                     })
                 })
                 .collect();
             candidates.sort_by(|a, b| {
                 a.0.cmp(&b.0)
                     .then_with(|| a.1.cmp(&b.1))
-                    .then_with(|| a.2.cmp(&b.2))
-                    .then_with(|| a.3.total_cmp(&b.3))
+                    .then_with(|| a.2.total_cmp(&b.2))
             });
             Some(
                 candidates
                     .into_iter()
                     .take(MAX_CROWD_CLOTH_STEPS)
-                    .map(|(_, _, _, _, id)| id)
+                    .map(|(_, _, _, id)| id)
                     .collect(),
             )
         } else {
@@ -494,7 +487,7 @@ impl BattleScene {
                 if actor.moved_since_step {
                     actor.skipped_ticks = actor.skipped_ticks.saturating_add(1);
                 }
-                actor.cloth_dt = 0.;
+                actor.cloth_dt = actor.cloth_dt.min(0.067);
                 continue;
             }
             let needs_fall_burst = actor.settle_frames_left > 0 && actor.still_s >= 0.05;
@@ -538,11 +531,11 @@ impl BattleScene {
                 actor.cloth.set_settings(ClothSimSettings {
                     gameplay: true,
                     iterations: if actor.featured {
-                        4
-                    } else if self.crowd {
-                        1
-                    } else {
                         3
+                    } else if actor.dist2 < 64.0 {
+                        2
+                    } else {
+                        1
                     },
                     substeps: if actor.featured && !self.crowd { 2 } else { 1 },
                     paused: false,
