@@ -20,6 +20,15 @@ local SETUP = {
         { id = "archmage_orion", name = "Archmage Orion", class = "wizard", build = "evoker", level = 20 },
         { id = "high_priestess_lyra", name = "High Priestess Lyra", class = "cleric", build = "life", level = 20 },
     },
+    -- A tight 1v1 pure-melee showcase duel capped at 5 rounds.
+    duel_1v1_heroes = {
+        { id = "hero_fighter", name = "Kaelen", class = "paladin", level = 5, kit = { "longsword" } },
+    },
+    -- Extended 8-round pure-melee choreography review gauntlet (high HP so both fighters trade
+    -- slashes, thrusts, parries, blocks, staggers, and crits across many exchanges).
+    choreo_gauntlet_heroes = {
+        { id = "hero_fighter", name = "Kaelen", class = "paladin", level = 5, kit = { "longsword" }, hp = 120 },
+    },
     -- The exhibition is self-contained. The two sides use the same at-will casting rules.
     duel_heroes = {
         { id = "hero_wizard", name = "Maren", class = "wizard", level = 5, duel_spell = "fire_bolt" },
@@ -61,6 +70,12 @@ local SETUP = {
 local PRESETS = {
     default = {
         { name = "Goblin", kind = "goblin" }, { name = "Goblin", kind = "goblin" }, { name = "Wolf", kind = "wolf" },
+    },
+    duel_1v1 = {
+        { id = "knight_1", name = "Harl", class = "fighter", level = 5, kit = { "longsword" } },
+    },
+    choreo_gauntlet = {
+        { id = "knight_1", name = "Harl", class = "fighter", level = 5, kit = { "longsword" }, hp = 120 },
     },
     spell_duel = {
         { name = "Vaelor", kind = "knight", duel_spell = "lightning_bolt" },
@@ -233,6 +248,7 @@ end
 -- where the most common elevation may be a single diagonal strip. Prefer nearby open ground
 -- to an exact mark and fall back to normal deployment if a side has too few squares.
 -- Each mark is { ranks behind the front, rows from the centre lane }.
+local DUEL_1V1_MARKS = { { 0, 0 } }
 local DUEL_MARKS = { { 0, 0 }, { 1, -2 }, { 1, 2 }, { 0, -4 } }
 local WARBAND_MARKS = {
     { 0, -1 }, { 0, 1 }, { 0, -3 }, { 0, 3 },
@@ -265,7 +281,8 @@ local function formation_squares(marks, foes)
             return true
         end
         for i, mark in ipairs(marks) do
-            local width = entries and grid.width(monsters[entries[i].kind].size) or 1
+            local mon = entries and entries[i] and entries[i].kind and monsters[entries[i].kind]
+            local width = mon and grid.width(mon.size) or 1
             local x = front + mark[1] * back
             local y = lane + mark[2]
             local best, score
@@ -345,6 +362,8 @@ local function hero_entries()
     if not sheets then
         local config = ecs and ecs.get_resource and ecs.get_resource("battle.config")
         local preset = tostring((config and config.preset) or SETUP.preset)
+        if preset == "duel_1v1" then return SETUP.duel_1v1_heroes end
+        if preset == "choreo_gauntlet" then return SETUP.choreo_gauntlet_heroes end
         if preset == "spell_duel" then return SETUP.duel_heroes end
         if preset == "warband" or preset == "warband_arsenal" then return SETUP.warband_heroes end
         if preset:sub(1, 9) == "gauntlet_" then return SETUP.gauntlet_heroes end
@@ -390,7 +409,17 @@ local function monster_entries(hero_count)
         local seen = (name_counts[entry.name] or 0) + 1
         name_counts[entry.name] = seen
         local label = seen == 1 and entry.name or (entry.name .. " " .. seen)
-        out[index] = { id = entry.kind .. "_" .. index, name = label, kind = entry.kind, duel_spell = entry.duel_spell }
+        out[index] = {
+            id = entry.id or ((entry.kind or entry.class or "foe") .. "_" .. index),
+            name = label,
+            kind = entry.kind,
+            class = entry.class,
+            level = entry.level,
+            kit = entry.kit,
+            hp = entry.hp,
+            ac = entry.ac,
+            duel_spell = entry.duel_spell,
+        }
     end
     return out
 end
@@ -490,8 +519,9 @@ local function build()
     local hero_squares = pick_squares(#hero_side_in, inset, 1)
     local monster_squares = pick_squares(#monsters_in, cols - 1 - inset, -1)
     local config = ecs and ecs.get_resource and ecs.get_resource("battle.config")
-    if not dynamic and (heroes_in == SETUP.duel_heroes or heroes_in == SETUP.warband_heroes) then
-        local marks = heroes_in == SETUP.warband_heroes and WARBAND_MARKS or DUEL_MARKS
+    if not dynamic and (heroes_in == SETUP.duel_1v1_heroes or heroes_in == SETUP.choreo_gauntlet_heroes or heroes_in == SETUP.duel_heroes or heroes_in == SETUP.warband_heroes) then
+        local marks = heroes_in == SETUP.warband_heroes and WARBAND_MARKS
+            or ((heroes_in == SETUP.duel_1v1_heroes or heroes_in == SETUP.choreo_gauntlet_heroes) and DUEL_1V1_MARKS or DUEL_MARKS)
         local west, east = formation_squares(marks, monsters_in)
         if west and east then hero_squares, monster_squares = west, east end
         if marks == WARBAND_MARKS and not (west and east) then
@@ -514,6 +544,8 @@ local function build()
         monsters = monsters,
         reinforcements = not dynamic and heroes_in == SETUP.warband_heroes
             and require("rules.util").copy(SETUP.warband_reserve) or nil,
+        max_rounds = (config and config.preset == "duel_1v1") and 5
+            or ((config and config.preset == "choreo_gauntlet") and 8 or nil),
     }
     if out.reinforcements and config and config.preset == "warband_arsenal" then arsenal(out) end
     if dynamic then

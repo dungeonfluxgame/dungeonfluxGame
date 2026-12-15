@@ -224,7 +224,12 @@ local function is_token_spell(action)
 end
 
 local function is_ranged_foe_early(foe)
-    if foe.stats.spellcasting then return true end
+    if foe.stats.spellcasting then
+        local cls = foe.stats.class
+        if cls ~= "paladin" and cls ~= "fighter" and cls ~= "barbarian" and cls ~= "monk" then
+            return true
+        end
+    end
     local any = false
     for _, attack in ipairs(foe.stats.attacks or {}) do
         any = true

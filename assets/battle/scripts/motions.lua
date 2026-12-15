@@ -255,26 +255,10 @@ end
 -- The attacker's take count must not cap the defender's choices. Use a
 -- stable event-derived index so replays need no random draws. Occasionally
 -- favour evasions even in melee, then rotate the compatible moves.
-function M.defence_choices(seq, blow, class, ranged)
-    local pick = (seq * 7919 + math.floor(seq / 7) * 101 + blow.variation) % 65521
-    local answers = host.motion.answers(class, blow.weapon_class, blow.move, pick) or {}
-    local order = (ranged or pick % 4 == 0) and M.CHOICES.miss.ranged or M.CHOICES.miss.melee
-    local choices = {}
-    for priority, kind in ipairs(order) do
-        local group = {}
-        for _, answer in ipairs(answers) do
-            if answer.kind == kind and answer.release_ms then
-                -- answers() also sampled another attacker take. Recompute
-                -- the lead from the exact blow already cued for this event.
-                group[#group + 1] = { move = answer.move, priority = priority, variation = pick % answer.takes,
-                    delay_ms = math.max(0, blow.release_ms - answer.release_ms) }
-            end
-        end
-        for i = 0, #group - 1 do
-            choices[#choices + 1] = group[(math.floor(pick / 13) + i) % #group + 1]
-        end
-    end
-    return choices
+local choreography = require("data.choreography")
+
+function M.defence_choices(seq, blow, class, ranged, defender_view, action_kind)
+    return choreography.resolve_defence(seq, action_kind, blow, defender_view, class, ranged)
 end
 
 local HANDLERS = {}
@@ -282,7 +266,20 @@ local HANDLERS = {}
 -- An attack: the attacker's blow, and on a miss the target's answer, begun so that its evasion
 -- peaks as the blow lands. A spell's attack was shown by its cast.
 function HANDLERS.attack_roll(seq, payload, blows, history)
-    if payload.spell or not payload.attacker then return end
+    if not payload.attacker then return end
+    if payload.spell then
+        -- A spell's cast already animates the caster; on a missed spell attack, still have the
+        -- defender dodge or block so no miss leaves the target frozen.
+        local defender = payload.target and view_of(payload.target)
+        if payload.hit == false and defender and standing(payload.target)
+            and uses_humanoid_rig(defender) then
+            local class_held = host.motion.weapon_class(payload.target)
+            local responses = M.defence_choices(seq, nil, class_held, true, defender, "spell")
+            varied(history, payload.target, class_held, responses,
+                { event = seq, target = payload.attacker }, nil)
+        end
+        return
+    end
     local choices = M.CHOICES.attack
     -- The weapon the attack is made with, from the attacker's own attack entry; a natural attack
     -- (a bite, a fist) names no weapon, so its id finds no class and the blow is unarmed.
@@ -315,11 +312,44 @@ function HANDLERS.attack_roll(seq, payload, blows, history)
     if not blow or not payload.target then return end
     blows[payload.target] = blow.move
     if payload.hit ~= false or not standing(payload.target) then return end
-    if not blow.release_ms then return end
+    local defender = view_of(payload.target)
+    if not uses_humanoid_rig(defender) then return end
     local class_held = host.motion.weapon_class(payload.target)
-    local responses = M.defence_choices(seq, blow, class_held, payload.ranged)
+    local action_kind = payload.ranged and "ranged" or "melee"
+    local responses = M.defence_choices(seq, blow, class_held, payload.ranged, defender, action_kind)
     varied(history, payload.target, class_held, responses,
         { event = seq, target = payload.attacker }, blow.release_ms)
+end
+
+-- Grapple and Shove (unarmed contest): attacker lunges in and defender either dodges/blocks on a
+-- failed attempt or recoils/staggers on a landed grapple or push.
+local function unarmed_contest(seq, payload, history, action_kind)
+    if not payload.who or not payload.target then return end
+    local attacker = view_of(payload.who)
+    if not uses_humanoid_rig(attacker) then return end
+    local class = host.motion.weapon_class(payload.who)
+    local extra = { event = seq, target = payload.target }
+    local blow = varied(history, payload.who, nil, M.CHOICES.attack.unarmed, extra)
+        or varied(history, payload.who, class, M.CHOICES.attack.melee, extra)
+    local defender = view_of(payload.target)
+    if not standing(payload.target) or not uses_humanoid_rig(defender) then return end
+    local class_held = host.motion.weapon_class(payload.target)
+    if payload.success == false then
+        local responses = M.defence_choices(seq, blow, class_held, false, defender, action_kind)
+        varied(history, payload.target, class_held, responses,
+            { event = seq, target = payload.who }, blow and blow.release_ms)
+    else
+        varied(history, payload.target, class_held, { { move = "flinch", direction = "front" } },
+            { event = seq, target = payload.who }, blow and blow.release_ms)
+    end
+end
+
+function HANDLERS.grapple(seq, payload, _, history)
+    unarmed_contest(seq, payload, history, "grapple")
+end
+
+function HANDLERS.shove(seq, payload, _, history)
+    unarmed_contest(seq, payload, history, "shove")
 end
 
 -- Damage: a flinch or a stagger from the side the blow came from, or the fall at 0 hit points.
@@ -330,11 +360,10 @@ function HANDLERS.damage(seq, payload, blows, history)
     local before, after = payload.hp_before or 0, payload.hp_after or 0
     if after <= 0 then
         if before <= 0 then return end
-        local drop = payload.result == "dead" and M.CHOICES.drop.dead or M.CHOICES.drop.down
+        local target_view = view_of(payload.target)
+        local drops = choreography.resolve_drop(seq, payload, blows[payload.target], target_view)
         local extra = { event = seq, target = payload.source }
-        if not varied(history, payload.target, class, { drop[1] }, extra) then
-            varied(history, payload.target, class, { drop[2] }, extra)
-        end
+        varied(history, payload.target, class, drops, extra)
         return
     end
     local hit = M.CHOICES.hit
@@ -403,6 +432,21 @@ function HANDLERS.stand(seq, payload, _, history)
     if payload.who and uses_humanoid_rig(view_of(payload.who)) then
         varied(history, payload.who, host.motion.weapon_class(payload.who),
             M.CHOICES.stand, { event = seq })
+    end
+end
+
+-- Knocked Prone or Fainted (Unconscious) by shove, trip, or spell: play varied fall/faint clips.
+function HANDLERS.condition_added(seq, payload, _, history)
+    local who = payload.who or payload.target
+    local cond = payload.condition
+    if not who or (cond ~= "prone" and cond ~= "unconscious") then return end
+    local target = view_of(who)
+    if not target or not uses_humanoid_rig(target) then return end
+    -- Skip if already downed at 0 HP (HANDLERS.damage already cued the drop).
+    if target.health and (target.health.hp or 0) <= 0 and cond == "unconscious" then return end
+    local drops = choreography.resolve_condition_drop(seq, cond)
+    if #drops > 0 then
+        varied(history, who, host.motion.weapon_class(who), drops, { event = seq, target = payload.source })
     end
 end
 
