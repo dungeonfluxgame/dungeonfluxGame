@@ -391,6 +391,28 @@ function HANDLERS.shove(seq, payload, _, history)
     unarmed_contest(seq, payload, history, "shove")
 end
 
+function HANDLERS.dodge(seq, payload, _, history)
+    local who = payload.who or payload.actor
+    if not who or not standing(who) then return end
+    if not uses_humanoid_rig(view_of(who)) then return end
+    local cls = host.motion.weapon_class(who)
+    local guard = { { move = "dodge_guard" }, { move = "brace" } }
+    if not varied(history, who, cls, guard, { event = seq }, nil) then
+        varied(history, who, nil, guard, { event = seq }, nil)
+    end
+end
+
+function HANDLERS.disengage(seq, payload, _, history)
+    local who = payload.who or payload.actor
+    if not who or not standing(who) then return end
+    if not uses_humanoid_rig(view_of(who)) then return end
+    local cls = host.motion.weapon_class(who)
+    local step = { { move = "backstep" }, { move = "sidestep" } }
+    if not varied(history, who, cls, step, { event = seq }, nil) then
+        varied(history, who, nil, step, { event = seq }, nil)
+    end
+end
+
 function HANDLERS.stone_endurance(_, payload, blows)
     if (payload.reduced or 0) > 0 and payload.who then
         blows._reduced = blows._reduced or {}

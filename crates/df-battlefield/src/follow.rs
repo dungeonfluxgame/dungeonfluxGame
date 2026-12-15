@@ -1264,11 +1264,20 @@ pub fn compose_take(
                 // but stacks the raised hands over the attacker's face.
                 // Favour the lower clear line before the impact dolly.
                 let height_penalty = if take.name == "second_cut" {
-                    340.
+                    520.
                 } else if take.impact_strength() > 0. {
-                    160.
+                    420.
                 } else {
                     52.
+                };
+                let is_crit = matches!(take.name, "low" | "cross" | "ots_crit" | "profile_crit");
+                let stale_crit = is_crit && wrapped(shot.yaw - yaw_now).abs() < 0.38;
+                let turn_weight = if is_crit {
+                    260.
+                } else if take.contact_angle() {
+                    150.
+                } else {
+                    24.
                 };
                 shoulder_gap
                     + 22 * room.scenery.edges(shot, view)
@@ -1280,7 +1289,8 @@ pub fn compose_take(
                     + 42 * usize::from(obstructed)
                     + 180 * usize::from(intrudes)
                     + 90 * usize::from(flip)
-                    + ((turn - take.turn).abs() * if take.contact_angle() { 150. } else { 24. }
+                    + 220 * usize::from(stale_crit)
+                    + ((turn - take.turn).abs() * turn_weight
                         + (shot.pitch - take.pitch).abs() * height_penalty
                         + (0.29 - target_size).max(0.) * 130.) as usize
             }

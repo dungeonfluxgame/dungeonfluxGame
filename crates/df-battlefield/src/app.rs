@@ -4127,7 +4127,7 @@ impl App {
                 arrival = lift;
                 *pose = follow::Take::travel(*pose, wide, lift);
                 self.camera.fov += (lens - self.camera.fov) * lift;
-                self.camera.aperture += (6.8 - self.camera.aperture) * lift;
+                self.camera.aperture += (3.6 - self.camera.aperture) * lift;
             }
         }
         if let Some(panel) = &self.tilt_controls {
@@ -4923,8 +4923,17 @@ impl App {
                         .any(|c| battle.active.as_ref() == Some(&c.id) && staff_caster(c))
                 });
                 let yaw_from = if staff && angle == follow::Coverage::Draw {
-                    (target.feet[0] - actor.feet[0]).atan2(target.feet[2] - actor.feet[2])
-                        - std::f32::consts::FRAC_PI_3
+                    let axis = (target.feet[0] - actor.feet[0])
+                        .atan2(target.feet[2] - actor.feet[2]);
+                    let a = axis - std::f32::consts::FRAC_PI_3;
+                    let b = axis + std::f32::consts::FRAC_PI_3;
+                    if (a - yaw_from).sin().atan2((a - yaw_from).cos()).abs()
+                        <= (b - yaw_from).sin().atan2((b - yaw_from).cos()).abs()
+                    {
+                        a
+                    } else {
+                        b
+                    }
                 } else {
                     yaw_from
                 };
@@ -5046,14 +5055,9 @@ impl App {
                         take.melee(critical, last)
                     };
                 }
-                // Compose against the same solid cast the renderer actually shows: normal-sized
-                // bystanders (<= 2.0 m) stay opaque in-frame, so include them in melee framing.
-                let solid_others: Vec<_> = if take.impact_strength() > 0. {
-                    others.iter().copied().filter(|f| f.height_m <= 2.0).collect()
-                } else {
-                    others.clone()
-                };
-                let visible = &solid_others[..];
+                // Compose against all bystanders (including large creatures) so foreground
+                // figures never photobomb melee exchanges or close-ups.
+                let visible = &others[..];
                 let yaw_from = if let Subject::TwoShot { actor, target } = subject
                     && let Some(plan) = previous
                     && let Some(partner) = plan.fall_partner.as_deref()
@@ -5229,13 +5233,14 @@ impl App {
             && (wave_cut
                 || new_pair
                 || card.is_some()
-                || matches!(setup.name, "low" | "return")
+                || matches!(
+                    setup.name,
+                    "low" | "cross" | "ots_crit" | "profile_crit" | "return"
+                )
                 || flight.is_some()
                 || victory
                 || landing
-                || ((self.dice.focus().is_none()
-                    || follow::Take::requires_cut(self.camera.pose(), start))
-                    && follow::Take::requires_cut(self.camera.pose(), start)))
+                || follow::Take::requires_cut(self.camera.pose(), start))
         {
             self.director.cut(now_ms);
             self.previous_view = None;
@@ -6537,6 +6542,7 @@ impl App {
             && self
                 .exchange
                 .continues_roll(stage_ms, attack.or_else(|| self.dice.damage_source()));
+        self.drive_camera(stage_ms, width as f32 / height.max(1) as f32, css);
         let dramatic_take = self
             .planned_shot
             .as_ref()
@@ -6578,7 +6584,6 @@ impl App {
                 .toggle_with_force("hero-impact", letterbox);
             self.letterboxed = letterbox;
         }
-        self.drive_camera(stage_ms, width as f32 / height.max(1) as f32, css);
         self.follow_view_cut(stage_ms);
         self.play_gallery(stage_ms);
         // A dice moment keeps the two-shot: the throw shares the battlefield camera.

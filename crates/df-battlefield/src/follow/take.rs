@@ -37,7 +37,7 @@ impl Take {
             }
             Subject::Area { .. } => ("crane", 32., 6.3, 0.56, 0., 0.12, 0.07, 2250.),
             Subject::Move { .. } => ("track", 44., 3.2, 0.30, 0., -0.13, 0.05, 1400.),
-            Subject::Idle(_) if index == 0 => ("establish", 27., 7.1, 0.54, 0., 0.20, 0.14, 3400.),
+            Subject::Idle(_) if index == 0 => ("establish", 32., 7.1, 0.42, 0., 0.16, 0.12, 3400.),
             Subject::Idle(_) => ("portrait", 65., 2.0, 0.24, 0., -0.18, 0.09, 3000.),
         };
         // 36 mm wide gate cropped to 16:9. Keep the vertical gate on narrow viewports.
@@ -321,7 +321,8 @@ impl Take {
     pub fn requires_cut(now: Pose, start: Pose) -> bool {
         let travel = (now.target[0] - start.target[0]).hypot(now.target[2] - start.target[2]);
         let swing = wrapped(start.yaw - now.yaw).hypot(start.pitch - now.pitch);
-        swing > 0.67
+        swing > 0.42
+            || (start.pitch - now.pitch).abs() > 0.24
             || travel > now.distance_m.min(start.distance_m) * 0.44
             || (start.distance_m / now.distance_m.max(0.01)).ln().abs() > 0.68
     }
@@ -337,7 +338,7 @@ impl Take {
         if self.name == "pass" {
             let crossing = contact.map_or(0., |offset| elapsed - offset);
             return self.phase(
-                elapsed * f64::from(self.duration_ms) / (crossing + 285.).clamp(690., 1260.),
+                elapsed * f64::from(self.duration_ms) / (crossing + 550.).clamp(1350., 1950.),
             );
         }
         contact.map_or_else(|| self.phase(elapsed), |offset| self.contact_phase(offset))

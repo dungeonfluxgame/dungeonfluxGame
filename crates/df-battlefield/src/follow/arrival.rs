@@ -5,12 +5,12 @@ use super::*;
 /// Complete the boom before even a six-step ripple can light up. Ease
 /// both ends to rest and leave two 30 Hz frames for the tracking spring.
 pub fn arrival_lift(remaining_ms: f64) -> f32 {
-    let t = ((2120. - remaining_ms) / 1410.).clamp(0., 1.) as f32;
+    let t = ((1100. - remaining_ms) / 900.).clamp(0., 1.) as f32;
     t * t * t * (t * (6. * t - 15.) + 10.)
 }
 
-/// Vertical field of view for the 16:9 TV coverage.
-pub const ARRIVAL_FOV: f32 = 0.71;
+/// Vertical field of view for the 16:9 TV coverage (~38 mm cinema lens).
+pub const ARRIVAL_FOV: f32 = 0.52;
 
 /// Continue the dolly toward the final square during the sweep. Start
 /// further out so the move ends at the fitted distance, preserving the
@@ -56,7 +56,7 @@ impl Arrival<'_> {
             if side * across(yaw) < -0.01 {
                 continue;
             }
-            for pitch in [0.59_f32, 0.73, 0.88, 1.01] {
+            for pitch in [0.32_f32, 0.42, 0.52] {
                 let pose = self.fit(
                     Pose {
                         target: last,
@@ -94,7 +94,7 @@ impl Arrival<'_> {
                     + pose.distance_m * 0.54
                     + turn.abs() * 1.36
                     + (movement - 0.85).abs() * 2.5
-                    + (pitch - 0.67).abs() * 5.
+                    + (pitch - 0.38).abs() * 5.
                     + room.scenery.edges(pose, view) as f32 * 0.25;
                 if best.is_none_or(|(prior, _)| cost < prior) {
                     best = Some((cost, pose));
