@@ -27,13 +27,15 @@ use super::scene_plate::{
 };
 use super::story_spine::{
     ActPhase, ActionOutcome, ActionRecord, ActionTag, AntagonistProfile, CampaignMilestone,
-    CampaignSpine, CampaignSpineDelta, DayPeriod, HeroLedgerUpdate, MAXIMUM_ACTION_CHRONICLE,
+    CampaignSpine, CampaignSpineDelta, CastScheduleEntry, CastScheduleRole, DayPeriod,
+    HeroLedgerUpdate, LocationLightingMode, LocationPlan, LocationPov, MAXIMUM_ACTION_CHRONICLE,
+    MAXIMUM_CAST_SCHEDULE_ENTRIES, MAXIMUM_PLANNED_LOCATIONS, MAXIMUM_POVS_PER_LOCATION,
     MAXIMUM_TIME_ADVANCE_MINUTES, MilestoneStatus, NpcCanonEntry, NpcCanonStatus, NpcCanonUpdate,
     NpcDisposition, PacingAdvance, PacingDirective, PacingGuard, StorySpineState, WorldClock,
     WorldTimestamp, apply_spine_turn_updates, bootstrap_campaign_spine, build_action_history_lines,
-    build_character_ledger_json, clear_story_spine, load_story_spine, push_action_record,
-    save_story_spine, select_npc_participated_actions, select_relevant_actions,
-    select_relevant_npcs, storyteller_route_with_override,
+    build_character_ledger_json, campaign_spine_bootstrap_schema, clear_story_spine,
+    load_story_spine, push_action_record, save_story_spine, select_npc_participated_actions,
+    select_relevant_actions, select_relevant_npcs, storyteller_route_with_override,
 };
 use super::turn_loop::{
     DmLoopState, IncomingAction, LeadAction, LeadScope, NpcEpistemicContext, NpcSpeech,
@@ -1176,4 +1178,586 @@ async fn story_spine_bootstraps_routes_storyteller_model_and_persists_atomically
     assert_eq!(ledger_json["npc_canon"].as_array().unwrap().len(), 1);
     let history = build_action_history_lines(&bootstrapped, "market_lane", &[]);
     assert!(history.is_empty());
+}
+
+#[test]
+fn legacy_story_spine_json_deserializes_without_location_plans_or_cast_schedule() {
+    let legacy_json = json!({
+        "schema_version": 1,
+        "spine": {
+            "arc_number": 1,
+            "campaign_title": "Legacy Bell",
+            "genre": "mystery",
+            "premise": "A cracked bell rings at dusk.",
+            "antagonist": {
+                "name": "Warden Pell",
+                "role_or_species": "Human bailiff",
+                "goal": "Control the toll gate",
+                "method": "Bribes",
+                "lair_location_hint": "Bellhouse",
+                "status": "alive",
+                "clock_progress": 1
+            },
+            "central_mystery": "Who cracked the bell?",
+            "stakes": "Trade halts.",
+            "act_phase": "investigation",
+            "milestones": [],
+            "epilogue_turns": 0
+        },
+        "world_clock": {
+            "day": 2,
+            "hour": 14,
+            "minute": 15,
+            "period": "afternoon",
+            "weather": "brisk wind"
+        },
+        "characters": {},
+        "action_chronicle": [],
+        "pacing": {}
+    });
+
+    let state: StorySpineState =
+        serde_json::from_value(legacy_json).expect("legacy story-spine.json must deserialize");
+    assert_eq!(state.spine.campaign_title, "Legacy Bell");
+    assert_eq!(state.world_clock.day, 2);
+    assert!(state.location_plans.is_empty());
+    assert!(state.cast_schedule.is_empty());
+
+    // Default lighting mode & cast role deserialize cleanly when omitted.
+    let minimal_loc: LocationPlan = serde_json::from_value(json!({
+        "location_id": "cellar",
+        "name": "Stone Cellar"
+    }))
+    .expect("minimal LocationPlan");
+    assert_eq!(minimal_loc.lighting_mode, LocationLightingMode::IndoorFixed);
+
+    let minimal_cast: CastScheduleEntry = serde_json::from_value(json!({
+        "actor_id": "ferryman",
+        "display_name": "Old Ferryman",
+        "location_id": "dock"
+    }))
+    .expect("minimal CastScheduleEntry");
+    assert_eq!(minimal_cast.role, CastScheduleRole::Neutral);
+}
+
+#[test]
+fn world_timestamp_ordering_and_cast_schedule_window_boundaries() {
+    let t0800 = WorldTimestamp {
+        day: 1,
+        hour: 8,
+        minute: 0,
+    };
+    let t0830 = WorldTimestamp {
+        day: 1,
+        hour: 8,
+        minute: 30,
+    };
+    let t1200 = WorldTimestamp {
+        day: 1,
+        hour: 12,
+        minute: 0,
+    };
+    let t_day2 = WorldTimestamp {
+        day: 2,
+        hour: 0,
+        minute: 15,
+    };
+    assert!(t0800 < t0830);
+    assert!(t0830 < t1200);
+    assert!(t1200 < t_day2);
+    assert_eq!(
+        WorldTimestamp {
+            day: 1,
+            hour: 23,
+            minute: 15,
+        }
+        .plus_minutes(120),
+        WorldTimestamp {
+            day: 2,
+            hour: 1,
+            minute: 15,
+        }
+    );
+
+    let mut state = StorySpineState::default();
+    state.cast_schedule = vec![
+        // Bounded [08:00, 12:00)
+        CastScheduleEntry {
+            actor_id: "merchant_nell".to_owned(),
+            display_name: "Nell Bracken".to_owned(),
+            location_id: "market_lane".to_owned(),
+            preferred_pov: Some("focal".to_owned()),
+            from: Some(t0800),
+            until: Some(t1200),
+            departure_condition: Some("Packs up her rope stall at noon.".to_owned()),
+            next_location_id: Some("wayfarers_rest".to_owned()),
+            role: CastScheduleRole::Merchant,
+            visual_brief: "Weathered rope merchant in an oiled canvas apron.".to_owned(),
+        },
+        // Open-ended start, bounded until 08:30
+        CastScheduleEntry {
+            actor_id: "courier".to_owned(),
+            display_name: "Hooded Courier".to_owned(),
+            location_id: "market_lane".to_owned(),
+            preferred_pov: None,
+            from: None,
+            until: Some(t0830),
+            departure_condition: Some("Slips down the alley after dawn.".to_owned()),
+            next_location_id: Some("old_docks".to_owned()),
+            role: CastScheduleRole::Neutral,
+            visual_brief: "Rain-streaked hooded cloak with wax-sealed satchel.".to_owned(),
+        },
+        // Open-ended both sides
+        CastScheduleEntry {
+            actor_id: "watch_captain".to_owned(),
+            display_name: "Captain Hollis".to_owned(),
+            location_id: "market_lane".to_owned(),
+            preferred_pov: Some("establishing".to_owned()),
+            from: None,
+            until: None,
+            departure_condition: None,
+            next_location_id: None,
+            role: CastScheduleRole::Patrol,
+            visual_brief: "Brass-buttoned town watch coat and lantern.".to_owned(),
+        },
+        // Malformed empty window (from >= until) must never be active
+        CastScheduleEntry {
+            actor_id: "ghost_entry".to_owned(),
+            display_name: "Invalid Window".to_owned(),
+            location_id: "market_lane".to_owned(),
+            preferred_pov: None,
+            from: Some(t1200),
+            until: Some(t0830),
+            departure_condition: None,
+            next_location_id: None,
+            role: CastScheduleRole::Neutral,
+            visual_brief: String::new(),
+        },
+    ];
+
+    // At 08:00 (inclusive start for Nell, before 08:30 for Courier, open-ended for Hollis)
+    let active_0800: Vec<&str> = state
+        .active_cast_at("market_lane", t0800)
+        .into_iter()
+        .map(|e| e.actor_id.as_str())
+        .collect();
+    assert_eq!(
+        active_0800,
+        vec!["merchant_nell", "courier", "watch_captain"]
+    );
+    assert!(state.departed_cast_at("market_lane", t0800).is_empty());
+
+    // At 08:30 (exclusive end for Courier -> Courier is now departed!)
+    let active_0830: Vec<&str> = state
+        .active_cast_at("MARKET_LANE", t0830)
+        .into_iter()
+        .map(|e| e.actor_id.as_str())
+        .collect();
+    assert_eq!(active_0830, vec!["merchant_nell", "watch_captain"]);
+    let departed_0830: Vec<&str> = state
+        .departed_cast_at("market_lane", t0830)
+        .into_iter()
+        .map(|e| e.actor_id.as_str())
+        .collect();
+    assert_eq!(departed_0830, vec!["courier", "ghost_entry"]);
+
+    // At 12:00 (exclusive end for Nell -> Nell is departed with next_location_id = wayfarers_rest)
+    let active_1200: Vec<&str> = state
+        .active_cast_at("market_lane", t1200)
+        .into_iter()
+        .map(|e| e.actor_id.as_str())
+        .collect();
+    assert_eq!(active_1200, vec!["watch_captain"]);
+    let departed_1200 = state.departed_cast_at("market_lane", t1200);
+    assert!(departed_1200.iter().any(|e| {
+        e.actor_id == "merchant_nell" && e.next_location_id.as_deref() == Some("wayfarers_rest")
+    }));
+}
+
+#[test]
+fn prewarm_plan_resolves_one_hop_two_hour_lookahead_and_two_hop_bosses() {
+    let mut state = StorySpineState::default();
+    state.location_plans = vec![
+        LocationPlan {
+            location_id: "gatehouse".to_owned(),
+            name: "Ash Gatehouse".to_owned(),
+            style_anchor: "mossy basalt archways with iron sconces".to_owned(),
+            lighting_mode: LocationLightingMode::OutdoorWindowed,
+            adjacent_locations: vec!["pillared_hall".to_owned()],
+            povs: vec![
+                LocationPov {
+                    pov_id: "establishing".to_owned(),
+                    label: "Wide Gatehouse".to_owned(),
+                    camera_prompt: "Wide establishing shot of the mossy basalt gatehouse."
+                        .to_owned(),
+                    framing_hint: "low-angle 24mm".to_owned(),
+                },
+                LocationPov {
+                    pov_id: "approach".to_owned(),
+                    label: "Portcullis Approach".to_owned(),
+                    camera_prompt: "Forward view under the rusted iron portcullis.".to_owned(),
+                    framing_hint: "eye-level 35mm".to_owned(),
+                },
+            ],
+        },
+        LocationPlan {
+            location_id: "pillared_hall".to_owned(),
+            name: "Pillared Hall".to_owned(),
+            style_anchor: "vaulted stone colonnade with hanging braziers".to_owned(),
+            lighting_mode: LocationLightingMode::IndoorFixed,
+            adjacent_locations: vec!["gatehouse".to_owned(), "sanctum".to_owned()],
+            povs: vec![LocationPov {
+                pov_id: "establishing".to_owned(),
+                label: "Hall Vista".to_owned(),
+                camera_prompt: "Symmetrical vista down the brazier-lit colonnade.".to_owned(),
+                framing_hint: "wide 28mm".to_owned(),
+            }],
+        },
+        LocationPlan {
+            location_id: "sanctum".to_owned(),
+            name: "Sunken Sanctum".to_owned(),
+            style_anchor: "flooded obsidian dais with cracked bronze bells".to_owned(),
+            lighting_mode: LocationLightingMode::IndoorFixed,
+            adjacent_locations: vec!["pillared_hall".to_owned(), "deep_vault".to_owned()],
+            povs: Vec::new(),
+        },
+        LocationPlan {
+            location_id: "deep_vault".to_owned(),
+            name: "Deep Vault".to_owned(),
+            style_anchor: "sealed iron treasury".to_owned(),
+            lighting_mode: LocationLightingMode::IndoorFixed,
+            adjacent_locations: vec!["sanctum".to_owned()],
+            povs: Vec::new(),
+        },
+    ];
+
+    let now = WorldTimestamp {
+        day: 1,
+        hour: 9,
+        minute: 0,
+    };
+    state.cast_schedule = vec![
+        // Active now at current location (0 hops)
+        CastScheduleEntry {
+            actor_id: "gate_warden".to_owned(),
+            display_name: "Warden Bram".to_owned(),
+            location_id: "gatehouse".to_owned(),
+            preferred_pov: Some("approach".to_owned()),
+            from: Some(WorldTimestamp {
+                day: 1,
+                hour: 8,
+                minute: 0,
+            }),
+            until: Some(WorldTimestamp {
+                day: 1,
+                hour: 12,
+                minute: 0,
+            }),
+            departure_condition: None,
+            next_location_id: Some("pillared_hall".to_owned()),
+            role: CastScheduleRole::QuestGiver,
+            visual_brief: "Iron-gray breastplate and brass key ring.".to_owned(),
+        },
+        // Duplicate actor scheduled later in adjacent room (must deduplicate keeping current entry)
+        CastScheduleEntry {
+            actor_id: "gate_warden".to_owned(),
+            display_name: "Warden Bram".to_owned(),
+            location_id: "pillared_hall".to_owned(),
+            preferred_pov: None,
+            from: Some(WorldTimestamp {
+                day: 1,
+                hour: 10,
+                minute: 30,
+            }),
+            until: Some(WorldTimestamp {
+                day: 1,
+                hour: 14,
+                minute: 0,
+            }),
+            departure_condition: None,
+            next_location_id: None,
+            role: CastScheduleRole::QuestGiver,
+            visual_brief: "Iron-gray breastplate and brass key ring.".to_owned(),
+        },
+        // Arriving in 90 minutes (within 2-hour lookahead) at 1-hop adjacent hall
+        CastScheduleEntry {
+            actor_id: "scout_tamsin".to_owned(),
+            display_name: "Tamsin".to_owned(),
+            location_id: "pillared_hall".to_owned(),
+            preferred_pov: None,
+            from: Some(WorldTimestamp {
+                day: 1,
+                hour: 10,
+                minute: 30,
+            }),
+            until: Some(WorldTimestamp {
+                day: 1,
+                hour: 13,
+                minute: 0,
+            }),
+            departure_condition: None,
+            next_location_id: None,
+            role: CastScheduleRole::Ally,
+            visual_brief: "Cloaked scout with shortbow.".to_owned(),
+        },
+        // Arriving in 3 hours (outside 2-hour lookahead) -> excluded from scheduled_actors
+        CastScheduleEntry {
+            actor_id: "late_messenger".to_owned(),
+            display_name: "Late Messenger".to_owned(),
+            location_id: "pillared_hall".to_owned(),
+            preferred_pov: None,
+            from: Some(WorldTimestamp {
+                day: 1,
+                hour: 12,
+                minute: 1,
+            }),
+            until: None,
+            departure_condition: None,
+            next_location_id: None,
+            role: CastScheduleRole::Neutral,
+            visual_brief: "Dusty riding cloak.".to_owned(),
+        },
+        // Boss at 2 hops (sanctum) -> included in upcoming_boss_actors,
+        // NOT in 1-hop scheduled_actors
+        CastScheduleEntry {
+            actor_id: "bell_tyrant".to_owned(),
+            display_name: "Archon Kael".to_owned(),
+            location_id: "sanctum".to_owned(),
+            preferred_pov: None,
+            from: None,
+            until: None,
+            departure_condition: None,
+            next_location_id: None,
+            role: CastScheduleRole::Boss,
+            visual_brief: "Bronze-masked warlord wielding a cracked censer-flail.".to_owned(),
+        },
+        // Non-boss ally at 2 hops -> excluded from both scheduled_actors and upcoming_boss_actors
+        CastScheduleEntry {
+            actor_id: "captive_scribe".to_owned(),
+            display_name: "Scribe Orlo".to_owned(),
+            location_id: "sanctum".to_owned(),
+            preferred_pov: None,
+            from: None,
+            until: None,
+            departure_condition: None,
+            next_location_id: None,
+            role: CastScheduleRole::Ally,
+            visual_brief: "Ink-stained scholar.".to_owned(),
+        },
+        // Antagonist at 3 hops (deep_vault) -> too far (>2 hops), excluded
+        CastScheduleEntry {
+            actor_id: "far_mastermind".to_owned(),
+            display_name: "Lady Vesper".to_owned(),
+            location_id: "deep_vault".to_owned(),
+            preferred_pov: None,
+            from: None,
+            until: None,
+            departure_condition: None,
+            next_location_id: None,
+            role: CastScheduleRole::Antagonist,
+            visual_brief: "Silver-trimmed velvet mantle.".to_owned(),
+        },
+        // Already-departed boss at 2 hops -> excluded
+        CastScheduleEntry {
+            actor_id: "departed_hound".to_owned(),
+            display_name: "Iron Hound".to_owned(),
+            location_id: "sanctum".to_owned(),
+            preferred_pov: None,
+            from: Some(WorldTimestamp {
+                day: 1,
+                hour: 6,
+                minute: 0,
+            }),
+            until: Some(WorldTimestamp {
+                day: 1,
+                hour: 9,
+                minute: 0,
+            }),
+            departure_condition: None,
+            next_location_id: Some("deep_vault".to_owned()),
+            role: CastScheduleRole::Boss,
+            visual_brief: "Clockwork mastiff.".to_owned(),
+        },
+    ];
+
+    assert_eq!(
+        state.location_plan("GATEHOUSE").map(|p| p.name.as_str()),
+        Some("Ash Gatehouse")
+    );
+
+    let plan = state.prewarm_plan("gatehouse", now);
+    assert_eq!(plan.current_location_povs.len(), 2);
+    assert_eq!(plan.adjacent_locations.len(), 1);
+    assert_eq!(plan.adjacent_locations[0].location_id, "pillared_hall");
+
+    let scheduled_ids: Vec<&str> = plan
+        .scheduled_actors
+        .iter()
+        .map(|e| e.actor_id.as_str())
+        .collect();
+    assert_eq!(scheduled_ids, vec!["gate_warden", "scout_tamsin"]);
+    assert_eq!(
+        plan.scheduled_actors[0].location_id, "gatehouse",
+        "deduplication must keep the active current-location entry"
+    );
+
+    let boss_ids: Vec<&str> = plan
+        .upcoming_boss_actors
+        .iter()
+        .map(|e| e.actor_id.as_str())
+        .collect();
+    assert_eq!(boss_ids, vec!["bell_tyrant"]);
+}
+
+#[tokio::test]
+async fn bootstrap_parses_and_clamps_location_plans_and_cast_schedule_with_strict_schema() {
+    // 1. Verify campaign_spine_bootstrap_schema() satisfies OpenAI strict schema rules.
+    let schema = campaign_spine_bootstrap_schema();
+    let required = schema["required"].as_array().expect("required array");
+    let properties = schema["properties"].as_object().expect("properties object");
+    assert_eq!(
+        required.len(),
+        properties.len(),
+        "OpenAI strict JSON schema requires every top-level property in required[]"
+    );
+    assert!(properties.contains_key("location_plans"));
+    assert!(properties.contains_key("cast_schedule"));
+
+    // 2. Feed oversized location_plans (15 locations, 6 POVs each) and cast_schedule (40 entries)
+    //    through bootstrap_campaign_spine and verify bounds clamping & sanitization.
+    let (_dir, app, _log) = build_spine_test_app();
+    let oversized_locations: Vec<serde_json::Value> = (1..=15_usize)
+        .map(|i| {
+            let povs: Vec<serde_json::Value> = (1..=6_usize)
+                .map(|p| {
+                    json!({
+                        "pov_id": format!("POV {p}"),
+                        "label": format!("Angle {p}"),
+                        "camera_prompt": format!("Camera view {p} of room {i}."),
+                        "framing_hint": "wide 28mm"
+                    })
+                })
+                .collect();
+            json!({
+                "location_id": format!("Room {i}"),
+                "name": format!("Chamber {i}"),
+                "style_anchor": "carved limestone and oil lamps",
+                "lighting_mode": if i % 2 == 0 { "outdoor_windowed" } else { "indoor_fixed" },
+                "adjacent_locations": [format!("Room {i}"), format!("Room {}", i + 1)],
+                "povs": povs
+            })
+        })
+        .collect();
+    let oversized_schedule: Vec<serde_json::Value> = (1..=40_usize)
+        .map(|i| {
+            json!({
+                "actor_id": format!("Actor {i}"),
+                "display_name": format!("Character {i}"),
+                "location_id": "Room 1",
+                "preferred_pov": "POV 1",
+                "from": { "day": 1, "hour": 8, "minute": 0 },
+                "until": { "day": 1, "hour": 18, "minute": 0 },
+                "departure_condition": "Retires at dusk",
+                "next_location_id": "Room 2",
+                "role": if i == 1 { "boss" } else { "merchant" },
+                "visual_brief": "Lantern-lit traveler in wool cloak."
+            })
+        })
+        .collect();
+
+    let bootstrap_json = json!({
+        "campaign_title": "The Sunken Belfry",
+        "genre": "mystery",
+        "premise": "A submerged bell tower chimes before every harbor fog.",
+        "antagonist": {
+            "name": "Keeper Sorin",
+            "role_or_species": "Human bellfounder",
+            "goal": "Raise the sunken bronze bell",
+            "method": "Diver crews in the harbor fog",
+            "lair_location_hint": "Room 3"
+        },
+        "central_mystery": "Why does the drowned bell ring without a ringer?",
+        "stakes": "Ships founder on the harbor shoals.",
+        "act_phase": "hook",
+        "starting_clock": { "day": 1, "hour": 7, "minute": 30, "weather": "harbor mist" },
+        "milestones": [
+            {
+                "id": "harbor_clues",
+                "title": "Inspect the Harbor Bell",
+                "situation": "Question the dockhands about the dawn chime.",
+                "location_hint": "Room 1",
+                "lead_out": "Trail leads to Room 2.",
+                "status": "active"
+            }
+        ],
+        "npc_canon": [],
+        "initial_actions": [],
+        "location_plans": oversized_locations,
+        "cast_schedule": oversized_schedule
+    });
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let scripted = Arc::new(ScriptedBackend::new(
+        vec![TextReceipt {
+            outcome: TextOutcome::Answered(bootstrap_json),
+            usage: None,
+        }],
+        calls,
+    ));
+    let runtime = Arc::new(TextRuntime::new(
+        crate::text::BackendChoice::Scripted(scripted, None),
+        Arc::new(|_| {}),
+    ));
+    app.set_text(runtime);
+
+    let atlas = WorldAtlas::seed_free_roam();
+    let state = bootstrap_campaign_spine(
+        &app,
+        &["Silvain (Elf Rogue)".to_owned()],
+        &SessionZeroConstraints::default(),
+        &atlas,
+        None,
+        1,
+        None,
+    )
+    .await
+    .expect("bootstrap with location_plans & cast_schedule succeeds");
+
+    assert_eq!(state.location_plans.len(), MAXIMUM_PLANNED_LOCATIONS);
+    assert_eq!(state.location_plans[0].location_id, "room_1");
+    assert_eq!(
+        state.location_plans[0].povs.len(),
+        MAXIMUM_POVS_PER_LOCATION
+    );
+    assert_eq!(
+        state.location_plans[0].adjacent_locations,
+        vec!["room_2".to_owned()],
+        "self-adjacency must be stripped during sanitization"
+    );
+    assert_eq!(
+        state.location_plans[0].lighting_mode,
+        LocationLightingMode::IndoorFixed
+    );
+    assert_eq!(
+        state.location_plans[1].lighting_mode,
+        LocationLightingMode::OutdoorWindowed
+    );
+
+    assert_eq!(state.cast_schedule.len(), MAXIMUM_CAST_SCHEDULE_ENTRIES);
+    assert_eq!(state.cast_schedule[0].actor_id, "actor_1");
+    assert_eq!(state.cast_schedule[0].role, CastScheduleRole::Boss);
+    assert_eq!(
+        state.cast_schedule[0].preferred_pov.as_deref(),
+        Some("pov_1")
+    );
+    assert_eq!(
+        state.cast_schedule[0].next_location_id.as_deref(),
+        Some("room_2")
+    );
+
+    // Verify atomic save & load round-trip preserves location_plans and cast_schedule.
+    save_story_spine(&app, &state);
+    let loaded = load_story_spine(&app).expect("reload story-spine.json");
+    assert_eq!(loaded.location_plans, state.location_plans);
+    assert_eq!(loaded.cast_schedule, state.cast_schedule);
 }

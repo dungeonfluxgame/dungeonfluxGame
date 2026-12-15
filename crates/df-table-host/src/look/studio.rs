@@ -59,7 +59,12 @@ use super::store::{
 };
 use crate::adapters::{EntropySource, SeededEntropy, SystemEntropy};
 use crate::blocking::run_blocking;
-use crate::creation::model_3d::{HeroModelPipeline, HeroModelStatusRecord, hero_model_status};
+use crate::creation::expressions::{
+    ExpressionManifest, HeroExpressionPipeline, hero_actor_key, load_expression_manifest,
+};
+use crate::creation::model_3d::{
+    HeroModelPipeline, HeroModelStatusRecord, TriggerOutcome, hero_model_status,
+};
 use crate::imagegen::{
     GenerateError, GenerateRequestError, ImageGenerator, ImageRequest, JobState, JobView, Purpose,
     SheetPick, ThingReference,
@@ -112,6 +117,8 @@ pub struct LookStudio {
     text: Arc<TextRuntime>,
     /// Async two-stage 3D hero model pipeline triggered non-blockingly after hero lock-in.
     model_3d: Arc<HeroModelPipeline>,
+    /// Async two-tier character expression strip pipeline triggered non-blockingly after lock-in.
+    expressions: Arc<HeroExpressionPipeline>,
     /// Each seat's record, read from its file on first use. Held only to read or change a record
     /// and write its file, never across a model call or a picture.
     records: tokio::sync::Mutex<BTreeMap<u64, StudioRecord>>,
@@ -431,10 +438,12 @@ fn parent_key(parent: Option<u64>) -> String {
 impl LookStudio {
     pub fn new(generator: Arc<ImageGenerator>, text: Arc<TextRuntime>) -> Self {
         let model_3d = Arc::new(HeroModelPipeline::disabled(Arc::clone(&generator)));
+        let expressions = Arc::new(HeroExpressionPipeline::disabled(Arc::clone(&generator)));
         Self {
             generator,
             text,
             model_3d,
+            expressions,
             records: tokio::sync::Mutex::new(BTreeMap::new()),
             poses: tokio::sync::Mutex::new(()),
             followers: Mutex::new(Vec::new()),
@@ -451,6 +460,28 @@ impl LookStudio {
         self
     }
 
+    /// Replaces the studio's async character expression pipeline (enabled in host startup or
+    /// injected with fakes in tests).
+    #[must_use]
+    pub fn with_expressions(mut self, expressions: Arc<HeroExpressionPipeline>) -> Self {
+        self.expressions = expressions;
+        self
+    }
+
+    /// Reads the persisted expression manifest for `hero`, if present.
+    pub(crate) async fn expressions_manifest(
+        &self,
+        app: &AppState,
+        hero: u64,
+    ) -> Option<ExpressionManifest> {
+        let players_dir = app.players_dir().to_path_buf();
+        let actor_key = hero_actor_key(hero);
+        tokio::task::spawn_blocking(move || load_expression_manifest(&players_dir, &actor_key))
+            .await
+            .ok()
+            .flatten()
+    }
+
     /// Reads the persisted 3D hero model pipeline status sidecar for `hero_id`, if present.
     pub(crate) async fn model_3d_status(
         &self,
@@ -463,6 +494,16 @@ impl LookStudio {
             LookError::Stopped,
         )
         .await
+    }
+
+    /// Retries async 3D hero model generation for `hero_id` on `seat`.
+    pub(crate) async fn retry_model_3d(
+        &self,
+        app: &Arc<AppState>,
+        seat: u64,
+        hero_id: u64,
+    ) -> TriggerOutcome {
+        self.model_3d.retry_for_hero(app, Some(seat), hero_id).await
     }
 
     /// The shared text runtime used for hero creation generation and moderation.
@@ -540,6 +581,7 @@ impl LookStudio {
         };
         let hero = cancelled_hero?;
         self.model_3d.cancel_hero(hero);
+        self.expressions.cancel_hero(hero);
         if let Ok(mut open) = app.seats().open().await {
             let pending_items: Vec<PackItem> = open
                 .books()
@@ -1237,6 +1279,8 @@ impl LookStudio {
             .model_3d
             .trigger_for_hero(app, Some(seat), hero.hero)
             .await;
+        // Fire the async two-tier expression strip pipeline in the background without blocking.
+        let _ = self.expressions.trigger_for_hero(app, hero.hero).await;
     }
 
     /// Runs independent post-sheet pack items concurrently, bounded by `parallel` (clamped
@@ -1881,6 +1925,7 @@ impl LookStudio {
         }
         self.cancel_seat_pack(app, seat, None).await;
         self.model_3d.cancel_hero(hero.hero);
+        self.expressions.cancel_hero(hero.hero);
         self.unlock(app, seat, hero.hero).await;
         crate::seat::lobby::show(app).await;
         app.record_line_and_echo(format!("LOOK reopened seat={seat} hero={}", hero.hero));
@@ -1890,6 +1935,7 @@ impl LookStudio {
     /// Clears the lock-in under way at `seat` for `hero`, when the seat's studio is still that
     /// hero's; a studio that cannot be written is logged.
     async fn unlock(&self, app: &AppState, seat: u64, hero: u64) {
+        self.expressions.cancel_hero(hero);
         let cleared = self
             .with_record(app, seat, |record| {
                 if record.hero == Some(hero)

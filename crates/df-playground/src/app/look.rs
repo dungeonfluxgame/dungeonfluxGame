@@ -10,8 +10,8 @@ use std::cell::{Cell, RefCell};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::{JsCast, JsValue};
-use wasm_bindgen_futures::spawn_local;
-use web_sys::Element;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{Element, Headers, RequestInit, Response};
 
 use super::frames::wait_ms;
 use super::state::log_error;
@@ -24,11 +24,13 @@ use crate::look::studio::{
 use crate::look::wire::{
     LookAgainAsk, LookControls, LookDetails, LookDetailsAsk, LookDraft, LookErrorKind, LookLockAsk,
     LookRollAsk, LookStartAsk, LookStartOptions, LookStudioView, LookVersion, LookVersionAsk,
+    Model3dRetryAsk, Model3dRetryReply,
 };
 use crate::net::{Call, CallError};
 use crate::path::{
-    PLAY_LOOK, PLAY_LOOK_AGAIN, PLAY_LOOK_CONTROLS, PLAY_LOOK_DETAILS, PLAY_LOOK_DISCARD,
-    PLAY_LOOK_KEEP, PLAY_LOOK_LOCK, PLAY_LOOK_REFINE, PLAY_LOOK_ROLL, PLAY_LOOK_START,
+    MODEL_3D_RETRY, PLAY_LOOK, PLAY_LOOK_AGAIN, PLAY_LOOK_CONTROLS, PLAY_LOOK_DETAILS,
+    PLAY_LOOK_DISCARD, PLAY_LOOK_KEEP, PLAY_LOOK_LOCK, PLAY_LOOK_REFINE, PLAY_LOOK_ROLL,
+    PLAY_LOOK_START, SEAT_KEY_HEADER, scoped_path,
 };
 use crate::phone_kit::shell::PhoneHeader;
 use crate::timeline::ErrorSource;
@@ -364,9 +366,105 @@ async fn ask(tap: LookTap) {
                 load_controls().await;
             }
         }
+        LookTap::PreviewModel3d(path) => {
+            open_model_3d(&path).await;
+        }
+        LookTap::RetryModel3d => {
+            if value(post::<_, Model3dRetryReply>(MODEL_3D_RETRY, &Model3dRetryAsk {}).await)
+                .await
+                .is_some()
+            {
+                refresh().await;
+            }
+        }
         _ => {}
     }
     change(|page| page.sending = false);
+}
+
+/// Fetches the seat's locked hero 3D GLB with the seat key header and triggers a browser
+/// download/inspect flow for the resulting binary.
+async fn open_model_3d(path: &str) {
+    let Some(key) = super::seat::seat_key() else {
+        change(|page| page.notice = Some("The phone has no seat key.".to_owned()));
+        return;
+    };
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(document) = window.document() else {
+        return;
+    };
+    let Ok(headers) = Headers::new() else {
+        change(|page| page.notice = Some("Could not open your hero's 3D figure.".to_owned()));
+        return;
+    };
+    if headers.set(SEAT_KEY_HEADER, &key).is_err() {
+        change(|page| page.notice = Some("Could not open your hero's 3D figure.".to_owned()));
+        return;
+    }
+    let init = RequestInit::new();
+    init.set_headers(&headers);
+    let url = scoped_path(path);
+    let response = match JsFuture::from(window.fetch_with_str_and_init(&url, &init)).await {
+        Ok(value) => match value.dyn_into::<Response>() {
+            Ok(response) => response,
+            Err(_) => {
+                change(|page| {
+                    page.notice = Some("Could not open your hero's 3D figure.".to_owned());
+                });
+                return;
+            }
+        },
+        Err(_) => {
+            change(|page| page.notice = Some("The host could not be reached.".to_owned()));
+            return;
+        }
+    };
+    if !response.ok() {
+        change(|page| {
+            page.notice = Some("Could not load your hero's 3D figure yet.".to_owned());
+        });
+        return;
+    }
+    let blob_promise = js_sys::Reflect::get(&response, &JsValue::from_str("blob"))
+        .ok()
+        .and_then(|func| func.dyn_into::<js_sys::Function>().ok())
+        .and_then(|func| func.call0(&response).ok())
+        .and_then(|value| value.dyn_into::<js_sys::Promise>().ok());
+    let Some(blob_promise) = blob_promise else {
+        change(|page| page.notice = Some("Could not read your hero's 3D figure.".to_owned()));
+        return;
+    };
+    let Ok(blob) = JsFuture::from(blob_promise).await else {
+        change(|page| page.notice = Some("Could not read your hero's 3D figure.".to_owned()));
+        return;
+    };
+    let url_api = js_sys::Reflect::get(&window, &JsValue::from_str("URL")).ok();
+    let object_url = url_api
+        .as_ref()
+        .and_then(|api| js_sys::Reflect::get(api, &JsValue::from_str("createObjectURL")).ok())
+        .and_then(|func| func.dyn_into::<js_sys::Function>().ok())
+        .and_then(|func| url_api.as_ref().and_then(|api| func.call1(api, &blob).ok()))
+        .and_then(|value| value.as_string());
+    let Some(object_url) = object_url else {
+        change(|page| page.notice = Some("Could not open your hero's 3D figure.".to_owned()));
+        return;
+    };
+    if let Ok(anchor) = document.create_element("a")
+        && anchor.set_attribute("href", &object_url).is_ok()
+        && anchor.set_attribute("download", "hero-3d.glb").is_ok()
+        && let Ok(link) = anchor.dyn_into::<web_sys::HtmlElement>()
+    {
+        link.click();
+    }
+    wait_ms(1_000).await;
+    if let Some(api) = url_api.as_ref()
+        && let Ok(revoke) = js_sys::Reflect::get(api, &JsValue::from_str("revokeObjectURL"))
+        && let Ok(func) = revoke.dyn_into::<js_sys::Function>()
+    {
+        let _ = func.call1(api, &JsValue::from_str(&object_url));
+    }
 }
 
 /// Sets the studio from an answer; the draft becomes the one of version `draft_of` when it has one

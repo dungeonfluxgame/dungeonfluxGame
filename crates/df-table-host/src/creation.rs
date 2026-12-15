@@ -21,6 +21,7 @@ pub(crate) mod cli;
     allow(dead_code, unused_imports, reason = "dev-only")
 )]
 mod desk;
+pub mod expressions;
 #[cfg_attr(
     not(feature = "dev-surfaces"),
     allow(dead_code, unused_imports, reason = "dev-only")
@@ -55,6 +56,12 @@ pub(crate) use self::desk::{
     reopen_after_unready, seat_error, sheet_file, start_claimed, start_committed,
     start_intent_stale, start_play,
 };
+pub use self::expressions::{
+    EXPRESSION_TALKING_KEY, ExpressionManifest, ExpressionSetEntry, ExpressionSetStatus,
+    ExpressionTriggerOutcome, HeroExpressionPipeline, TIER_1_KEYS, TIER_2_KEYS,
+    actor_expressions_dir, actor_expressions_manifest_path, fallback_mood_key, hero_actor_key,
+    load_expression_manifest, save_expression_manifest, variation_cues_for,
+};
 pub use self::model_3d::{
     BattleModelCause, BattleModelError, BattleModelPort, FakeBattleModelAdapter,
     FalBattleModelAdapter, HeroModelPipeline, HeroModelStatus, HeroModelStatusRecord,
@@ -84,6 +91,8 @@ pub use self::vitals::{apply_vitals, hero_gear, hero_vitals};
 mod cast_tests;
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod creation_tests;
+#[cfg(test)]
+mod expressions_tests;
 #[cfg(test)]
 mod model_3d_tests;
 #[cfg(test)]

@@ -812,3 +812,15 @@ pub struct LookPackAsk {
     #[serde(default)]
     pub item: Option<PackItem>,
 }
+
+/// The body of the 3D figure retry route: asks the host to regenerate the locked hero's 3D figure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Model3dRetryAsk {}
+
+/// The 3D figure retry route's answer: which hero was retried and the host's outcome key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Model3dRetryReply {
+    pub hero_id: u64,
+    pub outcome: String,
+}

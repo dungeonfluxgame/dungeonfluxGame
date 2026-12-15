@@ -2,8 +2,9 @@
 //! append-only `ActionChronicle`, and anti-stalling `PacingGuard` (`ALPHA-156`, `ALPHA-111`).
 //!
 //! Persists atomically to `<players_dir>/story-spine.json`. Hidden Storyteller secrets
-//! (`CampaignSpine` premise, antagonist, central mystery, stakes, and unreached milestones) are
-//! strictly server-only: they are injected ONLY into Pass-1 Storyteller facts and NEVER into
+//! (`CampaignSpine` premise, antagonist, central mystery, stakes, unreached milestones,
+//! multi-POV `location_plans`, and temporal `cast_schedule`) are strictly server-only: they are
+//! injected ONLY into Pass-1 Storyteller facts / server-side pre-warming and NEVER into
 //! `live-state.json`, player views, Clue Board notes, or Pass-2 NPC epistemic prompts.
 //!
 //! Public environmental truth (`WorldClock`) flows to Pass-1 Storyteller, Pass-2 NPCs,
@@ -71,6 +72,15 @@ pub(crate) const MAXIMUM_CANON_SUMMARY_CHARS: usize = 140;
 pub(crate) const MAXIMUM_SPINE_FIELD_CHARS: usize = 220;
 /// Maximum antagonist clock segments (`0..=4`).
 pub(crate) const MAXIMUM_ANTAGONIST_CLOCK: u8 = 4;
+/// Maximum planned locations persisted in `StorySpineState::location_plans`.
+pub(crate) const MAXIMUM_PLANNED_LOCATIONS: usize = 12;
+/// Maximum planned camera POVs persisted per `LocationPlan`.
+pub(crate) const MAXIMUM_POVS_PER_LOCATION: usize = 4;
+/// Maximum temporal cast schedule entries persisted in `StorySpineState::cast_schedule`.
+pub(crate) const MAXIMUM_CAST_SCHEDULE_ENTRIES: usize = 32;
+/// Temporal lookahead window (in in-world minutes) for pre-warming scheduled cast.
+#[allow(dead_code, reason = "used by pre-warmer and tests")]
+pub(crate) const PREWARM_LOOKAHEAD_MINUTES: u32 = 120;
 
 /// Maximum consecutive checks on a single micro-obstacle before forcing decisive resolution.
 pub(crate) const OBSTACLE_MAX_CHECKS: u8 = 2;
@@ -102,6 +112,14 @@ pub(super) static CAMPAIGN_SPINE_INSTRUCTION: LazyLock<String> = LazyLock::new(|
             "Prep flexible situations, not railroads: create a grounded premise, one clear antagonist or ",
             "driving force with a concrete motive and method, one central mystery, clear escalating ",
             "stakes, and 4 to 6 flexible milestones that players can approach from multiple angles. ",
+            "Plan up to 12 connected key locations in location_plans (for example entrance -> ",
+            "halls -> boss room via adjacent_locations), each with a style_anchor, lighting_mode ",
+            "(indoor_fixed or outdoor_windowed), and 3 to 4 distinct camera povs (such as ",
+            "establishing, approach, focal, and dramatic). Populate cast_schedule with up to 32 ",
+            "temporal NPC and antagonist schedules (actor_id, display_name, location_id, optional ",
+            "preferred_pov, optional from/until world timestamps, optional departure_condition ",
+            "and next_location_id, role, and visual_brief) so the server knows who is where and ",
+            "until what time. ",
             "When upgrading an ongoing session (retroactive mode) or rolling over into a sequel arc ",
             "(sequel_handoff in facts), strictly honor every established NPC fate, death, rescue, ",
             "location, faction shift, promise, clue, and deed — NEVER contradict, resurrect without ",
@@ -236,7 +254,7 @@ impl DayPeriod {
 }
 
 /// Compact immutable in-world timestamp stamped onto every `ActionRecord` and character sighting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct WorldTimestamp {
     pub(crate) day: u32,
@@ -254,6 +272,23 @@ impl WorldTimestamp {
             self.hour % 24,
             self.minute % 60
         )
+    }
+
+    /// Returns a new [`WorldTimestamp`] advanced by `minutes`, rolling over hours and days
+    /// deterministically.
+    #[allow(dead_code, reason = "used by pre-warmer and tests")]
+    #[must_use]
+    pub(crate) fn plus_minutes(self, minutes: u32) -> Self {
+        let base_day = self.day.max(1);
+        let total_minutes =
+            u64::from(self.hour % 24) * 60 + u64::from(self.minute % 60) + u64::from(minutes);
+        let added_days = u32::try_from(total_minutes / 1_440).unwrap_or(u32::MAX);
+        let rem = total_minutes % 1_440;
+        Self {
+            day: base_day.saturating_add(added_days),
+            hour: u8::try_from(rem / 60).unwrap_or(0),
+            minute: u8::try_from(rem % 60).unwrap_or(0),
+        }
     }
 }
 
@@ -1018,6 +1053,169 @@ impl PacingGuard {
     }
 }
 
+/// Lighting behavior of a planned location for scene-plate and 3D battle lighting hints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LocationLightingMode {
+    #[default]
+    IndoorFixed,
+    OutdoorWindowed,
+}
+
+impl LocationLightingMode {
+    pub(crate) const ALL: [Self; 2] = [Self::IndoorFixed, Self::OutdoorWindowed];
+
+    #[must_use]
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::IndoorFixed => "indoor_fixed",
+            Self::OutdoorWindowed => "outdoor_windowed",
+        }
+    }
+}
+
+/// Single planned camera angle / point of view for a location (e.g. `establishing`, `approach`,
+/// `focal`, `dramatic`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct LocationPov {
+    pub(crate) pov_id: String,
+    pub(crate) label: String,
+    pub(crate) camera_prompt: String,
+    pub(crate) framing_hint: String,
+}
+
+/// Server-only spatial plan for one campaign location, its multi-POV angles, and 1-hop exits.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct LocationPlan {
+    pub(crate) location_id: String,
+    pub(crate) name: String,
+    pub(crate) style_anchor: String,
+    pub(crate) lighting_mode: LocationLightingMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) adjacent_locations: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) povs: Vec<LocationPov>,
+}
+
+/// Narrative and pre-warm priority role of a scheduled NPC or antagonist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CastScheduleRole {
+    QuestGiver,
+    Merchant,
+    Ally,
+    #[default]
+    Neutral,
+    Patrol,
+    Boss,
+    Antagonist,
+}
+
+impl CastScheduleRole {
+    pub(crate) const ALL: [Self; 7] = [
+        Self::QuestGiver,
+        Self::Merchant,
+        Self::Ally,
+        Self::Neutral,
+        Self::Patrol,
+        Self::Boss,
+        Self::Antagonist,
+    ];
+
+    #[must_use]
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::QuestGiver => "quest_giver",
+            Self::Merchant => "merchant",
+            Self::Ally => "ally",
+            Self::Neutral => "neutral",
+            Self::Patrol => "patrol",
+            Self::Boss => "boss",
+            Self::Antagonist => "antagonist",
+        }
+    }
+
+    /// Whether this role warrants early 2-hop pre-warming (3D rigs, voice bindings, combat music).
+    #[allow(dead_code, reason = "used by pre-warmer and tests")]
+    #[must_use]
+    pub(crate) const fn is_boss_or_antagonist(self) -> bool {
+        matches!(self, Self::Boss | Self::Antagonist)
+    }
+}
+
+/// Server-only temporal schedule entry describing where a character is stationed, until what
+/// in-world time, and where they move next.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct CastScheduleEntry {
+    pub(crate) actor_id: String,
+    pub(crate) display_name: String,
+    pub(crate) location_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) preferred_pov: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) from: Option<WorldTimestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) until: Option<WorldTimestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) departure_condition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) next_location_id: Option<String>,
+    pub(crate) role: CastScheduleRole,
+    pub(crate) visual_brief: String,
+}
+
+impl CastScheduleEntry {
+    /// Whether this schedule entry is active at `now` (`[from, until)`, with `None` open-ended).
+    #[allow(dead_code, reason = "used by pre-warmer and tests")]
+    #[must_use]
+    pub(crate) fn is_active_at(&self, now: WorldTimestamp) -> bool {
+        if let (Some(start), Some(end)) = (self.from, self.until)
+            && start >= end
+        {
+            return false;
+        }
+        self.from.is_none_or(|start| now >= start) && self.until.is_none_or(|end| now < end)
+    }
+
+    /// Whether this schedule entry has already departed at `now` (`until <= now`).
+    #[allow(dead_code, reason = "used by pre-warmer and tests")]
+    #[must_use]
+    pub(crate) fn is_departed_at(&self, now: WorldTimestamp) -> bool {
+        self.until.is_some_and(|end| end <= now)
+    }
+
+    /// Whether this schedule entry is active at `now` or starts within `[now, lookahead_end]`.
+    #[allow(dead_code, reason = "used by pre-warmer and tests")]
+    #[must_use]
+    pub(crate) fn is_active_within(
+        &self,
+        now: WorldTimestamp,
+        lookahead_end: WorldTimestamp,
+    ) -> bool {
+        if let (Some(start), Some(end)) = (self.from, self.until)
+            && start >= end
+        {
+            return false;
+        }
+        self.from.is_none_or(|start| start <= lookahead_end)
+            && self.until.is_none_or(|end| now < end)
+    }
+}
+
+/// Spatial and temporal lookahead bundle computed from [`StorySpineState`] for background
+/// pre-warming of multi-POV plates, character portraits, 3D rigs, voice bindings, and combat music.
+#[allow(dead_code, reason = "used by pre-warmer and tests")]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct PrewarmPlan {
+    pub(crate) current_location_povs: Vec<LocationPov>,
+    pub(crate) adjacent_locations: Vec<LocationPlan>,
+    pub(crate) scheduled_actors: Vec<CastScheduleEntry>,
+    pub(crate) upcoming_boss_actors: Vec<CastScheduleEntry>,
+}
+
 /// Complete atomic server-only sidecar persisted at `<players_dir>/story-spine.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1028,6 +1226,10 @@ pub(crate) struct StorySpineState {
     pub(crate) characters: CharacterLedger,
     pub(crate) action_chronicle: Vec<ActionRecord>,
     pub(crate) pacing: PacingGuard,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) location_plans: Vec<LocationPlan>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) cast_schedule: Vec<CastScheduleEntry>,
 }
 
 impl Default for StorySpineState {
@@ -1039,6 +1241,8 @@ impl Default for StorySpineState {
             characters: CharacterLedger::default(),
             action_chronicle: Vec::new(),
             pacing: PacingGuard::default(),
+            location_plans: Vec::new(),
+            cast_schedule: Vec::new(),
         }
     }
 }
@@ -1275,6 +1479,23 @@ pub(crate) fn campaign_spine_bootstrap_schema() -> Value {
     let dispositions: Vec<&str> = NpcDisposition::ALL.iter().map(|d| d.key()).collect();
     let outcomes: Vec<&str> = ActionOutcome::ALL.iter().map(|o| o.key()).collect();
     let tags: Vec<&str> = ActionTag::ALL.iter().map(|t| t.key()).collect();
+    let lighting_modes: Vec<&str> = LocationLightingMode::ALL.iter().map(|m| m.key()).collect();
+    let cast_roles: Vec<&str> = CastScheduleRole::ALL.iter().map(|r| r.key()).collect();
+    let optional_timestamp_schema = json!({
+        "anyOf": [
+            { "type": "null" },
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["day", "hour", "minute"],
+                "properties": {
+                    "day": { "type": "integer" },
+                    "hour": { "type": "integer" },
+                    "minute": { "type": "integer" }
+                }
+            }
+        ]
+    });
 
     json!({
         "type": "object",
@@ -1290,7 +1511,9 @@ pub(crate) fn campaign_spine_bootstrap_schema() -> Value {
             "starting_clock",
             "milestones",
             "npc_canon",
-            "initial_actions"
+            "initial_actions",
+            "location_plans",
+            "cast_schedule"
         ],
         "properties": {
             "campaign_title": { "type": "string" },
@@ -1386,6 +1609,77 @@ pub(crate) fn campaign_spine_bootstrap_schema() -> Value {
                         "pinned": { "type": "boolean" }
                     }
                 }
+            },
+            "location_plans": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                        "location_id",
+                        "name",
+                        "style_anchor",
+                        "lighting_mode",
+                        "adjacent_locations",
+                        "povs"
+                    ],
+                    "properties": {
+                        "location_id": { "type": "string" },
+                        "name": { "type": "string" },
+                        "style_anchor": { "type": "string" },
+                        "lighting_mode": { "type": "string", "enum": lighting_modes },
+                        "adjacent_locations": { "type": "array", "items": { "type": "string" } },
+                        "povs": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": ["pov_id", "label", "camera_prompt", "framing_hint"],
+                                "properties": {
+                                    "pov_id": { "type": "string" },
+                                    "label": { "type": "string" },
+                                    "camera_prompt": { "type": "string" },
+                                    "framing_hint": { "type": "string" }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "cast_schedule": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                        "actor_id",
+                        "display_name",
+                        "location_id",
+                        "preferred_pov",
+                        "from",
+                        "until",
+                        "departure_condition",
+                        "next_location_id",
+                        "role",
+                        "visual_brief"
+                    ],
+                    "properties": {
+                        "actor_id": { "type": "string" },
+                        "display_name": { "type": "string" },
+                        "location_id": { "type": "string" },
+                        "preferred_pov": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
+                        "from": optional_timestamp_schema.clone(),
+                        "until": optional_timestamp_schema,
+                        "departure_condition": {
+                            "anyOf": [{ "type": "null" }, { "type": "string" }]
+                        },
+                        "next_location_id": {
+                            "anyOf": [{ "type": "null" }, { "type": "string" }]
+                        },
+                        "role": { "type": "string", "enum": cast_roles },
+                        "visual_brief": { "type": "string" }
+                    }
+                }
             }
         }
     })
@@ -1445,6 +1739,69 @@ struct BootstrapActionDraft {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct BootstrapTimestampDraft {
+    day: i64,
+    hour: i64,
+    minute: i64,
+}
+
+impl BootstrapTimestampDraft {
+    fn into_timestamp(self) -> WorldTimestamp {
+        WorldTimestamp {
+            day: u32::try_from(self.day.max(1)).unwrap_or(1),
+            hour: u8::try_from(self.hour.rem_euclid(24)).unwrap_or(0),
+            minute: u8::try_from(self.minute.rem_euclid(60)).unwrap_or(0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BootstrapLocationPovDraft {
+    pov_id: String,
+    label: String,
+    camera_prompt: String,
+    framing_hint: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BootstrapLocationPlanDraft {
+    location_id: String,
+    name: String,
+    style_anchor: String,
+    #[serde(default)]
+    lighting_mode: LocationLightingMode,
+    #[serde(default)]
+    adjacent_locations: Vec<String>,
+    #[serde(default)]
+    povs: Vec<BootstrapLocationPovDraft>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BootstrapCastScheduleDraft {
+    actor_id: String,
+    display_name: String,
+    location_id: String,
+    #[serde(default)]
+    preferred_pov: Option<String>,
+    #[serde(default)]
+    from: Option<BootstrapTimestampDraft>,
+    #[serde(default)]
+    until: Option<BootstrapTimestampDraft>,
+    #[serde(default)]
+    departure_condition: Option<String>,
+    #[serde(default)]
+    next_location_id: Option<String>,
+    #[serde(default)]
+    role: CastScheduleRole,
+    #[serde(default)]
+    visual_brief: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SpineBootstrapAnswer {
     campaign_title: String,
     genre: StoryGenre,
@@ -1457,6 +1814,10 @@ struct SpineBootstrapAnswer {
     milestones: Vec<BootstrapMilestoneDraft>,
     npc_canon: Vec<BootstrapNpcDraft>,
     initial_actions: Vec<BootstrapActionDraft>,
+    #[serde(default)]
+    location_plans: Vec<BootstrapLocationPlanDraft>,
+    #[serde(default)]
+    cast_schedule: Vec<BootstrapCastScheduleDraft>,
 }
 
 /// Validates and parses a model JSON response for `campaign_spine_bootstrap`.
@@ -1714,6 +2075,191 @@ impl StorySpineState {
                     pinned: auto_pin,
                 },
             );
+        }
+
+        let sanitized_locations = sanitize_location_plans(answer.location_plans);
+        if !sanitized_locations.is_empty() {
+            self.location_plans = sanitized_locations;
+        }
+
+        let sanitized_schedule = sanitize_cast_schedule(answer.cast_schedule);
+        if !sanitized_schedule.is_empty() {
+            self.cast_schedule = sanitized_schedule;
+        }
+    }
+
+    /// Looks up a planned location by `location_id` (case-insensitive).
+    #[allow(dead_code, reason = "used by pre-warmer and tests")]
+    #[must_use]
+    pub(crate) fn location_plan(&self, location_id: &str) -> Option<&LocationPlan> {
+        let target = location_id.trim();
+        if target.is_empty() {
+            return None;
+        }
+        self.location_plans
+            .iter()
+            .find(|plan| plan.location_id.eq_ignore_ascii_case(target))
+    }
+
+    /// Returns all cast schedule entries active at `location_id` at `now` (`[from, until)`,
+    /// treating `None` bounds as open-ended).
+    #[allow(dead_code, reason = "used by turn loop and tests")]
+    #[must_use]
+    pub(crate) fn active_cast_at(
+        &self,
+        location_id: &str,
+        now: WorldTimestamp,
+    ) -> Vec<&CastScheduleEntry> {
+        let target = location_id.trim();
+        if target.is_empty() {
+            return Vec::new();
+        }
+        self.cast_schedule
+            .iter()
+            .filter(|entry| {
+                entry.location_id.eq_ignore_ascii_case(target) && entry.is_active_at(now)
+            })
+            .collect()
+    }
+
+    /// Returns all cast schedule entries for `location_id` whose scheduled window has already
+    /// elapsed (`until <= now`), allowing the Narrative Engine to reflect departures to
+    /// `next_location_id`.
+    #[allow(dead_code, reason = "used by turn loop and tests")]
+    #[must_use]
+    pub(crate) fn departed_cast_at(
+        &self,
+        location_id: &str,
+        now: WorldTimestamp,
+    ) -> Vec<&CastScheduleEntry> {
+        let target = location_id.trim();
+        if target.is_empty() {
+            return Vec::new();
+        }
+        self.cast_schedule
+            .iter()
+            .filter(|entry| {
+                entry.location_id.eq_ignore_ascii_case(target) && entry.is_departed_at(now)
+            })
+            .collect()
+    }
+
+    /// Computes a deterministic spatial + temporal pre-warm plan from `current_location_id` at
+    /// `now`:
+    /// - `current_location_povs`: all POVs planned for `current_location_id`.
+    /// - `adjacent_locations`: 1-hop adjacent [`LocationPlan`]s.
+    /// - `scheduled_actors`: deduplicated [`CastScheduleEntry`]s active in `current_location_id`
+    ///   or any 1-hop adjacent location at `now` or arriving within [`PREWARM_LOOKAHEAD_MINUTES`]
+    ///   (2 hours).
+    /// - `upcoming_boss_actors`: deduplicated `Boss` / `Antagonist` entries scheduled (and not yet
+    ///   departed) within 2 hops.
+    #[allow(dead_code, reason = "used by pre-warmer and tests")]
+    #[must_use]
+    pub(crate) fn prewarm_plan(
+        &self,
+        current_location_id: &str,
+        now: WorldTimestamp,
+    ) -> PrewarmPlan {
+        let current_key = current_location_id.trim().to_ascii_lowercase();
+        if current_key.is_empty() {
+            return PrewarmPlan::default();
+        }
+
+        let current_plan = self.location_plan(&current_key);
+        let current_location_povs = current_plan
+            .map(|plan| plan.povs.clone())
+            .unwrap_or_default();
+
+        let mut one_hop_ids = BTreeSet::new();
+        one_hop_ids.insert(current_key.clone());
+
+        let mut adjacent_locations = Vec::new();
+        let mut seen_adjacent = BTreeSet::new();
+        seen_adjacent.insert(current_key.clone());
+        if let Some(plan) = current_plan {
+            for adj_id in &plan.adjacent_locations {
+                let adj_key = adj_id.trim().to_ascii_lowercase();
+                if adj_key.is_empty() || !seen_adjacent.insert(adj_key.clone()) {
+                    continue;
+                }
+                one_hop_ids.insert(adj_key.clone());
+                if let Some(adj_plan) = self.location_plan(&adj_key) {
+                    adjacent_locations.push(adj_plan.clone());
+                }
+            }
+        }
+
+        let mut two_hop_ids = one_hop_ids.clone();
+        for adj_plan in &adjacent_locations {
+            for hop2_id in &adj_plan.adjacent_locations {
+                let hop2_key = hop2_id.trim().to_ascii_lowercase();
+                if !hop2_key.is_empty() {
+                    two_hop_ids.insert(hop2_key);
+                }
+            }
+        }
+
+        let lookahead_end = now.plus_minutes(PREWARM_LOOKAHEAD_MINUTES);
+        let mut scheduled_actors = Vec::new();
+        let mut seen_actors = BTreeSet::new();
+
+        // Priority 1: active right now in current_location_id.
+        for entry in &self.cast_schedule {
+            let loc_key = entry.location_id.trim().to_ascii_lowercase();
+            if loc_key == current_key && entry.is_active_at(now) {
+                let actor_key = entry.actor_id.trim().to_ascii_lowercase();
+                if !actor_key.is_empty() && seen_actors.insert(actor_key) {
+                    scheduled_actors.push(entry.clone());
+                }
+            }
+        }
+        // Priority 2: active right now in 1-hop adjacent locations.
+        for entry in &self.cast_schedule {
+            let loc_key = entry.location_id.trim().to_ascii_lowercase();
+            if loc_key != current_key && one_hop_ids.contains(&loc_key) && entry.is_active_at(now) {
+                let actor_key = entry.actor_id.trim().to_ascii_lowercase();
+                if !actor_key.is_empty() && seen_actors.insert(actor_key) {
+                    scheduled_actors.push(entry.clone());
+                }
+            }
+        }
+        // Priority 3: arriving within the next 2 hours in current or 1-hop adjacent locations.
+        for entry in &self.cast_schedule {
+            let loc_key = entry.location_id.trim().to_ascii_lowercase();
+            if one_hop_ids.contains(&loc_key) && entry.is_active_within(now, lookahead_end) {
+                let actor_key = entry.actor_id.trim().to_ascii_lowercase();
+                if !actor_key.is_empty() && seen_actors.insert(actor_key) {
+                    scheduled_actors.push(entry.clone());
+                }
+            }
+        }
+
+        let mut upcoming_boss_actors = Vec::new();
+        let mut seen_bosses = BTreeSet::new();
+        for entry in &self.cast_schedule {
+            if !entry.role.is_boss_or_antagonist() {
+                continue;
+            }
+            let loc_key = entry.location_id.trim().to_ascii_lowercase();
+            if !two_hop_ids.contains(&loc_key) || entry.is_departed_at(now) {
+                continue;
+            }
+            if let (Some(start), Some(end)) = (entry.from, entry.until)
+                && start >= end
+            {
+                continue;
+            }
+            let actor_key = entry.actor_id.trim().to_ascii_lowercase();
+            if !actor_key.is_empty() && seen_bosses.insert(actor_key) {
+                upcoming_boss_actors.push(entry.clone());
+            }
+        }
+
+        PrewarmPlan {
+            current_location_povs,
+            adjacent_locations,
+            scheduled_actors,
+            upcoming_boss_actors,
         }
     }
 
@@ -2408,13 +2954,15 @@ pub(super) async fn bootstrap_campaign_spine(
     }
     app.record_line_and_echo(format!(
         "NARRATIVE spine_bootstrap_ready arc={} title={:?} genre={} milestones={} npcs={} \
-         actions={}",
+         actions={} locations={} schedule={}",
         state.spine.arc_number,
         state.spine.campaign_title,
         state.spine.genre.key(),
         state.spine.milestones.len(),
         state.characters.npcs.len(),
-        state.action_chronicle.len()
+        state.action_chronicle.len(),
+        state.location_plans.len(),
+        state.cast_schedule.len()
     ));
     Ok(state)
 }
@@ -2460,13 +3008,15 @@ pub(super) async fn bootstrap_retroactive_spine(
     state.apply_bootstrap(answer, 1, false);
     app.record_line_and_echo(format!(
         "NARRATIVE spine_bootstrap_ready arc={} title={:?} genre={} milestones={} npcs={} \
-         actions={}",
+         actions={} locations={} schedule={}",
         state.spine.arc_number,
         state.spine.campaign_title,
         state.spine.genre.key(),
         state.spine.milestones.len(),
         state.characters.npcs.len(),
-        state.action_chronicle.len()
+        state.action_chronicle.len(),
+        state.location_plans.len(),
+        state.cast_schedule.len()
     ));
     Ok(state)
 }
@@ -2545,6 +3095,130 @@ fn push_unique_bounded(list: &mut Vec<String>, item: &str, maximum: usize) {
     while list.len() > maximum {
         list.remove(0);
     }
+}
+
+/// Sanitizes, deduplicates, and clamps bootstrap location plans to [`MAXIMUM_PLANNED_LOCATIONS`]
+/// locations and [`MAXIMUM_POVS_PER_LOCATION`] POVs per location.
+fn sanitize_location_plans(drafts: Vec<BootstrapLocationPlanDraft>) -> Vec<LocationPlan> {
+    let mut plans = Vec::new();
+    let mut seen_locations = BTreeSet::new();
+    for draft in drafts {
+        if plans.len() >= MAXIMUM_PLANNED_LOCATIONS {
+            break;
+        }
+        let Some(location_id) = normalize_obstacle_key(&draft.location_id)
+            .or_else(|| normalize_obstacle_key(&draft.name))
+        else {
+            continue;
+        };
+        if !seen_locations.insert(location_id.clone()) {
+            continue;
+        }
+        let name = {
+            let trimmed = truncate_chars(draft.name.trim(), 80);
+            if trimmed.is_empty() {
+                location_id.clone()
+            } else {
+                trimmed
+            }
+        };
+        let mut adjacent_locations = Vec::new();
+        let mut seen_adj = BTreeSet::new();
+        seen_adj.insert(location_id.clone());
+        for raw_adj in draft.adjacent_locations {
+            if adjacent_locations.len() >= MAXIMUM_PLANNED_LOCATIONS {
+                break;
+            }
+            if let Some(adj_id) = normalize_obstacle_key(&raw_adj)
+                && seen_adj.insert(adj_id.clone())
+            {
+                adjacent_locations.push(adj_id);
+            }
+        }
+        let mut povs = Vec::new();
+        let mut seen_povs = BTreeSet::new();
+        for (idx, pov) in draft.povs.into_iter().enumerate() {
+            if povs.len() >= MAXIMUM_POVS_PER_LOCATION {
+                break;
+            }
+            let label = truncate_chars(pov.label.trim(), 64);
+            let camera_prompt = truncate_chars(pov.camera_prompt.trim(), MAXIMUM_SPINE_FIELD_CHARS);
+            if label.is_empty() && camera_prompt.is_empty() {
+                continue;
+            }
+            let pov_id =
+                normalize_obstacle_key(&pov.pov_id).unwrap_or_else(|| format!("pov_{}", idx + 1));
+            if !seen_povs.insert(pov_id.clone()) {
+                continue;
+            }
+            povs.push(LocationPov {
+                pov_id,
+                label,
+                camera_prompt,
+                framing_hint: truncate_chars(pov.framing_hint.trim(), MAXIMUM_CANON_SUMMARY_CHARS),
+            });
+        }
+        plans.push(LocationPlan {
+            location_id,
+            name,
+            style_anchor: truncate_chars(draft.style_anchor.trim(), MAXIMUM_SPINE_FIELD_CHARS),
+            lighting_mode: draft.lighting_mode,
+            adjacent_locations,
+            povs,
+        });
+    }
+    plans
+}
+
+/// Sanitizes and clamps bootstrap temporal cast schedule entries to
+/// [`MAXIMUM_CAST_SCHEDULE_ENTRIES`].
+fn sanitize_cast_schedule(drafts: Vec<BootstrapCastScheduleDraft>) -> Vec<CastScheduleEntry> {
+    let mut schedule = Vec::new();
+    for draft in drafts {
+        if schedule.len() >= MAXIMUM_CAST_SCHEDULE_ENTRIES {
+            break;
+        }
+        let Some(actor_id) = normalize_obstacle_key(&draft.actor_id)
+            .or_else(|| normalize_obstacle_key(&draft.display_name))
+        else {
+            continue;
+        };
+        let Some(location_id) = normalize_obstacle_key(&draft.location_id) else {
+            continue;
+        };
+        let display_name = {
+            let trimmed = truncate_chars(draft.display_name.trim(), 64);
+            if trimmed.is_empty() {
+                actor_id.clone()
+            } else {
+                trimmed
+            }
+        };
+        schedule.push(CastScheduleEntry {
+            actor_id,
+            display_name,
+            location_id,
+            preferred_pov: draft
+                .preferred_pov
+                .as_deref()
+                .and_then(normalize_obstacle_key),
+            from: draft.from.map(BootstrapTimestampDraft::into_timestamp),
+            until: draft.until.map(BootstrapTimestampDraft::into_timestamp),
+            departure_condition: draft
+                .departure_condition
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| truncate_chars(s, MAXIMUM_CANON_SUMMARY_CHARS)),
+            next_location_id: draft
+                .next_location_id
+                .as_deref()
+                .and_then(normalize_obstacle_key),
+            role: draft.role,
+            visual_brief: truncate_chars(draft.visual_brief.trim(), MAXIMUM_SPINE_FIELD_CHARS),
+        });
+    }
+    schedule
 }
 
 /// Normalizes a snake_case obstacle/milestone key cleanly for deterministic equality comparison.

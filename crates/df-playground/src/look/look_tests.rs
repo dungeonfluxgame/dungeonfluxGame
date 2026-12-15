@@ -111,6 +111,8 @@ mod studio_page {
             LookTap::ToggleActions,
             LookTap::Done,
             LookTap::TakeSeat(7),
+            LookTap::PreviewModel3d(crate::path::MODEL_3D_GLB.to_owned()),
+            LookTap::RetryModel3d,
             LookTap::View("look-1-v2.png".to_owned()),
             LookTap::ViewNext,
             LookTap::ViewPrevious,
@@ -258,6 +260,127 @@ mod studio_page {
         }
         let wire = serde_json::to_string(&ready(Some(HeroModelFit::FellBack))).expect("writes");
         assert_eq!(wire, r#"{"stage":"ready","fit":"fell_back"}"#);
+    }
+
+    #[test]
+    fn model_block_offers_retry_on_failure_and_fallback_only() {
+        use crate::look::wire::{HeroModelFit, HeroModelStage, LockState, LookLock};
+
+        let mut locked = page(None, Vec::new());
+        locked.studio.as_mut().expect("a studio").lock = Some(LookLock {
+            hero: 1,
+            state: LockState::Locked {
+                portrait: None,
+                sheet: None,
+            },
+        });
+        let block_buttons = |page: &LookPage| -> Vec<(String, bool, Option<String>)> {
+            page.screen()
+                .blocks
+                .into_iter()
+                .filter_map(|block| match block {
+                    Block::Buttons { buttons } => Some(buttons),
+                    _ => None,
+                })
+                .flatten()
+                .map(|btn| (btn.label, btn.enabled, btn.action))
+                .collect()
+        };
+
+        for stage in [
+            HeroModelStage::Failed,
+            HeroModelStage::Ready {
+                fit: Some(HeroModelFit::FellBack),
+            },
+        ] {
+            locked.sending = false;
+            locked.studio.as_mut().expect("a studio").model = Some(stage);
+            let buttons = block_buttons(&locked);
+            assert_eq!(
+                buttons,
+                vec![(
+                    "Retry 3D Figure".to_owned(),
+                    true,
+                    Some(LookTap::RetryModel3d.action()),
+                )],
+                "{stage:?} should offer Retry 3D Figure"
+            );
+
+            // While a request is in flight, the retry button is disabled.
+            locked.sending = true;
+            let disabled = block_buttons(&locked);
+            assert_eq!(
+                disabled,
+                vec![("Retry 3D Figure".to_owned(), false, None)],
+                "{stage:?} disables retry while sending"
+            );
+        }
+
+        locked.sending = false;
+        for in_progress in [
+            HeroModelStage::Generating,
+            HeroModelStage::Rigging,
+            HeroModelStage::FittingRig,
+            HeroModelStage::AdvisingRigFit,
+        ] {
+            locked.studio.as_mut().expect("a studio").model = Some(in_progress);
+            assert!(
+                block_buttons(&locked).is_empty(),
+                "{in_progress:?} must not show retry or preview buttons"
+            );
+        }
+    }
+
+    #[test]
+    fn model_block_offers_3d_glb_preview_when_ready_without_fallback() {
+        use crate::look::wire::{HeroModelFit, HeroModelStage, LockState, LookLock};
+
+        let mut locked = page(None, Vec::new());
+        locked.studio.as_mut().expect("a studio").lock = Some(LookLock {
+            hero: 1,
+            state: LockState::Locked {
+                portrait: None,
+                sheet: None,
+            },
+        });
+        let expected_action =
+            LookTap::PreviewModel3d(crate::path::MODEL_3D_GLB.to_owned()).action();
+        assert!(expected_action.contains(crate::path::MODEL_3D_GLB));
+
+        for stage in [
+            HeroModelStage::Ready { fit: None },
+            HeroModelStage::Ready {
+                fit: Some(HeroModelFit::Fitted),
+            },
+            HeroModelStage::Ready {
+                fit: Some(HeroModelFit::Advised),
+            },
+            HeroModelStage::Ready {
+                fit: Some(HeroModelFit::FittedWithWarnings),
+            },
+        ] {
+            locked.studio.as_mut().expect("a studio").model = Some(stage);
+            let buttons: Vec<(String, bool, Option<String>)> = locked
+                .screen()
+                .blocks
+                .into_iter()
+                .filter_map(|block| match block {
+                    Block::Buttons { buttons } => Some(buttons),
+                    _ => None,
+                })
+                .flatten()
+                .map(|btn| (btn.label, btn.enabled, btn.action))
+                .collect();
+            assert_eq!(
+                buttons,
+                vec![(
+                    "Preview 3D Figure".to_owned(),
+                    true,
+                    Some(expected_action.clone()),
+                )],
+                "{stage:?} should offer 3D GLB preview action"
+            );
+        }
     }
 
     #[test]

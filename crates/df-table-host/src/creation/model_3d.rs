@@ -275,6 +275,20 @@ pub enum TriggerOutcome {
     Spawned,
 }
 
+impl TriggerOutcome {
+    /// Stable lowercase key for audit lines and JSON replies.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::AlreadyReady => "already_ready",
+            Self::AlreadyInFlight => "already_in_flight",
+            Self::MissingAnchor => "missing_anchor",
+            Self::Spawned => "spawned",
+        }
+    }
+}
+
 /// Input passed to [`BattleModelPort::generate_mesh`].
 #[derive(Debug, Clone)]
 pub struct MeshRequest {
@@ -1176,6 +1190,38 @@ impl HeroModelPipeline {
             },
         );
         TriggerOutcome::Spawned
+    }
+
+    /// Cancels any stale in-flight job for `hero_id`, clears a `Failed` or standee-fallback
+    /// status sidecar so `trigger_for_hero` does not short-circuit as already ready, and
+    /// re-triggers background 3D model generation with full spend metering and dev-safety checks.
+    pub async fn retry_for_hero(
+        self: &Arc<Self>,
+        app: &Arc<AppState>,
+        seat: Option<u64>,
+        hero_id: u64,
+    ) -> TriggerOutcome {
+        if !self.is_enabled() {
+            return TriggerOutcome::Disabled;
+        }
+        self.cancel_hero(hero_id);
+        let players_dir = app.players_dir().to_path_buf();
+        let _ = tokio::task::spawn_blocking(move || {
+            let Some(existing) = hero_model_status(&players_dir, hero_id) else {
+                return;
+            };
+            if matches!(
+                existing.status.stage(),
+                HeroModelStage::Failed
+                    | HeroModelStage::Ready {
+                        fit: Some(HeroModelFit::FellBack),
+                    }
+            ) {
+                let _ = std::fs::remove_file(hero_status_path(&players_dir, hero_id));
+            }
+        })
+        .await;
+        self.trigger_for_hero(app, seat, hero_id).await
     }
 
     /// Runs the full two-stage hero 3D model pipeline inline for `hero_id` and returns its final

@@ -45,16 +45,20 @@ use super::engine_v2::{
     sync_schedule_moves_to_atlas, verify_turn_semantics,
 };
 use super::scene_plate::{
-    BeatInsetPromptInput, BeatInsetRenderSpec, CameraShot, ContinuityMode, PlateRenderSpec,
-    PlateSlot, RoomPlatePromptInput, ScenePlatePolicy, TurnPlatePromptInput, UPDATING_SCENE_TITLE,
-    attach_hero_visual_conditions, build_beat_inset_prompt, build_room_plate_prompt_with_context,
-    build_turn_plate_prompt_with_context, cached_plate_covers_npcs, choose_continuity_base,
-    clock_refresh_continuity_mode, collect_seated_hero_visuals, concise_inset_caption,
-    is_beat_inset_shot, moving_to_scene_title, next_clock_camera_shot,
+    BackgroundPlateOptions, BackgroundPlatePromptInput, BeatInsetPromptInput, BeatInsetRenderSpec,
+    CameraShot, ContinuityMode, PlateRenderSpec, PlateSlot, RoomPlatePromptInput, ScenePlatePolicy,
+    TurnPlatePromptInput, UPDATING_SCENE_TITLE, attach_hero_visual_conditions,
+    background_plate_cache_key, build_beat_inset_prompt, build_composition_background_prompt,
+    build_room_plate_prompt_with_context, build_turn_plate_prompt_with_context,
+    cached_plate_covers_npcs, choose_continuity_base, clock_refresh_continuity_mode,
+    collect_seated_hero_visuals, concise_inset_caption, is_beat_inset_shot,
+    lighting_band_from_clock, moving_to_scene_title, next_clock_camera_shot,
     quiet_anchored_bubbles_changes, resolve_cast_sheet_tags, restore_cached_plate,
-    select_beat_inset_refs, should_break_continuity_for_action, should_render_beat_inset,
-    should_render_clock_plate_for_mode, should_render_turn_plate_for_slot, spawn_beat_inset_render,
-    spawn_missing_npc_portraits, spawn_scene_plate_render, spawn_scene_plate_render_with_title,
+    scene_visual_strategy_from_env, select_beat_inset_refs, should_break_continuity_for_action,
+    should_render_beat_inset, should_render_clock_plate_for_mode, should_render_composition_plate,
+    should_render_turn_plate_for_slot, spawn_beat_inset_render, spawn_missing_npc_portraits,
+    spawn_scene_plate_render, spawn_scene_plate_render_for_strategy,
+    spawn_scene_plate_render_with_title,
 };
 use super::story_spine::{
     CampaignSpineDelta, MAXIMUM_NPC_MEMORY_ACTIONS, MAXIMUM_PROMPT_HERO_DEEDS,
@@ -2228,14 +2232,16 @@ async fn run_dm_loop(
                 (Some(plate_elapsed), None) => Some(plate_elapsed),
                 (None, _) => None,
             };
-            if should_render_clock_plate_for_mode(
-                app.narrative().visual_mode(),
-                policy,
-                effective_elapsed,
-                state.last_activity_at.elapsed(),
-                plate_slot.is_render_in_flight(),
-                !seat_ids.is_empty(),
-            ) && app.image_generator().generates()
+            if !scene_visual_strategy_from_env().is_composition()
+                && should_render_clock_plate_for_mode(
+                    app.narrative().visual_mode(),
+                    policy,
+                    effective_elapsed,
+                    state.last_activity_at.elapsed(),
+                    plate_slot.is_render_in_flight(),
+                    !seat_ids.is_empty(),
+                )
+                && app.image_generator().generates()
             {
                 trigger_clock_plate_refresh(&app, &mut state, &plate_slot).await;
             }
@@ -2342,6 +2348,11 @@ pub(super) async fn trigger_clock_plate_refresh(
     if app.battle_session().status().active {
         state.last_clock_refresh_at = Some(Instant::now());
         app.record_line_and_echo("NARRATIVE plate_skipped reason=battle_active".to_owned());
+        return;
+    }
+    if scene_visual_strategy_from_env().is_composition() {
+        state.last_clock_refresh_at = Some(Instant::now());
+        app.record_line("NARRATIVE plate_skipped reason=composition_mode".to_owned());
         return;
     }
     let elapsed_secs = plate_slot
@@ -4954,6 +4965,59 @@ async fn trigger_turn_plate_render(
         room_blueprint,
         room_state,
     } = ctx;
+    let visual_detail = if turn.scene_visual_prompt.is_empty() {
+        turn.narration.clone()
+    } else {
+        turn.scene_visual_prompt.clone()
+    };
+    let world_clock = app.narrative().spine_snapshot().world_clock;
+    let transition_title = location_changed.then(|| moving_to_scene_title(&state.current_location));
+    let visual_strategy = scene_visual_strategy_from_env();
+    if visual_strategy.is_composition() {
+        let lighting_band = lighting_band_from_clock(Some(&world_clock));
+        let location_key = if active_place_id.is_empty() {
+            state.current_location.as_str()
+        } else {
+            active_place_id
+        };
+        let cache_key = background_plate_cache_key(location_key, None, Some(&lighting_band));
+        let prompt = build_composition_background_prompt(BackgroundPlatePromptInput {
+            location: &state.current_location,
+            atmosphere: &visual_detail,
+            blueprint: room_blueprint,
+            room_state,
+            camera_shot: turn.camera_shot,
+            world_clock: Some(&world_clock),
+            pov_id: None,
+            style_anchor: None,
+        });
+        spawn_scene_plate_render_for_strategy(
+            Arc::clone(app),
+            Arc::clone(plate_slot),
+            PlateRenderSpec {
+                kind: "turn",
+                title_indicator: UPDATING_SCENE_TITLE,
+                place_id: active_place_id.to_owned(),
+                turn_number: state.turn_number,
+                location: state.current_location.clone(),
+                prompt,
+                heroes: Vec::new(),
+                scene_npcs: Vec::new(),
+                continuity_base: None,
+            },
+            transition_title,
+            visual_strategy,
+            Some(BackgroundPlateOptions {
+                pov_id: None,
+                style_anchor: None,
+                cache_key,
+            }),
+        );
+        state.turns_since_last_plate = 0;
+        state.last_camera_shot = Some(turn.camera_shot);
+        return;
+    }
+
     let dramatic_state_change = turn
         .room_state_delta
         .as_ref()
@@ -4978,14 +5042,8 @@ async fn trigger_turn_plate_render(
         location_changed,
         continuity_mode,
     );
-    let visual_detail = if turn.scene_visual_prompt.is_empty() {
-        turn.narration.clone()
-    } else {
-        turn.scene_visual_prompt.clone()
-    };
     let mut heroes = collect_seated_hero_visuals(app).await;
     attach_hero_visual_conditions(&mut heroes, &state.hero_visual_conditions);
-    let world_clock = app.narrative().spine_snapshot().world_clock;
     let cast_sheet_tags =
         resolve_cast_sheet_tags(app, &heroes, &state.scene_npcs, continuity_base.is_some());
     let tags_ref = (!cast_sheet_tags.is_empty()).then_some(&cast_sheet_tags);
@@ -5016,7 +5074,6 @@ async fn trigger_turn_plate_render(
             cast_sheet_tags: tags_ref,
         }),
     };
-    let transition_title = location_changed.then(|| moving_to_scene_title(&state.current_location));
     spawn_scene_plate_render_with_title(
         Arc::clone(app),
         Arc::clone(plate_slot),
@@ -5976,6 +6033,7 @@ pub(super) async fn apply_storyteller_turn(
         turn.camera_shot,
         turn.render_scene_plate,
     );
+    let visual_strategy = scene_visual_strategy_from_env();
     let render_plate = if restored_backtrack {
         state.turns_since_last_plate = 0;
         false
@@ -5988,6 +6046,22 @@ pub(super) async fn apply_storyteller_turn(
             state.current_location
         ));
         false
+    } else if visual_strategy.is_composition() {
+        let lighting_band = lighting_band_from_clock(Some(&updated_spine.world_clock));
+        let location_key = if active_place_id.is_empty() {
+            state.current_location.as_str()
+        } else {
+            active_place_id.as_str()
+        };
+        let cache_key = background_plate_cache_key(location_key, None, Some(&lighting_band));
+        let key_matches = plate_slot.has_background_key_active_or_in_flight(&cache_key);
+        should_render_composition_plate(
+            location_changed,
+            plate_location_mismatch,
+            has_room_anchor,
+            room_plate_dirty || period_changed || turn.weather_update.is_some(),
+            key_matches,
+        )
     } else if must_update_location_plate || (visual_mode.is_collage() && !has_room_anchor) {
         let policy_would_render = should_render_turn_plate_for_slot(
             plate_slot,

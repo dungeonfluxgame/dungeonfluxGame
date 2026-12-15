@@ -1121,3 +1121,80 @@ async fn a_rig_nothing_fits_still_completes_and_the_hero_plays_as_its_standee() 
         other.hero_id
     ));
 }
+
+#[tokio::test]
+async fn retry_for_hero_retriggers_after_failed_status_and_produces_glb() {
+    let host = setup_locked_hero(None).await;
+    host.app.spend().set_enforced(false);
+
+    // Seed a persisted Failed status sidecar from an earlier failed mesh run.
+    let failing_generator = Arc::new(ImageGenerator::new(Arc::new(StubImageBackend::ok())));
+    let failing_port = Arc::new(
+        FakeBattleModelAdapter::new(synthetic_plus_x_glb()).failing_mesh(BattleModelError::new(
+            BattleModelCause::ProviderFailed,
+            "simulated initial failure",
+        )),
+    );
+    let failing_pipeline = Arc::new(HeroModelPipeline::new(
+        failing_generator,
+        failing_port as Arc<dyn BattleModelPort>,
+    ));
+    let failed_record = failing_pipeline
+        .run_hero_model_now(&host.app, Some(1), host.hero_id)
+        .await;
+    assert!(matches!(
+        failed_record.status,
+        HeroModelStatus::Failed { .. }
+    ));
+    assert!(!hero_glb_path(host.app.players_dir(), host.hero_id).exists());
+
+    // Retry with a healthy adapter: stale Failed status is cleared and a valid GLB is produced.
+    let generator = Arc::new(ImageGenerator::new(Arc::new(StubImageBackend::ok())));
+    let fake_port = Arc::new(FakeBattleModelAdapter::new(synthetic_plus_x_glb()));
+    let pipeline = Arc::new(HeroModelPipeline::new(
+        generator,
+        Arc::clone(&fake_port) as Arc<dyn BattleModelPort>,
+    ));
+
+    let outcome = pipeline
+        .retry_for_hero(&host.app, Some(1), host.hero_id)
+        .await;
+    assert_eq!(outcome, TriggerOutcome::Spawned);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let final_record = loop {
+        if let Some(record) = hero_model_status(host.app.players_dir(), host.hero_id)
+            && matches!(record.status, HeroModelStatus::Ready { .. })
+        {
+            break record;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for retried 3D model pipeline to finish"
+        );
+        tokio::task::yield_now().await;
+    };
+    assert!(matches!(
+        final_record.status,
+        HeroModelStatus::Ready { rigged: true, .. }
+    ));
+    let glb_path = hero_glb_path(host.app.players_dir(), host.hero_id);
+    assert!(glb_path.is_file());
+    let glb_bytes = std::fs::read(&glb_path).expect("reads retried hero glb");
+    assert!(glb_bytes.starts_with(b"glTF"));
+    assert_eq!(fake_port.mesh_calls().len(), 1);
+    assert_eq!(fake_port.rig_calls().len(), 1);
+}
+
+#[tokio::test]
+async fn retry_for_hero_is_safe_noop_when_disabled() {
+    let host = setup_locked_hero(None).await;
+    let generator = Arc::new(ImageGenerator::new(Arc::new(SwitchedOff)));
+    let pipeline = Arc::new(HeroModelPipeline::disabled(generator));
+    let outcome = pipeline
+        .retry_for_hero(&host.app, Some(1), host.hero_id)
+        .await;
+    assert_eq!(outcome, TriggerOutcome::Disabled);
+    assert!(!pipeline.is_running(host.hero_id));
+    assert!(!hero_glb_path(host.app.players_dir(), host.hero_id).exists());
+}

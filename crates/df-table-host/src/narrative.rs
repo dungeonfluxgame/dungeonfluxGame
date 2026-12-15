@@ -8,10 +8,16 @@
 pub mod engine_v2;
 #[cfg(test)]
 mod engine_v2_tests;
+pub(crate) mod prewarm;
+#[cfg(test)]
+mod prewarm_tests;
 mod scene_plate;
 mod story_spine;
 #[cfg(test)]
 mod story_spine_tests;
+pub(crate) mod storybook_stage;
+#[cfg(test)]
+mod storybook_stage_tests;
 mod turn_loop;
 
 use std::collections::BTreeMap;
@@ -33,9 +39,15 @@ use df_playground::scene::{
 use df_playground::seat::wire::{AskKind, StoryDraft, SuggestedLine};
 
 use self::scene_plate::{
-    CameraShot, PAINTING_SCENE_TITLE, PlateRenderSpec, RoomPlatePromptInput,
-    build_opening_plate_prompt_with_clock, build_room_plate_prompt_with_context,
-    collect_seated_hero_visuals, resolve_cast_sheet_tags, spawn_scene_plate_render,
+    BackgroundPlateOptions, BackgroundPlatePromptInput, CameraShot, PAINTING_SCENE_TITLE,
+    PlateRenderSpec, RoomPlatePromptInput, background_plate_cache_key,
+    build_composition_background_prompt, build_opening_plate_prompt_with_clock,
+    build_room_plate_prompt_with_context, collect_seated_hero_visuals, lighting_band_from_clock,
+    resolve_cast_sheet_tags, spawn_scene_plate_render, spawn_scene_plate_render_for_strategy,
+};
+pub use self::scene_plate::{
+    SCENE_VISUAL_STRATEGY_VARIABLE, SceneVisualStrategy, scene_visual_strategy_from_env,
+    scene_visual_strategy_from_str,
 };
 pub(crate) use self::story_spine::clear_story_spine;
 use self::story_spine::{
@@ -1492,49 +1504,96 @@ impl NarrativeDirector {
         initial_checkpoint.last_camera_shot = Some(opening_shot.key().to_owned());
         crate::seat::live_state::save_checkpoint(app, &initial_checkpoint);
 
-        let heroes = collect_seated_hero_visuals(app).await;
-        let cast_sheet_tags = resolve_cast_sheet_tags(app, &heroes, &[], false);
-        let empty_conditions = BTreeMap::new();
-        let plate_prompt = match atlas
+        let visual_strategy = scene_visual_strategy_from_env();
+        let current_room = atlas
             .current_node()
-            .and_then(|node| node.room_blueprint.as_ref().zip(node.room_state.as_ref()))
-        {
-            Some((blueprint, room_state)) => build_room_plate_prompt_with_context(
-                RoomPlatePromptInput {
-                    place_name: &opening.place,
-                    blueprint,
-                    room_state,
-                    visual_beat: &opening.plate_atmosphere,
-                    heroes: &heroes,
-                    npc_conditions: &empty_conditions,
-                    editing_base: false,
-                    camera_shot: opening_shot,
+            .and_then(|node| node.room_blueprint.as_ref().zip(node.room_state.as_ref()));
+        if visual_strategy.is_composition() {
+            let lighting_band = lighting_band_from_clock(Some(&opening_clock));
+            let location_key = if opening_place_id.is_empty() {
+                opening.place.as_str()
+            } else {
+                opening_place_id.as_str()
+            };
+            let cache_key = background_plate_cache_key(location_key, None, Some(&lighting_band));
+            let (blueprint, room_state) = match current_room {
+                Some((bp, rs)) => (Some(bp), Some(rs)),
+                None => (None, None),
+            };
+            let plate_prompt = build_composition_background_prompt(BackgroundPlatePromptInput {
+                location: &opening.place,
+                atmosphere: &opening.plate_atmosphere,
+                blueprint,
+                room_state,
+                camera_shot: opening_shot,
+                world_clock: Some(&opening_clock),
+                pov_id: None,
+                style_anchor: None,
+            });
+            spawn_scene_plate_render_for_strategy(
+                Arc::clone(app),
+                plate_slot,
+                PlateRenderSpec {
+                    kind: "opening",
+                    title_indicator: PAINTING_SCENE_TITLE,
+                    place_id: opening_place_id,
+                    turn_number: 0,
+                    location: clean_phrase(&opening.place),
+                    prompt: plate_prompt,
+                    heroes: Vec::new(),
+                    scene_npcs: Vec::new(),
+                    continuity_base: None,
                 },
-                Some(&opening_clock),
-                (!cast_sheet_tags.is_empty()).then_some(&cast_sheet_tags),
-            ),
-            None => build_opening_plate_prompt_with_clock(
-                &opening.place,
-                &opening.plate_atmosphere,
-                &heroes,
-                Some(&opening_clock),
-            ),
-        };
-        spawn_scene_plate_render(
-            Arc::clone(app),
-            plate_slot,
-            PlateRenderSpec {
-                kind: "opening",
-                title_indicator: PAINTING_SCENE_TITLE,
-                place_id: opening_place_id,
-                turn_number: 0,
-                location: clean_phrase(&opening.place),
-                prompt: plate_prompt,
-                heroes,
-                scene_npcs: opening_scene_npcs,
-                continuity_base: None,
-            },
-        );
+                None,
+                visual_strategy,
+                Some(BackgroundPlateOptions {
+                    pov_id: None,
+                    style_anchor: None,
+                    cache_key,
+                }),
+            );
+        } else {
+            let heroes = collect_seated_hero_visuals(app).await;
+            let cast_sheet_tags = resolve_cast_sheet_tags(app, &heroes, &[], false);
+            let empty_conditions = BTreeMap::new();
+            let plate_prompt = match current_room {
+                Some((blueprint, room_state)) => build_room_plate_prompt_with_context(
+                    RoomPlatePromptInput {
+                        place_name: &opening.place,
+                        blueprint,
+                        room_state,
+                        visual_beat: &opening.plate_atmosphere,
+                        heroes: &heroes,
+                        npc_conditions: &empty_conditions,
+                        editing_base: false,
+                        camera_shot: opening_shot,
+                    },
+                    Some(&opening_clock),
+                    (!cast_sheet_tags.is_empty()).then_some(&cast_sheet_tags),
+                ),
+                None => build_opening_plate_prompt_with_clock(
+                    &opening.place,
+                    &opening.plate_atmosphere,
+                    &heroes,
+                    Some(&opening_clock),
+                ),
+            };
+            spawn_scene_plate_render(
+                Arc::clone(app),
+                plate_slot,
+                PlateRenderSpec {
+                    kind: "opening",
+                    title_indicator: PAINTING_SCENE_TITLE,
+                    place_id: opening_place_id,
+                    turn_number: 0,
+                    location: clean_phrase(&opening.place),
+                    prompt: plate_prompt,
+                    heroes,
+                    scene_npcs: opening_scene_npcs,
+                    continuity_base: None,
+                },
+            );
+        }
 
         app.record_line_and_echo(format!(
             "NARRATIVE opening_scene mode={} title={:?} place={:?} seats={} ask={ask_id} \

@@ -141,6 +141,86 @@ pub(super) const SCENE_PLATE_INTERVAL_SECS_ENV: &str = "DF_SCENE_PLATE_INTERVAL_
 pub(super) const SCENE_PLATE_IDLE_CUTOFF_SECS_ENV: &str = "DF_SCENE_PLATE_IDLE_CUTOFF_SECS";
 /// Environment variable toggling background SAM3 plate scanning (default `true`).
 pub(super) const SCENE_SAM3_ENABLED_ENV: &str = "DF_SCENE_SAM3_ENABLED";
+/// Environment variable selecting the TV scene visual pipeline strategy (default `composition`).
+pub const SCENE_VISUAL_STRATEGY_VARIABLE: &str = "DF_SCENE_VISUAL_STRATEGY";
+
+/// Empty-environment framing directive enforced on every [`SceneVisualStrategy::Composition`]
+/// background plate so characters are staged cleanly as foreground cutouts without diffusion
+/// hallucinations baked into the room backdrop.
+pub(super) const COMPOSITION_EMPTY_ENVIRONMENT_DIRECTION: &str = concat!(
+    "Empty atmospheric environment plate only: render ONLY the location architecture, props, ",
+    "surfaces, weather, and practical lighting. Strictly NO people, NO heroes, NO NPCs, NO ",
+    "silhouettes, NO crowds, and NO foreground figures anywhere in the frame. Keep an open, ",
+    "uncluttered lower-mid foreground floor/ground area ready for staged character cutouts."
+);
+
+/// Negative-prompt avoidance terms appended in [`SceneVisualStrategy::Composition`] mode so
+/// background plates remain strictly character-free.
+const COMPOSITION_AVOID_TERMS: &[&str] = &[
+    "people",
+    "person",
+    "characters",
+    "heroes",
+    "npcs",
+    "figures",
+    "silhouettes",
+    "crowd",
+    "portraits",
+    "faces",
+    "hands",
+];
+
+/// High-level TV scene visual rendering strategy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SceneVisualStrategy {
+    /// A-Tier storybook strategy: environment-only background plates with zero characters baked
+    /// in, paired with foreground character cutouts.
+    #[default]
+    Composition,
+    /// B-Tier strategy: full-screen reference-conditioned multi-character scene plates with SAM3
+    /// speaker scanning.
+    FullScreenReference,
+}
+
+impl SceneVisualStrategy {
+    /// Canonical snake_case identifier for logs and telemetry.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Composition => "composition",
+            Self::FullScreenReference => "full_screen_reference",
+        }
+    }
+
+    /// Returns `true` when the A-Tier environment-only composition strategy is active.
+    #[must_use]
+    pub const fn is_composition(self) -> bool {
+        matches!(self, Self::Composition)
+    }
+}
+
+/// Pure resolver mapping `DF_SCENE_VISUAL_STRATEGY` values to [`SceneVisualStrategy`].
+/// Defaults to [`SceneVisualStrategy::Composition`] when unset, blank, or unrecognized.
+#[must_use]
+pub fn scene_visual_strategy_from_str(raw: Option<&str>) -> SceneVisualStrategy {
+    match raw.map(|text| text.trim().to_ascii_lowercase()).as_deref() {
+        Some("composition" | "storybook" | "a") => SceneVisualStrategy::Composition,
+        Some("full_screen_reference" | "full_screen" | "fullscreen" | "reference" | "b") => {
+            SceneVisualStrategy::FullScreenReference
+        }
+        _ => SceneVisualStrategy::Composition,
+    }
+}
+
+/// Resolves the active [`SceneVisualStrategy`] from [`SCENE_VISUAL_STRATEGY_VARIABLE`] in the
+/// environment (defaulting to [`SceneVisualStrategy::Composition`]).
+#[must_use]
+pub fn scene_visual_strategy_from_env() -> SceneVisualStrategy {
+    scene_visual_strategy_from_str(
+        crate::environment::text(SCENE_VISUAL_STRATEGY_VARIABLE).as_deref(),
+    )
+}
 
 static NEXT_PLATE_ORDINAL: AtomicU64 = AtomicU64::new(1);
 
@@ -150,6 +230,7 @@ pub(super) struct ActivePlate {
     pub(super) location: String,
     pub(super) media: String,
     pub(super) layout: Option<SceneLayout>,
+    pub(super) background_cache_key: Option<String>,
 }
 
 /// Active `ImageGenerator` job tracked for cancellation when a scene plate is superseded or
@@ -198,6 +279,7 @@ pub(super) struct PlateSlot {
     active_indicator: Mutex<Option<&'static str>>,
     active_indicator_text: Mutex<Option<String>>,
     in_flight_location: Mutex<Option<String>>,
+    in_flight_background_key: Mutex<Option<String>>,
     speaker_aliases: Mutex<BTreeMap<String, Vec<String>>>,
     active: Mutex<Option<ActivePlate>>,
 }
@@ -240,6 +322,10 @@ impl PlateSlot {
             .unwrap_or_else(PoisonError::into_inner) = None;
         *self
             .in_flight_location
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        *self
+            .in_flight_background_key
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = None;
         *self
@@ -581,6 +667,42 @@ impl PlateSlot {
             .unwrap_or_else(PoisonError::into_inner) = Some(location);
     }
 
+    fn set_in_flight_background_key(&self, key: Option<String>) {
+        *self
+            .in_flight_background_key
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = key;
+    }
+
+    /// Returns the deterministic composition background cache key currently displayed on the TV,
+    /// if the active plate was rendered in [`SceneVisualStrategy::Composition`] mode.
+    pub(super) fn active_background_key(&self) -> Option<String> {
+        self.active
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|plate| plate.background_cache_key.clone())
+    }
+
+    /// Returns `true` when `cache_key` matches either the currently displayed composition
+    /// background plate or an in-flight composition background render.
+    pub(super) fn has_background_key_active_or_in_flight(&self, cache_key: &str) -> bool {
+        if self
+            .active_background_key()
+            .as_deref()
+            .is_some_and(|active| active == cache_key)
+        {
+            return true;
+        }
+        self.is_render_in_flight()
+            && self
+                .in_flight_background_key
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_deref()
+                .is_some_and(|in_flight| in_flight == cache_key)
+    }
+
     /// Returns the active TV banner label (`"Painting the scene..."` or `"Updating the scene..."`)
     /// while a plate render is in flight (`ALPHA-066`).
     pub(super) fn active_indicator(&self) -> Option<&'static str> {
@@ -630,6 +752,10 @@ impl PlateSlot {
                 .in_flight_location
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = None;
+            *self
+                .in_flight_background_key
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
         }
     }
 
@@ -677,6 +803,7 @@ impl PlateSlot {
             location,
             media,
             layout,
+            background_cache_key: None,
         });
         drop(guard);
         *self
@@ -686,7 +813,20 @@ impl PlateSlot {
     }
 
     /// Records the latest completed plate if `generation` is still current.
+    #[cfg(test)]
     pub(super) fn record_ready(&self, generation: u64, location: String, media: String) -> bool {
+        self.record_ready_with_key(generation, location, media, None)
+    }
+
+    /// Records the latest completed plate and optional composition background cache key if
+    /// `generation` is still current.
+    pub(super) fn record_ready_with_key(
+        &self,
+        generation: u64,
+        location: String,
+        media: String,
+        background_cache_key: Option<String>,
+    ) -> bool {
         if self.generation.load(Ordering::SeqCst) != generation {
             return false;
         }
@@ -695,6 +835,7 @@ impl PlateSlot {
             location,
             media,
             layout: None,
+            background_cache_key,
         });
         drop(guard);
         *self
@@ -2157,6 +2298,13 @@ fn format_house_closing(style: &BriefStyle, has_cast_sheet: bool) -> String {
 }
 
 fn house_avoid_terms(with_cast_sheet: bool) -> Vec<String> {
+    house_avoid_terms_for_strategy(with_cast_sheet, SceneVisualStrategy::FullScreenReference)
+}
+
+fn house_avoid_terms_for_strategy(
+    with_cast_sheet: bool,
+    strategy: SceneVisualStrategy,
+) -> Vec<String> {
     let mut avoid = BriefStyle::default().avoid;
     for extra in ["watermarks", "explicit content"] {
         if !avoid.iter().any(|item| item == extra) {
@@ -2170,7 +2318,293 @@ fn house_avoid_terms(with_cast_sheet: bool) -> Vec<String> {
             }
         }
     }
+    if strategy.is_composition() {
+        for term in COMPOSITION_AVOID_TERMS {
+            if !avoid.iter().any(|item| item == term) {
+                avoid.push((*term).to_owned());
+            }
+        }
+    }
     avoid
+}
+
+/// Normalizes a freeform location, POV, or lighting token into a lowercase ASCII cache segment.
+fn normalize_cache_token(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_matches('-').to_owned()
+}
+
+/// Derives a deterministic lighting-band token from [`WorldClock`] (`period` + optional weather)
+/// so time-of-day or weather shifts invalidate cached [`SceneVisualStrategy::Composition`]
+/// background plates while pure dialogue turns share the same key.
+#[must_use]
+pub(super) fn lighting_band_from_clock(clock: Option<&WorldClock>) -> String {
+    let Some(clock) = clock else {
+        return "default".to_owned();
+    };
+    let period = clock.period.key();
+    let weather = normalize_cache_token(&clock.weather);
+    if weather.is_empty() {
+        period.to_owned()
+    } else {
+        format!("{period}-{weather}")
+    }
+}
+
+/// Deterministic cache key (`location_key + pov_id + lighting_band`) shared across multi-POV
+/// [`SceneVisualStrategy::Composition`] background plates so dialogue/speaker turns never trigger
+/// redundant background regeneration.
+#[must_use]
+pub(super) fn background_plate_cache_key(
+    location_key: &str,
+    pov_id: Option<&str>,
+    lighting_band: Option<&str>,
+) -> String {
+    let loc = normalize_cache_token(location_key);
+    let loc_part = if loc.is_empty() {
+        "unknown"
+    } else {
+        loc.as_str()
+    };
+    let pov = pov_id.map(normalize_cache_token).unwrap_or_default();
+    let pov_part = if pov.is_empty() {
+        "default"
+    } else {
+        pov.as_str()
+    };
+    let light = lighting_band.map(normalize_cache_token).unwrap_or_default();
+    let light_part = if light.is_empty() {
+        "default"
+    } else {
+        light.as_str()
+    };
+    format!("{loc_part}::{pov_part}::{light_part}")
+}
+
+/// Pure decision helper for [`SceneVisualStrategy::Composition`] background plate triggers:
+/// renders only on location change, location mismatch, missing room anchor, physical room
+/// disruption (`room_plate_dirty`), or a changed deterministic background cache key
+/// (`location_key + pov_id + lighting_band`)—never on pure dialogue or speaker changes.
+#[must_use]
+pub(super) const fn should_render_composition_plate(
+    location_changed: bool,
+    plate_location_mismatch: bool,
+    has_room_anchor: bool,
+    room_plate_dirty: bool,
+    active_or_in_flight_key_matches: bool,
+) -> bool {
+    if location_changed || plate_location_mismatch || !has_room_anchor || room_plate_dirty {
+        return true;
+    }
+    !active_or_in_flight_key_matches
+}
+
+/// Structured inputs for [`build_composition_background_prompt`] in
+/// [`SceneVisualStrategy::Composition`] mode.
+pub(super) struct BackgroundPlatePromptInput<'a> {
+    pub(super) location: &'a str,
+    pub(super) atmosphere: &'a str,
+    pub(super) blueprint: Option<&'a RoomBlueprint>,
+    pub(super) room_state: Option<&'a RoomState>,
+    pub(super) camera_shot: CameraShot,
+    pub(super) world_clock: Option<&'a WorldClock>,
+    pub(super) pov_id: Option<&'a str>,
+    pub(super) style_anchor: Option<&'a str>,
+}
+
+/// Builds an environment-only background plate prompt for [`SceneVisualStrategy::Composition`].
+/// Explicitly omits all heroes, NPCs, party staging, and character eye-line/posture directives,
+/// enforcing an empty architectural backdrop with open lower-mid foreground space for character
+/// cutouts.
+pub(super) fn build_composition_background_prompt(input: BackgroundPlatePromptInput<'_>) -> String {
+    let style = BriefStyle::default();
+    let place = input.location.trim();
+    let mut camera_style = format!(
+        "Camera & framing: {}. {} {place}.",
+        input.camera_shot.lens_spec(),
+        style.direction
+    );
+    if let Some(pov) = input.pov_id.map(str::trim).filter(|text| !text.is_empty()) {
+        camera_style.push_str(" Camera POV: ");
+        camera_style.push_str(pov);
+        if !pov.ends_with('.') {
+            camera_style.push('.');
+        }
+    }
+    if let Some(anchor) = input
+        .style_anchor
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        camera_style.push_str(" Visual style anchor: ");
+        camera_style.push_str(anchor);
+        if !anchor.ends_with('.') {
+            camera_style.push('.');
+        }
+    }
+    if let Some(clock) = input.world_clock {
+        camera_style.push(' ');
+        camera_style.push_str(&clock.plate_time_weather_line());
+    }
+
+    let atmosphere = truncate_at_word_boundary(input.atmosphere.trim(), MAXIMUM_VISUAL_BEAT_CHARS);
+    let action_staging = if atmosphere.is_empty() {
+        COMPOSITION_EMPTY_ENVIRONMENT_DIRECTION.to_owned()
+    } else if atmosphere.ends_with('.') {
+        format!("Environment atmosphere: {atmosphere} {COMPOSITION_EMPTY_ENVIRONMENT_DIRECTION}")
+    } else {
+        format!("Environment atmosphere: {atmosphere}. {COMPOSITION_EMPTY_ENVIRONMENT_DIRECTION}")
+    };
+
+    let mut room_parts = Vec::new();
+    if let Some(blueprint) = input.blueprint {
+        if !blueprint.architecture.trim().is_empty() {
+            room_parts.push(format!("Architecture: {}.", blueprint.architecture.trim()));
+        }
+        if !blueprint.lighting.trim().is_empty() {
+            room_parts.push(format!("Lighting: {}.", blueprint.lighting.trim()));
+        }
+        if !blueprint.palette.trim().is_empty() {
+            room_parts.push(format!(
+                "Materials and tones: {}.",
+                blueprint.palette.trim()
+            ));
+        }
+        if !blueprint.entry_threshold.trim().is_empty() {
+            room_parts.push(format!(
+                "Entry threshold: {}.",
+                blueprint.entry_threshold.trim()
+            ));
+        }
+        if !blueprint.zones.is_empty() {
+            let zones: Vec<String> = blueprint
+                .zones
+                .iter()
+                .take(MAXIMUM_ZONES_PER_ROOM)
+                .map(|zone| {
+                    let desc = zone.description.trim();
+                    if desc.is_empty() {
+                        format!("{} ({})", zone.name.trim(), zone.screen_position.key())
+                    } else {
+                        format!(
+                            "{} ({}): {desc}",
+                            zone.name.trim(),
+                            zone.screen_position.key()
+                        )
+                    }
+                })
+                .collect();
+            room_parts.push(format!("Layout zones: {}.", zones.join("; ")));
+        }
+        if !blueprint.discovered_features.is_empty() {
+            let features: Vec<&str> = blueprint
+                .discovered_features
+                .iter()
+                .map(String::as_str)
+                .map(str::trim)
+                .filter(|feature| !feature.is_empty())
+                .collect();
+            if !features.is_empty() {
+                room_parts.push(format!(
+                    "Discovered room features: {}.",
+                    features.join("; ")
+                ));
+            }
+        }
+    }
+
+    let state_changes = input
+        .room_state
+        .filter(|rs| !rs.state_changes.is_empty())
+        .map(|rs| {
+            let newest_first: Vec<&str> =
+                rs.state_changes.iter().rev().map(String::as_str).collect();
+            format!("Persistent room changes: {}.", newest_first.join("; "))
+        })
+        .unwrap_or_default();
+
+    let house_closing = format!(
+        "{COMPOSITION_EMPTY_ENVIRONMENT_DIRECTION} {} {HOUSE_PHOTOREALISM_CLOSING}",
+        style.writing
+    );
+    let sections = ScenePromptSections {
+        camera_style,
+        action_staging,
+        cast_manifest: String::new(),
+        room_geometry: room_parts.join(" "),
+        state_changes,
+        house_closing,
+    };
+    let config = build_budget_config(&sections);
+    compose_scene_prompt(&sections, &config).text
+}
+
+/// Optional metadata carried on a [`SceneVisualStrategy::Composition`] background plate request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct BackgroundPlateOptions {
+    pub(super) pov_id: Option<String>,
+    pub(super) style_anchor: Option<String>,
+    pub(super) cache_key: String,
+}
+
+/// Resolved reference-attachment and post-render scan plan for a scene-plate request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PlateReferencePlan {
+    pub(super) cast_sources: Vec<CastRefSource>,
+    pub(super) use_cast_sheet: bool,
+    pub(super) fallback_attached_refs: Vec<String>,
+    pub(super) fallback_dropped_refs: Vec<String>,
+    pub(super) run_sam3_scan: bool,
+}
+
+/// Computes which character references (if any) and whether SAM3 scanning apply for `strategy`.
+/// In [`SceneVisualStrategy::Composition`] mode, skips all character reference images and SAM3
+/// scanning so diffusion models never hallucinate people into the empty room plate.
+pub(super) fn resolve_plate_reference_plan(
+    strategy: SceneVisualStrategy,
+    media_dir: &Path,
+    atlas: Option<&crate::world::atlas::WorldAtlas>,
+    heroes: &[SeatedHeroVisual],
+    scene_npcs: &[SceneNpc],
+    ref_room: usize,
+) -> PlateReferencePlan {
+    if strategy.is_composition() {
+        return PlateReferencePlan {
+            cast_sources: Vec::new(),
+            use_cast_sheet: false,
+            fallback_attached_refs: Vec::new(),
+            fallback_dropped_refs: Vec::new(),
+            run_sam3_scan: false,
+        };
+    }
+    let cast_sources = collect_cast_reference_sources(media_dir, atlas, heroes, scene_npcs);
+    let use_cast_sheet = should_use_cast_sheet(cast_sources.len(), ref_room);
+    let mut fallback_attached_refs = Vec::new();
+    let mut fallback_dropped_refs = Vec::new();
+    for source in &cast_sources {
+        if fallback_attached_refs.len() < ref_room {
+            fallback_attached_refs.push(source.media_file.clone());
+        } else {
+            fallback_dropped_refs.push(source.media_file.clone());
+        }
+    }
+    PlateReferencePlan {
+        cast_sources,
+        use_cast_sheet,
+        fallback_attached_refs,
+        fallback_dropped_refs,
+        run_sam3_scan: true,
+    }
 }
 
 /// One visual cast member eligible for a composite Cast Reference Contact Sheet (`ALPHA-134`).
@@ -2595,48 +3029,83 @@ pub(super) fn spawn_scene_plate_render(
 }
 
 /// Variant of [`spawn_scene_plate_render`] accepting an explicit dynamic TV banner title such as
-/// `"Moving to <Location>"` for room transitions (`ALPHA-155`).
+/// `"Moving to <Location>"` for room transitions (`ALPHA-155`). Preserves the B-Tier
+/// [`SceneVisualStrategy::FullScreenReference`] pipeline for existing callers and tests.
 pub(super) fn spawn_scene_plate_render_with_title(
     app: Arc<AppState>,
     plate_slot: Arc<PlateSlot>,
     spec: PlateRenderSpec,
     custom_title: Option<String>,
 ) {
+    spawn_scene_plate_render_for_strategy(
+        app,
+        plate_slot,
+        spec,
+        custom_title,
+        SceneVisualStrategy::FullScreenReference,
+        None,
+    );
+}
+
+/// Strategy-aware scene-plate spawner supporting both A-Tier [`SceneVisualStrategy::Composition`]
+/// (environment-only background plates, zero character references, deterministic cache key, no
+/// SAM3 character scan) and B-Tier [`SceneVisualStrategy::FullScreenReference`] (reference-
+/// conditioned multi-character plates with Cast Sheet and background SAM3 scanning).
+pub(super) fn spawn_scene_plate_render_for_strategy(
+    app: Arc<AppState>,
+    plate_slot: Arc<PlateSlot>,
+    spec: PlateRenderSpec,
+    custom_title: Option<String>,
+    strategy: SceneVisualStrategy,
+    background: Option<BackgroundPlateOptions>,
+) {
     let generator = app.image_generator();
     if !generator.generates() {
         app.record_line(format!(
-            "NARRATIVE scene_plate_skipped kind={} reason=disabled",
-            spec.kind
+            "NARRATIVE scene_plate_skipped kind={} strategy={} reason=disabled",
+            spec.kind,
+            strategy.key()
         ));
         return;
     }
 
     let media_dir = media_directory(app.playground().files());
     let limits = generator.backend_limits();
-    let base = spec
-        .continuity_base
-        .filter(|candidate| is_existing_media_picture(&media_dir, candidate));
+    let base = if strategy.is_composition() {
+        None
+    } else {
+        spec.continuity_base
+            .filter(|candidate| is_existing_media_picture(&media_dir, candidate))
+    };
     let ref_room = limits
         .maximum_pictures
         .saturating_sub(usize::from(base.is_some()));
 
     let atlas_snapshot = app.narrative().atlas_snapshot();
-    let cast_sources = collect_cast_reference_sources(
+    let PlateReferencePlan {
+        cast_sources,
+        use_cast_sheet,
+        fallback_attached_refs,
+        fallback_dropped_refs,
+        run_sam3_scan,
+    } = resolve_plate_reference_plan(
+        strategy,
         &media_dir,
         atlas_snapshot.as_ref(),
         &spec.heroes,
         &spec.scene_npcs,
+        ref_room,
     );
-    let use_cast_sheet = should_use_cast_sheet(cast_sources.len(), ref_room);
-    let mut fallback_attached_refs = Vec::new();
-    let mut fallback_dropped_refs = Vec::new();
-    for source in &cast_sources {
-        if fallback_attached_refs.len() < ref_room {
-            fallback_attached_refs.push(source.media_file.clone());
-        } else {
-            fallback_dropped_refs.push(source.media_file.clone());
-        }
-    }
+
+    let background_cache_key = background.as_ref().map(|opts| opts.cache_key.clone());
+    let pov_label = background
+        .as_ref()
+        .and_then(|opts| opts.pov_id.as_deref())
+        .unwrap_or("-");
+    let style_anchor_present = background
+        .as_ref()
+        .and_then(|opts| opts.style_anchor.as_deref())
+        .is_some_and(|text| !text.trim().is_empty());
 
     let prior_banner = plate_slot.active_indicator_text();
     let my_generation = plate_slot.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2655,6 +3124,7 @@ pub(super) fn spawn_scene_plate_render_with_title(
     let scene_npcs = spec.scene_npcs;
     plate_slot.set_indicator(title_indicator, banner_title.clone());
     plate_slot.set_in_flight_location(location.clone());
+    plate_slot.set_in_flight_background_key(background_cache_key.clone());
 
     let planned_count = if use_cast_sheet {
         1
@@ -2667,12 +3137,15 @@ pub(super) fn spawn_scene_plate_render_with_title(
         fallback_dropped_refs.len()
     };
     app.record_line(format!(
-        "NARRATIVE scene_plate_request kind={kind} media={media_name} base={} count={} \
-         left_out={} cast_sheet={use_cast_sheet} cast_members={} generation={my_generation}",
+        "NARRATIVE scene_plate_request kind={kind} strategy={} media={media_name} base={} \
+         count={} left_out={} cast_sheet={use_cast_sheet} cast_members={} pov={pov_label} \
+         style_anchor={style_anchor_present} cache_key={} generation={my_generation}",
+        strategy.key(),
         base.as_deref().unwrap_or("-"),
         planned_count,
         planned_left_out,
-        cast_sources.len()
+        cast_sources.len(),
+        background_cache_key.as_deref().unwrap_or("-")
     ));
 
     let task_app = Arc::clone(&app);
@@ -2755,7 +3228,7 @@ pub(super) fn spawn_scene_plate_render_with_title(
                 )
             };
 
-        let avoid = house_avoid_terms(used_cast_sheet);
+        let avoid = house_avoid_terms_for_strategy(used_cast_sheet, strategy);
         let built = ImageRequest::new(
             &effective_prompt,
             &media_name,
@@ -2840,10 +3313,11 @@ pub(super) fn spawn_scene_plate_render_with_title(
                 });
                 match crate::playground::apply_scene_changes(&task_app, changes).await {
                     Ok(_) => {
-                        if !task_slot.record_ready(
+                        if !task_slot.record_ready_with_key(
                             my_generation,
                             location.clone(),
                             provenance.media_file.clone(),
+                            background_cache_key.clone(),
                         ) {
                             task_app.record_line_and_echo(format!(
                                 "NARRATIVE plate_discarded kind={kind} media={} \
@@ -2870,19 +3344,23 @@ pub(super) fn spawn_scene_plate_render_with_title(
                                 crate::seat::live_state::save_checkpoint(&task_app, &checkpoint);
                             }
                             task_app.record_line_and_echo(format!(
-                                "NARRATIVE scene_plate_ready kind={kind} media={} count={}",
+                                "NARRATIVE scene_plate_ready kind={kind} strategy={} media={} \
+                                 count={}",
+                                strategy.key(),
                                 provenance.media_file,
                                 attached_refs.len()
                             ));
-                            spawn_sam3_background_scan(
-                                Arc::clone(&task_app),
-                                Arc::clone(&task_slot),
-                                my_generation,
-                                place_id,
-                                provenance.media_file,
-                                heroes,
-                                scene_npcs,
-                            );
+                            if run_sam3_scan {
+                                spawn_sam3_background_scan(
+                                    Arc::clone(&task_app),
+                                    Arc::clone(&task_slot),
+                                    my_generation,
+                                    place_id,
+                                    provenance.media_file,
+                                    heroes,
+                                    scene_npcs,
+                                );
+                            }
                         }
                     }
                     Err(error) => {
@@ -4021,5 +4499,256 @@ mod scene_plate_p0_tests {
             ),
             "room plate prompt must render discovered_features visually: {prompt}"
         );
+    }
+}
+
+#[cfg(test)]
+mod scene_visual_strategy_tests {
+    use super::{
+        BackgroundPlatePromptInput, COMPOSITION_EMPTY_ENVIRONMENT_DIRECTION, CameraShot,
+        HOUSE_EYE_LINE_DIRECTION, HOUSE_POSTURE_DIRECTION, MAXIMUM_SCENE_PROMPT_CHARS,
+        SceneVisualStrategy, SeatedHeroVisual, background_plate_cache_key,
+        build_composition_background_prompt, house_avoid_terms_for_strategy,
+        lighting_band_from_clock, resolve_plate_reference_plan, scene_visual_strategy_from_str,
+        should_render_composition_plate,
+    };
+    use crate::narrative::story_spine::{DayPeriod, WorldClock};
+    use crate::world::atlas::{
+        PartyStaging, RoomBlueprint, RoomOccupant, RoomState, RoomZone, ScreenPosition,
+    };
+
+    #[test]
+    fn scene_visual_strategy_defaults_to_composition_and_parses_all_aliases() {
+        assert_eq!(
+            SceneVisualStrategy::default(),
+            SceneVisualStrategy::Composition
+        );
+        assert_eq!(
+            scene_visual_strategy_from_str(None),
+            SceneVisualStrategy::Composition
+        );
+        for raw in ["", "   ", "unknown", "c", "invalid_mode"] {
+            assert_eq!(
+                scene_visual_strategy_from_str(Some(raw)),
+                SceneVisualStrategy::Composition,
+                "invalid/blank value {raw:?} must fall back to Composition"
+            );
+        }
+        for raw in ["composition", "Composition", " storybook ", "a", "A"] {
+            assert_eq!(
+                scene_visual_strategy_from_str(Some(raw)),
+                SceneVisualStrategy::Composition,
+                "composition alias {raw:?} must resolve to Composition"
+            );
+        }
+        for raw in [
+            "full_screen_reference",
+            "FULL_SCREEN_REFERENCE",
+            "full_screen",
+            "fullscreen",
+            " reference ",
+            "b",
+            "B",
+        ] {
+            assert_eq!(
+                scene_visual_strategy_from_str(Some(raw)),
+                SceneVisualStrategy::FullScreenReference,
+                "full-screen alias {raw:?} must resolve to FullScreenReference"
+            );
+        }
+    }
+
+    #[test]
+    fn composition_background_prompt_enforces_empty_environment_and_omits_characters() {
+        let blueprint = RoomBlueprint {
+            architecture: "Timber tavern hall with low oak beams.".to_owned(),
+            lighting: "Amber hearth glow.".to_owned(),
+            palette: "Smoked oak and brass.".to_owned(),
+            entry_threshold: "Heavy plank front door.".to_owned(),
+            zones: vec![RoomZone {
+                id: "stone_hearth".to_owned(),
+                name: "Stone Hearth".to_owned(),
+                screen_position: ScreenPosition::Left,
+                description: "Wide stone fireplace.".to_owned(),
+            }],
+            discovered_features: vec!["Scorched lantern hook above the mantel".to_owned()],
+        };
+        let room_state = RoomState {
+            party_staging: PartyStaging::Threshold {
+                entrance: "Heavy plank front door.".to_owned(),
+            },
+            occupants: vec![RoomOccupant {
+                name: "Mera Flint".to_owned(),
+                look: "broad-shouldered tavern keeper in a wool apron".to_owned(),
+                voice_gender: Some("female".to_owned()),
+                voice_age: Some("adult".to_owned()),
+                portrait_media: None,
+                zone_id: "stone_hearth".to_owned(),
+                activity: "polishing pewter mugs".to_owned(),
+            }],
+            state_changes: vec!["Overturned ale barrel near the cellar stairs".to_owned()],
+        };
+        let clock = WorldClock {
+            day: 2,
+            hour: 19,
+            minute: 15,
+            period: DayPeriod::Dusk,
+            weather: "steady rain".to_owned(),
+        };
+
+        let prompt = build_composition_background_prompt(BackgroundPlatePromptInput {
+            location: "Wayfarer's Rest",
+            atmosphere: "Warm smoke curls beneath the rafters as rain taps the shuttered glass.",
+            blueprint: Some(&blueprint),
+            room_state: Some(&room_state),
+            camera_shot: CameraShot::EstablishingWide,
+            world_clock: Some(&clock),
+            pov_id: Some("hearth_corner"),
+            style_anchor: Some("warm chiaroscuro candlelight"),
+        });
+
+        assert!(prompt.chars().count() <= MAXIMUM_SCENE_PROMPT_CHARS);
+        assert!(
+            prompt.contains(COMPOSITION_EMPTY_ENVIRONMENT_DIRECTION),
+            "composition prompt must include explicit empty-environment directive: {prompt}"
+        );
+        assert!(prompt.contains("Strictly NO people, NO heroes, NO NPCs"));
+        assert!(prompt.contains("staged character cutouts"));
+        assert!(prompt.contains("Camera POV: hearth_corner."));
+        assert!(prompt.contains("Visual style anchor: warm chiaroscuro candlelight."));
+        assert!(prompt.contains("Architecture: Timber tavern hall with low oak beams."));
+        assert!(prompt.contains("Overturned ale barrel near the cellar stairs"));
+        assert!(
+            !prompt.contains("Mera Flint")
+                && !prompt.contains("wool apron")
+                && !prompt.contains("Room occupants:")
+                && !prompt.contains("People in the scene:")
+                && !prompt.contains("Party staging:")
+                && !prompt.contains(HOUSE_EYE_LINE_DIRECTION)
+                && !prompt.contains(HOUSE_POSTURE_DIRECTION),
+            "composition prompt must omit all characters and character staging directives: {prompt}"
+        );
+    }
+
+    #[test]
+    fn background_plate_cache_key_and_trigger_skip_redundant_dialogue_renders() {
+        let clock_morning = WorldClock::default();
+        let clock_dusk = WorldClock {
+            day: 1,
+            hour: 19,
+            minute: 0,
+            period: DayPeriod::Dusk,
+            weather: "cool morning mist".to_owned(),
+        };
+        let band_morning = lighting_band_from_clock(Some(&clock_morning));
+        let band_dusk = lighting_band_from_clock(Some(&clock_dusk));
+
+        let key_a = background_plate_cache_key(
+            "Wayfarer's Rest",
+            Some("Hearth Corner"),
+            Some(&band_morning),
+        );
+        let key_b = background_plate_cache_key(
+            "  wayfarer's   rest  ",
+            Some("hearth_corner"),
+            Some(&band_morning),
+        );
+        assert_eq!(key_a, key_b, "cache key must be deterministic");
+
+        let key_other_pov =
+            background_plate_cache_key("Wayfarer's Rest", Some("Bar Counter"), Some(&band_morning));
+        let key_other_light =
+            background_plate_cache_key("Wayfarer's Rest", Some("Hearth Corner"), Some(&band_dusk));
+        assert_ne!(key_a, key_other_pov);
+        assert_ne!(key_a, key_other_light);
+
+        // Same room, same POV, same lighting band (pure dialogue beat) -> skip render.
+        assert!(!should_render_composition_plate(
+            false, false, true, false, true
+        ));
+        // Location change -> render.
+        assert!(should_render_composition_plate(
+            true, false, true, false, true
+        ));
+        // POV or lighting band changed (cache key mismatch) -> render.
+        assert!(should_render_composition_plate(
+            false, false, true, false, false
+        ));
+        // Physical room disruption -> render.
+        assert!(should_render_composition_plate(
+            false, false, true, true, true
+        ));
+        // Missing anchor -> render.
+        assert!(should_render_composition_plate(
+            false, false, false, false, true
+        ));
+    }
+
+    #[test]
+    fn resolve_plate_reference_plan_skips_refs_in_composition_and_preserves_full_screen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("ref-hero-1.png"), b"png").expect("ref 1");
+        std::fs::write(dir.path().join("ref-hero-2.png"), b"png").expect("ref 2");
+
+        let heroes = vec![
+            SeatedHeroVisual {
+                seat: Some(1),
+                persona_id: "hero-1".to_owned(),
+                display_name: "Aria".to_owned(),
+                species: "Elf".to_owned(),
+                class: "Ranger".to_owned(),
+                description: "elf ranger in green cloak".to_owned(),
+                reference_picture: Some("ref-hero-1.png".to_owned()),
+                visual_condition: None,
+            },
+            SeatedHeroVisual {
+                seat: Some(2),
+                persona_id: "hero-2".to_owned(),
+                display_name: "Bram".to_owned(),
+                species: "Dwarf".to_owned(),
+                class: "Fighter".to_owned(),
+                description: "dwarf fighter in battered mail".to_owned(),
+                reference_picture: Some("ref-hero-2.png".to_owned()),
+                visual_condition: None,
+            },
+        ];
+
+        let comp_plan = resolve_plate_reference_plan(
+            SceneVisualStrategy::Composition,
+            dir.path(),
+            None,
+            &heroes,
+            &[],
+            4,
+        );
+        assert!(comp_plan.cast_sources.is_empty());
+        assert!(!comp_plan.use_cast_sheet);
+        assert!(comp_plan.fallback_attached_refs.is_empty());
+        assert!(comp_plan.fallback_dropped_refs.is_empty());
+        assert!(!comp_plan.run_sam3_scan);
+        let comp_avoid = house_avoid_terms_for_strategy(false, SceneVisualStrategy::Composition);
+        assert!(comp_avoid.iter().any(|term| term == "people"));
+        assert!(comp_avoid.iter().any(|term| term == "heroes"));
+        assert!(comp_avoid.iter().any(|term| term == "silhouettes"));
+
+        let full_plan = resolve_plate_reference_plan(
+            SceneVisualStrategy::FullScreenReference,
+            dir.path(),
+            None,
+            &heroes,
+            &[],
+            4,
+        );
+        assert_eq!(full_plan.cast_sources.len(), 2);
+        assert!(!full_plan.use_cast_sheet);
+        assert_eq!(
+            full_plan.fallback_attached_refs,
+            vec!["ref-hero-1.png".to_owned(), "ref-hero-2.png".to_owned()]
+        );
+        assert!(full_plan.fallback_dropped_refs.is_empty());
+        assert!(full_plan.run_sam3_scan);
+        let full_avoid =
+            house_avoid_terms_for_strategy(false, SceneVisualStrategy::FullScreenReference);
+        assert!(!full_avoid.iter().any(|term| term == "people"));
     }
 }

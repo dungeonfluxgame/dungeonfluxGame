@@ -23,7 +23,10 @@ use crate::dom::{
     append, element, js_message, now_ms, picture, set_style, text_element, with_continuity,
 };
 use crate::draw_plan::Part;
-use crate::figure::{FigureLook, figure_style, first_turn, label_style, next_turn};
+use crate::figure::{
+    FigureLook, figure_mood, figure_pose_changed, figure_speaking, figure_style, first_turn,
+    label_style, next_turn,
+};
 use crate::fixture::{Camera, ElementShape, ElementView, Status, TvScene};
 use crate::image_layout::{ImageLayout, region_target_elements};
 use crate::kit::KitPanels;
@@ -62,10 +65,12 @@ pub const PARTS: [Part; 19] = [
     Part::TvBattle,
 ];
 
-fn figure_class(shape: ElementShape) -> &'static str {
-    match shape {
-        ElementShape::Circle => "figure figure-circle",
-        ElementShape::Rect => "figure figure-rect",
+fn figure_class(shape: ElementShape, pose_transition: bool) -> &'static str {
+    match (shape, pose_transition) {
+        (ElementShape::Circle, false) => "figure figure-circle",
+        (ElementShape::Circle, true) => "figure figure-circle is-pose-transition",
+        (ElementShape::Rect, false) => "figure figure-rect",
+        (ElementShape::Rect, true) => "figure figure-rect is-pose-transition",
     }
 }
 
@@ -81,6 +86,14 @@ struct FigureNode {
     label_text: String,
     /// The portrait picture, when the figure has one, and the media name it shows.
     portrait: Option<(Element, String)>,
+    /// Server-supplied presentational mood token last written to `data-mood`.
+    mood: Option<String>,
+    /// Server-supplied presentational speaking flag last written to `data-speaking`.
+    speaking: bool,
+    /// Whether the `is-pose-transition` class is currently present on `element`.
+    pose_transition: bool,
+    /// Monotonic counter written to `data-pose-tick` on each in-place pose image swap.
+    pose_tick: u64,
     /// The frame this figure was last found in, so figures that are gone can be told.
     frame: u64,
 }
@@ -126,7 +139,7 @@ impl Figures {
 }
 
 fn new_figure(document: &Document, item: &ElementView, frame: u64) -> Result<FigureNode, JsValue> {
-    let element = element(document, "div", figure_class(item.shape))?;
+    let element = element(document, "div", figure_class(item.shape, false))?;
     element.set_attribute("data-id", &item.id)?;
     let turn = first_turn(item);
     set_style(&element, &figure_style(item, turn))?;
@@ -143,15 +156,49 @@ fn new_figure(document: &Document, item: &ElementView, frame: u64) -> Result<Fig
         kind: item.kind.clone(),
         label_text: item.label.clone(),
         portrait: None,
+        mood: None,
+        speaking: false,
+        pose_transition: false,
+        pose_tick: 0,
         frame,
     };
     sync_portrait(document, &mut node, item)?;
+    sync_visual_state(&mut node, item)?;
     Ok(node)
+}
+
+/// Forwards server-supplied presentational visual metadata (`data-mood`, `data-speaking`) onto
+/// the figure element when changed, skipping DOM writes on unchanged frames.
+fn sync_visual_state(node: &mut FigureNode, item: &ElementView) -> Result<(), JsValue> {
+    let wanted_mood = figure_mood(item);
+    if node.mood.as_deref() != wanted_mood {
+        match wanted_mood {
+            Some(mood) => {
+                node.element.set_attribute("data-mood", mood)?;
+                node.mood = Some(mood.to_owned());
+            }
+            None => {
+                node.element.remove_attribute("data-mood")?;
+                node.mood = None;
+            }
+        }
+    }
+    let wanted_speaking = figure_speaking(item);
+    if node.speaking != wanted_speaking {
+        if wanted_speaking {
+            node.element.set_attribute("data-speaking", "true")?;
+        } else {
+            node.element.remove_attribute("data-speaking")?;
+        }
+        node.speaking = wanted_speaking;
+    }
+    Ok(())
 }
 
 /// Draws the figure's portrait, when it has one, as a picture filling the figure. A portrait that
 /// is not a picture of a known type is left out, so a figure never shows a broken image. The
-/// picture is kept as a known child, so no query finds it again.
+/// picture is kept as a known child, so pose swaps update `src` in place without recreating the
+/// figure or its image element.
 fn sync_portrait(
     document: &Document,
     node: &mut FigureNode,
@@ -187,7 +234,8 @@ fn sync_portrait(
 }
 
 /// Brings an existing figure up to date without replacing it, so the browser can glide it from
-/// where it was to where it is now. Only what differs is written.
+/// where it was to where it is now and swap emotional/talking pose images in place. Only what
+/// differs is written.
 fn update_figure(
     document: &Document,
     node: &mut FigureNode,
@@ -196,17 +244,22 @@ fn update_figure(
 ) -> Result<(), JsValue> {
     node.frame = frame;
     let turn = next_turn(node.turn, item.rotation_degrees);
-    if !node.look.matches(item, turn) {
+    let next_look = FigureLook::of(item, turn);
+    let style_changed = !node.look.matches(item, turn);
+    let pose_changed = figure_pose_changed(&node.look, &next_look);
+    if style_changed {
         set_style(&node.element, &figure_style(item, turn))?;
         if node.turn != turn {
             set_style(&node.label, &label_style(turn))?;
         }
-        node.look = FigureLook::of(item, turn);
         node.turn = turn;
+    }
+    if style_changed || pose_changed {
+        node.look = next_look;
     }
     if node.shape != item.shape {
         node.element
-            .set_attribute("class", figure_class(item.shape))?;
+            .set_attribute("class", figure_class(item.shape, node.pose_transition))?;
         node.shape = item.shape;
     }
     if node.kind != item.kind {
@@ -216,9 +269,31 @@ fn update_figure(
     }
     if node.label_text != item.label {
         node.label.set_text_content(Some(&item.label));
+        if let Some((image, _)) = &node.portrait {
+            image.set_attribute("alt", &item.label)?;
+        }
         node.label_text.clone_from(&item.label);
     }
-    sync_portrait(document, node, item)
+    sync_portrait(document, node, item)?;
+    sync_visual_state(node, item)?;
+    if pose_changed {
+        if node.portrait.is_some() {
+            node.pose_tick = node.pose_tick.wrapping_add(1);
+            node.element
+                .set_attribute("data-pose-tick", &node.pose_tick.to_string())?;
+            if !node.pose_transition {
+                node.pose_transition = true;
+                node.element
+                    .set_attribute("class", figure_class(node.shape, true))?;
+            }
+        } else if node.pose_transition {
+            node.pose_transition = false;
+            node.element
+                .set_attribute("class", figure_class(node.shape, false))?;
+            node.element.remove_attribute("data-pose-tick")?;
+        }
+    }
+    Ok(())
 }
 
 /// What the page keeps of the shared screen between draws.

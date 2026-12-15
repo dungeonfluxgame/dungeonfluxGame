@@ -117,6 +117,12 @@ pub const PLAY_LOOK_LOCK: &str = "/play/look/lock";
 pub const PLAY_LOOK_REOPEN: &str = "/play/look/reopen";
 /// Generate missing reference sheet and profile photos for the seat's hero (POST `LookPackAsk`).
 pub const PLAY_LOOK_PACK: &str = "/play/look/pack";
+/// Streams the seat's locked hero 3D model binary (GET, `model/gltf-binary`).
+pub const MODEL_3D_GLB: &str = "/play/look/model-3d/glb";
+/// Retries async 3D hero model generation for the seat's locked hero (POST).
+pub const MODEL_3D_RETRY: &str = "/play/look/model-3d/retry";
+/// Returns the seat's locked hero expression manifest (GET, `ExpressionManifest`).
+pub const EXPRESSIONS: &str = "/play/look/expressions";
 /// The seat's hero build (GET, a `pages::creation::CreationView`).
 pub const PLAY_CREATION: &str = "/play/creation";
 /// Set and clear picks, then the rest is filled ("random unless chosen"); with nothing in it, it

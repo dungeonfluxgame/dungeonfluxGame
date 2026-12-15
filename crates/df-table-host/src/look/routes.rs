@@ -14,8 +14,9 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
-use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -25,9 +26,9 @@ use df_playground::look::wire::{
     LookRollAsk, LookStartAsk, LookVersionAsk,
 };
 use df_playground::path::{
-    PLAY_LOOK, PLAY_LOOK_AGAIN, PLAY_LOOK_CONTROLS, PLAY_LOOK_DETAILS, PLAY_LOOK_DISCARD,
-    PLAY_LOOK_KEEP, PLAY_LOOK_LOCK, PLAY_LOOK_PACK, PLAY_LOOK_REFINE, PLAY_LOOK_REOPEN,
-    PLAY_LOOK_ROLL, PLAY_LOOK_START,
+    EXPRESSIONS, MODEL_3D_GLB, MODEL_3D_RETRY, PLAY_LOOK, PLAY_LOOK_AGAIN, PLAY_LOOK_CONTROLS,
+    PLAY_LOOK_DETAILS, PLAY_LOOK_DISCARD, PLAY_LOOK_KEEP, PLAY_LOOK_LOCK, PLAY_LOOK_PACK,
+    PLAY_LOOK_REFINE, PLAY_LOOK_REOPEN, PLAY_LOOK_ROLL, PLAY_LOOK_START,
 };
 
 use super::LookStudio;
@@ -35,7 +36,8 @@ use super::request::{
     CharacterSheet, HeroBind, HeroQuery, LookError, PoseCandidatesAsk, PoseChoose, ReferenceQuery,
 };
 use crate::blocking::run_tracked;
-use crate::creation::model_3d::{HeroModelPipeline, HeroModelStatusRecord};
+use crate::creation::expressions::{ExpressionManifest, HeroExpressionPipeline, hero_actor_key};
+use crate::creation::model_3d::{HeroModelPipeline, HeroModelStatusRecord, hero_glb_path};
 use crate::dev_http::{parse_body, read_query, reply};
 use crate::imagegen::ImageGenerator;
 #[cfg(feature = "dev-surfaces")]
@@ -79,6 +81,12 @@ struct Model3dQuery {
 struct Model3dStatusReply {
     hero_id: u64,
     record: Option<HeroModelStatusRecord>,
+}
+
+#[derive(Serialize)]
+struct Model3dRetryReply {
+    hero_id: u64,
+    outcome: &'static str,
 }
 
 /// The studio the services started, or `StudioClosed`.
@@ -369,6 +377,91 @@ async fn model_3d_status(
     answer(&state, "model_3d_status", result)
 }
 
+async fn locked_seat_hero(state: &AppState, seat: u64) -> Result<u64, LookError> {
+    let mut open = state.seats().open().await?;
+    let books = open.books();
+    let record = books
+        .record_at(seat)
+        .ok_or(crate::seat::request::SeatError::UnknownSeat { seat })?;
+    let hero = record.hero.ok_or(LookError::NoHero { seat })?;
+    let found = books
+        .hero(hero)
+        .ok_or(crate::seat::request::SeatError::UnknownHero { hero })?;
+    if !found.locked {
+        return Err(LookError::NoHero { seat });
+    }
+    Ok(hero)
+}
+
+async fn model_3d_glb(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let hero_result = async {
+        let caller = seat_of(&state, &headers).await?;
+        still_holds(&state, &caller.1, caller.0).await?;
+        let hero = locked_seat_hero(&state, caller.0).await?;
+        delivered(&state, caller, false, Ok(hero)).await
+    }
+    .await;
+    let hero = match hero_result {
+        Ok(hero) => hero,
+        Err(error) => return answer::<()>(state.as_ref(), "model_3d_glb", Err(error)),
+    };
+    let path = hero_glb_path(state.players_dir(), hero);
+    let bytes = match tokio::task::spawn_blocking(move || std::fs::read(&path)).await {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        Ok(Err(_)) | Err(_) => {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    let mut response = (StatusCode::OK, bytes).into_response();
+    let response_headers = response.headers_mut();
+    response_headers.insert(CONTENT_TYPE, HeaderValue::from_static("model/gltf-binary"));
+    response_headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+    response
+}
+
+async fn model_3d_retry(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let result = async {
+        let caller = seat_of(&state, &headers).await?;
+        still_holds(&state, &caller.1, caller.0).await?;
+        let seat = caller.0;
+        if let Ok(engine) = state.engine() {
+            crate::seat::table::withheld_gate(engine, seat, false).await?;
+        }
+        let hero = locked_seat_hero(&state, seat).await?;
+        let outcome = studio(&state)?.retry_model_3d(&state, seat, hero).await;
+        delivered(
+            &state,
+            caller,
+            true,
+            Ok(Model3dRetryReply {
+                hero_id: hero,
+                outcome: outcome.key(),
+            }),
+        )
+        .await
+    }
+    .await;
+    answer(&state, "model_3d_retry", result)
+}
+
+async fn expressions_manifest(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let result = async {
+        let caller = seat_of(&state, &headers).await?;
+        still_holds(&state, &caller.1, caller.0).await?;
+        let hero = locked_seat_hero(&state, caller.0).await?;
+        let manifest = studio(&state)?
+            .expressions_manifest(&state, hero)
+            .await
+            .unwrap_or_else(|| ExpressionManifest::pending(hero_actor_key(hero), ""));
+        delivered(&state, caller, false, Ok(manifest)).await
+    }
+    .await;
+    answer(&state, "expressions", result)
+}
+
 async fn start(
     studio: Arc<LookStudio>,
     state: Arc<AppState>,
@@ -544,6 +637,9 @@ pub(crate) fn player_router(state: Arc<AppState>) -> Router {
                 },
             ),
         )
+        .route(MODEL_3D_GLB, get(model_3d_glb))
+        .route(MODEL_3D_RETRY, post(model_3d_retry))
+        .route(EXPRESSIONS, get(expressions_manifest))
         .route(
             PLAY_LOOK_ROLL,
             post(
@@ -576,8 +672,13 @@ pub(crate) fn start_studio(app: &Arc<AppState>) {
             crate::creation::rig_fit::rig_fit_advisor_from_environment(Arc::clone(&text)),
         ),
     );
+    let expressions = Arc::new(HeroExpressionPipeline::from_environment(Arc::clone(
+        &generator,
+    )));
     app.set_look(Arc::new(
-        LookStudio::new(generator, Arc::clone(&text)).with_model_3d(model_3d),
+        LookStudio::new(generator, Arc::clone(&text))
+            .with_model_3d(model_3d)
+            .with_expressions(expressions),
     ));
     let speech =
         crate::speech::Speech::from_environment(Arc::clone(app)).with_text(Arc::clone(&text));

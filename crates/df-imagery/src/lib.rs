@@ -153,6 +153,8 @@ pub mod identity_question;
 
 pub mod oneshot_segment;
 
+pub mod expression_strip;
+
 pub mod sheet_view;
 
 pub mod publication;

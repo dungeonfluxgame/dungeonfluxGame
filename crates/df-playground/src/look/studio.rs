@@ -77,6 +77,10 @@ pub enum LookTap {
     Done,
     /// Play the locked-in hero at the seat: to the lobby in one tap.
     TakeSeat(u64),
+    /// Open or download the locked-in hero's 3D GLB figure (`crate::path::MODEL_3D_GLB`).
+    PreviewModel3d(String),
+    /// Retry 3D figure generation for the locked-in hero (`crate::path::MODEL_3D_RETRY`).
+    RetryModel3d,
 }
 
 impl LookTap {
@@ -100,6 +104,8 @@ impl LookTap {
             Self::ToggleActions => "actions".to_owned(),
             Self::Done => "done".to_owned(),
             Self::TakeSeat(hero) => format!("take-seat:{hero}"),
+            Self::PreviewModel3d(path) => format!("model-3d-preview:{path}"),
+            Self::RetryModel3d => "model-3d-retry".to_owned(),
             Self::View(picture) => format!("view:{picture}"),
             Self::ViewNext => "view-next".to_owned(),
             Self::ViewPrevious => "view-previous".to_owned(),
@@ -136,6 +142,10 @@ impl LookTap {
             ("actions", "") => Some(Self::ToggleActions),
             ("done", "") => Some(Self::Done),
             ("take-seat", hero) => hero.parse().ok().map(Self::TakeSeat),
+            ("model-3d-preview", path) if !path.is_empty() => {
+                Some(Self::PreviewModel3d(path.to_owned()))
+            }
+            ("model-3d-retry", "") => Some(Self::RetryModel3d),
             ("view", picture) if !picture.is_empty() => Some(Self::View(picture.to_owned())),
             ("view-next", "") => Some(Self::ViewNext),
             ("view-previous", "") => Some(Self::ViewPrevious),
@@ -209,10 +219,13 @@ fn no_picture_block(studio: &LookStudioView) -> Option<Block> {
     })
 }
 
-/// Where the hero's 3D figure stands, as the host tells it, in one line; none when it tells of
-/// no figure.
-fn model_block(studio: &LookStudioView) -> Option<Block> {
-    let text = match studio.model? {
+/// Where the hero's 3D figure stands, as the host tells it, in one line plus any ready preview or
+/// retry action; empty when the host tells of no figure.
+fn model_block(studio: &LookStudioView, free: bool) -> Vec<Block> {
+    let Some(stage) = studio.model else {
+        return Vec::new();
+    };
+    let text = match stage {
         HeroModelStage::Generating => "Making your hero's 3D figure for battle...",
         HeroModelStage::Rigging => "Giving your hero's 3D figure a skeleton...",
         HeroModelStage::FittingRig => "Fitting your hero's skeleton...",
@@ -240,9 +253,44 @@ fn model_block(studio: &LookStudioView) -> Option<Block> {
              battle."
         }
     };
-    Some(Block::Paragraph {
+    let mut blocks = vec![Block::Paragraph {
         text: text.to_owned(),
-    })
+    }];
+    match stage {
+        HeroModelStage::Ready {
+            fit:
+                None
+                | Some(HeroModelFit::Fitted)
+                | Some(HeroModelFit::Advised)
+                | Some(HeroModelFit::FittedWithWarnings),
+        } => {
+            let preview = LookTap::PreviewModel3d(crate::path::MODEL_3D_GLB.to_owned());
+            blocks.push(Block::Buttons {
+                buttons: vec![button(
+                    "Preview 3D Figure",
+                    ButtonKind::Secondary,
+                    free.then_some(&preview),
+                )],
+            });
+        }
+        HeroModelStage::Failed
+        | HeroModelStage::Ready {
+            fit: Some(HeroModelFit::FellBack),
+        } => {
+            blocks.push(Block::Buttons {
+                buttons: vec![button(
+                    "Retry 3D Figure",
+                    ButtonKind::Secondary,
+                    free.then_some(&LookTap::RetryModel3d),
+                )],
+            });
+        }
+        HeroModelStage::Generating
+        | HeroModelStage::Rigging
+        | HeroModelStage::FittingRig
+        | HeroModelStage::AdvisingRigFit => {}
+    }
+    blocks
 }
 
 /// Why a picture button is off, in a few words: the host decided no picture can be made.
@@ -941,7 +989,7 @@ impl LookPage {
             }]
             .into_iter()
             .chain(pair)
-            .chain(model_block(studio))
+            .chain(model_block(studio, !self.sending))
             .chain(self.notice_block())
             .collect(),
             buttons: match studio.lock.as_ref() {
