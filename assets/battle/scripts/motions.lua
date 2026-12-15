@@ -202,6 +202,7 @@ local function varied(history, actor, class, list, extra, release)
         if take then
             local entry = copy(item.spec, extra)
             entry.variation, entry.priority, entry.delay_ms = take, nil, delay or entry.delay_ms
+            entry.sfx, entry.vfx = nil, nil
             local played = host.motion.play(actor, entry)
             if played then
                 used[info.clip] = { seq = extra.event, take = played.variation, uses = item.uses + 1,
@@ -446,7 +447,8 @@ function HANDLERS.condition_added(seq, payload, _, history)
     if target.health and (target.health.hp or 0) <= 0 and cond == "unconscious" then return end
     local drops = choreography.resolve_condition_drop(seq, cond)
     if #drops > 0 then
-        varied(history, who, host.motion.weapon_class(who), drops, { event = seq, target = payload.source })
+        local src = payload.source and view_of(payload.source) and payload.source or nil
+        varied(history, who, host.motion.weapon_class(who), drops, { event = seq, target = src })
     end
 end
 

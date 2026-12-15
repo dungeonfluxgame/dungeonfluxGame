@@ -183,6 +183,28 @@ function M.attack(ctx, view, action)
     return true
 end
 
+-- Free-hand count when tracked, or nil for legacy fixtures that omit hands.
+local function free_hands_of(view)
+    if view.res.free_hands ~= nil then return view.res.free_hands end
+    if view.stats.free_hands ~= nil then return view.stats.free_hands end
+    if view.res.hands_full == true or view.stats.hands_full == true then return 0 end
+    return nil
+end
+
+-- SRD 5.2.1 p. 190 (Unarmed Strike: Grapple): requires at least one free hand not already
+-- holding another grappled creature.
+local function has_free_hand_to_grapple(ctx, view)
+    local hands = free_hands_of(view)
+    if hands == nil then return true end
+    local holding = 0
+    for _, other in ipairs(state.all(ctx)) do
+        if not other.conditions.dead and conditions.from(other, "grappled", view.id) then
+            holding = holding + 1
+        end
+    end
+    return holding < hands
+end
+
 -- Grapple or Shove with an Unarmed Strike (p. 190): the target makes a Strength or Dexterity save
 -- (its better bonus) against 8 + STR modifier + PB; it must be no more than one size larger.
 local function unarmed_option(ctx, view, action, option, opts)
@@ -194,7 +216,10 @@ local function unarmed_option(ctx, view, action, option, opts)
     if (util.SIZE_RANK[target.info.size] or 2) > (util.SIZE_RANK[view.info.size] or 2) + 1 then
         return false, "target_too_large"
     end
-    if option == "grapple" and conditions.from(target, "grappled", view.id) then return false, "already_grappled" end
+    if option == "grapple" then
+        if conditions.from(target, "grappled", view.id) then return false, "already_grappled" end
+        if not has_free_hand_to_grapple(ctx, view) then return false, "no_free_hand" end
+    end
     -- `opts.free`: a feature's effect within an attack it already paid for (Grappler's Punch and Grab).
     if not (opts and opts.free) then
         local economy, why = attack_economy(view, entry)
@@ -225,13 +250,13 @@ function M.shove(ctx, view, action) return unarmed_option(ctx, view, action, "sh
 function M.escape(ctx, view, action)
     local entry = view.conditions.grappled
     if not entry then return false, "not_grappled" end
-    if not has(view, "action") then return false, "no_action" end
-    spend(view, "action")
     local instance = entry.instances[1]
     if action.source then
         instance = conditions.from(view, "grappled", action.source)
         if not instance then return false, "not_grappled_by" end
     end
+    if not has(view, "action") then return false, "no_action" end
+    spend(view, "action")
     local athletics = stats_mod.check_bonus(view.stats, "str", "athletics")
     local acrobatics = stats_mod.check_bonus(view.stats, "dex", "acrobatics")
     local check = athletics >= acrobatics and saves.check(ctx, view, "str", "athletics", instance.dc, { reason = "escape" })
@@ -347,14 +372,21 @@ function M.wake(ctx, view, action)
     return true
 end
 
--- Whether `view` is out of every enemy's sight or behind Three-Quarters or Total Cover from it.
+-- Whether `view` meets SRD 5.2.1 p. 183 Hide requirements: Heavily Obscured or behind
+-- Three-Quarters/Total Cover, and out of every enemy's line of sight.
 function M.can_hide(ctx, view)
     if view.conditions.hidden then return false end
     local everyone = state.all(ctx)
     for _, enemy in ipairs(everyone) do
-        if hostile(enemy, view) and not conditions.incapacitated(enemy) and sight.can_see(ctx, enemy, view) then
+        if hostile(enemy, view) and not enemy.conditions.dead and not enemy.conditions.unconscious then
             local cover = grid.cover(ctx, enemy, view, everyone)
-            if grid.COVER_RANK[cover] < grid.COVER_RANK.three_quarters then return false end
+            local covered = (grid.COVER_RANK[cover] or 0) >= grid.COVER_RANK.three_quarters
+            local obscured = sight.obscured(ctx, view) or sight.obscured_between(ctx, enemy, view)
+                or sight.lighting() == "darkness"
+            local obscured_from = obscured and not sight.can_see(ctx, enemy, view)
+            if not covered and not obscured_from then
+                return false
+            end
         end
     end
     return true
@@ -431,7 +463,7 @@ function M.detach(ctx, view, action)
     return true
 end
 
--- What an Incapacitated creature may still do (p. 183): move.
+-- What an Incapacitated creature may still do (p. 184): move, stand, and drop prone (when Speed > 0, p. 14).
 M.WHILE_INCAPACITATED = { move = true, stand = true, drop_prone = true }
 
 M.HANDLERS = {
@@ -494,7 +526,7 @@ local function attack_options(ctx, view, out)
                 end
                 if economy and entry.id == "unarmed_strike" and attack.check(ctx, view, entry, target, "melee")
                     and (util.SIZE_RANK[target.info.size] or 2) <= (util.SIZE_RANK[view.info.size] or 2) + 1 then
-                    if not conditions.from(target, "grappled", view.id) then
+                    if not conditions.from(target, "grappled", view.id) and has_free_hand_to_grapple(ctx, view) then
                         out[#out + 1] = { kind = "grapple", target = target.id }
                     end
                     out[#out + 1] = { kind = "shove", target = target.id, shove = "prone" }
@@ -531,7 +563,10 @@ function M.legal(ctx, view)
     if view.conditions.prone and movement.speed(view) > 0 and movement.speed(view) // 2 <= movement.remaining(view) then
         out[#out + 1] = { kind = "stand" }
     end
-    -- Incapacitated (p. 183): no action, Bonus Action or Reaction; it may still move.
+    if not view.conditions.prone and movement.speed(view) > 0 then
+        out[#out + 1] = { kind = "drop_prone" }
+    end
+    -- Incapacitated (p. 184): no action, Bonus Action or Reaction; it may still move and drop prone.
     if conditions.incapacitated(view) then
         out[#out + 1] = { kind = "end_turn" }
         return out
@@ -564,6 +599,14 @@ function M.legal(ctx, view)
                     out[#out + 1] = { kind = "help", target = other.id }
                 elseif death.dying(other) or other.conditions.knocked_out then
                     out[#out + 1] = { kind = "stabilize", target = other.id }
+                else
+                    local asleep = false
+                    for _, cname in ipairs({ "unconscious", "incapacitated" }) do
+                        for _, inst in ipairs(other.conditions[cname] and other.conditions[cname].instances or {}) do
+                            if inst.spell == "sleep" then asleep = true end
+                        end
+                    end
+                    if asleep then out[#out + 1] = { kind = "wake", target = other.id } end
                 end
             end
         end

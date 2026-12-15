@@ -1879,11 +1879,16 @@ function M.move_mark(ctx, caster, action)
     local spell = data.hunters_mark
     local concentrating = caster.conditions.concentrating
     if not concentrating or concentrating.instances[1].spell ~= "hunters_mark" then return false, "no_mark" end
+    local found_down = false
     for _, other in ipairs(state.all(ctx)) do
-        if conditions.from(other, spell.mark, caster.id) and other.health.hp > 0 and not other.conditions.dead then
-            return false, "mark_holds"
+        if conditions.from(other, spell.mark, caster.id) then
+            if other.health.hp > 0 and not other.conditions.dead then
+                return false, "mark_holds"
+            end
+            found_down = true
         end
     end
+    if not found_down then return false, "mark_not_dropped" end
     if (caster.res.bonus_action or 0) <= 0 then return false, "no_bonus_action" end
     if conditions.incapacitated(caster) then return false, "incapacitated" end
     local target = action.target and state.get(ctx, action.target)
@@ -1904,9 +1909,14 @@ function M.move_mark_options(ctx, caster)
     if (caster.res.bonus_action or 0) <= 0 then return out end
     local concentrating = caster.conditions.concentrating
     if not concentrating or concentrating.instances[1].spell ~= "hunters_mark" then return out end
+    local found_down = false
     for _, other in ipairs(state.all(ctx)) do
-        if conditions.from(other, "hunters_mark", caster.id) and other.health.hp > 0 then return out end
+        if conditions.from(other, "hunters_mark", caster.id) then
+            if other.health.hp > 0 and not other.conditions.dead then return out end
+            found_down = true
+        end
     end
+    if not found_down then return out end
     for _, other in ipairs(state.all(ctx)) do
         if valid_target(ctx, caster, data.hunters_mark, other) then
             out[#out + 1] = { kind = "move_mark", target = other.id, bonus_action = true }

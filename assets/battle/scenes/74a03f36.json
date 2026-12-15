@@ -64,25 +64,25 @@
       "post": {
         "tilt_shift": {
           "enabled": true,
-          "centre": 0.55,
-          "height": 0.22,
-          "feather": 0.15,
-          "blur_px": 10,
+          "centre": 0.52,
+          "height": 0.34,
+          "feather": 0.18,
+          "blur_px": 5,
           "angle_deg": 0,
-          "saturation": 1.15
+          "saturation": 1.12
         },
         "patina": {
           "enabled": true,
-          "dust": 0.24,
-          "dust_px": 6.0,
-          "rays": 0.23,
+          "dust": 0.14,
+          "dust_px": 5.0,
+          "rays": 0.28,
           "sun": [
             -0.45,
             0.8,
             -0.4
           ],
-          "grain": 0.025,
-          "vignette": 0.16,
+          "grain": 0.02,
+          "vignette": 0.12,
           "edge_tint": [
             1,
             0.97,
@@ -94,9 +94,9 @@
       "camera": {
         "follow": {
           "enabled": true,
-          "glide_s": 0.8,
-          "resume_s": 4,
-          "margin_m": 1.5
+          "glide_s": 0.52,
+          "resume_s": 2.5,
+          "margin_m": 0.85
         }
       },
       "outdoors": true
@@ -123,10 +123,10 @@
         "TacticalCamera": {
           "mode": "overhead_tilt",
           "look_at": "grid_center",
-          "pitch_deg": 40,
+          "pitch_deg": 32,
           "yaw_deg": 0,
-          "distance_squares": 14,
-          "fov_deg": 45,
+          "distance_squares": 9,
+          "fov_deg": 42,
           "follow_active": true
         }
       }

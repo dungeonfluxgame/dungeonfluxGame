@@ -505,8 +505,10 @@ function M.stand(ctx, view)
     return true
 end
 
+-- Dropping Prone (p. 14): free (no action or Speed spent), but forbidden at Speed 0.
 function M.drop_prone(ctx, view)
     if view.conditions.prone then return false, "already_prone" end
+    if M.speed(view) == 0 then return false, "speed_zero" end
     conditions.add(ctx, view, "prone", { source = view.id })
     return true
 end

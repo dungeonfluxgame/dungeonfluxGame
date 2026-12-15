@@ -89,7 +89,7 @@ H.test("Incapacitated: no actions, Concentration ends, but it may still move (p.
     t.eq(H.view("hero").conditions.concentrating, nil)
     local kinds = {}
     for _, action in ipairs(rules.legal_actions("hero")) do kinds[action.kind] = true end
-    t.eq(kinds, { move = true, end_turn = true })
+    t.eq(kinds, { move = true, drop_prone = true, end_turn = true })
     local _, reason = rules.apply("hero", { kind = "dodge" })
     t.eq(reason, "incapacitated")
     t.ok(rules.apply("hero", { kind = "move", path = { { col = 5, row = 6 } } }))

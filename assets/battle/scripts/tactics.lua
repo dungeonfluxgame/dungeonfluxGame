@@ -726,8 +726,33 @@ local function choose_action(id, actions, world, ctx)
     local hurt = me.hp <= me.max / 2
     local near_death = me.hp <= me.max / 4
 
+    -- Prone: stand up first so attacks are not at Disadvantage (unless we intentionally dropped
+    -- prone this turn against ranged fire).
     local stand = has(actions, "stand")
-    if stand then return stand end
+    if stand and not ctx.dropped_prone then return stand end
+
+    -- Detach a hostile attached creature (e.g. Stirge) from self or an adjacent ally; never
+    -- pull an allied attached creature off an enemy.
+    for _, offer in ipairs(by_kind(actions, "detach")) do
+        local attached = world.by_id[offer.target]
+        if attached and attached.side ~= me.side then return offer end
+    end
+
+    -- Shake an adjacent sleeping ally awake (SRD 5.2.1 p. 163).
+    local wake = has(actions, "wake")
+    if wake then return wake end
+
+    -- Move Hunter's Mark onto the weakest standing foe before attacking (Bonus Action, p. 141).
+    do
+        local best_mark, best_hp
+        for _, offer in ipairs(actions) do
+            local foe = offer.kind == "move_mark" and world.by_id[offer.target]
+            if foe and foe.side ~= me.side and standing(foe) and (best_hp == nil or foe.hp < best_hp) then
+                best_mark, best_hp = offer, foe.hp
+            end
+        end
+        if best_mark then return best_mark end
+    end
 
     if world.warband then
         local move = require("warband").position(me, live_foes, actions, ctx)
@@ -841,7 +866,8 @@ local function choose_action(id, actions, world, ctx)
 
     local moves = by_kind(actions, "move")
     local disengage = has(actions, "disengage")
-    local dash = has(actions, "dash")
+    -- Prefer Bonus Action Dash (Nimble Escape / Cunning Action) so the Action stays free to attack.
+    local dash = has_bonus(actions, "dash") or has(actions, "dash")
 
     -- A live spell token (Spiritual Weapon, Arcane Sword, Arcane Hand ...) is commanded every turn
     -- it can be: the weakest foe it reaches (the one it can finish) is struck.
@@ -880,19 +906,27 @@ local function choose_action(id, actions, world, ctx)
 
     -- Surrounded and badly hurt: Dodge (attacks against it have Disadvantage) before anything else.
     local dodge = has(actions, "dodge")
-    if dodge and me.side == "heroes" and not ctx.attacked and me.hp <= me.max * 0.35 then
+    if dodge and not ctx.attacked and me.hp <= me.max * 0.35 then
         local beside = 0
         for _, foe in ipairs(live_foes) do if distance_ft(me, foe) <= SQUARE_FT then beside = beside + 1 end end
         if beside >= 2 then return dodge end
     end
 
-    -- A weak attacker (no attack worth much) Helps an ally who is fighting the same foe.
+    -- Grappled ranged/caster or near-death combatant attempts to Escape the grapple (p. 182).
+    local escape = has(actions, "escape")
+    if escape and not ctx.attacked and (is_ranged_foe_early(me) or near_death or #attacks == 0) then
+        return escape
+    end
+
+    -- A weak or disadvantaged attacker Helps an ally who is fighting the same foe (p. 183).
     if not ctx.attacked then
         local mine = 0
+        local all_disadv = #attacks > 0
         for _, a in ipairs(attacks) do
             mine = math.max(mine, average_damage(first(a.damage_avg, find_weapon(me, a).damage_avg, a.damage)))
+            if not a.disadvantage then all_disadv = false end
         end
-        if mine < 5 then
+        if mine < 6 or all_disadv then
             for _, offer in ipairs(by_kind(actions, "help")) do
                 local foe = world.by_id[offer.target]
                 for _, ally in ipairs(world.list) do
@@ -900,6 +934,45 @@ local function choose_action(id, actions, world, ctx)
                         and distance_ft(ally, foe) <= SQUARE_FT then
                         for _, shot in ipairs(ally.stats.attacks or {}) do
                             if (shot.damage_avg or 0) >= 6 then return offer end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- A strong martial fighter uses Shove Prone (SRD 5.2.1 p. 190) against a high-AC standing foe
+    -- (AC >= 18) or when attacks are disadvantaged (unless it already wields a Topple/Vex weapon),
+    -- or Shove Push to peel a foe off a squishy/hurt ally.
+    if not ctx.shoved and not ctx.attacked and (me.stats.abilities and (me.stats.abilities.str or 10) >= 14) and melee_build(me) then
+        local has_mastery_setup = false
+        local all_disadv = #attacks > 0
+        for _, a in ipairs(attacks) do
+            local m = find_weapon(me, a).mastery
+            if m == "topple" or m == "vex" then has_mastery_setup = true end
+            if not a.disadvantage then all_disadv = false end
+        end
+        local extra = (me.stats.attacks_per_action or 1) >= 2
+        for _, offer in ipairs(by_kind(actions, "shove")) do
+            local foe = world.by_id[offer.target]
+            if foe and standing(foe) then
+                if offer.shove == "prone" and not foe.conditions.prone and not has_mastery_setup
+                    and ((foe.ac or 10) >= 18 or all_disadv or #attacks == 0) then
+                    local ally_beside = false
+                    for _, ally in ipairs(world.list) do
+                        if ally.side == me.side and ally.id ~= me.id and standing(ally)
+                            and distance_ft(ally, foe) <= SQUARE_FT then
+                            ally_beside = true
+                            break
+                        end
+                    end
+                    if extra or ally_beside then return offer end
+                elseif offer.shove == "push" then
+                    for _, ally in ipairs(world.list) do
+                        if ally.side == me.side and ally.id ~= me.id and standing(ally)
+                            and (is_ranged_foe_early(ally) or ally.hp <= ally.max * 0.4)
+                            and distance_ft(ally, foe) <= SQUARE_FT then
+                            return offer
                         end
                     end
                 end
@@ -915,8 +988,31 @@ local function choose_action(id, actions, world, ctx)
         end
     end
 
+    -- If grappling a foe and no attack remains, drag them (half speed, p. 182) toward melee allies.
+    if not ctx.dragged and (ctx.attacked or #attacks == 0) then
+        local best_drag, best_drag_score
+        for _, m in ipairs(moves) do
+            if m.drag and #m.drag > 0 and (m.fall_ft or 0) == 0 then
+                local e = path_end(m)
+                if e then
+                    local score = 0
+                    for _, ally in ipairs(world.list) do
+                        if ally.side == me.side and ally.id ~= me.id and standing(ally) then
+                            local d = distance_ft(e, ally)
+                            if melee_build(ally) then score = score - d else score = score + d end
+                        end
+                    end
+                    if best_drag == nil or score > best_drag_score then
+                        best_drag, best_drag_score = m, score
+                    end
+                end
+            end
+        end
+        if best_drag then return best_drag end
+    end
+
     -- A badly hurt melee fighter beside a foe leaves it with Disengage, then runs.
-    if me.side == "heroes" and adjacent and near_death and #live_foes > 0 and #moves > 0 then
+    if adjacent and near_death and #live_foes > 0 and #moves > 0 then
         local leave = has_bonus(actions, "disengage") or disengage
         if leave and not ctx.disengaged then return leave end
         if ctx.disengaged then
@@ -966,11 +1062,9 @@ local function choose_action(id, actions, world, ctx)
         end
     end
 
-    -- A Rogue with Cunning Action hides (a bonus action) when it can, before it strikes: a hidden
-    -- attacker has Advantage, which is what a Sneak Attack needs.
+    -- Bonus Action Hide (Cunning Action / Nimble Escape) when not adjacent and not already hidden.
     local hide = has_bonus(actions, "hide")
-    if hide and not ctx.hid and not adjacent and not me.conditions.hidden
-        and me.stats.features and me.stats.features.sneak_attack then
+    if hide and not ctx.hid and not adjacent and not me.conditions.hidden then
         return hide
     end
 
@@ -1104,8 +1198,30 @@ local function choose_action(id, actions, world, ctx)
         end
     end
 
-    if me.side == "heroes" and has(actions, "dodge") and #live_foes > 0 and not ctx.attacked then
+    -- Search for a hidden enemy when no visible attack is available (SRD 5.2.1 p. 187).
+    local search = has(actions, "search")
+    if search and not ctx.attacked then
+        return search
+    end
+
+    -- Standard Action Hide when out of reach and hidden cover is available (p. 183).
+    local action_hide = has(actions, "hide")
+    if action_hide and not action_hide.bonus_action and not ctx.hid and not adjacent and not me.conditions.hidden
+        and (me.stats.abilities and (me.stats.abilities.dex or 10) >= 14) then
+        return action_hide
+    end
+
+    if has(actions, "dodge") and #live_foes > 0 and not ctx.attacked then
         return has(actions, "dodge")
+    end
+
+    -- Badly hurt and exposed to ranged foes with no melee foe nearby: drop prone for free
+    -- (SRD 5.2.1 p. 14, Being Prone) so incoming ranged attacks have Disadvantage.
+    local drop_prone = has(actions, "drop_prone")
+    if drop_prone and not adjacent and not ctx.dropped_prone and me.hp <= me.max * 0.35 then
+        for _, foe in ipairs(live_foes) do
+            if is_ranged_foe_early(foe) then return drop_prone end
+        end
     end
     if #live_foes == 0 then return idle("no standing foe") end
     if #moves == 0 then return idle("no move is possible (speed 0, boxed in or no movement left)") end

@@ -37,21 +37,21 @@ M.RULES = {
             -- dodge if no parry clip answers the incoming attack line.
             shield = {
                 { kind = "parry", lead_offset_ms = 0, sfx = "weapon_parry", vfx = "parry_sparks" },
-                { kind = "dodge", lead_offset_ms = -30, sfx = "blade_whoosh", vfx = "none" },
+                { kind = "dodge", lead_offset_ms = 0, sfx = "blade_whoosh", vfx = "none" },
             },
             -- Heavy armored / two-handed fighters favor parrying and blade deflections.
             heavy = {
                 { kind = "parry", lead_offset_ms = 0, sfx = "weapon_parry", vfx = "parry_sparks" },
-                { kind = "dodge", lead_offset_ms = -20, sfx = "blade_whoosh", vfx = "none" },
+                { kind = "dodge", lead_offset_ms = 0, sfx = "blade_whoosh", vfx = "none" },
             },
             -- Light/nimble fighters duck and sidestep first, parrying only if no dodge fits.
             agile = {
-                { kind = "dodge", lead_offset_ms = -35, sfx = "blade_whoosh", vfx = "none" },
+                { kind = "dodge", lead_offset_ms = 0, sfx = "blade_whoosh", vfx = "none" },
                 { kind = "parry", lead_offset_ms = 0, sfx = "weapon_parry", vfx = "parry_sparks" },
             },
             default = {
                 { kind = "parry", lead_offset_ms = 0, sfx = "weapon_parry", vfx = "parry_sparks" },
-                { kind = "dodge", lead_offset_ms = -25, sfx = "blade_whoosh", vfx = "none" },
+                { kind = "dodge", lead_offset_ms = 0, sfx = "blade_whoosh", vfx = "none" },
             },
         },
         hit = {
@@ -128,6 +128,11 @@ function M.resolve_defence(seq, action_kind, blow, defender_view, defender_class
     local profile = M.profile(defender_view)
     local rules = rule_list(kind_key, "miss", profile)
     local pick = (seq * 7919 + math.floor(seq / 7) * 101 + (blow and blow.variation or 0)) % 65521
+    -- For the balanced default profile in melee, occasionally lead with evasion (25%) so
+    -- repeated melee misses showcase both parries and dodges.
+    if kind_key == "melee" and profile == "default" and not ranged and pick % 4 == 0 and #rules >= 2 then
+        rules = { rules[2], rules[1] }
+    end
     local answers = blow and host.motion.answers(defender_class, blow.weapon_class, blow.move, pick) or {}
     local choices = {}
 

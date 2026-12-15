@@ -22,6 +22,7 @@ local function fresh_turn(state, id)
     state.used, state.hid, state.marked, state.inspired, state.flurried = {}, false, false, false, false
     state.last_critical = false
     state.readied = false
+    state.shoved, state.dropped_prone, state.dragged = false, false, false
     state.steps = 0
 end
 
@@ -144,8 +145,11 @@ local function tick()
             end
             if action.kind == "move" then
                 state.moved = true
+                if action.drag then state.dragged = true end
                 if tactics.beside_foe(id, world) then state.left_reach = true end
             end
+            if action.kind == "shove" then state.shoved = true end
+            if action.kind == "drop_prone" then state.dropped_prone = true end
             if action.kind == "dash" then state.dashed = true end
             if action.kind == "ready" then state.readied = true end
             if action.kind == "hide" then state.hid = true end
