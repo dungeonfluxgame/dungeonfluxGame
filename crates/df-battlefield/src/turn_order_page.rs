@@ -224,9 +224,17 @@ impl TurnOrderPanel {
         let _ = self
             .root
             .toggle_attribute_with_force("data-off", !running || battle.initiative.is_empty());
-        let (rows, divider) = tv_ladder(battle);
+        let (mut rows, mut divider) = tv_ladder(battle);
+        // Keep the TV initiative panel compact (Active + Next 5) before computing `extent`
+        // so the navy panel shrinks and hands the freed screen space back to the camera solver.
+        if rows.len() > 6 {
+            rows.truncate(6);
+        }
         // The camera and plate solver should reserve only the occupied part of the ladder.
         let extent = rows.last().map_or(0.0, |row| row.top_vh + row.height_vh);
+        if divider.as_ref().is_some_and(|d| d.top_vh >= extent) {
+            divider = None;
+        }
         let _ = self
             .list
             .style()
@@ -392,9 +400,6 @@ fn fill_row(element: &mut RowElement, row: &LadderRow, index: usize, battle: &Ba
     }
     if row.reaction_used {
         class.push_str(" reacted");
-    }
-    if index >= 6 {
-        class.push_str(" far");
     }
     // The combatant whose turn just ended leaves the top and fades in at its new place rather
     // than sliding through the whole ladder.

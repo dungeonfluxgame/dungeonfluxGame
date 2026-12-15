@@ -1893,9 +1893,12 @@ impl ModelStage {
         let mut new_motion_requests: Vec<MotionFetch> = Vec::new();
         // Pre-select the oldest overdue idle figures past their own refresh interval, strictly
         // excluding active/recovering actors and classifying settled corpses at 500 ms so visible
-        // corpses never starve living visible bystanders. Cap at 3 idle poses per frame so
-        // wide-shot `pose_ms` stays bounded without spiking past the 33.3 ms frame budget.
-        const MAX_IDLE_POSES_PER_FRAME: usize = 3;
+        // corpses never starve living visible bystanders. During active contact/cast exchanges,
+        // drop to 1 idle pose per frame so hero close-ups never stall on background posing.
+        let live_exchange = figures.iter().any(|f| {
+            f.contact.is_some() || f.incoming_blow.is_some() || f.cast_release_ms.is_some()
+        });
+        let max_idle_poses_per_frame: usize = if live_exchange { 1 } else { 3 };
         let mut overdue_idle: Vec<(bool, f64, String)> = old_drawn
             .iter()
             .filter_map(|(id, old)| {
@@ -1912,7 +1915,6 @@ impl ModelStage {
                 (age >= min_gap).then(|| (!live_visible, old.posed_at_ms, id.clone()))
             })
             .collect();
-        let max_idle_poses_per_frame = MAX_IDLE_POSES_PER_FRAME;
         overdue_idle.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
         let idle_refresh_allow: Vec<String> = overdue_idle
             .into_iter()
@@ -4870,7 +4872,9 @@ impl ModelStage {
             }
             return;
         }
-        if self.aa_mode() == AaMode::Off {
+        // In large crowd battles (> 6 figures), use the single-pass model pipeline instead of
+        // 4x MSAA + full second motion redraw to stay comfortably inside the 33.3 ms frame budget.
+        if self.aa_mode() == AaMode::Off || self.drawn.len() > 6 {
             self.layer = None;
             let mut pass = begin_scene_pass(encoder, "battlefield models", targets);
             pass.set_pipeline(&self.pipeline);
@@ -4952,7 +4956,12 @@ impl ModelStage {
 
     /// The shadow pass uses only the position, joint and weight streams.
     pub(crate) fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>) {
-        for state in self.drawn.values().filter(|s| s.in_take) {
+        let crowd = self.drawn.len() > 6;
+        for state in self
+            .drawn
+            .values()
+            .filter(|s| s.in_take && (!crowd || s.visible))
+        {
             let Some(Slot::Ready(character)) = self.characters.get(&state.character) else {
                 continue;
             };

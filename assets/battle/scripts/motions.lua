@@ -165,13 +165,18 @@ end
 -- prefer priority first so immobilizing conditions keep their canonical stance while still
 -- varying takes). At the boundary between shuffles, avoid the move just played.
 local function choose(candidates, last, key)
+    local has_loop = false
+    for _, item in ipairs(candidates) do
+        if item.spec.loop then has_loop = true; break end
+    end
     local pool, fewest, priority = {}, math.huge, math.huge
     for i, item in ipairs(candidates) do
-        if #candidates == 1 or not item.previous or item.previous.seq ~= last then
+        local keep = has_loop or #candidates == 1 or not item.previous or item.previous.seq ~= last
+        if keep then
             local rank = item.spec.priority or 1
-            local better = item.spec.loop
+            local better = has_loop
                 and (rank < priority or (rank == priority and item.uses < fewest))
-                or (not item.spec.loop and (item.uses < fewest or (item.uses == fewest and rank < priority)))
+                or (not has_loop and (item.uses < fewest or (item.uses == fewest and rank < priority)))
             if better then
                 pool, fewest, priority = {}, item.uses, rank
             end

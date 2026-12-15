@@ -241,12 +241,12 @@ impl SplatLevel {
         };
         let settings = StreamSettings {
             capacity,
-            max_distance_m: 150.0,
+            max_distance_m: 90.0,
             draw_region: DrawRegion::Radial,
             fade_s: 0.45,
             keep_s: 2.5,
-            near_lod0_m: 12.0,
-            center_lod0_m: 1000.0,
+            near_lod0_m: 8.0,
+            center_lod0_m: 24.0,
             // Keep the far side of a tactical grid resident at coarse detail
             // so a reverse angle never starts with a blank patch of ground.
             offscreen_keep_m: 42.0,
