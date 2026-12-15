@@ -246,7 +246,8 @@ impl SplatLevel {
             fade_s: 0.45,
             keep_s: 2.5,
             near_lod0_m: 8.0,
-            center_lod0_m: 24.0,
+            center_lod0_m: 12.0,
+            lod_error_px: 2.0,
             // Keep the far side of a tactical grid resident at coarse detail
             // so a reverse angle never starts with a blank patch of ground.
             offscreen_keep_m: 42.0,
@@ -315,8 +316,10 @@ impl SplatLevel {
         let target = camera::transform_point(&inverse, frame.target);
         let forward = [0, 1, 2].map(|axis| target[axis] - eye[axis]);
         let clip = camera::mul(&frame.projection, &camera::mul(&frame.view, &self.model));
-        self.stream
-            .set_focal_px(frame.projection[5] * frame.height as f32);
+        // `LevelStream::set_focal_px` expects the 1080p half-height focal length (`proj[5] * 540`)
+        // so streamed SOG LOD selection matches the authored error budget instead of overshooting
+        // by 2.33x at 1260p.
+        self.stream.set_focal_px(frame.projection[5] * 540.0);
         self.stream.select(eye, forward, Some(&clip), seconds);
         loop {
             let next = self.decoded.borrow_mut().pop_front();

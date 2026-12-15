@@ -32,7 +32,7 @@ struct Dressed {
     last_pos: [f32; 3],
     last_pose: crate::figures::Pose,
     moved_since_step: bool,
-    settled_burst_done: bool,
+    settle_frames_left: u8,
     skipped_ticks: u32,
     present: bool,
 }
@@ -224,6 +224,9 @@ impl BattleScene {
     pub fn keep_present(&mut self, id: &str) {
         if let Some(actor) = self.actors.get_mut(id) {
             actor.present = true;
+            if actor.last_pose != crate::figures::Pose::Standing {
+                actor.still_s += self.dt;
+            }
         }
     }
 
@@ -245,6 +248,14 @@ impl BattleScene {
         // Leave a full garment of guard band outside the viewport.
         let reach = (centre, height.max(1.45));
         if crate::aa::screen_rect(&self.vp, [reach], self.size).is_none() {
+            // Preserve settled corpse cloth buffers across off-screen camera cuts so re-entry
+            // never re-spawns an un-simulated upright cape.
+            if let Some(actor) = self.actors.get_mut(figure.id)
+                && actor.last_pose != crate::figures::Pose::Standing
+            {
+                actor.present = true;
+                actor.still_s += self.dt;
+            }
             return false;
         }
         let dist2: f32 = centre
@@ -274,7 +285,11 @@ impl BattleScene {
                     last_pos: figure.base,
                     last_pose: figure.pose,
                     moved_since_step: true,
-                    settled_burst_done: false,
+                    settle_frames_left: if figure.pose != crate::figures::Pose::Standing {
+                        4
+                    } else {
+                        0
+                    },
                     skipped_ticks: 0,
                     featured,
                     elapsed: 0.,
@@ -294,8 +309,10 @@ impl BattleScene {
             .sum();
         if move_d2 > 0.01 || figure.pose != actor.last_pose {
             actor.moved_since_step = true;
-            if figure.pose != actor.last_pose {
-                actor.settled_burst_done = false;
+            if figure.pose != actor.last_pose
+                && figure.pose != crate::figures::Pose::Standing
+            {
+                actor.settle_frames_left = 4;
             }
         }
         actor.last_pos = figure.base;
@@ -404,84 +421,86 @@ impl BattleScene {
     ) {
         self.actors.retain(|_, a| a.present);
         self.arcs.retain(|_, a| a.present);
-        // In large crowd battles, enforce a hard 4-slot cloth step budget per frame (featured
-        // first, then newly fallen/settling figures, then nearest to camera), with at most 1
-        // starved override inside the cap. When a fallen figure finishes settling, run a single
-        // 12-substep gravity burst so its cloak lies flat on the ground and never freezes upright.
+        // In large crowd battles, enforce a strict 4-slot cloth step budget per frame (featured
+        // first, then newly fallen corpses settling over 4 frames x 15 substeps = 1.0 s of
+        // gravity, then overdue starved actors, then nearest to camera). One settling corpse at a
+        // time runs 15 substeps/frame so fallen capes drape completely flat without GPU spikes.
         const MAX_CROWD_CLOTH_STEPS: usize = 4;
         let allowed_cloth: Option<Vec<String>> = if self.crowd {
-            let mut candidates: Vec<(bool, bool, f32, String)> = self
+            let mut candidates: Vec<(bool, bool, bool, f32, String)> = self
                 .actors
                 .iter()
                 .filter_map(|(id, actor)| {
-                    let needs_fall_burst = actor.last_pose != crate::figures::Pose::Standing
-                        && !actor.settled_burst_done
-                        && actor.still_s >= 0.35;
+                    let needs_fall_burst = actor.settle_frames_left > 0 && actor.still_s >= 0.35;
                     let max_still = if actor.featured { 0.8 } else { 0.45 };
-                    let active_or_burst = actor.still_s < max_still || needs_fall_burst;
-                    let settling = needs_fall_burst
-                        || (actor.still_s < 0.45 && actor.moved_since_step);
-                    (active_or_burst && actor.rig.is_some())
-                        .then(|| (!actor.featured, !settling, actor.dist2, id.clone()))
+                    let starved = actor.moved_since_step && actor.skipped_ticks >= 4;
+                    let eligible = actor.still_s < max_still || needs_fall_burst || starved;
+                    (eligible && actor.rig.is_some()).then(|| {
+                        (
+                            !actor.featured,
+                            !needs_fall_burst,
+                            !starved,
+                            actor.dist2,
+                            id.clone(),
+                        )
+                    })
                 })
                 .collect();
             candidates.sort_by(|a, b| {
                 a.0.cmp(&b.0)
                     .then_with(|| a.1.cmp(&b.1))
-                    .then_with(|| a.2.total_cmp(&b.2))
+                    .then_with(|| a.2.cmp(&b.2))
+                    .then_with(|| a.3.total_cmp(&b.3))
             });
             Some(
                 candidates
                     .into_iter()
                     .take(MAX_CROWD_CLOTH_STEPS)
-                    .map(|(_, _, _, id)| id)
+                    .map(|(_, _, _, _, id)| id)
                     .collect(),
             )
         } else {
             None
         };
         let mut stepped: usize = 0;
-        let mut starved_used: usize = 0;
+        let mut fall_burst_used = false;
         for (id, actor) in &mut self.actors {
             actor.cloth_dt += self.dt;
-            let needs_fall_burst = actor.last_pose != crate::figures::Pose::Standing
-                && !actor.settled_burst_done
-                && actor.still_s >= 0.35;
             let in_top = allowed_cloth
                 .as_ref()
                 .is_none_or(|allowed| allowed.iter().any(|k| k == id));
-            let starved = actor.moved_since_step
-                && actor.skipped_ticks >= 4
-                && starved_used < 1
-                && (!self.crowd || stepped < MAX_CROWD_CLOTH_STEPS);
-            if !in_top && !starved {
+            if !in_top || (self.crowd && stepped >= MAX_CROWD_CLOTH_STEPS) {
                 if actor.moved_since_step {
                     actor.skipped_ticks = actor.skipped_ticks.saturating_add(1);
                 }
                 actor.cloth_dt = 0.;
                 continue;
             }
+            let needs_fall_burst = actor.settle_frames_left > 0 && actor.still_s >= 0.35;
             let max_still = if self.crowd && !actor.featured {
                 0.45
             } else {
                 0.8
             };
-            if (actor.still_s < max_still || needs_fall_burst || starved)
+            if (actor.still_s < max_still || needs_fall_burst || actor.moved_since_step)
                 && let Some(rig) = actor.rig.as_deref()
             {
-                if needs_fall_burst {
+                if needs_fall_burst && !fall_burst_used {
+                    fall_burst_used = true;
                     actor.cloth.set_settings(ClothSimSettings {
                         gameplay: true,
-                        iterations: 2,
+                        iterations: 3,
                         substeps: 1,
                         paused: false,
                         ..Default::default()
                     });
-                    for _ in 0..12 {
+                    for _ in 0..15 {
                         actor.cloth.step(&gpu.queue, encoder, rig, 1.0 / 60.0, None);
                     }
-                    actor.settled_burst_done = true;
-                    actor.moved_since_step = false;
+                    actor.settle_frames_left = actor.settle_frames_left.saturating_sub(1);
+                    if actor.settle_frames_left == 0 {
+                        actor.moved_since_step = false;
+                    }
                     actor.skipped_ticks = 0;
                     actor.cloth_dt = 0.;
                     stepped += 1;
@@ -503,10 +522,7 @@ impl BattleScene {
                 });
                 actor.cloth.step(&gpu.queue, encoder, rig, step_dt, None);
                 actor.skipped_ticks = 0;
-                if !in_top && starved {
-                    starved_used += 1;
-                }
-                if actor.still_s >= max_still {
+                if actor.still_s >= max_still && actor.settle_frames_left == 0 {
                     actor.moved_since_step = false;
                 }
                 stepped += 1;
