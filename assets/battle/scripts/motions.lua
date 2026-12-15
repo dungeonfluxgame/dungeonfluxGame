@@ -42,8 +42,7 @@ M.CHOICES = {
         thrown = { { move = "overhand_throw" }, { move = "sidearm_throw" }, { move = "thrown_weapon" } },
         -- At close range a thrown-class item stays in the hand. Never
         -- borrow a release from the thrown or bow families for this case.
-        close = { { move = "thrust" }, { move = "opportunity_strike" },
-            { move = "overhead_strike" } },
+        close = { { move = "thrust" }, { move = "opportunity_strike" } },
         ranged = { { move = "loose" }, { move = "aim_and_fire" }, { move = "bow_shot" } },
     },
     -- A miss: the kinds of answer (host.motion.answers) the target prefers, by the attack.
@@ -384,18 +383,28 @@ function HANDLERS.damage(seq, payload, blows, history)
     if not uses_humanoid_rig(view_of(payload.target)) then return end
     local class = host.motion.weapon_class(payload.target)
     local before, after = payload.hp_before or 0, payload.hp_after or 0
+    local function aoe_delay(target_view)
+        if not blows._spell_area or not target_view or not target_view.pos then return nil end
+        local cx, cy = blows._blast_col, blows._blast_row
+        if not cx or not cy then return nil end
+        local dc = (target_view.pos.col or 0) - cx
+        local dr = (target_view.pos.row or 0) - cy
+        local dist = math.sqrt(dc * dc + dr * dr)
+        local rel = math.max(0, dist - (blows._blast_min_dist or 0))
+        return math.min(math.floor(rel * 45), 180)
+    end
     if after <= 0 then
         if before <= 0 then return end
         local target_view = view_of(payload.target)
         local drops = choreography.resolve_drop(seq, payload, blows[payload.target], target_view)
-        local extra = { event = seq, target = payload.source }
+        local extra = { event = seq, target = payload.source, delay_ms = aoe_delay(target_view) }
         varied(history, payload.target, class, drops, extra)
         return
     end
     local target_view = view_of(payload.target)
     if target_view and target_view.conditions
         and (target_view.conditions.paralyzed or target_view.conditions.petrified
-            or target_view.conditions.stunned or target_view.conditions.restrained)
+            or target_view.conditions.stunned)
     then
         -- Keep rigid immobilizing condition holds intact across non-lethal hits so the
         -- defender never snaps back into an active combat crouch.
@@ -428,28 +437,7 @@ function HANDLERS.damage(seq, payload, blows, history)
         end
     end
     side = side or "front"
-    local extra = { event = seq, target = payload.source }
-    -- Ripple multi-target AoE flinches outward by distance from the blast/source so closer
-    -- victims react first and no two victims clump on an identical clamp ceiling.
-    if not blows[payload.target] then
-        local origin = payload.source and view_of(payload.source)
-        if origin and origin.pos and target_view and target_view.pos then
-            local dc = (target_view.pos.col or 0) - (origin.pos.col or 0)
-            local dr = (target_view.pos.row or 0) - (origin.pos.row or 0)
-            local dist = math.sqrt(dc * dc + dr * dr)
-            local n = (blows._aoe_count or 0) + 1
-            blows._aoe_count = n
-            if n > 1 or dist > 2.0 then
-                extra.delay_ms = math.min(math.floor(dist * 28 + (n - 1) * 18), 380)
-            end
-        else
-            local n = (blows._aoe_count or 0) + 1
-            blows._aoe_count = n
-            if n > 1 then
-                extra.delay_ms = math.min((n - 1) * 48, 380)
-            end
-        end
-    end
+    local extra = { event = seq, target = payload.source, delay_ms = aoe_delay(target_view) }
     local choices = { { move = family, direction = side } }
     if not varied(history, payload.target, class, choices, extra) and side ~= "front" then
         varied(history, payload.target, class, { { move = family, direction = "front" } }, extra)
@@ -469,11 +457,43 @@ local function rule_fits(rule, spell)
 end
 
 -- A cast: a move picked by the spell's own data.
-function HANDLERS.spell_cast(seq, payload, _, history)
+function HANDLERS.spell_cast(seq, payload, blows, history)
     if not payload.caster or not payload.spell then return end
     if not uses_humanoid_rig(view_of(payload.caster)) then return end
     local spell = require("data.spells")[payload.spell]
     if type(spell) ~= "table" then return end
+    if spell.area ~= nil then
+        blows._spell_area = true
+        local cx, cy = nil, nil
+        if type(payload.point) == "table" and payload.point.col and payload.point.row then
+            cx, cy = payload.point.col, payload.point.row
+        elseif type(payload.center) == "table" and payload.center.col and payload.center.row then
+            cx, cy = payload.center.col, payload.center.row
+        elseif type(payload.targets) == "table" and #payload.targets > 0 then
+            local sx, sy, cnt = 0, 0, 0
+            for _, tid in ipairs(payload.targets) do
+                local tv = view_of(tid)
+                if tv and tv.pos then
+                    sx, sy, cnt = sx + (tv.pos.col or 0), sy + (tv.pos.row or 0), cnt + 1
+                end
+            end
+            if cnt > 0 then cx, cy = sx / cnt, sy / cnt end
+        end
+        blows._blast_col, blows._blast_row = cx, cy
+        if cx and cy and type(payload.targets) == "table" then
+            local min_d = math.huge
+            for _, tid in ipairs(payload.targets) do
+                local tv = view_of(tid)
+                if tv and tv.pos then
+                    local d = math.sqrt(((tv.pos.col or 0) - cx)^2 + ((tv.pos.row or 0) - cy)^2)
+                    if d < min_d then min_d = d end
+                end
+            end
+            blows._blast_min_dist = min_d < math.huge and min_d or 0
+        else
+            blows._blast_min_dist = 0
+        end
+    end
     local class = host.motion.weapon_class(payload.caster)
     local target = type(payload.targets) == "table" and payload.targets[1] or nil
     if target == payload.caster then target = nil end

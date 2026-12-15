@@ -76,7 +76,7 @@ impl Default for PbrLightSettings {
             sun_elevation_deg: 56.0,
             key_colour: [1.0, 0.95, 0.87],
             key_intensity: 2.35,
-            fill_colour: [0.68, 0.80, 1.0],
+            fill_colour: [0.85, 0.90, 1.0],
             fill_intensity: 0.42,
             ibl_intensity: 1.05,
             ao_strength: 1.0,

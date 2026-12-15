@@ -305,28 +305,28 @@ fn print_gamut(y: f32, chroma: vec3f) -> vec3f {
 // toward silver. Keep warmth local to bronze, skin and golden light.
 fn high_fantasy(x: f32, rgb: vec3f, chroma: vec3f, pigment: f32) -> vec3f {
     let black = 0.0004;
-    let t = x * (0.86 + 0.34 * smoothstep(0.045, 0.38, x));
-    let response = t * (0.16 + 6.4 * t) / (1.0 + 0.96 * t + 6.12 * t * t);
+    let t = x * (0.72 + 0.36 * smoothstep(0.06, 0.45, x));
+    let response = t * (0.14 + 5.8 * t) / (1.0 + 1.08 * t + 5.75 * t * t);
     let rg = rgb.r - rgb.g;
     let gb = rgb.g - rgb.b;
-    let leaf = smoothstep(0.12, 0.50, gb) * (1.0 - smoothstep(0.10, 0.30, rg));
+    let leaf = smoothstep(0.12, 0.50, gb) * (1.0 - smoothstep(0.10, 0.32, rg));
     let forest = leaf * smoothstep(0.08, 0.50, -rg);
-    let y = black + response * (1.0 - 0.098 * forest);
-    // Keep both shaded and sunlit meadow foliage rich emerald rather than straw-ochre.
-    let foliage = mix(vec3f(-0.12,0.03,0.03), vec3f(-0.085,0.065,-0.025),
+    let y = black + response * (1.0 - 0.098 * forest - 0.14 * leaf);
+    // Shift both shaded and sunlit meadow foliage into rich emerald with non-negative blue.
+    let foliage = mix(vec3f(-0.14,0.05,0.04), vec3f(-0.17,0.095,0.015),
                       smoothstep(0.20, 0.68, y));
     let gold = smoothstep(0.03, 0.32, rg) * smoothstep(-0.04, 0.17, gb)
              * (1.0 - smoothstep(0.45, 0.90, rg - 0.55 * gb)) * (1.0 - leaf);
     let shadow = 1.0 - smoothstep(0.012, 0.14, y);
     let silver = smoothstep(0.43, 0.81, y);
     let sun = smoothstep(0.065, 0.37, y) * (1.0 - silver) * (1.0 - leaf);
-    let light = shadow * vec3f(-0.09,-0.01,0.14) + silver * vec3f(-0.022,0.0,0.047)
+    let light = shadow * vec3f(-0.015,0.0,0.025) + silver * vec3f(-0.022,0.0,0.047)
               + sun * vec3f(0.093,0.012,-0.14);
     let stain = light * (1.0 - 0.76 * pigment) * (1.0 - 0.75 * gold)
               + leaf * foliage
               + gold * (1.0 - silver) * smoothstep(0.035, 0.22, y) * vec3f(0.08,0.018,-0.10);
-    let saturation = mix(1.0, 1.18, pigment) * (1.0 - 0.17 * gold - 0.23 * leaf)
-                   * (1.0 - 0.18 * silver - 0.07 * shadow);
+    let saturation = mix(1.0, 1.18, pigment) * (1.0 - 0.17 * gold + 0.12 * leaf)
+                   * (1.0 - 0.14 * silver - 0.05 * shadow);
     let dye = chroma * saturation * (y - black) + (stain - dot(stain, LUMA)) * y;
     // Leave headroom for grain in bright windows. Roll the peak channel
     // smoothly and scale the others equally to preserve the silver hue.
@@ -347,9 +347,9 @@ fn film_response(input: vec3f, uv: vec2f) -> vec3f {
     let pigment = smoothstep(0.12, 0.80, range);
     let aspect = size().x / max(size().y, 1.0);
     let corner = length((uv - vec2f(0.5)) * vec2f(aspect, 1.0));
-    let vignette = 1.0 - 0.12 * smoothstep(0.35, 1.0, corner);
+    let vignette = 1.0 - 0.10 * smoothstep(0.42, 1.05, corner);
     if look.film.y > 0.5 {
-        return high_fantasy(x, rgb, chroma, pigment);
+        return high_fantasy(x, rgb, chroma, pigment) * vignette;
     }
     // Desert 65 mm. A gentle toe, a steeper middle and a long white shoulder.
     let black = 0.0020;
@@ -534,14 +534,14 @@ fn smooth_scene_edge(uv: vec2f, centre: vec3f) -> vec3f {
         let detail = m - (n + s + w + e) * 0.25;
         let window = smoothstep(0.005, 0.020, contrast)
                    * (1.0 - smoothstep(threshold * 0.70, threshold, contrast));
-        let gain = clamp(1.15 * detail / max(0.08, m), -0.13, 0.13);
+        let gain = clamp(1.45 * detail / max(0.08, m), -0.20, 0.20);
         return centre * (1.0 + look.film.z * gain * window);
     }
 
     let normal = vec2f(e - w, s - n);
     let major = max(abs(normal.x), abs(normal.y));
     let minor = min(abs(normal.x), abs(normal.y));
-    if minor < 0.08 * contrast { return centre; }
+    if major < 1e-4 { return centre; }
     let along = vec2f(-normal.y, normal.x) / major * pixel;
     let pair = (edge_sample(uv - along * 0.55) + edge_sample(uv + along * 0.55)) * 0.5;
     let far_pair = (edge_sample(uv - along * 1.35) + edge_sample(uv + along * 1.35)) * 0.5;

@@ -133,8 +133,8 @@ impl Graph {
         let pre_shaper = context.create_gain().ok()?;
         pre_shaper.gain().set_value(0.5);
         let shaper = context.create_wave_shaper().ok()?;
-        let knee = 0.42_f32;
-        let headroom = 0.16_f32; // knee + headroom = 0.58 (-4.7 dBFS, keeps AAC <= -1.4 dBTP)
+        let knee = 0.39_f32;
+        let headroom = 0.15_f32; // knee + headroom = 0.54 (-5.3 dBFS, keeps AAC <= -1.4 dBTP)
         let mut curve = vec![0.0_f32; 4097];
         for (i, sample) in curve.iter_mut().enumerate() {
             let x = (i as f32 / 2048.0) - 1.0; // maps [-1, 1] after 0.5x pad => [-2, 2] (+6 dBFS)
