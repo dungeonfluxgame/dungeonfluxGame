@@ -660,6 +660,9 @@ async fn decode_webp_stream(name: &str, bytes: &[u8]) -> Option<sog::Texture> {
         }
         return Some(tex);
     }
+    web_sys::console::warn_1(
+        &format!("BATTLE splat webcodecs fallback stream={name} bytes={}", bytes.len()).into(),
+    );
     sog::decode_stream(name, bytes).ok()
 }
 

@@ -223,12 +223,14 @@ impl BattleScene {
         self.stepped_cloth
     }
 
-    pub fn keep_present(&mut self, id: &str) {
+    pub fn keep_present(&mut self, id: &str, visible: bool) {
         if let Some(actor) = self.actors.get_mut(id) {
             actor.present = true;
-            // `keep_present` is called when `model_stage` reuses an on-screen cached pose;
-            // preserve visibility so cached corpses stay eligible to finish settling.
-            actor.visible = true;
+            // Preserve visibility only for on-screen cached actors so culled corpses keep their
+            // settled buffers without competing for the 4 active cloth simulation slots.
+            if visible {
+                actor.visible = true;
+            }
             if actor.last_pose != crate::figures::Pose::Standing {
                 actor.still_s += self.dt;
             }
@@ -262,7 +264,7 @@ impl BattleScene {
                 if figure.pose != actor.last_pose
                     && figure.pose != crate::figures::Pose::Standing
                 {
-                    actor.settle_frames_left = 10;
+                    actor.settle_frames_left = 15;
                     actor.moved_since_step = true;
                 }
                 actor.last_pose = figure.pose;
@@ -299,7 +301,7 @@ impl BattleScene {
                     last_pose: figure.pose,
                     moved_since_step: true,
                     settle_frames_left: if figure.pose != crate::figures::Pose::Standing {
-                        10
+                        15
                     } else {
                         0
                     },

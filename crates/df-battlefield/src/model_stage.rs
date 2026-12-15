@@ -2013,7 +2013,7 @@ impl ModelStage {
                     && let Some(kept) = old_drawn.remove(figure.id)
                 {
                     self.contacts.extend_from_slice(&kept.cached_contacts);
-                    scene.keep_present(figure.id);
+                    scene.keep_present(figure.id, kept.visible);
                     self.drawn.insert(figure.id.to_owned(), kept);
                     continue;
                 }

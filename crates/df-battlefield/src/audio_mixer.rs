@@ -135,7 +135,7 @@ impl Graph {
         pre_shaper.gain().set_value(0.5);
         let shaper = context.create_wave_shaper().ok()?;
         let knee = 0.60_f32;
-        let headroom = 0.29_f32; // knee + headroom = 0.89 (-1.0 dBTP ceiling)
+        let headroom = 0.25_f32; // knee + headroom = 0.85 (-1.4 dBTP ceiling, safe after AAC)
         let mut curve = vec![0.0_f32; 4097];
         for (i, sample) in curve.iter_mut().enumerate() {
             let x = (i as f32 / 2048.0) - 1.0; // maps [-1, 1] after 0.5x pad => [-2, 2] (+6 dBFS)
@@ -866,11 +866,11 @@ impl BattleAudio {
                 .shuffle
                 .between(-sound.pitch_jitter, sound.pitch_jitter);
         let length_ms = buffer.duration() * 1000.0 / f64::from(rate);
-        // Discard stale cues when a spectator enables sound mid-fight, keeping strikes tight
-        // (<= 250 ms) so audio never trails visible contact.
+        // Discard stale background cues when a spectator enables sound mid-fight, but preserve
+        // combat-critical beats (strikes, criticals, deaths) with -3 dB trim if a stall occurs.
         let critical_beat = matches!(play.cause, "strike" | "critical" | "died" | "down");
-        let max_late = if play.cause == "strike" || play.cause == "critical" {
-            250.0
+        let max_late = if critical_beat {
+            1500.0
         } else if play.visual {
             MOST_LATE_MS
         } else {
@@ -882,24 +882,31 @@ impl BattleAudio {
             self.log.entries.push(entry);
             return;
         }
+        let late_trim_db = if critical_beat && late_by > 420.0 {
+            -3.0
+        } else {
+            0.0
+        };
         let delay_ms = (play.at_ms - stage_ms).max(0.0);
         let mut lead_ms = (delay_ms - latency_ms).max(0.0);
         let mut heard_ms = page_ms + lead_ms + latency_ms;
         let bus = sound.category.bus();
         let admit_res = if critical_beat {
-            match self
+            let mut res = self
                 .limit
-                .admit_priority(bus, &play.sound, heard_ms, heard_ms + length_ms)
-            {
-                Err(crate::audio_cues::DropReason::TooSoon) => {
-                    // Multi-kill stagger: offset duplicate death/fall cues by 110 ms.
-                    lead_ms += 110.0;
-                    heard_ms += 110.0;
-                    self.limit
-                        .admit_priority(bus, &play.sound, heard_ms, heard_ms + length_ms)
+                .admit_priority(bus, &play.sound, heard_ms, heard_ms + length_ms);
+            for _ in 0..2 {
+                if !matches!(res, Err(crate::audio_cues::DropReason::TooSoon)) {
+                    break;
                 }
-                other => other,
+                // Multi-kill stagger: offset duplicate death/fall cues by 110 ms per collision.
+                lead_ms += 110.0;
+                heard_ms += 110.0;
+                res = self
+                    .limit
+                    .admit_priority(bus, &play.sound, heard_ms, heard_ms + length_ms);
             }
+            res
         } else {
             self.limit
                 .admit(bus, &play.sound, heard_ms, heard_ms + length_ms)
@@ -917,7 +924,7 @@ impl BattleAudio {
             return;
         }
         let voice = Voice {
-            gain: decibels(sound.gain_db + play.gain_db),
+            gain: decibels(sound.gain_db + play.gain_db + late_trim_db),
             pan,
             rate,
             when_s: clock_s + lead_ms / 1000.0,
@@ -935,7 +942,7 @@ impl BattleAudio {
         entry.visual_ms = visual_ms;
         entry.duration_ms = length_ms;
         entry.pan = pan;
-        self.heard_on(&mut entry, bus, sound.gain_db + play.gain_db);
+        self.heard_on(&mut entry, bus, sound.gain_db + play.gain_db + late_trim_db);
         self.log.entries.push(entry);
         if play.cause == "dice" {
             self.duck(DICE_HOLD_MS, &play.sound, play.seq, heard_ms, &DICE_DUCK);

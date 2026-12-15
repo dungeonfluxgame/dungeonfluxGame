@@ -1199,7 +1199,8 @@ fn skin_contact(i: u32, p: vec3f) -> vec3f {
     let forward = params.facing.xyz;
     let lateral = torso_right();
     let delta = p - origin.xyz;
-    let row = clamp(-dot(delta,torso_up())/origin.w, 0.0, grid.z-1.0);
+    let row_raw = -dot(delta,torso_up())/origin.w;
+    let row = clamp(row_raw, 0.0, grid.z-1.0);
     let col = clamp(dot(delta,lateral)/grid.x + 0.5*(grid.y-1.0), 0.0,grid.y-1.0);
     let x = select(grid.y,col,side<0.0);
     let first = header + 2u + u32(x)*u32(grid.w);
@@ -1212,10 +1213,14 @@ fn skin_contact(i: u32, p: vec3f) -> vec3f {
     let release = drape_release(i);
     let direct = dot(guide-origin.xyz,outward);
     let support = mix(direct,depth+params.phys1.x+padding+fold_relief(i),release);
-    // Broad phase arm and chest capsules can only displace loose cloth.
-    // Do not stretch the yoke off the fitted surface at each solver step.
-    let resting = mix(guide,p,0.09+0.91*release);
-    let correction = max(0.0,support-dot(resting-origin.xyz,outward));
+    // Broad phase arm and chest capsules can only displace loose cloth while standing.
+    // When fallen (especially prone, where outward points +Y), release the guide snap and
+    // fade out the extruded rear heightfield push so the cape drapes onto the body and ground.
+    let fallen = 1.0 - smoothstep(0.25, 0.55, torso_up().y);
+    let resting = mix(guide, p, mix(0.09 + 0.91 * release, 1.0, fallen));
+    let past_grid = smoothstep(grid.z - 1.5, grid.z - 0.5, row_raw);
+    let lift_fade = 1.0 - fallen * max(past_grid, smoothstep(0.25, 0.65, outward.y));
+    let correction = max(0.0, support - dot(resting - origin.xyz, outward)) * lift_fade;
     return resting + outward*correction;
 }
 
