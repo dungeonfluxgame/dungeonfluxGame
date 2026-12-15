@@ -620,6 +620,16 @@ function HANDLERS.condition_added(seq, payload, _, history)
     local who = payload.who or payload.target
     local cond = payload.condition
     if not who or not cond then return end
+    if cond == "dodging" then
+        if standing(who) and uses_humanoid_rig(view_of(who)) then
+            local cls = host.motion.weapon_class(who)
+            local guard = { { move = "dodge_guard" }, { move = "brace" } }
+            if not varied(history, who, cls, guard, { event = seq }, nil) then
+                varied(history, who, nil, guard, { event = seq }, nil)
+            end
+        end
+        return
+    end
     local drops = choreography.resolve_condition_drop(seq, cond)
     if #drops == 0 then return end
     local target = view_of(who)

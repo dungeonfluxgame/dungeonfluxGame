@@ -36,7 +36,7 @@ impl Take {
                 }
             }
             Subject::Area { .. } => ("crane", 32., 6.3, 0.56, 0., 0.12, 0.07, 2250.),
-            Subject::Move { .. } => ("track", 44., 3.2, 0.30, 0., -0.13, 0.05, 1400.),
+            Subject::Move { .. } => ("track", 44., 2.8, 0.30, 0., -0.13, 0.05, 1400.),
             Subject::Idle(_) if index == 0 => ("establish", 32., 7.1, 0.42, 0., 0.16, 0.12, 3400.),
             Subject::Idle(_) => ("portrait", 65., 2.0, 0.24, 0., -0.18, 0.09, 3000.),
         };
@@ -76,10 +76,10 @@ impl Take {
         });
         if critical {
             let (name, mm, aperture, pitch, turn, arc) = match previous.map(|p| p.name) {
-                Some("low") => ("cross", 58., 2.0, 0.21, -0.46, -0.14),
-                Some("cross") => ("ots_crit", 76., 1.8, 0.18, 0.62, 0.12),
-                Some("ots_crit") => ("profile_crit", 68., 1.9, 0.24, -0.18, -0.12),
-                _ => ("low", 36., 2.0, 0.17, 0.20, 0.11),
+                Some("low") => ("cross_crit", 58., 1.9, 0.20, -0.58, -0.14),
+                Some("cross_crit") => ("ots_crit", 76., 1.8, 0.18, 0.74, 0.12),
+                Some("ots_crit") => ("profile_crit", 68., 1.9, 0.22, -0.24, -0.12),
+                _ => ("low", 36., 1.8, 0.17, 0.20, 0.11),
             };
             Self {
                 name,
@@ -292,7 +292,7 @@ impl Take {
     pub fn iris(self, phase: f32) -> f32 {
         // A fall cuts from a shallow two-shot. Avoid a one-frame
         // change to a deep-focus floor while the reaction is unfolding.
-        let range = if self.name == "landing" { 0.14 } else { 0.64 };
+        let range = if self.name == "landing" { 0.14 } else { 0.25 };
         self.aperture * (1. + range * (1. - phase).powi(2))
     }
 
@@ -362,7 +362,8 @@ impl Take {
             "parry" => 0.26,
             _ if self.unequal_pair() => 0.44,
             "engage" | "answer" => 0.48,
-            "counter" | "cross" | "ots_crit" | "profile_crit" | "shoulder" | "second_cut" => 0.43,
+            "counter" | "cross" | "cross_crit" | "ots_crit" | "profile_crit" | "shoulder"
+            | "second_cut" => 0.43,
             _ => 0.,
         }
     }
@@ -478,7 +479,7 @@ impl Take {
             // A slight zoom out against the dolly keeps the backdrop moving.
             return self.fov * (0.95 + 0.05 * phase);
         }
-        if matches!(self.name, "tableau" | "reinforcements") {
+        if matches!(self.name, "tableau" | "reinforcements" | "establish") {
             return self.fov;
         }
         if self.name == "second_cut" {
@@ -533,7 +534,13 @@ impl Take {
         } else {
             0.
         };
-        let rise = if self.name == "return" { 0.40 } else { 0.095 };
+        let rise = if self.name == "return" {
+            0.14
+        } else if self.impact_strength() > 0. {
+            0.05
+        } else {
+            0.095
+        };
         for (arc, amount) in [
             (self.arc, 1.),
             (-self.arc, 1.),

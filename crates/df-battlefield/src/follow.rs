@@ -1270,10 +1270,13 @@ pub fn compose_take(
                 } else {
                     52.
                 };
-                let is_crit = matches!(take.name, "low" | "cross" | "ots_crit" | "profile_crit");
-                let stale_crit = is_crit && wrapped(shot.yaw - yaw_now).abs() < 0.38;
+                let is_crit = matches!(
+                    take.name,
+                    "low" | "cross_crit" | "ots_crit" | "profile_crit"
+                );
+                let stale_crit = is_crit && wrapped(shot.yaw - yaw_now).abs() < 0.48;
                 let turn_weight = if is_crit {
-                    260.
+                    280.
                 } else if take.contact_angle() {
                     150.
                 } else {
@@ -1289,7 +1292,7 @@ pub fn compose_take(
                     + 42 * usize::from(obstructed)
                     + 180 * usize::from(intrudes)
                     + 90 * usize::from(flip)
-                    + 220 * usize::from(stale_crit)
+                    + 280 * usize::from(stale_crit)
                     + ((turn - take.turn).abs() * turn_weight
                         + (shot.pitch - take.pitch).abs() * height_penalty
                         + (0.29 - target_size).max(0.) * 130.) as usize
@@ -1785,10 +1788,24 @@ fn shots(
     // Even with a crowded backdrop a critical profile stays at shoulder
     // level. The per-position floor clearance still overrides these pitches.
     let directed = take.map(|t| {
-        if t.name == "low" {
+        if matches!(t.name, "low" | "ots_crit") {
             [t.pitch, 0.215, 0.27]
-        } else if t.name == "second_cut" {
-            [t.pitch, 0.205, FOLLOW_PITCH]
+        } else if matches!(
+            t.name,
+            "cross_crit"
+                | "cross"
+                | "profile_crit"
+                | "second_cut"
+                | "duel"
+                | "shoulder"
+                | "profile"
+                | "engage"
+                | "answer"
+                | "parry"
+        ) {
+            [t.pitch, (t.pitch + 0.08).min(0.32), 0.36]
+        } else if t.name == "receive" {
+            [t.pitch, (t.pitch + 0.10).min(0.42), 0.48]
         } else {
             [t.pitch, (t.pitch + 0.19).min(FOLLOW_PITCH), FOLLOW_PITCH]
         }

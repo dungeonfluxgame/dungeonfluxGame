@@ -4127,7 +4127,7 @@ impl App {
                 arrival = lift;
                 *pose = follow::Take::travel(*pose, wide, lift);
                 self.camera.fov += (lens - self.camera.fov) * lift;
-                self.camera.aperture += (3.6 - self.camera.aperture) * lift;
+                self.camera.aperture += (3.2 - self.camera.aperture) * lift;
             }
         }
         if let Some(panel) = &self.tilt_controls {
@@ -5227,15 +5227,22 @@ impl App {
                 .as_ref()
                 .and_then(|p| p.take)
                 .is_some_and(|t| t.name == "reinforcements");
+        let idle_flash = take
+            .is_some_and(|t| matches!(t.name, "establish" | "portrait"))
+            && self
+                .planned_shot
+                .as_ref()
+                .is_some_and(|old| now_ms - old.since_ms < 550.);
         if let Some(setup) = take
             && !follow_fall
+            && !idle_flash
             && self.planned_shot.is_some()
             && (wave_cut
                 || new_pair
                 || card.is_some()
                 || matches!(
                     setup.name,
-                    "low" | "cross" | "ots_crit" | "profile_crit" | "return"
+                    "low" | "cross_crit" | "ots_crit" | "profile_crit" | "return"
                 )
                 || flight.is_some()
                 || victory
@@ -6552,6 +6559,7 @@ impl App {
                     t.name,
                     "low"
                         | "cross"
+                        | "cross_crit"
                         | "ots_crit"
                         | "profile_crit"
                         | "duel"
