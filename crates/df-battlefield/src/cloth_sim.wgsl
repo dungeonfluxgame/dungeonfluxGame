@@ -1569,7 +1569,8 @@ fn panel_acceleration(i: u32, p: vec3f) -> vec3f {
         pressure *= 1.0 - loose * spill;
     }
     let fallen = 1.0 - smoothstep(0.25, 0.55, torso_up().y);
-    let return_rate = mix(135.0,34.0,freedom) * params.fabric.y * mix(1.0, 0.04, fallen * freedom);
+    let unpinned = select(0.0, 1.0, abs(guide.w) > 1e-5);
+    let return_rate = mix(135.0,34.0,freedom) * params.fabric.y * mix(1.0, 0.02, fallen * unpinned);
     let pull = (guide.xyz-p)*return_rate;
     return pressure*(0.20+0.95*freedom)+pull-vec3f(0.0,params.phys0.y,0.0);
 }
@@ -1603,10 +1604,10 @@ fn limit_panel(i: u32, p: vec3f) -> vec3f {
     let horizontal = offset.xz * soft/max(d,1e-6);
     // Allow small vertical excursions without attenuating them every
     // substep. The lower bound remains tighter while standing to avoid
-    // stretching hems, but opens when fallen so prone/side-lying capes
-    // drape down onto the body and ground instead of hovering aloft.
+    // stretching hems, but opens for every unpinned vertex when fallen so
+    // prone/side-lying capes drape smoothly over the body and onto the ground.
     let fallen = 1.0 - smoothstep(0.25, 0.55, torso_up().y);
-    let down_cap = mix(0.15, 2.5, fallen * loose);
+    let down_cap = mix(0.15, 3.0, fallen);
     let capacity = radius*select(down_cap,0.62,offset.y>0.0);
     let free_y = capacity*0.22*loose;
     let vertical = sign(offset.y)*soft_travel(abs(offset.y),free_y,capacity);

@@ -866,12 +866,11 @@ impl BattleAudio {
                 .shuffle
                 .between(-sound.pitch_jitter, sound.pitch_jitter);
         let length_ms = buffer.duration() * 1000.0 / f64::from(rate);
-        // Discard stale background cues when a spectator enables sound mid-fight, but preserve
-        // combat-critical beats (strikes, criticals, deaths) with gentle attenuation instead of
-        // letting a brief stall leave a killing blow silent.
+        // Discard stale cues when a spectator enables sound mid-fight, keeping strikes tight
+        // (<= 250 ms) so audio never trails visible contact.
         let critical_beat = matches!(play.cause, "strike" | "critical" | "died" | "down");
-        let max_late = if critical_beat {
-            1500.0
+        let max_late = if play.cause == "strike" || play.cause == "critical" {
+            250.0
         } else if play.visual {
             MOST_LATE_MS
         } else {
@@ -883,19 +882,29 @@ impl BattleAudio {
             self.log.entries.push(entry);
             return;
         }
-        let late_trim_db = if critical_beat && late_by > 420.0 {
-            -3.0
-        } else {
-            0.0
-        };
         let delay_ms = (play.at_ms - stage_ms).max(0.0);
-        let lead_ms = (delay_ms - latency_ms).max(0.0);
-        let heard_ms = page_ms + lead_ms + latency_ms;
+        let mut lead_ms = (delay_ms - latency_ms).max(0.0);
+        let mut heard_ms = page_ms + lead_ms + latency_ms;
         let bus = sound.category.bus();
-        if let Err(reason) = self
-            .limit
-            .admit(bus, &play.sound, heard_ms, heard_ms + length_ms)
-        {
+        let admit_res = if critical_beat {
+            match self
+                .limit
+                .admit_priority(bus, &play.sound, heard_ms, heard_ms + length_ms)
+            {
+                Err(crate::audio_cues::DropReason::TooSoon) => {
+                    // Multi-kill stagger: offset duplicate death/fall cues by 110 ms.
+                    lead_ms += 110.0;
+                    heard_ms += 110.0;
+                    self.limit
+                        .admit_priority(bus, &play.sound, heard_ms, heard_ms + length_ms)
+                }
+                other => other,
+            }
+        } else {
+            self.limit
+                .admit(bus, &play.sound, heard_ms, heard_ms + length_ms)
+        };
+        if let Err(reason) = admit_res {
             let entry = dropped(
                 &play.sound,
                 play.seq,
@@ -908,7 +917,7 @@ impl BattleAudio {
             return;
         }
         let voice = Voice {
-            gain: decibels(sound.gain_db + play.gain_db + late_trim_db),
+            gain: decibels(sound.gain_db + play.gain_db),
             pan,
             rate,
             when_s: clock_s + lead_ms / 1000.0,

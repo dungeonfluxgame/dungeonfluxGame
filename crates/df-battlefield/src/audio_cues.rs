@@ -204,6 +204,29 @@ impl VoiceLimit {
         Ok(())
     }
 
+    /// Priority admission for combat-critical beats (strikes, criticals, deaths): grants +2 voice
+    /// headroom on `bus` so multi-kill death cries are not starved by background pain voices.
+    pub fn admit_priority(
+        &mut self,
+        bus: Bus,
+        sound: &str,
+        start_ms: f64,
+        end_ms: f64,
+    ) -> Result<(), DropReason> {
+        self.playing.retain(|(_, _, _, end)| *end > start_ms);
+        if self.playing.iter().any(|(_, id, start, _)| {
+            id == sound && (sound == "felt_roll" || (start_ms - start).abs() < SAME_SOUND_GAP_MS)
+        }) {
+            return Err(DropReason::TooSoon);
+        }
+        let on_bus = self.playing.iter().filter(|(on, ..)| *on == bus).count();
+        if on_bus >= most_voices(bus) + 2 {
+            return Err(DropReason::BusFull);
+        }
+        self.playing.push((bus, sound.to_owned(), start_ms, end_ms));
+        Ok(())
+    }
+
     pub fn clear(&mut self) {
         self.playing.clear();
     }

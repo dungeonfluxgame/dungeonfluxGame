@@ -226,6 +226,12 @@ impl BattleScene {
     pub fn keep_present(&mut self, id: &str) {
         if let Some(actor) = self.actors.get_mut(id) {
             actor.present = true;
+            // `keep_present` is called when `model_stage` reuses an on-screen cached pose;
+            // preserve visibility so cached corpses stay eligible to finish settling.
+            actor.visible = true;
+            if actor.last_pose != crate::figures::Pose::Standing {
+                actor.still_s += self.dt;
+            }
         }
     }
 
@@ -444,7 +450,7 @@ impl BattleScene {
                     if !actor.visible {
                         return None;
                     }
-                    let needs_fall_burst = actor.settle_frames_left > 0 && actor.still_s >= 0.35;
+                    let needs_fall_burst = actor.settle_frames_left > 0 && actor.still_s >= 0.05;
                     let max_still = if actor.featured { 0.8 } else { 0.45 };
                     let starved = actor.moved_since_step && actor.skipped_ticks >= 4;
                     let eligible = actor.still_s < max_still || needs_fall_burst || starved;
@@ -489,7 +495,7 @@ impl BattleScene {
                 actor.cloth_dt = 0.;
                 continue;
             }
-            let needs_fall_burst = actor.settle_frames_left > 0 && actor.still_s >= 0.35;
+            let needs_fall_burst = actor.settle_frames_left > 0 && actor.still_s >= 0.05;
             let max_still = if self.crowd && !actor.featured {
                 0.45
             } else {

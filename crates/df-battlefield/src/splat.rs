@@ -14,7 +14,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::rc::Rc;
 
-use wasm_bindgen_futures::spawn_local;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
 
 use countersplat_assets::environment::decode_hdr;
 use countersplat_assets::lod::LodMeta;
@@ -208,6 +209,8 @@ pub struct SplatLevel {
     chunk_metas: Rc<Vec<Option<Vec<u8>>>>,
     decoded: Rc<RefCell<VecDeque<Decoded>>>,
     in_flight: usize,
+    /// Latched true once playable so camera cuts stay at 1 in-flight chunk.
+    opened: bool,
     /// The view cutaway the next draws leave out (`set_view_cut`).
     view_cut: Option<ViewCut>,
     /// The sky behind the splats: the procedural one until the level's panorama replaces it.
@@ -302,6 +305,7 @@ impl SplatLevel {
             chunk_metas: Rc::new(chunk_metas),
             decoded: Rc::new(RefCell::new(VecDeque::new())),
             in_flight: 0,
+            opened: false,
             view_cut: None,
             backdrop,
         })
@@ -329,9 +333,12 @@ impl SplatLevel {
                 Err(file) => self.stream.failed(file),
             }
         }
-        // Once the opening scene is playable, keep at most one chunk decoding in flight so
-        // main-thread SOG stream decoding never stacks up across camera cuts.
-        let max_flight = if self.playable() {
+        // Once the opening scene becomes playable, latch concurrency to 1 chunk in flight across
+        // all subsequent camera cuts so streaming never bursts mid-battle.
+        if !self.opened && self.playable() {
+            self.opened = true;
+        }
+        let max_flight = if self.opened {
             1
         } else {
             MAXIMUM_CHUNKS_IN_FLIGHT
@@ -636,6 +643,125 @@ async fn streamed_tree(level: &str, manifest: &[u8]) -> Result<LoadedTree, Splat
     Ok((tree, chunk_metas, capacity))
 }
 
+/// Decodes a SOG WebP stream off the main thread via WebCodecs `ImageDecoder` with
+/// `premultiplyAlpha: "none"` and `colorSpaceConversion: "none"` for bit-exact RGBA8 channels.
+/// Falls back to synchronous `sog::decode_stream` if `ImageDecoder` is unavailable.
+async fn decode_webp_stream(name: &str, bytes: &[u8]) -> Option<sog::Texture> {
+    if bytes.is_empty() && sog::is_sh_stream(name) {
+        return Some(sog::Texture {
+            width: 0,
+            height: 0,
+            rgba: Vec::new(),
+        });
+    }
+    if let Some(mut tex) = decode_webp_webcodecs(bytes).await {
+        if name == "sh_labels" {
+            tex.rgba.chunks_exact_mut(4).for_each(|t| t[2] = 0);
+        }
+        return Some(tex);
+    }
+    sog::decode_stream(name, bytes).ok()
+}
+
+async fn decode_webp_webcodecs(bytes: &[u8]) -> Option<sog::Texture> {
+    let ctor: js_sys::Function =
+        js_sys::Reflect::get(&js_sys::global(), &"ImageDecoder".into())
+            .ok()?
+            .dyn_into()
+            .ok()?;
+    let opts = js_sys::Object::new();
+    let data = js_sys::Uint8Array::from(bytes);
+    js_sys::Reflect::set(&opts, &"data".into(), &data).ok()?;
+    js_sys::Reflect::set(&opts, &"type".into(), &"image/webp".into()).ok()?;
+    js_sys::Reflect::set(&opts, &"premultiplyAlpha".into(), &"none".into()).ok()?;
+    js_sys::Reflect::set(&opts, &"colorSpaceConversion".into(), &"none".into()).ok()?;
+    let decoder = js_sys::Reflect::construct(&ctor, &js_sys::Array::of1(&opts)).ok()?;
+    let decode_fn: js_sys::Function = js_sys::Reflect::get(&decoder, &"decode".into())
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    let decode_promise: js_sys::Promise = decode_fn.call0(&decoder).ok()?.dyn_into().ok()?;
+    let decoded = JsFuture::from(decode_promise).await;
+    let close_decoder = || {
+        if let Ok(f) = js_sys::Reflect::get(&decoder, &"close".into())
+            && let Ok(func) = f.dyn_into::<js_sys::Function>()
+        {
+            let _ = func.call0(&decoder);
+        }
+    };
+    let Ok(result) = decoded else {
+        close_decoder();
+        return None;
+    };
+    let image = match js_sys::Reflect::get(&result, &"image".into()) {
+        Ok(img) => img,
+        Err(_) => {
+            close_decoder();
+            return None;
+        }
+    };
+    let close_image = || {
+        if let Ok(f) = js_sys::Reflect::get(&image, &"close".into())
+            && let Ok(func) = f.dyn_into::<js_sys::Function>()
+        {
+            let _ = func.call0(&image);
+        }
+    };
+    let width = js_sys::Reflect::get(&image, &"codedWidth".into())
+        .ok()
+        .and_then(|v| v.as_f64())
+        .map(|v| v as u32)
+        .unwrap_or(0);
+    let height = js_sys::Reflect::get(&image, &"codedHeight".into())
+        .ok()
+        .and_then(|v| v.as_f64())
+        .map(|v| v as u32)
+        .unwrap_or(0);
+    if width == 0 || height == 0 {
+        close_image();
+        close_decoder();
+        return None;
+    }
+    let byte_len = width.checked_mul(height)?.checked_mul(4)?;
+    let dest = js_sys::Uint8Array::new_with_length(byte_len);
+    let copy_opts = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&copy_opts, &"format".into(), &"RGBA".into());
+    let copy_fn: js_sys::Function = match js_sys::Reflect::get(&image, &"copyTo".into())
+        .ok()
+        .and_then(|v| v.dyn_into().ok())
+    {
+        Some(f) => f,
+        None => {
+            close_image();
+            close_decoder();
+            return None;
+        }
+    };
+    let copy_promise: js_sys::Promise = match copy_fn
+        .call2(&image, &dest, &copy_opts)
+        .ok()
+        .and_then(|v| v.dyn_into().ok())
+    {
+        Some(p) => p,
+        None => {
+            close_image();
+            close_decoder();
+            return None;
+        }
+    };
+    let copied = JsFuture::from(copy_promise).await;
+    close_image();
+    close_decoder();
+    copied.ok()?;
+    let mut rgba = vec![0u8; byte_len as usize];
+    dest.copy_to(&mut rgba);
+    Some(sog::Texture {
+        width,
+        height,
+        rgba,
+    })
+}
+
 /// Fetches and decodes chunk `file`'s streams (`addresses`, in `sog::streams()` order).
 async fn decode_chunk(
     file: usize,
@@ -651,18 +777,13 @@ async fn decode_chunk(
             continue;
         }
         let bytes = fetch::bytes(address).await.ok()?;
-        // Yield to the browser event loop before each synchronous WASM WebP decode so
-        // streaming chunks never monopolize the main thread across multiple frames.
-        if let Some(win) = &window {
-            crate::app::sleep_ms(win, 0).await;
-        }
-        let texture = sog::decode_stream(name, &bytes).ok()?;
+        let texture = decode_webp_stream(name, &bytes).await?;
         staged
             .push(index, texture.width, texture.height, texture.rgba)
             .ok()?;
-    }
-    if let Some(win) = &window {
-        crate::app::sleep_ms(win, 0).await;
+        if let Some(win) = &window {
+            crate::app::sleep_ms(win, 0).await;
+        }
     }
     staged.finish().ok()
 }
