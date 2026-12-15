@@ -76,18 +76,18 @@ impl Default for ClothSimSettings {
             iterations: 5,
             substeps: 2,
             gameplay: false,
-            wind_strength: 2.2,
+            wind_strength: 3.4,
             wind_azimuth_deg: 30.0,
-            wind_turbulence: 0.40,
+            wind_turbulence: 0.62,
             gust_impulse: 0.0,
             gravity: 9.81,
-            damping_rate: 8.0,
+            damping_rate: 2.4,
             clearance: DEFAULT_CLEARANCE,
             prop_gap: 0.012,
             layer_gap: DEFAULT_GAP,
-            weight: 1.0,
-            stiffness: 1.0,
-            sway: 1.0,
+            weight: 0.65,
+            stiffness: 0.55,
+            sway: 1.45,
             paused: false,
         }
     }
@@ -843,9 +843,9 @@ impl ClothStage {
             push_f32(&[sub_dt, self.settings.gravity, damp_exp, rig.floor_y]);
             push_f32(&[self.settings.clearance, 420.0, 0.65, 0.018 * sub_dt]);
             push_f32(&[wind_vec[0], wind_vec[1], wind_vec[2], self.time_s]);
-            // wind_gust_amp, max_step_disp (4.5 mm/iter matching NeDO DAT), max_log_scale
+            // wind_gust_amp, max_step_disp (8 mm/iter for responsive turns & sprints), max_log_scale
             // (-5.4), min_log_scale
-            push_f32(&[self.settings.wind_turbulence, 0.0045, -5.4, -14.0]);
+            push_f32(&[self.settings.wind_turbulence, 0.008, -5.4, -14.0]);
             push_f32(&[
                 rig.forward[0],
                 rig.forward[1],

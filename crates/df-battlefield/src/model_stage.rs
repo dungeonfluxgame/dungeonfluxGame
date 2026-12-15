@@ -66,10 +66,10 @@ use crate::weapon_hold::{
     curve_nocks, finger_closing, held_bow_string,
 };
 use crate::weapons::{
-    BowstringDraw, LoadoutContext, LoadoutStance, SlingRoom, WeaponAnchors, WeaponManifest,
-    WeaponSlotKind, WeaponUseMode, WielderBody, body_clear_frame, held_weapon_frame, offhand_grip,
-    posed_crown_y, resolve_loadout_placements, stands_on_guard, two_hand_hold, weapon_hand_pull,
-    weapon_matrix,
+    BladeSwingSample, BowstringDraw, LoadoutContext, LoadoutStance, SlingRoom, WeaponAnchors,
+    WeaponManifest, WeaponSlotKind, WeaponUseMode, WielderBody, body_clear_frame,
+    held_weapon_frame, is_blade_class, offhand_grip, posed_crown_y, resolve_loadout_placements,
+    stands_on_guard, two_hand_hold, weapon_hand_pull, weapon_matrix,
 };
 use crate::wire::{
     CreatureSize, CueView, MODELS_MANIFEST_FILE, MotionCueView, VfxLogEntry, WEAPON_MANIFEST_FILE,
@@ -228,6 +228,30 @@ enum Slot {
     Failed,
 }
 
+const FOOT_HANDOFF_MS: f64 = 140.0;
+const LEG_BONES: [df_rig::StandardBone; 8] = [
+    df_rig::StandardBone::LeftUpperLeg,
+    df_rig::StandardBone::LeftLowerLeg,
+    df_rig::StandardBone::LeftFoot,
+    df_rig::StandardBone::LeftToes,
+    df_rig::StandardBone::RightUpperLeg,
+    df_rig::StandardBone::RightLowerLeg,
+    df_rig::StandardBone::RightFoot,
+    df_rig::StandardBone::RightToes,
+];
+
+/// Post-IK leg and root vertical motion tween across foot-solver handoffs
+/// (`battle_stride` <-> `sole_contact`) so starting or stopping movement never flickers.
+#[derive(Default, Clone, Copy)]
+struct FootHandoff {
+    used_stride: bool,
+    last_rot: [Option<df_rig::Quat>; 8],
+    last_y: Option<f32>,
+    blend_from_rot: [Option<df_rig::Quat>; 8],
+    blend_from_y: Option<f32>,
+    blend_started_ms: Option<f64>,
+}
+
 /// A modelled figure's GPU state.
 struct Drawn {
     character: String,
@@ -235,6 +259,7 @@ struct Drawn {
     injury: crate::animator::injury::Injury,
     stride: crate::battle_stride::Stride,
     attack_feet: crate::animator::sole_contact::AttackFeet,
+    foot_handoff: FootHandoff,
     effect_ground: [f32; 3],
     elbows: df_rig::ElbowGuard,
     planted: Option<crate::battle_stride::Plant>,
@@ -351,6 +376,7 @@ pub struct ModelInput<'a> {
     /// The initiative portraits, before a character draws their loadout.
     pub introducing: bool,
     /// During introductions, start the gesture on this actor's card.
+    #[allow(dead_code)]
     pub portrait_visible: bool,
 }
 
@@ -444,6 +470,8 @@ pub struct ModelStage {
     anchors: BTreeMap<String, BodyAnchors>,
     /// Each armed figure's live primary weapon anchors (grip, blade base, tip) this frame.
     weapon_anchors: BTreeMap<String, WeaponAnchors>,
+    /// Live swinging blade hilt-to-tip samples for every held blade in an attack swing this frame.
+    blade_swings: BTreeMap<(String, WeaponSlotKind), BladeSwingSample>,
     pub(crate) gear_impacts: Vec<dropped_gear::Impact>,
     /// World-space centre and radius of each planted boot for the shadow atlas.
     pub(crate) contacts: Vec<[f32; 4]>,
@@ -703,6 +731,7 @@ impl ModelStage {
             drawn: BTreeMap::new(),
             anchors: BTreeMap::new(),
             weapon_anchors: BTreeMap::new(),
+            blade_swings: BTreeMap::new(),
             gear_impacts: Vec::new(),
             contacts: Vec::new(),
             bowstrings: BTreeMap::new(),
@@ -847,6 +876,27 @@ impl ModelStage {
     /// host sends leaves a line.
     // TODO(DEV-12): browser test of the motion engine: the index and a figure's clips are fetched
     // once, a cue waits for its clips and falls back to its act at its moment.
+    /// Triggers a manual action animation (`AnimState::Melee`, `AnimState::Parry`, etc.) on `id`.
+    pub fn trigger_act(&mut self, id: &str, state: AnimState, now_ms: f64) {
+        if let Some(animator) = self.animators.get_mut(id) {
+            animator.act(state, now_ms);
+        }
+    }
+
+    /// Sets whether `id` should hold a crouched combat stance.
+    pub fn set_crouching(&mut self, id: &str, crouching: bool) {
+        if let Some(animator) = self.animators.get_mut(id) {
+            animator.set_crouching(crouching);
+        }
+    }
+
+    /// Whether `id` is currently playing a full-body action clip (attack, parry, cast, etc.).
+    pub fn is_acting(&self, id: &str, now_ms: f64) -> bool {
+        self.animators
+            .get(id)
+            .is_some_and(|animator| animator.is_acting(now_ms))
+    }
+
     pub fn cue_for(
         &mut self,
         id: &str,
@@ -1475,6 +1525,11 @@ impl ModelStage {
         self.weapon_anchors.get(id).copied()
     }
 
+    /// Live swinging blade hilt-to-tip samples for every held blade in an attack swing this frame.
+    pub fn blade_swings(&self) -> &BTreeMap<(String, WeaponSlotKind), BladeSwingSample> {
+        &self.blade_swings
+    }
+
     /// Live bowstring world-space endpoints for all archers holding a bow.
     pub fn bowstrings(&self) -> &BTreeMap<String, BowstringDraw> {
         &self.bowstrings
@@ -1503,6 +1558,7 @@ impl ModelStage {
         self.drawn.clear();
         self.gear_impacts.clear();
         self.weapon_anchors.clear();
+        self.blade_swings.clear();
         self.loadout_states.clear();
         self.animators.clear();
         self.holds.clear();
@@ -1818,6 +1874,7 @@ impl ModelStage {
             self.log.push(mode.log_entry(now_ms));
         }
         self.weapon_anchors.clear();
+        self.blade_swings.clear();
         self.contacts.clear();
         self.bowstrings.clear();
         self.slings.clear();
@@ -2049,14 +2106,6 @@ impl ModelStage {
                 {
                     crate::animator::carry_cut(&mut pose, key, ((now_ms - at) * 0.001) as f32);
                 }
-                animator.portrait(
-                    &mut pose,
-                    figure.id,
-                    figure.introducing,
-                    figure.peaceful,
-                    figure.portrait_visible && figure.look.fade > 0.25,
-                    now_ms,
-                );
             }
             if let Some(travel) = figure.travel
                 && matches!(anim_state, AnimState::Walk | AnimState::Run)
@@ -2330,6 +2379,10 @@ impl ModelStage {
             let mut stride = crate::battle_stride::Stride::default();
             let mut planted = None;
             let mut attack_feet = crate::animator::sole_contact::AttackFeet::default();
+            let mut foot_handoff = old_drawn
+                .get(figure.id)
+                .filter(|p| p.character == name)
+                .map_or_else(FootHandoff::default, |p| p.foot_handoff);
             let advancing = advance.is_some();
             let mut planned_arc = None;
             if can_step && let Some(travel) = figure.travel {
@@ -2411,6 +2464,51 @@ impl ModelStage {
                 );
                 base[1] += legs.placed.0[13] - placed.0[13];
                 placed = legs.placed;
+            }
+            if can_step {
+                let used_stride = figure.travel.is_some();
+                if foot_handoff.last_y.is_some() && foot_handoff.used_stride != used_stride {
+                    foot_handoff.blend_from_rot = foot_handoff.last_rot;
+                    foot_handoff.blend_from_y = foot_handoff.last_y;
+                    foot_handoff.blend_started_ms = Some(now_ms);
+                }
+                if let Some(start_ms) = foot_handoff.blend_started_ms {
+                    let t = ((now_ms - start_ms) / FOOT_HANDOFF_MS).clamp(0.0, 1.0) as f32;
+                    if t < 1.0 {
+                        let s = t * t * (3.0 - 2.0 * t);
+                        let mut tweaked = false;
+                        for (k, bone) in LEG_BONES.iter().enumerate() {
+                            if let (Some(from_q), Some(node)) = (
+                                foot_handoff.blend_from_rot[k],
+                                character.profile.node(*bone),
+                            ) {
+                                self.locals[node].rotation =
+                                    from_q.slerp(self.locals[node].rotation, s);
+                                tweaked = true;
+                            }
+                        }
+                        if let Some(from_y) = foot_handoff.blend_from_y {
+                            let blended_y = from_y + (placed.0[13] - from_y) * s;
+                            base[1] += blended_y - placed.0[13];
+                            placed.0[13] = blended_y;
+                        }
+                        if tweaked {
+                            rig.world_matrices(&self.locals, &mut self.worlds);
+                        }
+                    } else {
+                        foot_handoff.blend_started_ms = None;
+                    }
+                }
+                foot_handoff.used_stride = used_stride;
+                foot_handoff.last_y = Some(placed.0[13]);
+                for (k, bone) in LEG_BONES.iter().enumerate() {
+                    foot_handoff.last_rot[k] = character
+                        .profile
+                        .node(*bone)
+                        .map(|node| self.locals[node].rotation);
+                }
+            } else {
+                foot_handoff = FootHandoff::default();
             }
             let frame = crate::battle_fall::Frame {
                 rig,
@@ -3277,10 +3375,12 @@ impl ModelStage {
             if physical.is_none() {
                 state.stride = stride;
                 state.attack_feet = attack_feet;
+                state.foot_handoff = foot_handoff;
                 state.planted = planted;
             } else {
                 state.stride = Default::default();
                 state.attack_feet = Default::default();
+                state.foot_handoff = FootHandoff::default();
                 state.planted = None;
             }
             state.guard = guard;
@@ -3890,11 +3990,35 @@ impl ModelStage {
                     let tip_dist = (tip_world - Vec3::from_array(reach_centre)).length();
                     reach_radius = reach_radius.max(tip_dist + 0.15);
 
+                    let blade_base_local = resolved.meta.blade_base_m.unwrap_or([0.0, 0.12, 0.0]);
+                    let blade_base_world =
+                        m_now.transform_point(Vec3::from_array(blade_base_local));
+                    let is_blade = is_blade_class(resolved.meta.class);
+                    let in_attack_swing = is_acting
+                        && physical.is_none()
+                        && matches!(
+                            anim_state,
+                            AnimState::Melee | AnimState::MeleeHeavy | AnimState::Critical
+                        );
+                    if in_attack_swing
+                        && is_blade
+                        && matches!(
+                            placement.mode,
+                            WeaponUseMode::OneHanded | WeaponUseMode::TwoHanded
+                        )
+                    {
+                        self.blade_swings.insert(
+                            (figure.id.to_owned(), placement.slot),
+                            BladeSwingSample {
+                                slot: placement.slot,
+                                blade_base_world_pos: blade_base_world.to_array(),
+                                tip_world_pos: tip_world.to_array(),
+                                at_ms: now_ms,
+                            },
+                        );
+                    }
+
                     if placement.is_primary_active {
-                        let blade_base_local =
-                            resolved.meta.blade_base_m.unwrap_or([0.0, 0.12, 0.0]);
-                        let blade_base_world =
-                            m_now.transform_point(Vec3::from_array(blade_base_local));
                         let tip_world = match self.weapons.get(&mesh_id) {
                             Some(WeaponSlot::Ready(mesh))
                                 if placement.mode == WeaponUseMode::TwoHanded
@@ -3942,12 +4066,8 @@ impl ModelStage {
                                 tip_world_pos: tip_world.to_array(),
                             },
                         );
-                        if is_acting
-                            && physical.is_none()
-                            && matches!(
-                                anim_state,
-                                AnimState::Melee | AnimState::MeleeHeavy | AnimState::Critical
-                            )
+                        if in_attack_swing
+                            && !is_blade
                             && let Some(anchors) = self.weapon_anchors.get(figure.id)
                         {
                             scene.swing(
@@ -4088,6 +4208,7 @@ impl ModelStage {
             injury: Default::default(),
             stride: Default::default(),
             attack_feet: Default::default(),
+            foot_handoff: FootHandoff::default(),
             effect_ground: [0.; 3],
             elbows: Default::default(),
             planted: None,

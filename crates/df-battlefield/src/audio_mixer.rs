@@ -182,6 +182,8 @@ pub struct BattleAudio {
     mixer: MixerPanel,
     /// Each strip's gain as last set on its bus, the master's first (none before the graph).
     applied: Vec<f32>,
+    /// Quick master mute override toggled by `M`.
+    user_muted: bool,
     /// The scene whose mix the faders were last set to (`Some(None)`: the house mix).
     mix_for: Option<Option<String>>,
     /// The effects' clock at the last frame, for the dice beats.
@@ -278,6 +280,7 @@ impl BattleAudio {
             preloaded: false,
             mixer,
             applied: Vec::new(),
+            user_muted: false,
             mix_for: None,
             stage_ms: 0.0,
             variants: Variants::default(),
@@ -606,6 +609,12 @@ impl BattleAudio {
         });
     }
 
+    /// Mutes or unmutes the master WebAudio bus immediately.
+    pub fn set_muted(&mut self, muted: bool) {
+        self.user_muted = muted;
+        self.apply_gains();
+    }
+
     /// Sets each bus's level to its strip's gain (fader, mute, solo) where it changed.
     fn apply_gains(&mut self) {
         let Some(graph) = &self.graph else {
@@ -614,7 +623,12 @@ impl BattleAudio {
         let gains = self.mixer.gains();
         self.applied.resize(gains.len(), f32::NAN);
         let now_s = graph.context.current_time();
-        for ((bus, gain), applied) in gains.into_iter().zip(&mut self.applied) {
+        for ((bus, raw_gain), applied) in gains.into_iter().zip(&mut self.applied) {
+            let gain = if bus.is_none() && self.user_muted {
+                0.0
+            } else {
+                raw_gain
+            };
             if gain == *applied {
                 continue;
             }

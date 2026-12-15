@@ -500,6 +500,12 @@ pub struct Animator {
     cued_ms: Option<f64>,
     /// The cued moves started and ended since the log was last taken.
     motion_log: Vec<MotionLog>,
+    /// Blend weight (0..=1) for layering an upper-body attack/parry over live locomotion.
+    upper_layer_weight: f32,
+    /// Whether the figure is currently holding a crouch stance.
+    crouching: bool,
+    /// Smoothly blended crouch weight (0..=1) applied before joint limits and foot IK.
+    crouch_weight: f32,
 }
 
 /// A switch from one motion to the one after it: what played, when it switched, and the switch
@@ -509,6 +515,80 @@ struct Fade {
     from: Playing,
     since_ms: f64,
     prior: Option<Box<Fade>>,
+}
+
+/// Whether `state` can layer onto the upper body while lower-body locomotion keeps striding.
+fn is_upper_body_action(state: AnimState) -> bool {
+    matches!(
+        state,
+        AnimState::Melee | AnimState::MeleeHeavy | AnimState::Critical | AnimState::Parry
+    )
+}
+
+/// Composites `upper`'s torso, head, and arms onto `base` while preserving `base`'s hips and
+/// lower-body stride so foot-placement IK remains grounded with zero sliding.
+fn blend_upper_body(base: &mut StandardPose, upper: &StandardPose, weight: f32) {
+    let w = weight.clamp(0.0, 1.0);
+    if w <= 0.0 {
+        return;
+    }
+    let spine_w = w * 0.65;
+    base.set_rotation(
+        StandardBone::Spine,
+        base.rotation(StandardBone::Spine)
+            .slerp(upper.rotation(StandardBone::Spine), spine_w),
+    );
+    for bone in [
+        StandardBone::Chest,
+        StandardBone::UpperChest,
+        StandardBone::Neck,
+        StandardBone::Head,
+        StandardBone::LeftShoulder,
+        StandardBone::LeftUpperArm,
+        StandardBone::LeftLowerArm,
+        StandardBone::LeftHand,
+        StandardBone::RightShoulder,
+        StandardBone::RightUpperArm,
+        StandardBone::RightLowerArm,
+        StandardBone::RightHand,
+    ] {
+        base.set_rotation(bone, base.rotation(bone).slerp(upper.rotation(bone), w));
+    }
+}
+
+/// Lowers the pelvis and adds anatomical hip/knee/ankle/torso flexion so crouching blends
+/// cleanly with idle, walking, attacking, and shielding while keeping boots grounded for IK.
+fn apply_crouch(pose: &mut StandardPose, weight: f32) {
+    let w = weight.clamp(0.0, 1.0);
+    if w <= 0.0 {
+        return;
+    }
+    let knee = 0.92 * w;
+    let hip = knee * 0.56;
+    for (thigh, shin, foot) in [
+        (
+            StandardBone::LeftUpperLeg,
+            StandardBone::LeftLowerLeg,
+            StandardBone::LeftFoot,
+        ),
+        (
+            StandardBone::RightUpperLeg,
+            StandardBone::RightLowerLeg,
+            StandardBone::RightFoot,
+        ),
+    ] {
+        pose.turn(thigh, about(X, -hip));
+        pose.turn(shin, about(X, knee));
+        pose.turn(foot, about(X, -(knee - hip)));
+    }
+    let reach = 0.5 * hip.cos() + 0.5 * (knee - hip).cos();
+    let mut travel = pose.hips_travel();
+    travel.y -= 1.0 - reach;
+    pose.set_hips_travel(travel);
+    pose.turn(StandardBone::Spine, about(X, 0.22 * w));
+    pose.turn(StandardBone::Chest, about(X, 0.14 * w));
+    pose.turn(StandardBone::Neck, about(X, -0.24 * w));
+    pose.turn(StandardBone::Head, about(X, -0.10 * w));
 }
 
 /// The switches of `fade`'s chain a switch reading it from `read_ms` on still sees: each kept
@@ -602,6 +682,9 @@ impl Animator {
             engine: None,
             cued_ms: None,
             motion_log: Vec::new(),
+            upper_layer_weight: 0.0,
+            crouching: false,
+            crouch_weight: 0.0,
         }
     }
 
@@ -1461,11 +1544,18 @@ impl Animator {
         self.playing.clip.as_ref()
     }
 
-    /// Whether a finite one-shot action is currently in progress at `now_ms`.
+    /// Sets whether this figure should hold a crouched combat stance.
+    pub fn set_crouching(&mut self, crouching: bool) {
+        self.crouching = crouching;
+    }
+
+    /// Whether a finite one-shot action is currently in progress or queued at `now_ms`.
     pub fn is_acting(&self, now_ms: f64) -> bool {
-        self.playing
-            .until_ms
-            .is_some_and(|until_ms| now_ms < until_ms)
+        !self.queued.is_empty()
+            || self
+                .playing
+                .until_ms
+                .is_some_and(|until_ms| now_ms < until_ms)
     }
 
     /// How far the figure has lain down, 0 standing to 1 lying.
@@ -1670,17 +1760,40 @@ impl Animator {
             None => wanted,
             Some(heading) => turn_toward(heading, wanted, TURN_RADIANS_PER_S * elapsed_s),
         });
+        let acts = self
+            .playing
+            .until_ms
+            .is_some_and(|until_ms| now_ms < until_ms)
+            && self.cued_ms != Some(self.playing.started_ms);
+        let layered = standing
+            && self.lie_share == 0.0
+            && acts
+            && input.moving.is_some()
+            && is_upper_body_action(self.playing.state);
+        let layer_rate = if layered {
+            1000.0 / 110.0
+        } else {
+            1000.0 / 170.0
+        };
+        let layer_step = elapsed_s * layer_rate;
+        self.upper_layer_weight = if layered {
+            (self.upper_layer_weight + layer_step).min(1.0)
+        } else {
+            (self.upper_layer_weight - layer_step).max(0.0)
+        };
+        let crouch_goal = standing && self.lie_share == 0.0 && self.crouching;
+        let crouch_step = elapsed_s * (1000.0 / 180.0);
+        self.crouch_weight = if crouch_goal {
+            (self.crouch_weight + crouch_step).min(1.0)
+        } else {
+            (self.crouch_weight - crouch_step).max(0.0)
+        };
         if let Some(engine) = &mut self.engine {
-            let acts = self
-                .playing
-                .until_ms
-                .is_some_and(|until_ms| now_ms < until_ms)
-                && self.cued_ms != Some(self.playing.started_ms);
             let flinches = self
                 .flinch_ms
                 .is_some_and(|started_ms| (0.0..FLINCH_MS).contains(&(now_ms - started_ms)));
             driver_frame.standing = standing && self.lie_share == 0.0;
-            driver_frame.clips_act = acts || flinches;
+            driver_frame.clips_act = (acts && !layered) || flinches;
             engine.advance(&driver_frame, &mut self.motion_log);
         }
         changes
@@ -1788,19 +1901,26 @@ impl Animator {
             .as_ref()
             .map(|engine| (ease(engine.share()), engine.pose()))
             .filter(|(share, _)| *share > 0.0);
-        if let Some((share, engine_pose)) = driven
-            && share >= 1.0
-        {
-            // The machine has the figure: the table's motion is not sampled at all.
-            let mut pose = engine_pose.clone();
-            self.ik_backend.solver().enforce_limits(&mut pose);
-            return pose;
-        }
         let clock = MotionClock {
             clips,
             bind,
             breath_ms,
         };
+        if let Some((share, engine_pose)) = driven
+            && share >= 1.0
+        {
+            let mut pose = engine_pose.clone();
+            if self.upper_layer_weight > 0.0 {
+                let action_pose =
+                    self.motion_pose(&clock, &self.playing, self.fading.as_deref(), now_ms);
+                blend_upper_body(&mut pose, &action_pose, ease(self.upper_layer_weight));
+            }
+            if self.crouch_weight > 0.0 {
+                apply_crouch(&mut pose, ease(self.crouch_weight));
+            }
+            self.ik_backend.solver().enforce_limits(&mut pose);
+            return pose;
+        }
         let mut pose = self.motion_pose(&clock, &self.playing, self.fading.as_deref(), now_ms);
         if let Some(started_ms) = self.flinch_ms {
             let along = (now_ms - started_ms) / FLINCH_MS;
@@ -1814,7 +1934,16 @@ impl Animator {
         if let Some((share, engine_pose)) = driven {
             // The hand-over between the table's motion and the machine's is eased.
             let blender = self.motion_backend.blender();
-            pose = blender.blend(&[(&pose, 1.0 - share), (engine_pose, share)]);
+            if self.upper_layer_weight > 0.0 {
+                let mut layered = engine_pose.clone();
+                blend_upper_body(&mut layered, &pose, ease(self.upper_layer_weight));
+                pose = blender.blend(&[(&pose, 1.0 - share), (&layered, share)]);
+            } else {
+                pose = blender.blend(&[(&pose, 1.0 - share), (engine_pose, share)]);
+            }
+        }
+        if self.crouch_weight > 0.0 {
+            apply_crouch(&mut pose, ease(self.crouch_weight));
         }
         // No clip, blend or procedural motion bends a knee or elbow backwards.
         self.ik_backend.solver().enforce_limits(&mut pose);

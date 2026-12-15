@@ -208,6 +208,27 @@ pub(crate) struct Gpu {
     pub(crate) timestamps: bool,
 }
 
+/// Third-person WASD movement + rear-camera follow mode (toggled with `B`).
+#[derive(Default)]
+struct RearControl {
+    active: bool,
+    actor: Option<String>,
+    position: [f32; 3],
+    vel: [f32; 2],
+    heading: f32,
+    distance_m: f32,
+    started_ms: f64,
+    stopped_ms: Option<f64>,
+    speed_m_s: f32,
+    sprinting: bool,
+    crouching: bool,
+    /// Held keys: `[W, S, A, D, Shift, Ctrl]`.
+    keys: [bool; 6],
+    last_ms: f64,
+}
+
+const REAR_CONTROL_HINT: &str = "Rear Control (B exit · WASD move · Shift sprint · Ctrl crouch · LMB attack · RMB shield · Drag orbit · Tab switch)";
+
 struct App {
     window: Window,
     canvas: HtmlCanvasElement,
@@ -233,6 +254,7 @@ struct App {
     view_cut_ms: f64,
     camera: OrbitCamera,
     director: Director,
+    rear: RearControl,
     /// The stage's clock at the last frame, which the camera and its director run on: input
     /// holds the camera on it, so a pause or a slowed beat does not stretch the hold.
     camera_ms: f64,
@@ -522,12 +544,16 @@ async fn run(document: &Document) -> Result<(), String> {
     );
     // Silent review must also work in browsers that allow autoplay and
     // stay silent after a click. Do not create a mixer or unlock listeners.
-    let muted = asked("mute");
-    let audio = if muted {
+    let hard_muted = asked("mute");
+    let mut audio = if hard_muted {
         None
     } else {
         BattleAudio::new(document, &mut controls, &level.id)
     };
+    let muted = true;
+    if let Some(audio) = &mut audio {
+        audio.set_muted(muted);
+    }
     let mut post = PostPass::new(&gpu.device, gpu.view_format);
     let edges = address("edges")
         .and_then(|value| value.parse::<f32>().ok())
@@ -601,6 +627,7 @@ async fn run(document: &Document) -> Result<(), String> {
         view_cut_ms: 0.0,
         camera,
         director,
+        rear: RearControl::default(),
         camera_ms: 0.0,
         dev_panels,
         cast_review: asked("cast"),
@@ -1107,6 +1134,7 @@ fn pose_of(combatant: &CombatantView) -> Pose {
 /// The camera section of the settings panel.
 struct CameraControls {
     follow: Toggle,
+    rear: Toggle,
     glide: Slider,
     resume: Slider,
     margin: Slider,
@@ -1117,6 +1145,7 @@ impl CameraControls {
         let section = panel.section("Camera")?;
         Some(Self {
             follow: panel.toggle(&section, "Follow (V)", settings.enabled)?,
+            rear: panel.toggle(&section, "Rear WASD (B)", false)?,
             glide: panel.slider(&section, "Glide s", (0.2, 2.5, 0.05), 2, settings.glide_s)?,
             resume: panel.slider(&section, "Resume s", (1.0, 15.0, 0.5), 1, settings.resume_s)?,
             margin: panel.slider(&section, "Margin m", (0.0, 8.0, 0.25), 2, settings.margin_m)?,
@@ -1429,8 +1458,9 @@ impl GradeControls {
     }
 }
 
-/// The motion-blur section of the settings panel (M opens and closes it).
+/// The motion-blur section of the settings panel.
 struct ShutterControls {
+    #[allow(dead_code)]
     section: web_sys::Element,
     preset: PresetChoice,
     enabled: Toggle,
@@ -3571,6 +3601,40 @@ impl App {
                 .iter()
                 .find(|c| c.id == combatant.id)
                 .unwrap_or(combatant);
+            let controlled =
+                self.rear.active && self.rear.actor.as_deref() == Some(combatant.id.as_str());
+            let (base, heading, moving, travel) = if controlled {
+                let active_move = self.rear.speed_m_s > 0.12;
+                let settling =
+                    !active_move && self.rear.stopped_ms.is_some_and(|at| now_ms - at < 280.0);
+                let moving = active_move.then(|| Pace {
+                    state: if self.rear.speed_m_s > 3.1 {
+                        crate::models::AnimState::Run
+                    } else {
+                        crate::models::AnimState::Walk
+                    },
+                    step_ms: if self.rear.speed_m_s > 3.1 {
+                        320.0
+                    } else {
+                        520.0
+                    },
+                    rate: 1.0,
+                });
+                let travel = (active_move || settling).then(|| crate::motion::Travel {
+                    distance_m: self.rear.distance_m,
+                    speed_m_s: self.rear.speed_m_s,
+                    started_ms: self.rear.started_ms,
+                    ended: !active_move,
+                });
+                (self.rear.position, self.rear.heading, moving, travel)
+            } else {
+                (
+                    mover.at(now_ms),
+                    mover.heading,
+                    mover.pace.filter(|_| mover.walk.moving(now_ms)),
+                    mover.walk.travel_frame(previous_ms, now_ms),
+                )
+            };
             modelled.push(ModelInput {
                 vitals: (shown.hit_points, shown.maximum),
                 introducing: self.intro.before_call(),
@@ -3595,11 +3659,11 @@ impl App {
                 art: model_art,
                 model_url,
                 profile,
-                base: mover.at(now_ms),
-                heading: mover.heading,
+                base,
+                heading,
                 pose: pose_shown(&self.held_poses, combatant, now_ms),
-                moving: mover.pace.filter(|_| mover.walk.moving(now_ms)),
-                travel: mover.walk.travel_frame(previous_ms, now_ms),
+                moving,
+                travel,
                 look,
                 loadout: combatant
                     .visual
@@ -3622,7 +3686,7 @@ impl App {
                 // During the introduction the first close-up can arrive
                 // before the fitted combat guard has loaded. Meet the party
                 // in a relaxed stance, then ready gear on the initiative cut.
-                peaceful: peaceful || self.intro.before_call(),
+                peaceful: (peaceful || self.intro.before_call()) && !controlled,
             });
         }
         self.models.update(
@@ -3808,8 +3872,10 @@ impl App {
                 }
             }
         }
+        let blade_swings = self.models.blade_swings();
         if self.in_the_way.is_empty() {
             self.stage.set_bowstrings(strings, self.models.slings());
+            self.stage.set_blade_swings(blade_swings);
         } else {
             let visible = strings
                 .iter()
@@ -3817,6 +3883,12 @@ impl App {
                 .map(|(id, s)| (id.clone(), *s))
                 .collect();
             self.stage.set_bowstrings(&visible, self.models.slings());
+            let visible_blades = blade_swings
+                .iter()
+                .filter(|((id, _), _)| !self.in_the_way.contains_key(id.as_str()))
+                .map(|(k, v)| (k.clone(), *v))
+                .collect();
+            self.stage.set_blade_swings(&visible_blades);
         }
         let log = self.models.take_log();
         if !log.is_empty() {
@@ -3897,6 +3969,13 @@ impl App {
     /// Moves the camera toward its director's goal for `now_ms`, on a view `aspect` wide, and
     /// keeps its eye above the floor and the cut.
     fn drive_camera(&mut self, now_ms: f64, aspect: f32, css: (f32, f32)) {
+        if self.rear.active {
+            self.step_rear_control(now_ms);
+            let lowest_eye_m = self.lowest_eye_m(None);
+            self.update_rear_camera(now_ms, lowest_eye_m);
+            self.fade_in_the_way(now_ms, aspect);
+            return;
+        }
         if self
             .pause_told
             .as_ref()
@@ -6333,8 +6412,18 @@ impl App {
                     &[(INTRO_PARAMETER, if on { "1" } else { "0" }.to_owned())],
                 );
             }
+            let rear_wanted = self
+                .camera_controls
+                .as_ref()
+                .map(|controls| controls.rear.on());
             if let Some(controls) = &self.camera_controls {
                 self.director.set_settings(controls.read(), self.camera_ms);
+            }
+            if let Some(wanted) = rear_wanted
+                && wanted != self.rear.active
+            {
+                let now_ms = self.now_ms();
+                self.toggle_rear_control(now_ms);
             }
             if let Some(controls) = &self.tilt_controls {
                 self.tilt_figures = controls.figures.on();
@@ -7422,9 +7511,28 @@ impl App {
                 }
             }
             "KeyM" => {
-                if let Some(controls) = &self.shutter_controls {
-                    toggle_open(&controls.section);
+                self.muted = !self.muted;
+                if let Some(audio) = &mut self.audio {
+                    audio.set_muted(self.muted);
                 }
+                event.prevent_default();
+            }
+            "KeyB" => {
+                self.toggle_rear_control(now_ms);
+                event.prevent_default();
+            }
+            "KeyW" | "KeyS" | "KeyA" | "KeyD" | "ShiftLeft" | "ShiftRight" | "ControlLeft"
+            | "ControlRight"
+                if self.rear.active =>
+            {
+                self.set_rear_key(code.as_str(), true);
+                event.prevent_default();
+            }
+            "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight"
+                if self.rear.active && self.gallery.is_none() =>
+            {
+                self.set_rear_key(code.as_str(), true);
+                event.prevent_default();
             }
             "KeyV" => {
                 let mut settings = self.director.settings();
@@ -7439,7 +7547,11 @@ impl App {
                 event.prevent_default();
             }
             "Tab" => {
-                if let Some(id) = self.next_combatant(event.shift_key()) {
+                if self.rear.active {
+                    if let Some(id) = self.next_combatant(event.shift_key()) {
+                        self.bind_rear_actor(id, now_ms);
+                    }
+                } else if let Some(id) = self.next_combatant(event.shift_key()) {
                     if self.cast_review {
                         self.director.hold_portrait(id, self.camera_ms);
                     } else {
@@ -7483,6 +7595,216 @@ impl App {
         }
     }
 
+    fn key_up(&mut self, event: &KeyboardEvent) {
+        self.set_rear_key(event.code().as_str(), false);
+    }
+
+    fn set_rear_key(&mut self, code: &str, down: bool) {
+        match code {
+            "KeyW" | "ArrowUp" => self.rear.keys[0] = down,
+            "KeyS" | "ArrowDown" => self.rear.keys[1] = down,
+            "KeyA" | "ArrowLeft" => self.rear.keys[2] = down,
+            "KeyD" | "ArrowRight" => self.rear.keys[3] = down,
+            "ShiftLeft" | "ShiftRight" => self.rear.keys[4] = down,
+            "ControlLeft" | "ControlRight" => self.rear.keys[5] = down,
+            _ => {}
+        }
+    }
+
+    fn bind_rear_actor(&mut self, id: String, now_ms: f64) {
+        if let Some(prev) = self.rear.actor.as_deref() {
+            self.models.set_crouching(prev, false);
+        }
+        let Some(mover) = self.movers.get(&id) else {
+            return;
+        };
+        let pos = mover.at(now_ms);
+        let heading = mover.heading;
+        self.rear.actor = Some(id);
+        self.rear.position = pos;
+        self.rear.vel = [0.0, 0.0];
+        self.rear.heading = heading;
+        self.rear.distance_m = 0.0;
+        self.rear.started_ms = now_ms;
+        self.rear.stopped_ms = None;
+        self.rear.speed_m_s = 0.0;
+        self.rear.last_ms = now_ms;
+        let mut pose = self.camera.pose();
+        pose.target = [pos[0], pos[1] + 1.35, pos[2]];
+        pose.yaw = heading + std::f32::consts::PI;
+        pose.pitch = 0.26;
+        pose.distance_m = 3.8;
+        self.camera.set_pose(pose);
+    }
+
+    fn toggle_rear_control(&mut self, now_ms: f64) {
+        if self.rear.active {
+            if let Some(prev) = self.rear.actor.as_deref() {
+                self.models.set_crouching(prev, false);
+            }
+            self.rear.active = false;
+            self.rear.crouching = false;
+            self.rear.keys = [false; 6];
+            self.rear.speed_m_s = 0.0;
+            if let Some(controls) = &self.camera_controls {
+                controls.rear.set(false);
+            }
+            self.hud
+                .set_inspect(self.inspecting.then_some(INSPECT_HINT));
+            return;
+        }
+        let chosen = match self.director.focus() {
+            Focus::Combatant(id) if self.movers.contains_key(id) => Some(id.clone()),
+            _ => self.battle.as_ref().and_then(|battle| {
+                battle
+                    .combatants
+                    .iter()
+                    .find(|c| {
+                        c.side == Side::Heroes
+                            && c.hit_points > 0
+                            && self.movers.contains_key(&c.id)
+                    })
+                    .or_else(|| {
+                        battle
+                            .combatants
+                            .iter()
+                            .find(|c| c.hit_points > 0 && self.movers.contains_key(&c.id))
+                    })
+                    .map(|c| c.id.clone())
+            }),
+        };
+        let Some(id) = chosen else {
+            return;
+        };
+        self.rear.active = true;
+        self.rear.crouching = false;
+        self.rear.keys = [false; 6];
+        self.bind_rear_actor(id, now_ms);
+        self.director.manual(self.camera_ms);
+        if let Some(controls) = &self.camera_controls {
+            controls.rear.set(true);
+        }
+        self.hud.set_inspect(Some(REAR_CONTROL_HINT));
+    }
+
+    fn step_rear_control(&mut self, now_ms: f64) {
+        if !self.rear.active {
+            return;
+        }
+        let dt = ((now_ms - self.rear.last_ms) * 0.001).clamp(0.0, 0.1) as f32;
+        self.rear.last_ms = now_ms;
+        if dt <= 0.0 {
+            return;
+        }
+        let acting = self
+            .rear
+            .actor
+            .as_deref()
+            .is_some_and(|id| self.models.is_acting(id, now_ms));
+        let fwd_input = f32::from(self.rear.keys[0]) - f32::from(self.rear.keys[1]);
+        let right_input = f32::from(self.rear.keys[3]) - f32::from(self.rear.keys[2]);
+        self.rear.crouching = self.rear.keys[5];
+        self.rear.sprinting = self.rear.keys[4] && !self.rear.crouching;
+        if let Some(id) = self.rear.actor.as_deref() {
+            self.models.set_crouching(id, self.rear.crouching);
+        }
+        let mag = fwd_input.hypot(right_input);
+        let base_speed = if self.rear.crouching {
+            1.45
+        } else if self.rear.sprinting {
+            4.8
+        } else {
+            2.4
+        };
+        // Keep natural combat footing speed while swinging/blocking so the upper-body layer
+        // plays cleanly over the grounded lower-body stride.
+        let max_speed = if acting {
+            base_speed * 0.72
+        } else {
+            base_speed
+        };
+        let (target_vx, target_vz) = if mag > 0.01 {
+            let yaw = self.camera.pose().yaw;
+            let (sin_y, cos_y) = yaw.sin_cos();
+            let forward = [-sin_y, -cos_y];
+            let right = [cos_y, -sin_y];
+            let dir_x = (forward[0] * fwd_input + right[0] * right_input) / mag;
+            let dir_z = (forward[1] * fwd_input + right[1] * right_input) / mag;
+            (dir_x * max_speed, dir_z * max_speed)
+        } else {
+            (0.0, 0.0)
+        };
+        // Exponential velocity smoothing: crisp acceleration, natural deceleration into stop.
+        let rate = if mag > 0.01 { 12.0 } else { 7.5 };
+        let vel_alpha = 1.0 - (-rate * dt).exp();
+        self.rear.vel[0] += (target_vx - self.rear.vel[0]) * vel_alpha;
+        self.rear.vel[1] += (target_vz - self.rear.vel[1]) * vel_alpha;
+        let linear_speed = self.rear.vel[0].hypot(self.rear.vel[1]);
+
+        let mut ang_vel = 0.0_f32;
+        if linear_speed > 0.08 {
+            let target_heading = self.rear.vel[0].atan2(self.rear.vel[1]);
+            let diff = follow::wrapped(target_heading - self.rear.heading);
+            let turn_alpha = 1.0 - (-8.5 * dt).exp();
+            let step_rad = diff * turn_alpha;
+            self.rear.heading = follow::wrapped(self.rear.heading + step_rad);
+            ang_vel = (step_rad / dt).abs();
+        }
+
+        let nx = self.rear.position[0] + self.rear.vel[0] * dt;
+        let nz = self.rear.position[2] + self.rear.vel[1] * dt;
+        let ny = self
+            .battle
+            .as_ref()
+            .and_then(|battle| crate::dice_floor::surface(&battle.grid, nx, nz))
+            .unwrap_or(self.rear.position[1]);
+        self.rear.position = [nx, ny, nz];
+
+        // Couple angular turn rate into effective stride distance so sharp turns step the boots
+        // through the foot-placement gait rather than sliding them in place.
+        let effective_speed = linear_speed.max(ang_vel * 0.65);
+        if effective_speed > 0.12 {
+            if self.rear.speed_m_s <= 0.12 {
+                self.rear.started_ms = now_ms;
+            }
+            self.rear.stopped_ms = None;
+            self.rear.speed_m_s = effective_speed;
+            self.rear.distance_m += effective_speed * dt;
+        } else {
+            if self.rear.speed_m_s > 0.12 {
+                self.rear.stopped_ms = Some(now_ms);
+            }
+            self.rear.vel = [0.0, 0.0];
+            self.rear.speed_m_s = 0.0;
+        }
+    }
+
+    fn update_rear_camera(&mut self, now_ms: f64, lowest_eye_m: f32) {
+        let mut pose = self.camera.pose();
+        let eye_h = if self.rear.crouching { 1.02 } else { 1.35 };
+        let goal = [
+            self.rear.position[0],
+            self.rear.position[1] + eye_h,
+            self.rear.position[2],
+        ];
+        let blend = 0.22_f32;
+        for i in 0..3 {
+            pose.target[i] += (goal[i] - pose.target[i]) * blend;
+        }
+        if self.drag.is_none()
+            && self.rear.speed_m_s > 0.05
+            && self.rear.keys[0]
+            && !self.rear.keys[1]
+        {
+            let behind = self.rear.heading + std::f32::consts::PI;
+            let diff = follow::wrapped(behind - pose.yaw);
+            pose.yaw += diff * 0.06;
+        }
+        let _ = now_ms;
+        self.camera.set_pose(pose);
+        self.camera.set_lowest_eye(lowest_eye_m);
+    }
+
     fn press(&mut self, event: &PointerEvent) {
         let drag = match event.button() {
             0 => Drag::Orbit,
@@ -7498,6 +7820,24 @@ impl App {
             event.client_y() as f32,
             false,
         ));
+    }
+
+    fn release_pointer(&mut self, event: &PointerEvent) {
+        let was_drag = self.drag.take();
+        if self.rear.active
+            && let Some(actor) = self.rear.actor.clone()
+            && was_drag.is_none_or(|(_, _, _, moved)| !moved)
+        {
+            let play_ms = self.pause.play_ms(self.now_ms());
+            let action = match event.button() {
+                0 => Some(crate::models::AnimState::Melee),
+                2 => Some(crate::models::AnimState::Parry),
+                _ => None,
+            };
+            if let Some(state) = action {
+                self.models.trigger_act(&actor, state, play_ms);
+            }
+        }
     }
 
     fn pointer_moved(&mut self, event: &PointerEvent) {
@@ -7590,6 +7930,16 @@ fn listen(
             app.key(event);
         }
     })?;
+    on(app, window, "keyup", true, |app, event| {
+        if let Some(event) = event.dyn_ref::<KeyboardEvent>() {
+            app.key_up(event);
+        }
+    })?;
+    on(app, window, "blur", true, |app, _| {
+        app.rear.keys = [false; 6];
+        app.rear.crouching = false;
+        app.rear.speed_m_s = 0.0;
+    })?;
     on(app, canvas, "pointerdown", true, |app, event| {
         if let Some(event) = event.dyn_ref::<PointerEvent>() {
             app.press(event);
@@ -7601,7 +7951,13 @@ fn listen(
         }
     })?;
     for kind in ["pointerup", "pointercancel"] {
-        on(app, canvas, kind, true, |app, _| app.drag = None)?;
+        on(app, canvas, kind, true, |app, event| {
+            if let Some(event) = event.dyn_ref::<PointerEvent>() {
+                app.release_pointer(event);
+            } else {
+                app.drag = None;
+            }
+        })?;
     }
     on(app, canvas, "wheel", false, |app, event| {
         if let Some(event) = event.dyn_ref::<WheelEvent>() {
