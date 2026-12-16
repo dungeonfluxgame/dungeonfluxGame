@@ -176,9 +176,7 @@ impl NarrativeV2State {
         self.memory.graph()
     }
 
-    /// Atomically persists both `story-memory.json` and `story-runtime-v2.json`.
-    pub fn save_all(&self) -> Result<(), NarrativeV2Error> {
-        self.memory.flush()?;
+    fn save_runtime(&self) -> Result<(), NarrativeV2Error> {
         let bytes = serde_json::to_vec_pretty(&self.runtime).map_err(|error| {
             NarrativeV2Error::new(NarrativeV2Cause::Serialization, error.to_string())
         })?;
@@ -187,17 +185,23 @@ impl NarrativeV2State {
         Ok(())
     }
 
+    /// Atomically persists both `story-memory.json` and `story-runtime-v2.json`.
+    pub fn save_all(&self) -> Result<(), NarrativeV2Error> {
+        self.memory.flush()?;
+        self.save_runtime()
+    }
+
     /// Applies a pure mutation over `(&mut StoryRuntimeState, &mut InMemoryFactGraph)` and
     /// atomically persists both stores.
     pub fn with_graph_and_runtime_mut<R>(
         &mut self,
         mutate: impl FnOnce(&mut StoryRuntimeState, &mut InMemoryFactGraph) -> R,
     ) -> Result<R, NarrativeV2Error> {
-        let mut graph = self.memory.graph().clone();
-        let output = mutate(&mut self.runtime, &mut graph);
-        let json = graph.snapshot_json()?;
-        self.memory.restore_snapshot_json(&json)?;
-        self.save_all()?;
+        let runtime = &mut self.runtime;
+        let output = self
+            .memory
+            .batch_mutate(|graph| mutate(runtime, graph))?;
+        self.save_runtime()?;
         Ok(output)
     }
 
@@ -207,10 +211,9 @@ impl NarrativeV2State {
         runtime: StoryRuntimeState,
         graph: InMemoryFactGraph,
     ) -> Result<(), NarrativeV2Error> {
-        let json = graph.snapshot_json()?;
-        self.memory.restore_snapshot_json(&json)?;
+        self.memory.batch_mutate(|slot| *slot = graph)?;
         self.runtime = runtime;
-        self.save_all()
+        self.save_runtime()
     }
 
     /// Rewinds `story-memory.json` to `max_seq`, updates `runtime.current_turn`, and persists.
@@ -220,7 +223,7 @@ impl NarrativeV2State {
         if self.runtime.current_turn > capped {
             self.runtime.current_turn = capped;
         }
-        self.save_all()
+        self.save_runtime()
     }
 
     /// Removes `story-memory.json` and `story-runtime-v2.json` from `players_dir`.

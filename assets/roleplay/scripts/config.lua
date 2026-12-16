@@ -150,6 +150,9 @@ M.max_time_advance_min = 480
 --- Real-time world clock rate: 6 in-game minutes per 1 real-time minute (1 in-game hour = 10 real minutes).
 M.world_clock_game_minutes_per_real_minute = 6.0
 
+--- Human-readable world clock dilation label shared with Storyteller & NPC prompts.
+M.time_dilation_label = "1 in-game hour = 10 real-time minutes (6x realtime)"
+
 --- Turns without an emotional shift before actor emotions settle back toward baseline.
 M.emotion_decay_turns = 4
 
@@ -235,6 +238,7 @@ M.dialogue_direction = {
     -- Storyteller directs who cuts in first and encourages live 2-NPC cross-talk (`addressed_npc`).
     ambiguous_group_min_npcs = 2,
     ambiguous_group_max_exchange_beats = 2,
+    max_speculative_npcs = 2,
     dm_interjects_only_on = {
         scene_entry = true,
         new_character_intro = true,
@@ -326,6 +330,44 @@ M.clock_hud = {
     top_offset = "-1.35cqw",
     padding = "0.42cqw 1.15cqw 0.42cqw 0.48cqw",
     gap = "0.72cqw",
+}
+
+--------------------------------------------------------------------------------
+-- Social Voice, Presentation Timing & Encounter Routing Policies
+--------------------------------------------------------------------------------
+
+--- Social disposition thresholds, rapport clamps, and expressive TTS intensity floor.
+M.social_voice = {
+    high_drama_intensity_floor = 65,
+    friendly_rapport_threshold = 45,
+    min_rapport_delta = -100,
+    max_rapport_delta = 100,
+}
+
+--- TV narration dwell, speech queue wait, camera grounding, and observer-safe private speech policy.
+M.presentation_timing = {
+    dm_done_dwell_ms = 5000,
+    dm_speaker_dwell_ms = 2000,
+    min_player_bubble_dwell_ms = 2400,
+    max_speech_queue_wait_ms = 45000,
+    max_npc_sequencing_delay_ms = 12000,
+    npc_exchange_breath_ms = 300,
+    grounded_speaker_zoom_percent = 105,
+    scenery_inspect_zoom_percent = 104,
+    scenery_inspect_camera_ms = 2000,
+    private_speech_observer_template = "{speaker} answers quietly—only {hero} catches the words.",
+}
+
+--- 3D tactical battle arena routing and tabletop brawl fallback AC.
+M.encounter_routing = {
+    default_level_id = "34eb266d",
+    default_preset = "bandit_captain",
+    fallback_brawl_ac = 10,
+    scene_levels = {
+        church = "34eb266d",
+        barn = "58d333ae",
+        ghost_town = "fb3b5ed5",
+    },
 }
 
 return M

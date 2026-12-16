@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use df_playground::controls::Controls;
+use df_playground::controls::{Controls, StageResolution};
 use df_playground::sound_plan::AudioPrefs;
 
 use super::audit::playground_line;
@@ -44,6 +44,8 @@ pub(super) struct StoredSettings {
     tts_on: bool,
     stt_on: bool,
     audio: AudioPrefs,
+    maintain_aspect_16_9: bool,
+    stage_resolution: StageResolution,
 }
 
 impl StoredSettings {
@@ -55,6 +57,8 @@ impl StoredSettings {
             tts_on: controls.tts_on,
             stt_on: controls.stt_on,
             audio: controls.audio,
+            maintain_aspect_16_9: controls.maintain_aspect_16_9,
+            stage_resolution: controls.stage_resolution,
         }
     }
 
@@ -67,6 +71,8 @@ impl StoredSettings {
             tts_on: self.tts_on,
             stt_on: self.stt_on,
             audio: self.audio,
+            maintain_aspect_16_9: self.maintain_aspect_16_9,
+            stage_resolution: self.stage_resolution,
             ..controls
         }
     }
@@ -118,6 +124,8 @@ impl StoredSettings {
             ("sound", self.audio.sound_on.to_string()),
             ("music", self.audio.music_on.to_string()),
             ("volume", self.audio.volume_percent.to_string()),
+            ("aspect_16_9", self.maintain_aspect_16_9.to_string()),
+            ("resolution", self.stage_resolution.key().to_owned()),
         ]
     }
 }

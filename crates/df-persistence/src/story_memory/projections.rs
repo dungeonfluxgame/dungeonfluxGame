@@ -351,11 +351,14 @@ pub(super) fn bitemporal_scope_clause(
             let wm = params.add(minute_i64);
             format!(
                 "m.retired_reason IS DISTINCT FROM 'rewound' \
+                 AND m.retired_reason IS DISTINCT FROM 'erased' \
                  AND m.valid_from_world_min <= {wm}::bigint \
                  AND (m.valid_until_world_min IS NULL OR m.valid_until_world_min > {wm}::bigint)"
             )
         }
-        None => "m.status = 'active' AND m.valid_until_world_min IS NULL".to_owned(),
+        None => "m.status = 'active' AND m.valid_until_world_min IS NULL \
+                 AND m.retired_reason IS DISTINCT FROM 'erased'"
+            .to_owned(),
     };
     format!("m.run_id = {run_param} AND {audience_clause} AND {temporal_clause}")
 }

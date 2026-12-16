@@ -20,6 +20,16 @@ pub enum RoleplayLuaError {
     PathEscape(String),
     /// The required `director` entrypoint or a required director function was not found.
     MissingEntrypoint(String),
+    /// A script CRUD filename, size, or protected-entrypoint rule was violated.
+    InvalidScript(String),
+    /// A requested `.lua` script file does not exist inside `scripts_dir`.
+    ScriptNotFound(String),
+    /// A script write or delete failed live VM reload and was atomically rolled back.
+    ScriptReloadRejected {
+        name: String,
+        error: String,
+        rolled_back: bool,
+    },
 }
 
 impl fmt::Display for RoleplayLuaError {
@@ -31,6 +41,16 @@ impl fmt::Display for RoleplayLuaError {
             Self::InvalidOutput(msg) => write!(f, "roleplay Lua invalid output: {msg}"),
             Self::PathEscape(msg) => write!(f, "roleplay Lua path escape rejected: {msg}"),
             Self::MissingEntrypoint(msg) => write!(f, "roleplay Lua missing entrypoint: {msg}"),
+            Self::InvalidScript(msg) => write!(f, "roleplay Lua invalid script: {msg}"),
+            Self::ScriptNotFound(name) => write!(f, "roleplay Lua script not found: {name}"),
+            Self::ScriptReloadRejected {
+                name,
+                error,
+                rolled_back,
+            } => write!(
+                f,
+                "roleplay Lua reload rejected for '{name}' (rolled_back={rolled_back}): {error}"
+            ),
         }
     }
 }
@@ -94,6 +114,16 @@ pub struct StageActorInput {
     /// Physical damage state (`"none"` | `"light"` | `"heavy"`).
     #[serde(default)]
     pub damage_state: String,
+    #[serde(default)]
+    pub species: Option<String>,
+    #[serde(default)]
+    pub height_inches: Option<u32>,
+    #[serde(default)]
+    pub scale_pct: Option<u16>,
+    #[serde(default)]
+    pub time_of_day_period: Option<String>,
+    #[serde(default)]
+    pub player_label: Option<String>,
 }
 
 /// Inputs passed to `director.compose_storybook_stage`.
@@ -519,4 +549,227 @@ impl Default for JournalPolicyOutput {
             multi_hop_via_prefix: "Via ".to_owned(),
         }
     }
+}
+
+/// Inputs passed to `director.eval_world_clock_policy` (`assets/roleplay/scripts/clock_policy.lua`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorldClockPolicyInput {
+    pub hour: u8,
+    pub minute: u8,
+    pub period: String,
+    pub weather: String,
+    pub role: Option<String>,
+}
+
+/// World-clock dilation, lighting cues, weather plate cues, and NPC circadian feelings returned by
+/// `director.eval_world_clock_policy`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorldClockPolicyOutput {
+    pub game_minutes_per_real_minute: f64,
+    pub max_time_advance_min: u16,
+    pub period: String,
+    pub plate_lighting_cue: String,
+    pub weather_plate_cue: Option<String>,
+    pub time_dilation_label: String,
+    pub npc_energy: String,
+    pub npc_baseline_feeling: String,
+    pub npc_storyteller_cue: String,
+    pub npc_role_feeling: String,
+}
+
+impl Default for WorldClockPolicyOutput {
+    fn default() -> Self {
+        Self {
+            game_minutes_per_real_minute: 6.0,
+            max_time_advance_min: 480,
+            period: "morning".to_owned(),
+            plate_lighting_cue: "crisp morning sunlight at a low angle, cool clear air".to_owned(),
+            weather_plate_cue: None,
+            time_dilation_label: "1 in-game hour = 10 real-time minutes (6x realtime)".to_owned(),
+            npc_energy: "fresh".to_owned(),
+            npc_baseline_feeling: "alert, brisk, focused on morning trade and tasks".to_owned(),
+            npc_storyteller_cue: "NPCs are crisp, alert, and busy with morning deliveries, errands, and opening routines.".to_owned(),
+            npc_role_feeling: "alert, brisk, focused on morning duties".to_owned(),
+        }
+    }
+}
+
+/// Inputs passed to `director.decide_dialogue_routing`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DialogueRoutingInput {
+    pub is_admin_override: bool,
+    pub action_kind: String,
+    pub target_npc: Option<String>,
+    pub target_is_present: bool,
+    pub present_npc_count: usize,
+    pub pacing_directive: String,
+}
+
+/// Dialogue routing and speculative Pass-2 decision returned by `director.decide_dialogue_routing`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DialogueRoutingDecision {
+    pub mode: String,
+    pub use_direct_fast_path: bool,
+    pub is_ambiguous_group: bool,
+    pub suppress_dm_narration: bool,
+    pub clock_advance_minutes: u16,
+    pub max_speculative_npcs: usize,
+    pub max_exchange_beats: usize,
+}
+
+impl Default for DialogueRoutingDecision {
+    fn default() -> Self {
+        Self {
+            mode: "storyteller_turn".to_owned(),
+            use_direct_fast_path: false,
+            is_ambiguous_group: false,
+            suppress_dm_narration: false,
+            clock_advance_minutes: 0,
+            max_speculative_npcs: 2,
+            max_exchange_beats: 1,
+        }
+    }
+}
+
+/// Inputs passed to `director.eval_social_voice_policy` (`assets/roleplay/scripts/social_voice.lua`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SocialVoicePolicyInput {
+    pub attitude: String,
+    pub rapport: i16,
+    pub primary_emotion: String,
+    pub intensity: u8,
+    pub requested_delivery: String,
+    pub music_mood: String,
+    pub expressive_tts: bool,
+    pub raw_rapport_delta: i16,
+}
+
+/// Disposition, expression key, expressive TTS delivery/intensity, and clamped rapport delta
+/// returned by `director.eval_social_voice_policy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SocialVoicePolicyOutput {
+    pub disposition: String,
+    pub expression_key: String,
+    pub effective_delivery: String,
+    pub intensity: Option<u8>,
+    pub narration_delivery: String,
+    pub narration_intensity: Option<u8>,
+    pub clamped_rapport_delta: i16,
+    pub high_drama_intensity_floor: u8,
+}
+
+impl Default for SocialVoicePolicyOutput {
+    fn default() -> Self {
+        Self {
+            disposition: "neutral".to_owned(),
+            expression_key: "trust".to_owned(),
+            effective_delivery: "neutral".to_owned(),
+            intensity: None,
+            narration_delivery: "neutral".to_owned(),
+            narration_intensity: None,
+            clamped_rapport_delta: 0,
+            high_drama_intensity_floor: 65,
+        }
+    }
+}
+
+/// TV narration dwell, speech queue wait, camera zoom, and private-speech observer policy
+/// returned by `director.eval_presentation_timing`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PresentationTimingPolicy {
+    pub dm_done_dwell_ms: u64,
+    pub dm_speaker_dwell_ms: u64,
+    pub min_player_bubble_dwell_ms: u64,
+    pub max_speech_queue_wait_ms: u64,
+    pub max_npc_sequencing_delay_ms: u64,
+    pub npc_exchange_breath_ms: u64,
+    pub grounded_speaker_zoom_percent: u16,
+    pub scenery_inspect_zoom_percent: u16,
+    pub scenery_inspect_camera_ms: u64,
+    pub private_speech_observer_template: String,
+}
+
+impl Default for PresentationTimingPolicy {
+    fn default() -> Self {
+        Self {
+            dm_done_dwell_ms: 5_000,
+            dm_speaker_dwell_ms: 2_000,
+            min_player_bubble_dwell_ms: 2_400,
+            max_speech_queue_wait_ms: 45_000,
+            max_npc_sequencing_delay_ms: 12_000,
+            npc_exchange_breath_ms: 300,
+            grounded_speaker_zoom_percent: 105,
+            scenery_inspect_zoom_percent: 104,
+            scenery_inspect_camera_ms: 2_000,
+            private_speech_observer_template:
+                "{speaker} answers quietly—only {hero} catches the words.".to_owned(),
+        }
+    }
+}
+
+/// Inputs passed to `director.resolve_encounter_route`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EncounterRouteInput {
+    pub scene_key: String,
+    pub preset_key: String,
+    pub location_id: String,
+    pub music_mood: String,
+}
+
+/// Battle arena level id, encounter preset, and tabletop fallback brawl AC returned by
+/// `director.resolve_encounter_route`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EncounterRouteOutput {
+    pub level_id: String,
+    pub preset: String,
+    pub fallback_brawl_ac: u8,
+}
+
+impl Default for EncounterRouteOutput {
+    fn default() -> Self {
+        Self {
+            level_id: "34eb266d".to_owned(),
+            preset: "bandit_captain".to_owned(),
+            fallback_brawl_ac: 10,
+        }
+    }
+}
+
+/// Summary metadata for one `.lua` script inside the root-jailed `scripts_dir`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LuaScriptSummary {
+    pub name: String,
+    pub bytes: u64,
+    pub modified_ms: u64,
+}
+
+/// Full document payload returned by [`crate::RoleplayLuaEngine::read_script`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LuaScriptDocument {
+    pub name: String,
+    pub content: String,
+    pub bytes: u64,
+    pub modified_ms: u64,
+}
+
+/// Result returned by [`crate::RoleplayLuaEngine::write_script_and_reload`] and
+/// [`crate::RoleplayLuaEngine::delete_script_and_reload`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LuaScriptMutationResult {
+    pub name: String,
+    pub action: String,
+    pub bytes: u64,
+    pub status: RoleplayLuaStatus,
 }

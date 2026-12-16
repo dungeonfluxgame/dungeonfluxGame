@@ -7,7 +7,7 @@ exclude = ["crates/df-rpc-bridge/vendor/h2"]
 edition = "2024"
 rust-version = "1.98"
 license = "MIT"
-version = "0.13.4"
+version = "0.14.0"
 
 [workspace.dependencies]
 bytes = "1.11"
@@ -93,3 +93,17 @@ debug = false
 lto = false
 codegen-units = 16
 incremental = true
+
+# Fast local native iteration profile: skips PDB/DWARF debug info and uses maximum parallel
+# codegen units for rapid rebuilds and tiny target-dir disk usage on Windows.
+[profile.dev-fast]
+inherits = "dev"
+opt-level = 1
+debug = false
+lto = false
+codegen-units = 256
+incremental = true
+
+# Fast local iteration profile for df-playground / df-account-app WASM bundles.
+[profile.playground-wasm-dev]
+inherits = "battle-wasm-dev"

@@ -56,7 +56,7 @@ pub use self::story_seed::{
     story_scene_atlas_id,
 };
 pub(crate) use self::tts_expression::{
-    resolve_narration_tts_expression, resolve_npc_tts_expression,
+    is_expressive_tts_enabled, resolve_narration_tts_expression, resolve_npc_tts_expression,
 };
 pub use self::verifier::{
     SemanticVerdict, VerifyTurnInput, verify_turn_semantics, verify_turn_semantics_with_route,

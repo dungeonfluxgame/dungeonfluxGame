@@ -180,6 +180,8 @@ impl DrawPlan {
             || !same_camera(before.tv.camera.as_ref(), after.tv.camera.as_ref())
             || before.tv.backdrop_layout() != after.tv.backdrop_layout()
             || before_controls.zoom_limit != after_controls.zoom_limit
+            || before_controls.maintain_aspect_16_9 != after_controls.maintain_aspect_16_9
+            || before_controls.stage_resolution != after_controls.stage_resolution
             || before_mode != after_mode;
         let words_differ = (&before.name, &before.description) != (&after.name, &after.description);
         // The notes list where the scenario breaks the choice rules, so they follow the choices.
@@ -351,6 +353,8 @@ fn toolbar_changed(old: &Snapshot, new: &Snapshot) -> bool {
             after.stt_on,
             after.audio,
         )
+        || before.maintain_aspect_16_9 != after.maintain_aspect_16_9
+        || before.stage_resolution != after.stage_resolution
 }
 
 /// None, a fixture or the words that say why there is none.

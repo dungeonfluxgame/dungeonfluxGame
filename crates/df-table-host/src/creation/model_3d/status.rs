@@ -205,16 +205,34 @@ pub(in crate::creation) async fn write_status_async(
         status,
     };
     let to_write = record.clone();
-    let _ = tokio::task::spawn_blocking(move || {
-        if let Ok(bytes) = serde_json::to_vec_pretty(&to_write) {
-            let _ = write_atomically(
-                &hero_models_dir(&players_dir),
-                &hero_status_file_name(hero_id),
-                &bytes,
-            );
-        }
+    let persisted = tokio::task::spawn_blocking(move || {
+        let bytes = serde_json::to_vec_pretty(&to_write)
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "serialize"))?;
+        write_atomically(
+            &hero_models_dir(&players_dir),
+            &hero_status_file_name(hero_id),
+            &bytes,
+        )
     })
     .await;
+    match persisted {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            df_observe::record_audit_line(
+                "HERO_3D",
+                format!(
+                    "HERO_3D status_write_failed hero={hero_id} cause={}",
+                    error.kind()
+                ),
+            );
+        }
+        Err(_) => {
+            df_observe::record_audit_line(
+                "HERO_3D",
+                format!("HERO_3D status_write_failed hero={hero_id} cause=task_stopped"),
+            );
+        }
+    }
     record
 }
 
@@ -252,5 +270,13 @@ pub(super) fn mirror_account_hero_glb(
         .join(ACCOUNTS_DIRECTORY)
         .join(sanitized)
         .join(MODELS_DIRECTORY);
-    let _ = write_atomically(&dst, glb_name, bytes);
+    if let Err(error) = write_atomically(&dst, glb_name, bytes) {
+        df_observe::record_audit_line(
+            "HERO_3D",
+            format!(
+                "HERO_3D mirror_glb_failed file={glb_name} cause={}",
+                error.kind()
+            ),
+        );
+    }
 }

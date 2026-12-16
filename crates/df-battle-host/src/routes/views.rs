@@ -124,12 +124,13 @@ impl BattleHost {
             reload_error: view.reload.error.is_some(),
         };
         let etag = format!(
-            "\"b-{}-{}-{}-{}-{}\"",
+            "\"b-{}-{}-{}-{}-{}-{:016x}\"",
             key.arena_id,
             key.arena_revision,
             key.host_revision,
             u8::from(key.audio_enabled),
             u8::from(key.fog_of_war),
+            key.scene_fingerprint,
         );
         let mut encoded = Vec::with_capacity(previous_capacity);
         serde_json::to_writer(&mut encoded, &view).map_err(WatchJsonError::Serialize)?;

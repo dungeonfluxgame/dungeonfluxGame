@@ -8,7 +8,8 @@ use df_roleplay_script::{
 };
 use tempfile::TempDir;
 
-const REAL_SCRIPT_FILES: [&str; 11] = [
+const REAL_SCRIPT_FILES: [&str; 13] = [
+    "clock_policy.lua",
     "config.lua",
     "director.lua",
     "expressions.lua",
@@ -16,6 +17,7 @@ const REAL_SCRIPT_FILES: [&str; 11] = [
     "pacing.lua",
     "prompts.lua",
     "schedule.lua",
+    "social_voice.lua",
     "staging.lua",
     "turn_policy.lua",
     "ui.lua",
@@ -43,6 +45,7 @@ fn sample_stage_input(hero_beat: usize) -> StageComposeInput {
                 fallback_picture: None,
                 layer: String::new(),
                 damage_state: String::new(),
+                ..Default::default()
             },
             StageActorInput {
                 actor_key: "npc_brom".to_owned(),
@@ -56,6 +59,7 @@ fn sample_stage_input(hero_beat: usize) -> StageComposeInput {
                 fallback_picture: None,
                 layer: String::new(),
                 damage_state: String::new(),
+                ..Default::default()
             },
         ],
     }
@@ -497,6 +501,7 @@ fn real_scripts_copy_hot_reloads_live_and_rolls_back_on_syntax_error() {
     }
 
     let mut engine = RoleplayLuaEngine::load(temp_dir.path()).expect("load copied scripts");
+    engine.set_reload_throttle(std::time::Duration::ZERO);
     let stage_input = sample_stage_input(0);
 
     let initial = engine

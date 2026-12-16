@@ -112,13 +112,21 @@ pub(in crate::app) fn seat_key() -> Option<String> {
 
 /// The seat's latest view, while the phone is seated and has one.
 pub(crate) fn seat_view() -> Option<SeatView> {
-    with_seat(|page| match page.machine.state() {
-        SeatState::Seated {
-            view: Some(view), ..
-        } => Some(view.as_ref().clone()),
-        _ => None,
+    with_seat_view(Clone::clone)
+}
+
+/// Runs `f` on the seat's latest view without cloning it, while the phone is seated and has one.
+pub(crate) fn with_seat_view<R>(f: impl FnOnce(&SeatView) -> R) -> Option<R> {
+    SEAT.with(|cell| {
+        let borrowed = cell.borrow();
+        let page = borrowed.as_ref()?;
+        match page.machine.state() {
+            SeatState::Seated {
+                view: Some(view), ..
+            } => Some(f(view)),
+            _ => None,
+        }
     })
-    .flatten()
 }
 
 pub(super) fn saved_adventure_id(index: usize) -> Option<String> {

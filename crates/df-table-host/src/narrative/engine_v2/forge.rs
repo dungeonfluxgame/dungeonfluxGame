@@ -291,7 +291,7 @@ pub async fn forge_world_with_route(
             let atlas = build_atlas_from_forged_world(&forged);
             return Ok((forged, atlas));
         }
-        if attempt == 2 {
+        if attempt == max_attempts {
             return Err(NarrativeV2Error::new(
                 NarrativeV2Cause::ValidationFailed,
                 issues.join("; "),

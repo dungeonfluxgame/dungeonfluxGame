@@ -422,14 +422,9 @@ impl Provider {
                     .is_loopback()
             );
         }
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(9))
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .no_proxy()
-            .build()
-            .map_err(Error::Transport)?;
+        let client =
+            crate::mail::hardened_https_client(Duration::from_secs(5), Duration::from_secs(9))
+                .map_err(Error::Transport)?;
         Ok(Self {
             client,
             endpoint,

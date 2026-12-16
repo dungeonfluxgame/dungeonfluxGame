@@ -22,6 +22,7 @@ pub use self::policy::{
     SCENE_VISUAL_STRATEGY_VARIABLE, SceneVisualStrategy, scene_visual_strategy_from_env,
     scene_visual_strategy_from_str,
 };
+pub(crate) use self::policy::{scene_visual_strategy_for_state, set_runtime_composition_stage};
 
 #[cfg(test)]
 pub(super) use self::cache::next_plate_media_name;

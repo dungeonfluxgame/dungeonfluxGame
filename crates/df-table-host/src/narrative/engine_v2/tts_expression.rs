@@ -5,6 +5,17 @@ use df_providers::{VoiceDelivery, VoiceExpression, has_v3_audio_tags, strip_v3_a
 
 use crate::narrative::MusicMood;
 use crate::narrative::story_spine::trimmed_non_empty;
+use crate::state::AppState;
+
+/// Returns whether expressive TTS cues and dynamic emotion delivery scaling are enabled for `app`,
+/// honoring the live `narration.expressive_tts` toggle over `NarrativeEngineConfig`.
+#[must_use]
+pub(crate) fn is_expressive_tts_enabled(app: &AppState) -> bool {
+    app.toggles().is_enabled(
+        "narration.expressive_tts",
+        app.narrative().v2_config().expressive_tts,
+    )
+}
 
 /// High-drama vocal deliveries that always receive at least this intensity floor so ElevenLabs
 /// `eleven_v3` uses Creative stability (`0.0`).

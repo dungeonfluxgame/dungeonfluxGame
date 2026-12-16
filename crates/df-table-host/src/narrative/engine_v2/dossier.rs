@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tokio::task::JoinHandle;
 
 use df_knowledge::memory::{
-    CanonicalFact, EntityDossier, EntityKind, MemoryAudience, StoryMemoryStore, normalize_entity_id,
+    CanonicalFact, EntityDossier, EntityKind, MemoryAudience, StoryMemoryStore,
 };
 
 use super::state::{NarrativeV2Error, NarrativeV2State};
@@ -27,31 +27,32 @@ pub fn compact_due_dossiers_deterministic(
         return Ok(0);
     }
 
-    let mut updated = 0_usize;
-    let snapshot_graph = v2.memory.graph().clone();
+    let mut pending_dossiers: Vec<EntityDossier> = Vec::new();
+    let graph = v2.memory.graph();
     for entity_id in due_ids {
+        let active_facts: Vec<&CanonicalFact> = graph
+            .facts_for_entity(&entity_id)
+            .into_iter()
+            .filter(|fact| fact.is_active())
+            .collect();
+        if active_facts.is_empty() {
+            continue;
+        }
         let mut tiers: Vec<MemoryAudience> = vec![
             MemoryAudience::Dm,
             MemoryAudience::Party,
             MemoryAudience::Public,
         ];
-        if let Some(card) = snapshot_graph.entity(&entity_id)
+        if let Some(card) = graph.entity(&entity_id)
             && card.kind == EntityKind::Npc
         {
             tiers.push(MemoryAudience::Npc(card.id.clone()));
         }
         for audience in tiers {
-            let mut matching: Vec<&CanonicalFact> = snapshot_graph
-                .facts()
-                .filter(|fact| {
-                    fact.is_active()
-                        && audience.allows(fact)
-                        && (normalize_entity_id(&fact.subject_id)
-                            == normalize_entity_id(&entity_id)
-                            || fact.related_ids.iter().any(|rel| {
-                                normalize_entity_id(rel) == normalize_entity_id(&entity_id)
-                            }))
-                })
+            let mut matching: Vec<&CanonicalFact> = active_facts
+                .iter()
+                .copied()
+                .filter(|fact| audience.allows(fact))
                 .collect();
             if matching.is_empty() {
                 continue;
@@ -64,9 +65,9 @@ pub fn compact_due_dossiers_deterministic(
                     .then_with(|| left.id.cmp(&right.id))
             });
             let covered_fact_count = u32::try_from(matching.len()).unwrap_or(u32::MAX);
-            let event_set_hash = snapshot_graph.entity_event_set_hash(&entity_id, &audience);
+            let event_set_hash = graph.entity_event_set_hash(&entity_id, &audience);
             let tier_key = audience.dossier_tier();
-            if snapshot_graph
+            if graph
                 .dossier(&entity_id, &tier_key)
                 .is_some_and(|existing| existing.event_set_hash == event_set_hash)
             {
@@ -92,17 +93,25 @@ pub fn compact_due_dossiers_deterministic(
                 summary = truncate_chars(&first.text, MAXIMUM_DOSSIER_SUMMARY_CHARS);
             }
 
-            v2.memory.upsert_dossier(EntityDossier {
+            pending_dossiers.push(EntityDossier {
                 entity_id: entity_id.clone(),
                 audience_tier: tier_key,
                 event_set_hash,
                 covered_fact_count,
                 summary,
                 updated_turn: current_turn,
-            })?;
-            updated += 1;
+            });
         }
     }
+    if pending_dossiers.is_empty() {
+        return Ok(0);
+    }
+    let updated = pending_dossiers.len();
+    v2.memory.batch_mutate(|graph| {
+        for dossier in pending_dossiers {
+            graph.upsert_dossier(dossier);
+        }
+    })?;
     Ok(updated)
 }
 

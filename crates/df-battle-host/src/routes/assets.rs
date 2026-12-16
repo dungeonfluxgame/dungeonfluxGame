@@ -27,13 +27,13 @@ pub(crate) enum SendError {
     TooLarge,
 }
 
-/// Reads `candidate` only if its canonicalized path remains inside canonicalized `root`, is a
-/// regular file (never following symlinks outside `root`), and does not exceed `max_bytes`.
-pub(crate) fn read_bounded_within(
+/// Verifies that `candidate` resolves canonically inside canonicalized `root`, is a regular file,
+/// and does not exceed `max_bytes`, returning its canonical path without reading file bytes.
+fn canonical_bounded_within(
     root: &FilePath,
     candidate: &FilePath,
     max_bytes: u64,
-) -> Result<Vec<u8>, SendError> {
+) -> Result<PathBuf, SendError> {
     let canonical_root = std::fs::canonicalize(root).map_err(|_| SendError::Missing)?;
     let canonical_candidate = std::fs::canonicalize(candidate).map_err(|_| SendError::Missing)?;
     if !canonical_candidate.starts_with(&canonical_root) {
@@ -46,6 +46,17 @@ pub(crate) fn read_bounded_within(
     if metadata.len() > max_bytes {
         return Err(SendError::TooLarge);
     }
+    Ok(canonical_candidate)
+}
+
+/// Reads `candidate` only if its canonicalized path remains inside canonicalized `root`, is a
+/// regular file (never following symlinks outside `root`), and does not exceed `max_bytes`.
+pub(crate) fn read_bounded_within(
+    root: &FilePath,
+    candidate: &FilePath,
+    max_bytes: u64,
+) -> Result<Vec<u8>, SendError> {
+    let canonical_candidate = canonical_bounded_within(root, candidate, max_bytes)?;
     std::fs::read(&canonical_candidate).map_err(|_| SendError::Missing)
 }
 
@@ -291,9 +302,9 @@ pub(super) async fn package_file(
     };
     let read = tokio::task::spawn_blocking(move || {
         use std::io::Read as _;
-        let base_bytes = read_bounded_within(&root, &path, MAXIMUM_LEVEL_FILE_BYTES)?;
+        let canonical_base = canonical_bounded_within(&root, &path, MAXIMUM_LEVEL_FILE_BYTES)?;
         for encoding in preferred.iter() {
-            if let Some((mut sibling, metadata)) =
+            if let Some((sibling, metadata)) =
                 df_table_host::playground::encoding::open_precompressed_file(
                     &root,
                     &path,
@@ -301,12 +312,24 @@ pub(super) async fn package_file(
                     MAXIMUM_LEVEL_FILE_BYTES,
                 )
             {
-                let mut compressed = Vec::with_capacity(metadata.len() as usize);
-                if sibling.read_to_end(&mut compressed).is_ok() && !compressed.is_empty() {
+                let capacity = usize::try_from(metadata.len()).unwrap_or(0);
+                let mut compressed = Vec::with_capacity(capacity);
+                if sibling
+                    .take(MAXIMUM_LEVEL_FILE_BYTES.saturating_add(1))
+                    .read_to_end(&mut compressed)
+                    .is_ok()
+                    && !compressed.is_empty()
+                    && u64::try_from(compressed.len()).unwrap_or(u64::MAX)
+                        <= MAXIMUM_LEVEL_FILE_BYTES
+                {
                     let etag = etag_for_bytes(&compressed, Some(encoding.header_value()));
                     return Ok((compressed, Some(encoding), etag));
                 }
             }
+        }
+        let base_bytes = std::fs::read(&canonical_base).map_err(|_| SendError::Missing)?;
+        if u64::try_from(base_bytes.len()).unwrap_or(u64::MAX) > MAXIMUM_LEVEL_FILE_BYTES {
+            return Err(SendError::TooLarge);
         }
         let etag = etag_for_bytes(&base_bytes, None);
         Ok((base_bytes, None, etag))

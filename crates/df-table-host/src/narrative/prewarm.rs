@@ -850,7 +850,12 @@ impl LocationPrewarmScheduler {
         current_location_id: &str,
         clock: WorldTimestamp,
     ) {
-        if !location_prewarm_enabled() {
+        let strategy = crate::narrative::scene_plate::scene_visual_strategy_for_state(app);
+        let prewarm_enabled = strategy.is_composition()
+            && app
+                .toggles()
+                .is_enabled("visuals.location_prewarm", location_prewarm_enabled());
+        if !prewarm_enabled {
             self.cancel_all();
             app.record_line("NARRATIVE prewarm_skipped reason=disabled".to_owned());
             return;

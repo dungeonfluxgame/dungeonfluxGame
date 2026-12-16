@@ -268,8 +268,29 @@ pub(in crate::creation::expressions) async fn save_manifest_async(
     players_dir: PathBuf,
     manifest: ExpressionManifest,
 ) {
-    let _ = tokio::task::spawn_blocking(move || {
-        let _ = save_expression_manifest(&players_dir, &manifest);
+    let actor_key = manifest.actor_key.clone();
+    let saved = tokio::task::spawn_blocking(move || {
+        save_expression_manifest(&players_dir, &manifest)
     })
     .await;
+    match saved {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            df_observe::record_audit_line(
+                "HERO_EXPRESSIONS",
+                format!(
+                    "HERO_EXPRESSIONS manifest_save_failed actor={actor_key} cause={}",
+                    error.kind()
+                ),
+            );
+        }
+        Err(_) => {
+            df_observe::record_audit_line(
+                "HERO_EXPRESSIONS",
+                format!(
+                    "HERO_EXPRESSIONS manifest_save_failed actor={actor_key} cause=task_stopped"
+                ),
+            );
+        }
+    }
 }

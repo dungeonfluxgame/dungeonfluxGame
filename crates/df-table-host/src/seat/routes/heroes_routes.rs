@@ -267,7 +267,7 @@ pub(super) async fn hero_account_link(
     let result = async {
         let record = authenticated_seat(&state, &headers).await?;
         let HeroAccountLinkRequest { hero, account_id } = read_body(bytes)?;
-        let secret = df_campaign::account_grant::secret_from_env();
+        let secret = state.account_secret();
         let verified = VerifiedAccountId::resolve(
             record.account_id.as_deref(),
             &account_id,

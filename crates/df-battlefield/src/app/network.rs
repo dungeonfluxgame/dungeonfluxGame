@@ -78,6 +78,7 @@ pub(super) fn install_reconnect_listeners(
     let wake_vis = Rc::clone(&wake);
     let doc_vis = document.clone();
     let on_visibility = Closure::<dyn FnMut(web_sys::Event)>::new(move |_event: web_sys::Event| {
+        crate::wake_lock::on_visibility_change();
         if !doc_vis.hidden() {
             wake_vis.set(true);
         }

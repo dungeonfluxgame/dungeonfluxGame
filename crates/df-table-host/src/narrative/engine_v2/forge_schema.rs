@@ -1,5 +1,7 @@
 //! Strict closed JSON Schema for the Grounded-Wonder Dynamic World Forge output.
 
+use std::sync::LazyLock;
+
 use serde_json::{Value, json};
 
 use df_knowledge::memory::{Attitude, EmotionalTone, EntityKind, EntityStatus};
@@ -16,7 +18,14 @@ fn string_array() -> Value {
     json!({ "type": "array", "items": { "type": "string" } })
 }
 
+static FORGED_WORLD_OUTPUT_SCHEMA: LazyLock<Value> =
+    LazyLock::new(build_forged_world_output_schema);
+
 pub(super) fn forged_world_output_schema() -> Value {
+    FORGED_WORLD_OUTPUT_SCHEMA.clone()
+}
+
+fn build_forged_world_output_schema() -> Value {
     let genres: Vec<&str> = StoryGenre::ALL.iter().map(|g| g.key()).collect();
     let relations: Vec<&str> = FactionRelationKind::ALL.iter().map(|r| r.key()).collect();
     let clock_kinds: Vec<&str> = ClockKind::ALL.iter().map(|c| c.key()).collect();

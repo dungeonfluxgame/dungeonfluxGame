@@ -264,7 +264,7 @@ pub(super) async fn place_move(
         "seen": findings.seen_ids(), "worked_out": findings.worked_out_ids(),
         "unseen_here": unseen_here, "players_at_table": stored.seated(),
         "revealable": revealable_fact(struck_here, &revealable, &view.handles),
-        "world_experience": world_experience::prompt_cue_json(stored)
+        "world_experience": world_experience::prompt_cue_json_for_state(&turn.routes.app, stored)
     });
     // What only a close look or a working out serves is the players': it is not put in front of
     // the move of someone who is no player.

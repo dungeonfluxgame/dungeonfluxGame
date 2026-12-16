@@ -80,6 +80,8 @@ pub fn player_controls(reply: ControlsReply) -> ControlsReply {
             show_grid: defaults.show_grid,
             show_sam: defaults.show_sam,
             zoom_limit: defaults.zoom_limit,
+            maintain_aspect_16_9: defaults.maintain_aspect_16_9,
+            stage_resolution: defaults.stage_resolution,
             plate: defaults.plate,
             ..reply.controls
         },

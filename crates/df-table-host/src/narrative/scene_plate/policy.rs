@@ -1,5 +1,6 @@
 //! Scene-plate visual strategy, camera vocabulary, render-trigger policy, and continuity decisions.
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -93,13 +94,54 @@ pub fn scene_visual_strategy_from_str(raw: Option<&str>) -> SceneVisualStrategy 
     }
 }
 
-/// Resolves the active [`SceneVisualStrategy`] from [`SCENE_VISUAL_STRATEGY_VARIABLE`] in the
-/// environment (defaulting to [`SceneVisualStrategy::Composition`]).
+const STRATEGY_OVERRIDE_ENV: u8 = 0;
+const STRATEGY_OVERRIDE_COMPOSITION: u8 = 1;
+const STRATEGY_OVERRIDE_FULL_SCREEN: u8 = 2;
+
+static RUNTIME_VISUAL_STRATEGY_OVERRIDE: AtomicU8 = AtomicU8::new(STRATEGY_OVERRIDE_ENV);
+
+/// Updates the live runtime override for `visuals.composition_stage` so all scene-plate strategy
+/// checks reflect toggle mutations immediately without restarting the host.
+pub(crate) fn set_runtime_composition_stage(enabled: bool) {
+    RUNTIME_VISUAL_STRATEGY_OVERRIDE.store(
+        if enabled {
+            STRATEGY_OVERRIDE_COMPOSITION
+        } else {
+            STRATEGY_OVERRIDE_FULL_SCREEN
+        },
+        Ordering::Relaxed,
+    );
+}
+
+/// Resolves the active [`SceneVisualStrategy`] from any live runtime toggle override first,
+/// falling back to [`SCENE_VISUAL_STRATEGY_VARIABLE`] in the environment (defaulting to
+/// [`SceneVisualStrategy::Composition`]).
 #[must_use]
 pub fn scene_visual_strategy_from_env() -> SceneVisualStrategy {
-    scene_visual_strategy_from_str(
+    match RUNTIME_VISUAL_STRATEGY_OVERRIDE.load(Ordering::Relaxed) {
+        STRATEGY_OVERRIDE_COMPOSITION => SceneVisualStrategy::Composition,
+        STRATEGY_OVERRIDE_FULL_SCREEN => SceneVisualStrategy::FullScreenReference,
+        _ => scene_visual_strategy_from_str(
+            crate::environment::text(SCENE_VISUAL_STRATEGY_VARIABLE).as_deref(),
+        ),
+    }
+}
+
+/// Resolves the active [`SceneVisualStrategy`] for `app`, honoring the live
+/// `visuals.composition_stage` toggle over the startup environment default.
+#[must_use]
+pub(crate) fn scene_visual_strategy_for_state(app: &AppState) -> SceneVisualStrategy {
+    let env_default = scene_visual_strategy_from_str(
         crate::environment::text(SCENE_VISUAL_STRATEGY_VARIABLE).as_deref(),
-    )
+    );
+    if app
+        .toggles()
+        .is_enabled("visuals.composition_stage", env_default.is_composition())
+    {
+        SceneVisualStrategy::Composition
+    } else {
+        SceneVisualStrategy::FullScreenReference
+    }
 }
 
 /// Builds the descriptive TV status pill shown while transitioning to a new location (`ALPHA-155`).

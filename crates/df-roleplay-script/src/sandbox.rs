@@ -98,6 +98,23 @@ impl SandboxedVm {
         })?;
         require_fn.call::<Value>(module_name).map_err(map_lua_error)
     }
+
+    /// Compiles `source` as a text-only Lua 5.4 chunk without executing it to catch syntax errors
+    /// even for newly created helper scripts not yet `require`d by `director.lua`.
+    pub(crate) fn check_syntax(
+        &self,
+        chunk_name: &str,
+        source: &str,
+    ) -> Result<(), RoleplayLuaError> {
+        self.reset_budget();
+        self.lua
+            .load(source)
+            .set_name(format!("@{chunk_name}"))
+            .set_mode(ChunkMode::Text)
+            .into_function()
+            .map(|_| ())
+            .map_err(map_lua_error)
+    }
 }
 
 /// Maps an `mlua::Error` back to a typed `RoleplayLuaError`, preserving nested external errors.

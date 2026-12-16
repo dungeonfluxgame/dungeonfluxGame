@@ -1,10 +1,11 @@
 //! Targeted fail-closed Semantic Turn Verifier for secret-bearing and failed-roll turns.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use df_ai::text::{TextPurpose, TextRequest};
 use df_knowledge::memory::{FactKind, FactVisibility, InMemoryFactGraph};
@@ -18,6 +19,7 @@ use crate::text::{TextRoute, TextRuntime};
 const VERIFIER_SCOPE: &str = "narrative_verifier_v2";
 const VERIFIER_OUTPUT_NAME: &str = "semantic_turn_verdict";
 const VERIFIER_DEADLINE: Duration = Duration::from_secs(12);
+const MAXIMUM_VERIFIER_HIDDEN_SECRETS: usize = 12;
 
 /// Structured verdict returned by the targeted fast semantic verifier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +61,20 @@ static SEMANTIC_VERIFIER_INSTRUCTION: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+static VERIFIER_OUTPUT_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["passed", "spoiler_leak", "authority_violation", "reason"],
+        "properties": {
+            "passed": { "type": "boolean" },
+            "spoiler_leak": { "type": "boolean" },
+            "authority_violation": { "type": "boolean" },
+            "reason": { "type": "string" }
+        }
+    })
+});
+
 /// Runs the fast targeted semantic verifier against an explicit [`TextRoute`].
 pub async fn verify_turn_semantics_with_route(
     route: &TextRoute,
@@ -82,24 +98,13 @@ pub async fn verify_turn_semantics_with_route(
         "resolved_mechanics": resolved_mechanics,
         "failed_roll": failed_roll,
     });
-    let schema = json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["passed", "spoiler_leak", "authority_violation", "reason"],
-        "properties": {
-            "passed": { "type": "boolean" },
-            "spoiler_leak": { "type": "boolean" },
-            "authority_violation": { "type": "boolean" },
-            "reason": { "type": "string" }
-        }
-    });
     let request = TextRequest {
         purpose: TextPurpose::Storyteller,
         profile: route.profile().clone(),
         instructions: SEMANTIC_VERIFIER_INSTRUCTION.clone(),
         facts,
         output_name: VERIFIER_OUTPUT_NAME.to_owned(),
-        output_schema: schema,
+        output_schema: VERIFIER_OUTPUT_SCHEMA.clone(),
         deadline: VERIFIER_DEADLINE,
         images: Vec::new(),
     };
@@ -144,20 +149,25 @@ pub async fn verify_turn_semantics(
     if text.status().profile.starts_with("scripted") {
         return SemanticVerdict::pass();
     }
-    let Ok(route) = storyteller_route_with_override(&text, config.verifier_model.as_deref()) else {
-        return SemanticVerdict::pass();
+    let route = match storyteller_route_with_override(&text, config.verifier_model.as_deref()) {
+        Ok(route) => route,
+        Err(error) => {
+            app.record_line(format!(
+                "NARRATIVE semantic_verifier_skipped reason=\"route_unavailable\" detail={error:?} \
+                 touched_secrets={} failed_roll={}",
+                input.gate_verdict.touched_secret_ids.len(),
+                input.failed_roll,
+            ));
+            return SemanticVerdict {
+                passed: true,
+                spoiler_leak: false,
+                authority_violation: false,
+                reason: format!("verifier_route_unavailable:{error:?}"),
+            };
+        }
     };
-    let hidden_secrets: Vec<String> = input
-        .graph
-        .facts()
-        .filter(|fact| {
-            fact.is_active()
-                && (fact.kind == FactKind::Secret
-                    || matches!(fact.visibility, FactVisibility::DmOnly))
-        })
-        .take(12)
-        .map(|fact| fact.text.clone())
-        .collect();
+    let hidden_secrets =
+        collect_verifier_hidden_secrets(input.graph, &input.gate_verdict.touched_secret_ids);
     match verify_turn_semantics_with_route(
         &route,
         input.narration,
@@ -169,6 +179,68 @@ pub async fn verify_turn_semantics(
     .await
     {
         Ok(verdict) => verdict,
-        Err(_) => SemanticVerdict::pass(),
+        Err(error) => {
+            app.record_line(format!(
+                "NARRATIVE semantic_verifier_error cause={:?} detail={:?} \
+                 touched_secrets={} failed_roll={}",
+                error.cause,
+                error.detail,
+                input.gate_verdict.touched_secret_ids.len(),
+                input.failed_roll,
+            ));
+            SemanticVerdict {
+                passed: true,
+                spoiler_leak: false,
+                authority_violation: false,
+                reason: format!("verifier_error:{:?}", error.cause),
+            }
+        }
     }
+}
+
+fn collect_verifier_hidden_secrets(
+    graph: &InMemoryFactGraph,
+    touched_secret_ids: &[String],
+) -> Vec<String> {
+    let mut seen_ids: HashSet<&str> = HashSet::new();
+    let mut hidden_secrets: Vec<String> = Vec::with_capacity(MAXIMUM_VERIFIER_HIDDEN_SECRETS);
+
+    for secret_id in touched_secret_ids {
+        if hidden_secrets.len() >= MAXIMUM_VERIFIER_HIDDEN_SECRETS {
+            break;
+        }
+        if let Some(fact) = graph.fact(secret_id)
+            && fact.is_active()
+            && seen_ids.insert(fact.id.as_str())
+        {
+            hidden_secrets.push(fact.text.clone());
+        }
+    }
+
+    if hidden_secrets.len() < MAXIMUM_VERIFIER_HIDDEN_SECRETS {
+        let mut remaining: Vec<_> = graph
+            .facts()
+            .filter(|fact| {
+                fact.is_active()
+                    && (fact.kind == FactKind::Secret
+                        || matches!(fact.visibility, FactVisibility::DmOnly))
+                    && !seen_ids.contains(fact.id.as_str())
+            })
+            .collect();
+        remaining.sort_by(|left, right| {
+            right
+                .salience
+                .cmp(&left.salience)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        let slots = MAXIMUM_VERIFIER_HIDDEN_SECRETS - hidden_secrets.len();
+        hidden_secrets.extend(
+            remaining
+                .into_iter()
+                .take(slots)
+                .map(|fact| fact.text.clone()),
+        );
+    }
+
+    hidden_secrets
 }

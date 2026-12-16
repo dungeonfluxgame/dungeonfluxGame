@@ -453,11 +453,7 @@ fn settle_overlays(
     let clue_board_rect = clue_board
         .as_ref()
         .map(|board| to_stage(&board.get_bounding_client_rect()));
-    let clue_rects = if story_layer.is_some() || inventory_layer.is_some() {
-        rects_of(stage, ".tv-clues .kit-clues", to_stage)?
-    } else {
-        Vec::new()
-    };
+    let clue_rect = clue_board_rect.filter(|rect| rect.width > 0.5 && rect.height > 0.5);
 
     let story_marks = match &story_layer {
         Some(layer) => rects_of(layer, ".kit-chip, .kit-progress", to_stage)?,
@@ -514,10 +510,14 @@ fn settle_overlays(
     });
 
     let story_hidden = if story_layer.is_some() {
-        let mut boxes = Vec::with_capacity(lower_third.len() + bubbles.len() + clue_rects.len());
+        let mut boxes = Vec::with_capacity(
+            lower_third.len() + bubbles.len() + usize::from(clue_rect.is_some()),
+        );
         boxes.extend_from_slice(&lower_third);
         boxes.extend_from_slice(&bubbles);
-        boxes.extend_from_slice(&clue_rects);
+        if let Some(rect) = clue_rect {
+            boxes.push(rect);
+        }
         Some(
             story_marks
                 .iter()
@@ -534,11 +534,16 @@ fn settle_overlays(
             &inventory_story_marks
         };
         let mut boxes = Vec::with_capacity(
-            lower_third.len() + bubbles.len() + clue_rects.len() + story_obstacles.len(),
+            lower_third.len()
+                + bubbles.len()
+                + usize::from(clue_rect.is_some())
+                + story_obstacles.len(),
         );
         boxes.extend_from_slice(&lower_third);
         boxes.extend_from_slice(&bubbles);
-        boxes.extend_from_slice(&clue_rects);
+        if let Some(rect) = clue_rect {
+            boxes.push(rect);
+        }
         boxes.extend_from_slice(story_obstacles);
         Some(
             inventory_panels

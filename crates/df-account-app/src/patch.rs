@@ -220,7 +220,7 @@ pub fn creation_properties(element: &Element) -> Vec<Property> {
 }
 
 fn diff_attributes(old: &Element, new: &Element, path: &[usize], ops: &mut Vec<Op>) {
-    if old.attributes.is_empty() && new.attributes.is_empty() {
+    if old.attributes == new.attributes {
         return;
     }
     let mut old_effective: HashMap<&'static str, &str> =

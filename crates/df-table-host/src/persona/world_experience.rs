@@ -19,10 +19,13 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-pub use self::eval::advance_world_experience;
 pub use self::types::WorldExperienceState;
 #[cfg(test)]
 pub use self::types::{StoryEnvDelta, StoryWorldEvent};
 
-pub(crate) use self::eval::prompt_cue_json;
+pub(crate) use self::eval::{
+    WorldExperienceToggles, advance_world_experience_with_toggles, prompt_cue_json,
+    prompt_cue_json_for_state, set_macro_pacing_enabled, set_spotlight_fairness_enabled,
+    set_world_experience_ticks_enabled,
+};
 pub(crate) use self::types::BEAT_DURATION_TICKS;

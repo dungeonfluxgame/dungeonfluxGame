@@ -24,27 +24,85 @@ fn prompt_policy_input_from_facts(
     active_place_id: &str,
 ) -> df_roleplay_script::PromptPolicyInput {
     let location_id = facts
-        .get("active_place_id")
+        .get("current_place")
+        .and_then(|place| place.get("place_id"))
         .and_then(Value::as_str)
-        .or_else(|| facts.get("place_id").and_then(Value::as_str))
+        .filter(|id| !id.is_empty())
+        .or_else(|| {
+            facts
+                .get("current_room")
+                .and_then(|room| room.get("place_id"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+        })
+        .or_else(|| {
+            facts
+                .get("active_place_id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+        })
+        .or_else(|| {
+            facts
+                .get("place_id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+        })
         .unwrap_or(active_place_id)
         .to_owned();
     let location_name = facts
-        .get("current_location")
+        .get("current_place")
+        .and_then(|place| place.get("place_name"))
         .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            facts
+                .get("adventure")
+                .and_then(|adv| adv.get("location"))
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+        })
+        .or_else(|| {
+            facts
+                .get("room")
+                .and_then(|room| room.get("place_name"))
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+        })
+        .or_else(|| {
+            facts
+                .get("current_room")
+                .and_then(|room| room.get("place_name"))
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+        })
+        .or_else(|| facts.get("current_location").and_then(Value::as_str))
         .or_else(|| facts.get("location").and_then(Value::as_str))
         .unwrap_or_default()
         .to_owned();
     let lighting_band = facts
-        .get("world_clock")
+        .get("world_time")
         .and_then(|clock| clock.get("period"))
         .and_then(Value::as_str)
+        .or_else(|| {
+            facts
+                .get("world_clock")
+                .and_then(|clock| clock.get("period"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| facts.get("lighting_band").and_then(Value::as_str))
         .unwrap_or_default()
         .to_owned();
     let weather = facts
-        .get("world_clock")
+        .get("world_time")
         .and_then(|clock| clock.get("weather"))
         .and_then(Value::as_str)
+        .or_else(|| {
+            facts
+                .get("world_clock")
+                .and_then(|clock| clock.get("weather"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| facts.get("weather").and_then(Value::as_str))
         .unwrap_or_default()
         .to_owned();
     let is_indoor = facts
@@ -52,8 +110,23 @@ fn prompt_policy_input_from_facts(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let is_admin = facts
-        .get("is_admin_override")
+        .get("incoming_action")
+        .and_then(|action| action.get("is_admin_override"))
         .and_then(Value::as_bool)
+        .or_else(|| facts.get("is_admin_override").and_then(Value::as_bool))
+        .or_else(|| {
+            facts
+                .get("incoming_action")
+                .and_then(|action| action.get("kind"))
+                .and_then(Value::as_str)
+                .map(|kind| kind.eq_ignore_ascii_case("admin"))
+        })
+        .or_else(|| {
+            facts
+                .get("current_action")
+                .and_then(|action| action.get("is_admin_override"))
+                .and_then(Value::as_bool)
+        })
         .or_else(|| {
             facts
                 .get("current_action")
@@ -90,8 +163,10 @@ fn prompt_policy_input_from_facts(
         })
         .unwrap_or_default();
     let is_continuing_beat = facts
-        .get("turn_number")
+        .get("adventure")
+        .and_then(|adv| adv.get("turn_number"))
         .and_then(Value::as_u64)
+        .or_else(|| facts.get("turn_number").and_then(Value::as_u64))
         .is_some_and(|turn| turn > 1);
     df_roleplay_script::PromptPolicyInput {
         location_id,
@@ -217,4 +292,83 @@ pub(super) fn eval_journal_policy(app: &AppState) -> df_roleplay_script::Journal
         .lua_runtime()
         .eval_journal_policy(Some(app))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prompt_policy_input_from_facts;
+    use serde_json::json;
+
+    #[test]
+    fn prompt_policy_input_reads_nested_pass1_facts() {
+        let facts = json!({
+            "world_time": {
+                "period": "dusk",
+                "weather": "cold drizzle"
+            },
+            "current_place": {
+                "place_id": "tavern_hearth",
+                "place_name": "The Lantern Hearth"
+            },
+            "adventure": {
+                "location": "Fallback Name",
+                "turn_number": 4
+            },
+            "incoming_action": {
+                "kind": "talk",
+                "is_admin_override": true
+            }
+        });
+        let input = prompt_policy_input_from_facts(&facts, "fallback_id");
+        assert_eq!(input.location_id, "tavern_hearth");
+        assert_eq!(input.location_name, "The Lantern Hearth");
+        assert_eq!(input.lighting_band, "dusk");
+        assert_eq!(input.weather, "cold drizzle");
+        assert!(input.is_admin);
+        assert!(input.is_continuing_beat);
+    }
+
+    #[test]
+    fn prompt_policy_input_reads_nested_pass2_facts() {
+        let facts = json!({
+            "npc": { "name": "Bram" },
+            "room": { "place_name": "Cellar Vault" },
+            "world_time": {
+                "period": "midnight",
+                "weather": "clear"
+            },
+            "current_action": {
+                "kind": "admin"
+            }
+        });
+        let input = prompt_policy_input_from_facts(&facts, "cellar_vault");
+        assert_eq!(input.location_id, "cellar_vault");
+        assert_eq!(input.location_name, "Cellar Vault");
+        assert_eq!(input.lighting_band, "midnight");
+        assert_eq!(input.weather, "clear");
+        assert_eq!(input.active_speaker.as_deref(), Some("Bram"));
+        assert!(input.is_admin);
+        assert!(!input.is_continuing_beat);
+    }
+
+    #[test]
+    fn prompt_policy_input_preserves_flat_key_fallbacks() {
+        let facts = json!({
+            "active_place_id": "market_square",
+            "current_location": "Market Square",
+            "world_clock": {
+                "period": "morning",
+                "weather": "foggy"
+            },
+            "is_admin_override": true,
+            "turn_number": 2
+        });
+        let input = prompt_policy_input_from_facts(&facts, "");
+        assert_eq!(input.location_id, "market_square");
+        assert_eq!(input.location_name, "Market Square");
+        assert_eq!(input.lighting_band, "morning");
+        assert_eq!(input.weather, "foggy");
+        assert!(input.is_admin);
+        assert!(input.is_continuing_beat);
+    }
 }

@@ -178,12 +178,46 @@ fn toggle_registry_enforces_field_length_and_custom_capacity_limits() {
         .expect("slot freed after delete");
 }
 
+#[test]
+fn toggle_registry_is_enabled_and_builtin_runtime_toggles() {
+    let registry = ToggleRegistry::with_builtin_defaults(&Controls::default(), true);
+    assert!(registry.is_enabled("narration.auto_dwell", false));
+    assert!(!registry.is_enabled("audio.tts_on", true));
+    assert!(registry.is_enabled("missing.default_true", true));
+    assert!(!registry.is_enabled("missing.default_false", false));
+
+    for (key, category) in [
+        ("roleplay.lua_director", "roleplay"),
+        ("visuals.composition_stage", "visuals"),
+        ("visuals.location_prewarm", "visuals"),
+        ("visuals.hero_expressions", "visuals"),
+        ("narration.expressive_tts", "narration"),
+    ] {
+        let record = registry
+            .get(key)
+            .unwrap_or_else(|err| panic!("expected built-in toggle {key}: {err}"));
+        assert!(record.built_in, "{key} must be marked built_in");
+        assert_eq!(record.category, category, "{key} category mismatch");
+    }
+
+    let _ = registry
+        .update("narration.auto_dwell", Some(false), None)
+        .expect("disables narration.auto_dwell");
+    assert!(!registry.is_enabled("narration.auto_dwell", true));
+    let _ = registry
+        .update("roleplay.lua_director", Some(false), None)
+        .expect("disables roleplay.lua_director");
+    assert!(!registry.is_enabled("roleplay.lua_director", true));
+}
+
 #[cfg(feature = "dev-surfaces")]
 mod router_tests {
+    use std::time::Duration;
+
     use axum::http::StatusCode;
     use serde_json::{Value, json};
 
-    use crate::client::post_json;
+    use crate::client::{get, post_json};
     use crate::mcp::{MAX_RUNTIME_LOG_ENTRIES, MCP_PATH};
     use crate::observe::EventLevel;
     use crate::test_support::{Running, STARTER_FILES, start};
@@ -528,6 +562,110 @@ mod router_tests {
                     && entry["fields"]["route"] == MCP_PATH
             }),
             "expected HTTP mcp_served entry in logs_query, got {http_entries:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn dev_http_and_mcp_toggle_roleplay_lua_and_auto_dwell() {
+        let running = start(&STARTER_FILES).await;
+
+        // 1. GET /dev/playground/toggles lists built-in runtime toggles.
+        let list_res = get(running.port, "/dev/playground/toggles")
+            .await
+            .expect("GET /dev/playground/toggles succeeds");
+        assert_eq!(list_res.status, StatusCode::OK);
+        let list_body: Value =
+            serde_json::from_str(&list_res.body).expect("toggles response is valid JSON");
+        let toggles = list_body["toggles"].as_array().expect("toggles array");
+        assert!(
+            toggles.iter().any(|t| t["key"] == "roleplay.lua_director"),
+            "expected roleplay.lua_director in /dev/playground/toggles"
+        );
+        assert!(
+            toggles.iter().any(|t| t["key"] == "narration.auto_dwell"),
+            "expected narration.auto_dwell in /dev/playground/toggles"
+        );
+
+        // 2. Toggle roleplay.lua_director off via dev HTTP and confirm live Lua runtime pauses.
+        let set_lua_off = post_json(
+            running.port,
+            "/dev/playground/toggles/set",
+            &json!({ "key": "roleplay.lua_director", "enabled": false }).to_string(),
+        )
+        .await
+        .expect("POST /dev/playground/toggles/set succeeds");
+        assert_eq!(set_lua_off.status, StatusCode::OK);
+        let set_lua_body: Value =
+            serde_json::from_str(&set_lua_off.body).expect("toggle set reply is JSON");
+        assert_eq!(set_lua_body["toggle"]["key"], "roleplay.lua_director");
+        assert_eq!(set_lua_body["toggle"]["enabled"], false);
+        assert!(!running.state.toggles().is_enabled("roleplay.lua_director", true));
+        assert!(!running.state.narrative().lua_runtime().is_runtime_enabled());
+        assert!(!running.state.narrative().lua_runtime().status().enabled);
+
+        // Re-enable roleplay.lua_director via MCP toggle_update.
+        let lua_on = call_tool(
+            &running,
+            30,
+            "toggle_update",
+            json!({ "key": "roleplay.lua_director", "enabled": true }),
+        )
+        .await;
+        assert_eq!(lua_on["isError"], false);
+        assert!(running.state.toggles().is_enabled("roleplay.lua_director", false));
+        assert!(running.state.narrative().lua_runtime().is_runtime_enabled());
+
+        // 3. Toggle narration.auto_dwell off and verify scheduled clear is skipped.
+        let set_dwell_off = post_json(
+            running.port,
+            "/dev/playground/toggles/set",
+            &json!({ "key": "narration.auto_dwell", "enabled": false }).to_string(),
+        )
+        .await
+        .expect("POST /dev/playground/toggles/set succeeds for narration.auto_dwell");
+        assert_eq!(set_dwell_off.status, StatusCode::OK);
+        assert!(!running.state.toggles().is_enabled("narration.auto_dwell", true));
+
+        running
+            .state
+            .schedule_dm_narration_clear_with_bytes(None, None, Duration::from_millis(10));
+        let persona_logs = running
+            .state
+            .runtime_logs()
+            .query(Some("PERSONA"), None, Some(20));
+        assert!(
+            persona_logs.iter().any(|entry| {
+                entry.fields.get("skipped").map(String::as_str) == Some("true")
+                    && entry.fields.get("key").map(String::as_str) == Some("narration.auto_dwell")
+            }),
+            "expected narration_dwell skipped log when narration.auto_dwell is false, \
+             got {persona_logs:?}"
+        );
+
+        // 4. Unknown key returns 404 and malformed body returns 400.
+        let missing = post_json(
+            running.port,
+            "/dev/playground/toggles/set",
+            &json!({ "key": "no.such.toggle", "enabled": false }).to_string(),
+        )
+        .await
+        .expect("unknown toggle request succeeds");
+        assert_eq!(missing.status, StatusCode::NOT_FOUND);
+
+        let malformed = post_json(running.port, "/dev/playground/toggles/set", "{not json")
+            .await
+            .expect("malformed toggle request succeeds");
+        assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
+
+        // 5. Uniform TOGGLE audit lines exist in runtime_logs.
+        let toggle_logs = running.state.runtime_logs().query(Some("TOGGLE"), None, Some(20));
+        assert!(
+            toggle_logs.iter().any(|entry| {
+                entry.fields.get("key").map(String::as_str) == Some("roleplay.lua_director")
+                    && entry.fields.get("enabled").map(String::as_str) == Some("false")
+                    && entry.fields.get("source").map(String::as_str) == Some("playground")
+            }),
+            "expected TOGGLE set source=playground audit log, got {toggle_logs:?}"
         );
     }
 }

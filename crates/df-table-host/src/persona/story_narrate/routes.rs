@@ -402,6 +402,8 @@ async fn narrate(
         let location =
             on_the_way.map_or_else(|| request.place.clone(), |(_, _, stage)| stage.id.clone());
         let moment = request.moment;
+        let wx_toggles =
+            crate::persona::world_experience::WorldExperienceToggles::from_state(&routes.app);
         let (path, said) = (
             story_path(&routes.app),
             StoryNarration {
@@ -459,9 +461,10 @@ async fn narrate(
                     }
                     _ => {}
                 }
-                let _ = crate::persona::world_experience::advance_world_experience(
+                let _ = crate::persona::world_experience::advance_world_experience_with_toggles(
                     &mut story,
                     crate::persona::world_experience::BEAT_DURATION_TICKS,
+                    wx_toggles,
                 );
                 write_story(&path, &story).map_err(bad)
             },

@@ -183,6 +183,10 @@ pub(crate) fn controls_pairs(changes: &[ControlsChange]) -> Vec<(&'static str, S
             ControlsChange::TransitionStyle(style) => ("transition_style", style.key().to_owned()),
             ControlsChange::TransitionMs(ms) => ("transition_ms", ms.to_string()),
             ControlsChange::ZoomLimit(limit) => ("zoom_limit", limit.key().to_owned()),
+            ControlsChange::MaintainAspect16x9(on) => ("maintain_aspect_16_9", on.to_string()),
+            ControlsChange::StageResolution(resolution) => {
+                ("stage_resolution", resolution.key().to_owned())
+            }
         })
         .collect()
 }

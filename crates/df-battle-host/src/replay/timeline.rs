@@ -1,0 +1,750 @@
+//! Live battle timeline recording, seeking, re-simulation, divergence reporting, and branching.
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use serde::Serialize;
+
+use df_battle_script::{BattleError, BattleRuntime, TickTrace};
+use df_battlefield::timeline::{
+    DivergenceView, SeekTarget, TimelineMode, TimelineStep, TimelineView,
+};
+
+use crate::hand;
+use crate::limits::{
+    MAXIMUM_DIVERGENCE_TEXT_CHARS, MAXIMUM_REPLAY_ID_CHARS, MAXIMUM_TICKS_PER_TURN,
+};
+use crate::narration::NarratedLine;
+
+use super::storage::{ReplayFile, replay_path};
+use super::{
+    REPLAY_FORMAT_VERSION, RecordedStep, Recording, ReplayError, ReplayHeader, ReplayLine,
+    ReplayParent, ReplaySource, ResourceWrite, TurnMark, record,
+};
+
+/// The `battle.state` phase of a battle that is over.
+const ENDED_PHASE: &str = "ended";
+/// The resource holding the battle's phase.
+const STATE_RESOURCE: &str = "battle.state";
+
+/// Tells replays started in the same millisecond apart.
+static NEXT_REPLAY: AtomicU32 = AtomicU32::new(1);
+
+/// Where the shown battle departed from its recording.
+struct Divergence {
+    view: DivergenceView,
+    /// The re-simulated tick, kept so live play can go on from it.
+    trace: TickTrace,
+    /// What was written before it.
+    writes: Vec<ResourceWrite>,
+}
+
+/// How one paced tick moved the timeline.
+#[derive(Debug, PartialEq, Eq, Default)]
+pub struct Advance {
+    /// The script error of the tick played, if one stopped it.
+    pub error: Option<String>,
+    /// The tick re-simulated a recorded step and it differed from the recording.
+    pub diverged: bool,
+    /// Whether the tick actually mutated or stepped the battle state.
+    pub changed: bool,
+    /// Whether the battle is now in `phase == "ended"`.
+    pub ended: bool,
+}
+
+/// A battle's recording and the point of it the runtime shows.
+pub struct Timeline {
+    recording: Recording,
+    /// Absent for a loaded replay (its file is never changed) and after a write failed.
+    file: Option<ReplayFile>,
+    /// Live play from here first branches into a new replay with its own file.
+    branch_before_live: bool,
+    source: ReplaySource,
+    position: u32,
+    divergence: Option<Divergence>,
+    /// The scripts' revision when it was last looked at.
+    current_revision: String,
+    problem: Option<String>,
+}
+
+impl Timeline {
+    /// Starts recording the battle `runtime` has just started (or reset): step 0 is now.
+    pub fn begin(runtime: &BattleRuntime, source: ReplaySource) -> Result<Self, ReplayError> {
+        let checkpoint = runtime.checkpoint()?;
+        let opening = TurnMark::of(runtime.snapshot()?.turn.as_ref());
+        let revision = runtime.script_revision()?;
+        let header = ReplayHeader {
+            version: REPLAY_FORMAT_VERSION,
+            id: new_replay_id(&source.level),
+            level: source.level.clone(),
+            scene: source.scene.clone(),
+            seed: source.seed,
+            preset: source.preset.clone(),
+            party: source.party.clone(),
+            script_revision: revision.clone(),
+            recorded_at_ms: now_ms(),
+            opening,
+            parent: None,
+        };
+        let recording = Recording {
+            header,
+            steps: Vec::new(),
+            checkpoints: BTreeMap::from([(0, checkpoint)]),
+            revisions: BTreeMap::new(),
+            narrations: BTreeMap::new(),
+        };
+        let mut timeline = Self {
+            recording,
+            file: None,
+            branch_before_live: false,
+            source,
+            position: 0,
+            divergence: None,
+            current_revision: revision,
+            problem: None,
+        };
+        timeline.open_file();
+        Ok(timeline)
+    }
+
+    /// Shows a loaded `recording` from its step 0 on `runtime`, started on its level, seed and
+    /// party.
+    pub fn open(
+        runtime: &BattleRuntime,
+        recording: Recording,
+        source: ReplaySource,
+    ) -> Result<Self, ReplayError> {
+        let opening = recording
+            .checkpoints
+            .get(&0)
+            .ok_or_else(|| ReplayError::Unreadable {
+                id: recording.header.id.clone(),
+                reason: "it has no checkpoint at step 0".to_owned(),
+            })?;
+        runtime.restore(opening)?;
+        let current_revision = runtime.script_revision()?;
+        Ok(Self {
+            recording,
+            file: None,
+            branch_before_live: true,
+            source,
+            position: 0,
+            divergence: None,
+            current_revision,
+            problem: None,
+        })
+    }
+
+    pub fn id(&self) -> &str {
+        &self.recording.header.id
+    }
+
+    pub fn recording(&self) -> &Recording {
+        &self.recording
+    }
+
+    /// The step shown.
+    pub fn position(&self) -> u32 {
+        self.position
+    }
+
+    /// A re-simulated step differed from the recording and the battle shows the new outcome.
+    pub fn diverged(&self) -> bool {
+        self.divergence.is_some()
+    }
+
+    /// Records `narration` as the DM's line of the step shown now, when the battle is live
+    /// there; `false` when it is not (reviewing, diverged), and nothing is recorded.
+    pub fn record_narration(&mut self, narration: NarratedLine) -> bool {
+        if !self.is_live() || self.position == 0 {
+            return false;
+        }
+        let step = self.position;
+        self.write(&ReplayLine::Narration {
+            step,
+            narration: narration.clone(),
+        });
+        self.recording.narrations.insert(step, narration);
+        true
+    }
+
+    /// The battle shows the end of its recording and plays on live from there.
+    pub fn is_live(&self) -> bool {
+        self.position == self.recording.end() && self.divergence.is_none()
+    }
+
+    /// One paced tick: the next recorded step while reviewing, else a live tick recorded.
+    /// Nothing while diverged.
+    pub fn advance(&mut self, runtime: &BattleRuntime) -> Result<Advance, ReplayError> {
+        if self.divergence.is_some() {
+            return Ok(Advance::default());
+        }
+        if self.position < self.recording.end() {
+            let step = self.position + 1;
+            let matched = self.resimulate(runtime, step)?;
+            let Some(played) = self.recording.find_step(step) else {
+                return Err(ReplayError::Unreadable {
+                    id: self.id().to_owned(),
+                    reason: format!("step {step} is no longer retained"),
+                });
+            };
+            if matched {
+                record(format!(
+                    "BATTLE replay step id={} at={step} end={} actor={} events={}",
+                    self.id(),
+                    self.recording.end(),
+                    played.actor.as_deref().unwrap_or("none"),
+                    played.trace.events.len()
+                ));
+            }
+            return Ok(Advance {
+                error: played.trace.error.clone(),
+                diverged: !matched,
+                changed: true,
+                ended: false,
+            });
+        }
+        if hand::holds(runtime)? {
+            return Ok(Advance::default());
+        }
+        let played = self.play_live(runtime, Vec::new())?;
+        let ended = battle_ended(runtime)?;
+        Ok(Advance {
+            error: played.and_then(|step| {
+                self.recording
+                    .find_step(step)
+                    .and_then(|entry| entry.trace.error.clone())
+            }),
+            diverged: false,
+            changed: played.is_some(),
+            ended,
+        })
+    }
+
+    /// One whole turn on: to the next turn start while reviewing; live, ticks until the next turn
+    /// starts or the battle ends.
+    pub fn step_turn(&mut self, runtime: &BattleRuntime) -> Result<(), ReplayError> {
+        if !self.is_live() {
+            return self.seek(runtime, SeekTarget::Turns(1)).map(|_| ());
+        }
+        for _ in 0..MAXIMUM_TICKS_PER_TURN {
+            if hand::holds(runtime)? {
+                return Ok(());
+            }
+            let Some(step) = self.play_live(runtime, Vec::new())? else {
+                return Ok(());
+            };
+            let Some(played) = self.recording.find_step(step) else {
+                return Ok(());
+            };
+            if let Some(message) = &played.trace.error {
+                return Err(BattleError::Script {
+                    message: message.clone(),
+                }
+                .into());
+            }
+            if played.turn_start || played.trace.phase.as_deref() == Some(ENDED_PHASE) {
+                return Ok(());
+            }
+        }
+        Err(BattleError::TurnDidNotEnd {
+            ticks: MAXIMUM_TICKS_PER_TURN,
+        }
+        .into())
+    }
+
+    /// Moves the battle to `target`, re-simulating every step from the position (forward) or from
+    /// the nearest checkpoint before the target (back); returns the step reached (short of the
+    /// target when a step diverged).
+    pub fn seek(
+        &mut self,
+        runtime: &BattleRuntime,
+        target: SeekTarget,
+    ) -> Result<u32, ReplayError> {
+        let started = Instant::now();
+        let from = self.position;
+        let goal = self.target_step(target);
+        let nearest = self
+            .recording
+            .checkpoints
+            .range(..=goal)
+            .next_back()
+            .map_or(0, |(step, _)| *step);
+        // Forward from a matching point every step is played again, so it is checked; back, or
+        // away from a divergence, the nearest checkpoint is the start.
+        let onward_from_here = self.divergence.is_none() && goal >= self.position;
+        let mut restored = None;
+        if !onward_from_here {
+            let checkpoint = self.recording.checkpoints.get(&nearest).ok_or_else(|| {
+                ReplayError::Unreadable {
+                    id: self.id().to_owned(),
+                    reason: "it has no checkpoint at step 0".to_owned(),
+                }
+            })?;
+            runtime.restore(checkpoint)?;
+            self.position = nearest;
+            self.divergence = None;
+            restored = Some(nearest);
+        }
+        let mut resimulated = 0;
+        while self.position < goal {
+            resimulated += 1;
+            if !self.resimulate(runtime, self.position + 1)? {
+                break;
+            }
+        }
+        record(format!(
+            "BATTLE replay seek id={} target={} from={from} to={} restored={} \
+resimulated={resimulated} diverged={} ms={}",
+            self.id(),
+            target.query(),
+            self.position,
+            restored.map_or_else(|| "none".to_owned(), |step| step.to_string()),
+            self.divergence.is_some(),
+            started.elapsed().as_millis()
+        ));
+        Ok(self.position)
+    }
+
+    /// Live play goes on from the point shown, in a new replay branching from this one (the
+    /// recording before it is copied; the old file stays). From a divergence, the re-simulated
+    /// step is the branch's first new step. Nothing when already live.
+    pub fn resume(&mut self, runtime: &BattleRuntime) -> Result<(), ReplayError> {
+        if self.is_live() && !self.branch_before_live {
+            return Ok(());
+        }
+        let diverged = self.divergence.take();
+        let shared = match &diverged {
+            Some(divergence) => divergence.view.step - 1,
+            None => self.position,
+        };
+        self.branch(shared);
+        if let Some(divergence) = diverged {
+            self.append(runtime, divergence.trace, divergence.writes)?;
+        }
+        Ok(())
+    }
+
+    /// The timeline as the page draws it.
+    pub fn view(&self, playing: bool, tick_ms: u32) -> TimelineView {
+        let mode = match (&self.divergence, self.is_live()) {
+            (Some(_), _) => TimelineMode::Diverged,
+            (None, true) => TimelineMode::Live,
+            (None, false) => TimelineMode::Review,
+        };
+        TimelineView {
+            replay: self.id().to_owned(),
+            parent: self
+                .recording
+                .header
+                .parent
+                .as_ref()
+                .map(|parent| parent.id.clone()),
+            level: self.recording.header.level.clone(),
+            mode,
+            position: self.position,
+            end: self.recording.end(),
+            playing,
+            tick_ms,
+            steps: self
+                .recording
+                .steps
+                .iter()
+                .map(|step| TimelineStep {
+                    step: step.step,
+                    round: step.turn.round,
+                    actor: step.actor.clone(),
+                    turn_start: step.turn_start,
+                    first_event: step.trace.events.first().map(|event| event.seq),
+                    events: u32::try_from(step.trace.events.len()).unwrap_or(u32::MAX),
+                })
+                .collect(),
+            divergence: self
+                .divergence
+                .as_ref()
+                .map(|divergence| divergence.view.clone()),
+            scripts_changed: self.scripts_changed(),
+            problem: self.problem.clone(),
+        }
+    }
+
+    /// The scripts differ from the ones the recording was last made with.
+    pub fn scripts_changed(&self) -> bool {
+        self.recording.revision() != self.current_revision
+    }
+
+    fn target_step(&self, target: SeekTarget) -> u32 {
+        let end = self.recording.end();
+        match target {
+            SeekTarget::Step(step) => step.min(end),
+            SeekTarget::End => end,
+            SeekTarget::Steps(count) => {
+                let moved = i64::from(self.position) + i64::from(count);
+                u32::try_from(moved.clamp(0, i64::from(end))).unwrap_or(0)
+            }
+            SeekTarget::Event(seq) => self
+                .recording
+                .steps
+                .iter()
+                .find(|step| step.trace.events.iter().any(|event| event.seq >= seq))
+                .map_or(end, |step| step.step),
+            SeekTarget::Turns(count) => self.turn_start_from(count),
+        }
+    }
+
+    /// The turn start `count` turns from the position: on (positive) or back (negative; the
+    /// first one back is the start of the turn shown, unless it starts here).
+    fn turn_start_from(&self, count: i32) -> u32 {
+        let starts: Vec<u32> = std::iter::once(0)
+            .chain(
+                self.recording
+                    .steps
+                    .iter()
+                    .filter(|step| step.turn_start)
+                    .map(|step| step.step),
+            )
+            .collect();
+        let skipped = usize::try_from(count.unsigned_abs())
+            .unwrap_or(usize::MAX)
+            .saturating_sub(1);
+        if count >= 0 {
+            starts
+                .iter()
+                .filter(|step| **step > self.position)
+                .nth(skipped)
+                .copied()
+                .unwrap_or(self.recording.end())
+        } else {
+            starts
+                .iter()
+                .rev()
+                .filter(|step| **step < self.position)
+                .nth(skipped)
+                .copied()
+                .unwrap_or(0)
+        }
+    }
+
+    /// Plays recorded `step` again (the battle is at the step before it) and checks it; false
+    /// when it differed, which is then the divergence shown.
+    fn resimulate(&mut self, runtime: &BattleRuntime, step: u32) -> Result<bool, ReplayError> {
+        let Some(recorded) = self.recording.find_step(step) else {
+            return Err(ReplayError::Unreadable {
+                id: self.id().to_owned(),
+                reason: format!("step {step} is no longer retained"),
+            });
+        };
+        for write in &recorded.writes {
+            runtime.set_resource(&write.resource, write.value.clone())?;
+        }
+        let trace = runtime.traced_tick(recorded.trace.rolls.clone())?;
+        let difference = first_difference(step, &recorded.trace, &trace);
+        self.position = step;
+        let Some(view) = difference else {
+            return Ok(true);
+        };
+        record(format!(
+            "BATTLE replay diverged id={} step={step} what={:?} expected={:?} found={:?} \
+scripts_changed={}",
+            self.id(),
+            view.what,
+            view.expected,
+            view.found,
+            self.scripts_changed()
+        ));
+        let writes = self
+            .recording
+            .find_step(step)
+            .map_or_else(Vec::new, |entry| entry.writes.clone());
+        self.divergence = Some(Divergence {
+            view,
+            trace,
+            writes,
+        });
+        Ok(false)
+    }
+
+    /// Writes `writes` into the live battle and plays one tick, both recorded as the next step; the
+    /// new step, or `None` when the battle has ended (the writes are then not made).
+    pub fn play_input(
+        &mut self,
+        runtime: &BattleRuntime,
+        writes: Vec<ResourceWrite>,
+    ) -> Result<Option<u32>, ReplayError> {
+        if !self.is_live() {
+            return Err(ReplayError::NotLive);
+        }
+        self.play_live(runtime, writes)
+    }
+
+    /// A live tick after `writes`, recorded; the new step, or `None` when the battle has ended.
+    fn play_live(
+        &mut self,
+        runtime: &BattleRuntime,
+        writes: Vec<ResourceWrite>,
+    ) -> Result<Option<u32>, ReplayError> {
+        if self.branch_before_live {
+            self.branch(self.position);
+        }
+        if !writes.is_empty() && battle_ended(runtime)? {
+            return Ok(None);
+        }
+        for write in &writes {
+            runtime.set_resource(&write.resource, write.value.clone())?;
+        }
+        let trace = runtime.traced_tick(Vec::new())?;
+        if !trace.ran {
+            return Ok(None);
+        }
+        self.append(runtime, trace, writes).map(Some)
+    }
+
+    /// Records `trace` (played after `writes`) as the next step, and a checkpoint after it when it
+    /// began a turn.
+    fn append(
+        &mut self,
+        runtime: &BattleRuntime,
+        trace: TickTrace,
+        writes: Vec<ResourceWrite>,
+    ) -> Result<u32, ReplayError> {
+        let step = self.recording.end() + 1;
+        let previous = self.recording.mark_at(step - 1).clone();
+        let turn = TurnMark::of(trace.turn.as_ref());
+        let turn_start = turn != previous;
+        let actor = trace
+            .decisions
+            .first()
+            .map(|decision| decision.combatant.clone())
+            .or(previous.active);
+        let recorded = RecordedStep {
+            step,
+            writes,
+            turn,
+            actor,
+            turn_start,
+            trace,
+        };
+        self.write(&ReplayLine::Step(recorded.clone()));
+        self.recording.push_step(recorded);
+        self.position = step;
+        if turn_start {
+            self.checkpoint(runtime, step)?;
+        }
+        Ok(step)
+    }
+
+    fn checkpoint(&mut self, runtime: &BattleRuntime, step: u32) -> Result<(), ReplayError> {
+        let started = Instant::now();
+        let checkpoint = runtime.checkpoint()?;
+        let revision = runtime.script_revision()?;
+        if revision != self.recording.revision() {
+            self.write(&ReplayLine::Revision {
+                step,
+                script_revision: revision.clone(),
+            });
+            self.recording.revisions.insert(step, revision.clone());
+        }
+        self.current_revision = revision;
+        let written = self.write(&ReplayLine::Checkpoint {
+            step,
+            checkpoint: checkpoint.clone(),
+        });
+        self.recording.insert_checkpoint(step, checkpoint);
+        record(format!(
+            "BATTLE replay saved id={} step={step} round={} turns={} checkpoint_bytes={} \
+file_bytes={} ms={}",
+            self.id(),
+            self.recording.mark_at(step).round,
+            self.recording.turns(),
+            written.unwrap_or(0),
+            self.file.as_ref().map_or(0, ReplayFile::bytes),
+            started.elapsed().as_millis()
+        ));
+        Ok(())
+    }
+
+    /// Makes this a new replay holding the steps up to `shared` of the old one, with its own file.
+    /// The battle must be at `shared`.
+    fn branch(&mut self, shared: u32) {
+        let parent = ReplayParent {
+            id: self.id().to_owned(),
+            step: shared,
+        };
+        let header = &mut self.recording.header;
+        header.parent = Some(parent.clone());
+        header.id = new_replay_id(&header.level);
+        header.recorded_at_ms = now_ms();
+        self.recording.steps.retain(|entry| entry.step <= shared);
+        self.recording.checkpoints.retain(|step, _| *step <= shared);
+        self.recording.revisions.retain(|step, _| *step <= shared);
+        self.recording.narrations.retain(|step, _| *step <= shared);
+        self.position = shared;
+        self.divergence = None;
+        self.branch_before_live = false;
+        self.problem = None;
+        record(format!(
+            "BATTLE replay resume id={} parent={} at={shared}",
+            self.id(),
+            parent.id,
+        ));
+        self.open_file();
+    }
+
+    /// Creates the replay's file and writes the recording so far into it.
+    fn open_file(&mut self) {
+        let directory = self.source.directory.clone();
+        let opened = ReplayFile::create(&directory, self.id()).and_then(|mut file| {
+            for line in self.recording.lines() {
+                file.write(&line)?;
+            }
+            Ok(file)
+        });
+        let header = &self.recording.header;
+        match opened {
+            Ok(file) => {
+                record(format!(
+                    "BATTLE replay recorded id={} level={} seed={} revision={} parent={} steps={} \
+file={:?}",
+                    header.id,
+                    header.level,
+                    header.seed,
+                    self.recording.revision(),
+                    header
+                        .parent
+                        .as_ref()
+                        .map_or("none", |parent| parent.id.as_str()),
+                    self.recording.end(),
+                    replay_path(&directory, &header.id).display().to_string()
+                ));
+                self.file = Some(file);
+            }
+            Err(error) => self.write_failed(&error),
+        }
+    }
+
+    /// Appends `line` to the file; the line's length, or `None` when there is no file.
+    fn write(&mut self, line: &ReplayLine) -> Option<u64> {
+        let outcome = self.file.as_mut()?.write(line);
+        match outcome {
+            Ok(length) => Some(length),
+            Err(error) => {
+                self.write_failed(&error);
+                None
+            }
+        }
+    }
+
+    /// The recording goes on in memory only; the timeline view says so.
+    fn write_failed(&mut self, error: &std::io::Error) {
+        self.file = None;
+        record(format!(
+            "BATTLE replay write_failed id={} error={:?}",
+            self.id(),
+            error.to_string()
+        ));
+        self.problem = Some(format!("the replay file could not be written: {error}"));
+    }
+}
+
+/// Whether `runtime`'s battle is over.
+fn battle_ended(runtime: &BattleRuntime) -> Result<bool, ReplayError> {
+    let state = runtime.resource(STATE_RESOURCE)?;
+    Ok(state
+        .as_ref()
+        .and_then(|state| state.get("phase"))
+        .and_then(serde_json::Value::as_str)
+        == Some(ENDED_PHASE))
+}
+
+/// The first way `found` differs from `expected`, when it does: decisions, then dice, then events,
+/// then the error, then whether the tick ran.
+pub fn first_difference(
+    step: u32,
+    expected: &TickTrace,
+    found: &TickTrace,
+) -> Option<DivergenceView> {
+    fn compare<T: PartialEq + Serialize>(
+        step: u32,
+        kind: &str,
+        expected: &[T],
+        found: &[T],
+    ) -> Option<DivergenceView> {
+        (0..expected.len().max(found.len())).find_map(|index| {
+            let (wanted, got) = (expected.get(index), found.get(index));
+            (wanted != got).then(|| DivergenceView {
+                step,
+                what: format!("{kind} {}", index + 1),
+                expected: shortened(wanted),
+                found: shortened(got),
+            })
+        })
+    }
+    let whole = |what: &str, expected: String, found: String| DivergenceView {
+        step,
+        what: what.to_owned(),
+        expected,
+        found,
+    };
+    compare(step, "decision", &expected.decisions, &found.decisions)
+        .or_else(|| compare(step, "roll", &expected.rolls, &found.rolls))
+        .or_else(|| compare(step, "event", &expected.events, &found.events))
+        .or_else(|| {
+            (expected.error != found.error).then(|| {
+                whole(
+                    "error",
+                    shortened(expected.error.as_ref()),
+                    shortened(found.error.as_ref()),
+                )
+            })
+        })
+        .or_else(|| {
+            (expected.ran != found.ran)
+                .then(|| whole("ran", expected.ran.to_string(), found.ran.to_string()))
+        })
+}
+
+/// `value` as JSON, cut to [`MAXIMUM_DIVERGENCE_TEXT_CHARS`] characters; `none` when absent.
+fn shortened<T: Serialize>(value: Option<&T>) -> String {
+    let Some(value) = value else {
+        return "none".to_owned();
+    };
+    let text = serde_json::to_string(value).unwrap_or_else(|error| error.to_string());
+    match text.char_indices().nth(MAXIMUM_DIVERGENCE_TEXT_CHARS) {
+        Some((cut, _)) => format!("{}...", &text[..cut]),
+        None => text,
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// `<level>-<unix ms>-<n>`, with the level cut to keep the id short.
+fn new_replay_id(level: &str) -> String {
+    let number = NEXT_REPLAY.fetch_add(1, Ordering::Relaxed);
+    let level: String = level
+        .chars()
+        .filter(|letter| letter.is_ascii_alphanumeric() || "-_".contains(*letter))
+        .take(MAXIMUM_REPLAY_ID_CHARS / 2)
+        .collect();
+    format!("{level}-{}-{number}", now_ms())
+}
+
+/// Logs a replay loaded in `elapsed_ms`.
+pub fn log_loaded(timeline: &Timeline, elapsed_ms: u128) {
+    let recording = timeline.recording();
+    record(format!(
+        "BATTLE replay loaded id={} level={} steps={} turns={} revision={} scripts_changed={} \
+ms={elapsed_ms}",
+        recording.header.id,
+        recording.header.level,
+        recording.end(),
+        recording.turns(),
+        recording.revision(),
+        timeline.scripts_changed()
+    ));
+}

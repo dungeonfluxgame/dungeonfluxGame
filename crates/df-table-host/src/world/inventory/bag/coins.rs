@@ -241,19 +241,19 @@ const TILL: [(Denomination, u64); 3] = [
 pub(in crate::world::inventory) fn with_till(
     mut items: Vec<InventoryItem>,
 ) -> (Vec<InventoryItem>, u64) {
-    let mut added_cp = 0;
+    let mut added_cp: u64 = 0;
     for (coin, least) in TILL {
         let held: u64 = coins_in(&items)
             .filter(|(held, _)| *held == coin)
             .map(|(_, count)| count)
-            .sum();
+            .fold(0, u64::saturating_add);
         let wanted = least.saturating_sub(held);
         if wanted == 0 {
             continue;
         }
         let (id, name) = standard_coin(coin);
         match items.iter().position(|item| item.coin == Some(coin)) {
-            Some(at) => items[at].count += wanted,
+            Some(at) => items[at].count = items[at].count.saturating_add(wanted),
             None if items.iter().any(|item| item.id == id) => continue,
             None => items.push(InventoryItem {
                 id: id.to_owned(),
@@ -265,7 +265,7 @@ pub(in crate::world::inventory) fn with_till(
                 coin: Some(coin),
             }),
         }
-        added_cp += wanted * coin.copper();
+        added_cp = added_cp.saturating_add(wanted.saturating_mul(coin.copper()));
     }
     (items, added_cp)
 }

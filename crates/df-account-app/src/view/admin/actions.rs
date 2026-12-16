@@ -9,8 +9,8 @@ use crate::{
     node::{Node, el},
     state::{Field, Form, Intent, StaffActionForm, StaffActionKind},
     view::{
-        ButtonKind, InputKind, TextField, button, button_named, checkbox, error_summary, form,
-        submit_button, text_field,
+        ButtonKind, InputKind, TextField, button, button_named, checkbox, dialog_panel,
+        disabled_button, error_summary, form, submit_button, text_field,
     },
     wire::{AdminAccountDetail, OperatorCapability, OperatorView, Standing},
 };
@@ -144,16 +144,6 @@ pub(super) fn closure_blockers(detail: &AdminAccountDetail) -> Option<Node> {
     )
 }
 
-/// A control that cannot be pressed yet, with the line that says why follows it.
-fn blocked_button(label: &str) -> Node {
-    el("button")
-        .class(ButtonKind::Destructive.class())
-        .attr("type", "button")
-        .flag("disabled", true)
-        .text(label)
-        .into()
-}
-
 /// The actions this operator may take on the account; nothing when none.
 pub(super) fn actions_panel(detail: &AdminAccountDetail, operator: &OperatorView) -> Option<Node> {
     let mut buttons = Vec::new();
@@ -193,7 +183,7 @@ pub(super) fn actions_panel(detail: &AdminAccountDetail, operator: &OperatorView
                 false,
             ));
         } else {
-            buttons.push(blocked_button("Delete account"));
+            buttons.push(disabled_button("Delete account", ButtonKind::Destructive));
             blocked_line = Some(
                 el("p")
                     .class("hint")
@@ -456,17 +446,12 @@ pub(super) fn confirm_step(action: &StaffActionForm) -> Node {
             error,
         ));
     }
-    let mut panel = el("section")
-        .class("panel panel-warn admin-action")
-        .attr("aria-labelledby", "staff-action-title")
-        .child(
-            el("h2")
-                .attr("id", "staff-action-title")
-                .attr("tabindex", "-1")
-                .attr("data-df-focus", "dialog")
-                .text(words.title),
-        )
-        .child(el("p").text(words.happens));
+    let mut panel = dialog_panel(
+        "panel panel-warn admin-action",
+        "staff-action-title",
+        words.title,
+    )
+    .child(el("p").text(words.happens));
     if let Some(lost) = words.lost {
         panel = panel.child(el("p").child(el("strong").text(lost)));
     }

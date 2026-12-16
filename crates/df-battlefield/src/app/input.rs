@@ -509,6 +509,7 @@ pub(super) fn listen(
     window: &Window,
 ) -> Result<(), String> {
     on(app, window, "keydown", false, |app, event| {
+        crate::wake_lock::on_user_gesture();
         if let Some(event) = event.dyn_ref::<KeyboardEvent>() {
             app.key(event);
         }
@@ -524,6 +525,7 @@ pub(super) fn listen(
         app.rear.speed_m_s = 0.0;
     })?;
     on(app, canvas, "pointerdown", true, |app, event| {
+        crate::wake_lock::on_user_gesture();
         if let Some(event) = event.dyn_ref::<PointerEvent>() {
             app.press(event);
         }

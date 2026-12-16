@@ -4,7 +4,7 @@
 use axum::http::StatusCode;
 use tempfile::TempDir;
 
-use df_playground::controls::{Controls, ControlsChange};
+use df_playground::controls::{Controls, ControlsChange, StageResolution};
 use df_playground::copy::ReadingPace;
 use df_playground::path::CONTROLS_CHANGE;
 
@@ -85,6 +85,7 @@ async fn every_switch_is_kept_across_a_restart_exactly_as_the_owner_left_it() {
         ControlsChange::ShowUnavailable(true),
         ControlsChange::ShowGrid(true),
         ControlsChange::ShowSam(true),
+        ControlsChange::StageResolution(StageResolution::Hd720),
     ] {
         assert_eq!(
             choose(&running, change.clone()).await,
@@ -95,6 +96,8 @@ async fn every_switch_is_kept_across_a_restart_exactly_as_the_owner_left_it() {
     let after = controls_of(&restarted(assets.clone()));
     assert!(after.tts_on && after.stt_on && after.show_unavailable);
     assert!(after.show_grid && after.show_sam);
+    assert!(after.maintain_aspect_16_9);
+    assert_eq!(after.stage_resolution, StageResolution::Hd720);
     assert!(after.audio.music_on && !after.audio.sound_on);
     assert_eq!(after.audio.volume_percent, 35);
 

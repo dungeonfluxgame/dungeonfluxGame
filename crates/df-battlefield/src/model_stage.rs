@@ -130,6 +130,8 @@ struct Character {
     hip_height_m: f32,
     /// Its hands as measured at its drawn size, for the weapons a machine-driven figure holds.
     hands: FigureHands,
+    /// Whether each skin joint belongs to either arm subtree, precomputed once at upload.
+    arm_joints: Vec<bool>,
     base_colour_factor: [f32; 4],
     pbr_factors: [f32; 4],
     emissive_factor: [f32; 3],

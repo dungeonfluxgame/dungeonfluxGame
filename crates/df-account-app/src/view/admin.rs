@@ -22,8 +22,8 @@ use crate::{
     route::{AdminRoute, Route},
     state::{AdminScreen, AuditScreen, Field, Form, Intent, Model, Remote, ReverseForm},
     view::{
-        ButtonKind, InputKind, TextField, button, button_named, error_summary, form, link,
-        message_page, page_wide, remote, submit_button, text_field,
+        ButtonKind, InputKind, TextField, button, button_named, dialog_panel, error_summary, form,
+        link, message_page, page_wide, remote, submit_button, text_field,
     },
     wire::{AdminSummary, AuditRow, OperatorCapability, OperatorView, ReconciliationView},
 };
@@ -478,16 +478,7 @@ fn reverse_step(reverse: &ReverseForm) -> Node {
                     false,
                 )),
         );
-    el("section")
-        .class("panel panel-warn admin-action")
-        .attr("aria-labelledby", "reverse-title")
-        .child(
-            el("h2")
-                .attr("id", "reverse-title")
-                .attr("tabindex", "-1")
-                .attr("data-df-focus", "dialog")
-                .text(title),
-        )
+    dialog_panel("panel panel-warn admin-action", "reverse-title", title)
         .child(el("p").text(happens))
         .children(operation_problem(&reverse.operation))
         .child(body)

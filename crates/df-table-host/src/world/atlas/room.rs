@@ -1034,23 +1034,7 @@ fn mirror_occupants_to_npcs(
 }
 
 fn npc_portrait_key(npc_name: &str) -> Option<String> {
-    let mut slug = String::new();
-    let mut prev_underscore = false;
-    for ch in npc_name.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-            prev_underscore = false;
-        } else if !slug.is_empty() && !prev_underscore {
-            slug.push('_');
-            prev_underscore = true;
-        }
-        if slug.len() >= 40 {
-            break;
-        }
-    }
-    while slug.ends_with('_') {
-        slug.pop();
-    }
+    let slug = crate::narrative::story_spine::text_util::ascii_slug(npc_name, '_', Some(40));
     (!slug.is_empty()).then_some(slug)
 }
 

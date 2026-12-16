@@ -2,6 +2,8 @@
 //! `close_clue`), dismissing/restoring/combining clues (`PLAY_SEAT_CLUES_*`), and bounded
 //! background visual-evidence illustration (`seat_clue_illustrate`, `auto_illustrate_clue`).
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -10,7 +12,7 @@ use axum::extract::State;
 use axum::extract::rejection::BytesRejection;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use tokio::task::JoinHandle;
+use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
 
 use df_playground::clues::ClueNote;
 use df_playground::limits::{
@@ -44,7 +46,23 @@ const MAXIMUM_CONCURRENT_CLUE_ILLUSTRATIONS: usize = 4;
 /// Bounded wait for a metered clue evidence illustration before giving up on board attachment.
 const CLUE_ILLUSTRATE_TIMEOUT: Duration = Duration::from_secs(120);
 
-static CLUE_ILLUSTRATE_TASKS: OnceLock<Mutex<Vec<JoinHandle<()>>>> = OnceLock::new();
+static CLUE_ILLUSTRATE_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+static CLUES_STATE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>> = OnceLock::new();
+const MAX_CLUES_STATE_LOCK_DIRS: usize = 128;
+
+fn clues_state_lock(state: &AppState) -> Arc<AsyncMutex<()>> {
+    let dir = state.seats().directory().to_path_buf();
+    let locks = CLUES_STATE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = locks.lock().unwrap_or_else(PoisonError::into_inner);
+    if guard.len() >= MAX_CLUES_STATE_LOCK_DIRS && !guard.contains_key(&dir) {
+        guard.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    Arc::clone(
+        guard
+            .entry(dir)
+            .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
+    )
+}
 
 type ClueRouteErr = (StatusCode, String);
 
@@ -195,10 +213,6 @@ async fn commit_clue_board(
     Ok(notes)
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    crate::seat::live_state::truncate_clue_text(text, max_chars)
-}
-
 fn clue_media_stem(clue_id: &str, ordinal: usize) -> String {
     let mut slug = String::with_capacity(24);
     for ch in clue_id.chars() {
@@ -219,8 +233,8 @@ fn clue_media_stem(clue_id: &str, ordinal: usize) -> String {
 }
 
 fn build_clue_evidence_prompt(note: &ClueNote) -> String {
-    let title = truncate_chars(note.name.trim(), 120);
-    let detail = truncate_chars(
+    let title = crate::seat::live_state::truncate_clue_text(note.name.trim(), 120);
+    let detail = crate::seat::live_state::truncate_clue_text(
         note.detail.trim(),
         crate::seat::live_state::MAXIMUM_CLUE_DETAIL_CHARS,
     );
@@ -243,11 +257,10 @@ fn build_clue_evidence_prompt(note: &ClueNote) -> String {
     )
 }
 
-fn has_illustration_slot() -> bool {
-    let tasks = CLUE_ILLUSTRATE_TASKS.get_or_init(|| Mutex::new(Vec::new()));
-    let mut guard = tasks.lock().unwrap_or_else(PoisonError::into_inner);
-    guard.retain(|handle| !handle.is_finished());
-    guard.len() < MAXIMUM_CONCURRENT_CLUE_ILLUSTRATIONS
+fn try_acquire_illustration_permit() -> Option<OwnedSemaphorePermit> {
+    let semaphore = CLUE_ILLUSTRATE_SEMAPHORE
+        .get_or_init(|| Arc::new(Semaphore::new(MAXIMUM_CONCURRENT_CLUE_ILLUSTRATIONS)));
+    Arc::clone(semaphore).try_acquire_owned().ok()
 }
 
 fn spawn_illustration_watcher(
@@ -255,15 +268,19 @@ fn spawn_illustration_watcher(
     clue_id: String,
     started: Started,
     origin: IllustrationOrigin,
+    permit: OwnedSemaphorePermit,
 ) {
     let task_state = Arc::clone(state);
-    let handle = tokio::spawn(async move {
+    tokio::spawn(async move {
+        let _permit = permit;
         match tokio::time::timeout(CLUE_ILLUSTRATE_TIMEOUT, started.finished).await {
             Ok(Ok(Ok(JobView {
                 state: JobState::Stored { provenance, .. },
                 ..
             }))) => {
                 let media_file = provenance.media_file;
+                let clues_lock = clues_state_lock(&task_state);
+                let _clues_guard = clues_lock.lock().await;
                 let Ok((mut live_notes, _, mut saved_clues)) =
                     load_live_clues_and_state(&task_state).await
                 else {
@@ -295,10 +312,6 @@ fn spawn_illustration_watcher(
             Err(_) => origin.log_failed(&task_state, &clue_id, "timeout"),
         }
     });
-    let tasks = CLUE_ILLUSTRATE_TASKS.get_or_init(|| Mutex::new(Vec::new()));
-    let mut guard = tasks.lock().unwrap_or_else(PoisonError::into_inner);
-    guard.retain(|existing| !existing.is_finished());
-    guard.push(handle);
 }
 
 /// `POST PLAY_SEAT_CLUES_DELETE`: removes a clue from the live TV & phone clue board, records its
@@ -321,6 +334,8 @@ pub(super) async fn seat_clue_delete(
     if clue_id.is_empty() {
         return json_error_response(StatusCode::BAD_REQUEST, "A clue id is required.");
     }
+    let clues_lock = clues_state_lock(&state);
+    let _clues_guard = clues_lock.lock().await;
     let (mut notes, shown, mut clues_state) = match load_live_clues_and_state(&state).await {
         Ok(loaded) => loaded,
         Err((status, msg)) => return json_error_response(status, msg),
@@ -362,6 +377,8 @@ pub(super) async fn seat_clue_restore(
         Err((status, msg)) => return json_error_response(status, msg),
     };
     let clue_id = req.clue_id.trim().to_owned();
+    let clues_lock = clues_state_lock(&state);
+    let _clues_guard = clues_lock.lock().await;
     let (mut notes, _, mut clues_state) = match load_live_clues_and_state(&state).await {
         Ok(loaded) => loaded,
         Err((status, msg)) => return json_error_response(status, msg),
@@ -422,6 +439,8 @@ pub(super) async fn seat_clue_combine(
             "Select at least two clues to combine.",
         );
     }
+    let clues_lock = clues_state_lock(&state);
+    let _clues_guard = clues_lock.lock().await;
     let (notes, shown, mut clues_state) = match load_live_clues_and_state(&state).await {
         Ok(loaded) => loaded,
         Err((status, msg)) => return json_error_response(status, msg),
@@ -444,7 +463,7 @@ pub(super) async fn seat_clue_combine(
         .map(str::trim)
         .filter(|text| !text.is_empty());
     let merged_name = match custom_name {
-        Some(name) => truncate_chars(name, MAXIMUM_NAME_CHARACTERS),
+        Some(name) => crate::seat::live_state::truncate_clue_text(name, MAXIMUM_NAME_CHARACTERS),
         None => {
             let mut names: Vec<&str> = Vec::new();
             for note in &selected {
@@ -462,7 +481,7 @@ pub(super) async fn seat_clue_combine(
             } else {
                 names.join(" + ")
             };
-            truncate_chars(&joined, MAXIMUM_NAME_CHARACTERS)
+            crate::seat::live_state::truncate_clue_text(&joined, MAXIMUM_NAME_CHARACTERS)
         }
     };
 
@@ -472,7 +491,9 @@ pub(super) async fn seat_clue_combine(
         .map(str::trim)
         .filter(|text| !text.is_empty());
     let merged_detail = match custom_detail {
-        Some(detail) => truncate_chars(detail, MAXIMUM_CAPTION_CHARACTERS),
+        Some(detail) => {
+            crate::seat::live_state::truncate_clue_text(detail, MAXIMUM_CAPTION_CHARACTERS)
+        }
         None => {
             let combine_policy = df_roleplay_script::JournalPolicyOutput {
                 max_clue_chars: MAXIMUM_CAPTION_CHARACTERS,
@@ -604,12 +625,12 @@ pub(super) async fn seat_clue_illustrate(
             "Visual evidence image generation is not enabled on this table.",
         );
     }
-    if !has_illustration_slot() {
+    let Some(permit) = try_acquire_illustration_permit() else {
         return json_error_response(
             StatusCode::TOO_MANY_REQUESTS,
             "Another visual evidence image is still developing. Try again shortly.",
         );
-    }
+    };
 
     let media_stem = clue_media_stem(&clue_id, existing_count + 1);
     let media_name = format!("{media_stem}.png");
@@ -640,6 +661,7 @@ pub(super) async fn seat_clue_illustrate(
         clue_id.clone(),
         started,
         IllustrationOrigin::Seat(seat),
+        permit,
     );
 
     (
@@ -673,9 +695,9 @@ pub(crate) async fn auto_illustrate_clue(state: &Arc<AppState>, note: ClueNote) 
     if clues_state.images_generated >= MAXIMUM_CLUE_ILLUSTRATIONS_PER_SESSION {
         return;
     }
-    if !has_illustration_slot() {
+    let Some(permit) = try_acquire_illustration_permit() else {
         return;
-    }
+    };
 
     let clue_id = note.id.trim().to_owned();
     if clue_id.is_empty() {
@@ -702,5 +724,5 @@ pub(crate) async fn auto_illustrate_clue(state: &Arc<AppState>, note: ClueNote) 
     state.record_line(format!(
         "NARRATIVE clue_auto_illustrate_started clue={clue_id} media={media_name}"
     ));
-    spawn_illustration_watcher(state, clue_id, started, IllustrationOrigin::Auto);
+    spawn_illustration_watcher(state, clue_id, started, IllustrationOrigin::Auto, permit);
 }

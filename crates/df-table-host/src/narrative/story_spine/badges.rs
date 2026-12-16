@@ -41,10 +41,9 @@ pub(crate) fn set_world_clock_badge(app: &AppState, clock: Option<&WorldClock>) 
         );
         styles.insert("--df-clock-sun".to_owned(), "#ffd58a".to_owned());
         styles.insert("--df-clock-moon".to_owned(), "#e6ebf5".to_owned());
-        let _ = app
-            .narrative()
+        app.narrative()
             .lua_runtime()
-            .apply_ui_crud(UiCrudRequest::CreateBlock(UiCustomBlock {
+            .apply_ui_crud_batch(vec![UiCrudRequest::CreateBlock(UiCustomBlock {
                 id: "world_clock_badge".to_owned(),
                 surface: UiSurface::Tv,
                 slot: UiMountSlot::TvHeading,
@@ -55,14 +54,13 @@ pub(crate) fn set_world_clock_badge(app: &AppState, clock: Option<&WorldClock>) 
                 visible: true,
                 styles,
                 ..UiCustomBlock::default()
-            }));
+            })]);
     } else {
-        let _ = app
-            .narrative()
+        app.narrative()
             .lua_runtime()
-            .apply_ui_crud(UiCrudRequest::DeleteBlock {
+            .apply_ui_crud_batch(vec![UiCrudRequest::DeleteBlock {
                 id: "world_clock_badge".to_owned(),
-            });
+            }]);
     }
 }
 
@@ -72,10 +70,9 @@ pub(crate) fn set_world_updating_badge(app: &AppState, active: bool, detail: Opt
             Some(name) if !name.trim().is_empty() => format!("Updating the world — {name}…"),
             _ => "Updating the world…".to_owned(),
         };
-        let _ = app
-            .narrative()
+        app.narrative()
             .lua_runtime()
-            .apply_ui_crud(UiCrudRequest::CreateBlock(UiCustomBlock {
+            .apply_ui_crud_batch(vec![UiCrudRequest::CreateBlock(UiCustomBlock {
                 id: "world_updating_badge".to_owned(),
                 surface: UiSurface::Tv,
                 slot: UiMountSlot::TvHeading,
@@ -85,17 +82,16 @@ pub(crate) fn set_world_updating_badge(app: &AppState, active: bool, detail: Opt
                 order: 5,
                 visible: true,
                 ..UiCustomBlock::default()
-            }));
+            })]);
         app.record_line(format!(
             "NARRATIVE badge_state id=world_updating_badge visible=true label={label:?}"
         ));
     } else {
-        let _ = app
-            .narrative()
+        app.narrative()
             .lua_runtime()
-            .apply_ui_crud(UiCrudRequest::DeleteBlock {
+            .apply_ui_crud_batch(vec![UiCrudRequest::DeleteBlock {
                 id: "world_updating_badge".to_owned(),
-            });
+            }]);
         app.record_line(
             "NARRATIVE badge_state id=world_updating_badge visible=false label=\"\"".to_owned(),
         );

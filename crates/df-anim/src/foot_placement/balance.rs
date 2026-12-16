@@ -24,16 +24,17 @@ impl FootPlacementEngine {
         // rather than pulling the pelvis down after it. The pelvis sits between its planted
         // feet's heights, as a climber straightens the lower leg and bends the upper one; the
         // ceiling below keeps the lower foot within reach.
-        let offsets: Vec<f32> = plans
+        let (offset_sum, offset_count) = plans
             .iter()
             .filter(|plan| plan.planted)
-            .map(|plan| plan.target.y - plan.animated_ankle.y)
-            .collect();
+            .fold((0.0_f32, 0_u32), |(sum, count), plan| {
+                (sum + (plan.target.y - plan.animated_ankle.y), count + 1)
+            });
         // In flight the body follows the animation's own arc, at the legs' rates.
-        let desired = if offsets.is_empty() {
+        let desired = if offset_count == 0 {
             0.0
         } else {
-            offsets.iter().sum::<f32>() / offsets.len() as f32
+            offset_sum / offset_count as f32
         };
         let mut ceiling = f32::MAX;
         for (leg, plan) in legs.iter().zip(plans).filter(|(_, plan)| plan.planted) {
@@ -138,25 +139,31 @@ impl FootPlacementEngine {
         // The arms hang and swing under gravity, not with the trunk: each upper arm turns back
         // by the whole lean so it keeps the animation's swing in the world.
         let bone = |bone| frame.profile.node(bone);
-        for (node, share) in [
-            (Some(spine), 0.6),
-            (Some(chest), 0.4),
-            (bone(StandardBone::Head), -0.5),
-            (bone(StandardBone::LeftUpperArm), -1.0),
-            (bone(StandardBone::RightUpperArm), -1.0),
-        ] {
-            let Some(node) = node else {
-                continue;
-            };
-            frame.rig.world_matrices(locals, worlds);
-            let node_world = worlds[node].rotation_quat();
-            let parent_world = frame
-                .rig
-                .parent(node)
-                .map_or(Quat::IDENTITY, |parent| worlds[parent].rotation_quat());
-            locals[node].rotation =
-                (parent_world.inverse() * turn_rig(self.lean_rad * share) * node_world)
-                    .normalized();
+        let mut worlds_dirty = false;
+        if self.lean_rad.abs() > 1e-6 {
+            for (node, share) in [
+                (Some(spine), 0.6),
+                (Some(chest), 0.4),
+                (bone(StandardBone::Head), -0.5),
+                (bone(StandardBone::LeftUpperArm), -1.0),
+                (bone(StandardBone::RightUpperArm), -1.0),
+            ] {
+                let Some(node) = node else {
+                    continue;
+                };
+                if worlds_dirty {
+                    frame.rig.world_matrices(locals, worlds);
+                }
+                let node_world = worlds[node].rotation_quat();
+                let parent_world = frame
+                    .rig
+                    .parent(node)
+                    .map_or(Quat::IDENTITY, |parent| worlds[parent].rotation_quat());
+                locals[node].rotation =
+                    (parent_world.inverse() * turn_rig(self.lean_rad * share) * node_world)
+                        .normalized();
+                worlds_dirty = true;
+            }
         }
         // A slowed gait swings its arms less and lets the elbows hang straighter.
         let stride_scale = if frame.stride_scale.is_finite() {
@@ -166,6 +173,15 @@ impl FootPlacementEngine {
         };
         let relax = ((1.0 - stride_scale) * ARM_RELAX_PER_SLOWDOWN).clamp(0.0, ARM_RELAX_MOST);
         if relax > 0.0 {
+            let turn_toward =
+                |locals: &mut [Transform], worlds: &[Mat4], node: usize, turn: Quat| {
+                    let parent_world = frame
+                        .rig
+                        .parent(node)
+                        .map_or(Quat::IDENTITY, |parent| worlds[parent].rotation_quat());
+                    locals[node].rotation =
+                        (parent_world.inverse() * turn * worlds[node].rotation_quat()).normalized();
+                };
             let arms = [
                 (
                     StandardBone::LeftUpperArm,
@@ -183,19 +199,11 @@ impl FootPlacementEngine {
                 else {
                     continue;
                 };
-                let turn_toward =
-                    |locals: &mut [Transform], worlds: &mut Vec<Mat4>, node: usize, turn: Quat| {
-                        frame.rig.world_matrices(locals, worlds);
-                        let parent_world = frame
-                            .rig
-                            .parent(node)
-                            .map_or(Quat::IDENTITY, |parent| worlds[parent].rotation_quat());
-                        locals[node].rotation =
-                            (parent_world.inverse() * turn * worlds[node].rotation_quat())
-                                .normalized();
-                    };
                 // The swing: the upper arm's pitch from hanging straight down, in the world.
-                frame.rig.world_matrices(locals, worlds);
+                if worlds_dirty {
+                    frame.rig.world_matrices(locals, worlds);
+                    worlds_dirty = false;
+                }
                 let world = |node: usize| placed.transform_point(worlds[node].translation());
                 let arm = world(lower) - world(upper);
                 let pitch = arm.dot(front).atan2(-arm.y);
@@ -217,10 +225,13 @@ impl FootPlacementEngine {
                         lower,
                         Quat::from_axis_angle(hinge, bend * relax),
                     );
+                    worlds_dirty = true;
                 }
             }
         }
-        frame.rig.world_matrices(locals, worlds);
+        if worlds_dirty {
+            frame.rig.world_matrices(locals, worlds);
+        }
     }
 
     /// Tilts `leg`'s foot toward its ground's normal, returning the applied pitch and roll.
@@ -234,6 +245,7 @@ impl FootPlacementEngine {
         front: Vec3,
         dt_s: f32,
         locals: &mut [Transform],
+        worlds: &mut Vec<Mat4>,
     ) -> (f32, f32) {
         let side = Vec3::UP
             .cross(front)
@@ -260,14 +272,13 @@ impl FootPlacementEngine {
         let placed_rotation = frame.figure_placed.rotation_quat();
         let tilt_world = Quat::from_axis_angle(front, roll) * Quat::from_axis_angle(side, -pitch);
         let tilt_rig = (placed_rotation.inverse() * tilt_world * placed_rotation).normalized();
-        let mut worlds = Vec::new();
-        frame.rig.world_matrices(locals, &mut worlds);
         let foot_world = worlds[leg.foot].rotation_quat();
         let parent_world = frame
             .rig
             .parent(leg.foot)
             .map_or(Quat::IDENTITY, |parent| worlds[parent].rotation_quat());
         locals[leg.foot].rotation = (parent_world.inverse() * tilt_rig * foot_world).normalized();
+        frame.rig.world_matrices(locals, worlds);
         (pitch, roll)
     }
 }

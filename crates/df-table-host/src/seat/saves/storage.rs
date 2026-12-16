@@ -350,7 +350,7 @@ pub(crate) fn rewind_save(
             .map(|point| point.step)
             .ok_or(SeatError::NothingToContinue)?,
         RewindTarget::StepsBack(back) => {
-            let idx = points.len().saturating_sub(1 + back);
+            let idx = points.len().saturating_sub(1).saturating_sub(back);
             points[idx].step
         }
     };
@@ -453,6 +453,46 @@ pub(crate) fn list_summaries(directory: &Path) -> Vec<SavedAdventureSummary> {
     saves
 }
 
+#[derive(serde::Deserialize)]
+struct SavedHeroHeader {
+    name: String,
+}
+
+/// Lightweight header carrying only the fields needed for [`SavedAdventureSummary`] so listing
+/// saves skips parsing multi-MB full stories, transcripts, and world snapshots.
+#[derive(serde::Deserialize)]
+struct SavedAdventureHeader {
+    schema: u32,
+    id: String,
+    saved_at_ms: u64,
+    title: String,
+    #[serde(default)]
+    hook: String,
+    scene_index: usize,
+    scene_count: usize,
+    #[serde(default)]
+    place_label: String,
+    clues_found: usize,
+    #[serde(default)]
+    party: Vec<SavedHeroHeader>,
+}
+
+impl SavedAdventureHeader {
+    fn summary(self) -> SavedAdventureSummary {
+        SavedAdventureSummary {
+            id: self.id,
+            title: self.title,
+            hook: self.hook,
+            scene_index: self.scene_index,
+            scene_count: self.scene_count,
+            place_label: self.place_label,
+            clues_found: self.clues_found,
+            saved_at_ms: self.saved_at_ms,
+            party_names: self.party.into_iter().map(|hero| hero.name).collect(),
+        }
+    }
+}
+
 fn list_summaries_uncached(directory: &Path) -> Vec<SavedAdventureSummary> {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return Vec::new();
@@ -466,6 +506,9 @@ fn list_summaries_uncached(directory: &Path) -> Vec<SavedAdventureSummary> {
                 return None;
             }
             let bytes = read_bounded_regular_bytes(&entry.path(), MAX_SAVE_FILE_BYTES).ok()?;
+            if let Ok(header) = serde_json::from_slice::<SavedAdventureHeader>(&bytes) {
+                return (header.schema == SAVED_ADVENTURE_SCHEMA).then(|| header.summary());
+            }
             let save: SavedAdventure = serde_json::from_slice(&bytes).ok()?;
             (save.schema == SAVED_ADVENTURE_SCHEMA).then(|| save.summary())
         })
@@ -480,6 +523,21 @@ fn list_summaries_uncached(directory: &Path) -> Vec<SavedAdventureSummary> {
 }
 
 fn prune_oldest(directory: &Path) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    let json_count = entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| !name.starts_with('.') && name.ends_with(".json"))
+        })
+        .count();
+    if json_count <= MAXIMUM_SAVED_ADVENTURES {
+        return;
+    }
     let summaries = list_summaries_uncached(directory);
     if summaries.len() <= MAXIMUM_SAVED_ADVENTURES {
         return;

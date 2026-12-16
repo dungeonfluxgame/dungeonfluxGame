@@ -36,30 +36,51 @@ pub(super) fn actor_names_match(lhs: &str, rhs_trimmed: &str, rhs_slug: Option<&
         })
 }
 
-/// Normalizes a snake_case obstacle/milestone key cleanly for deterministic equality comparison.
-pub(crate) fn normalize_obstacle_key(raw: &str) -> Option<String> {
+/// Normalizes `raw` into a lowercase ASCII alphanumeric slug with runs of non-alphanumeric
+/// characters collapsed into a single `sep`, optionally bounded to `max_len` bytes, and with
+/// leading/trailing `sep` stripped.
+#[must_use]
+pub(crate) fn ascii_slug(raw: &str, sep: char, max_len: Option<usize>) -> String {
     let mut out = String::new();
     let mut prev_sep = false;
     for ch in raw.trim().chars() {
-        if out.len() >= 64 {
+        if let Some(max) = max_len
+            && out.len() >= max
+        {
             break;
         }
-        let lower = ch.to_ascii_lowercase();
-        if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
-            out.push(lower);
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
             prev_sep = false;
         } else if !prev_sep && !out.is_empty() {
-            out.push('_');
+            out.push(sep);
             prev_sep = true;
         }
     }
-    let cleaned = out.trim_matches('_').to_owned();
+    while out.ends_with(sep) {
+        out.pop();
+    }
+    out
+}
+
+/// Normalizes a snake_case obstacle/milestone key cleanly for deterministic equality comparison.
+pub(crate) fn normalize_obstacle_key(raw: &str) -> Option<String> {
+    let cleaned = ascii_slug(raw, '_', Some(64));
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
-pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
+/// Truncates `text` to at most `max_chars` characters on a clean sentence boundary in the latter
+/// half of the budget, or otherwise on the last word boundary with `"…"` (never mid-word).
+/// When `ellipsis_on_sentence` is `true`, a matched sentence boundary appends `" …"` when it fits
+/// within `max_chars` (otherwise falling through to the word-boundary cut).
+#[must_use]
+pub(crate) fn truncate_sentence_or_word(
+    text: &str,
+    max_chars: usize,
+    ellipsis_on_sentence: bool,
+) -> String {
     let trimmed = text.trim();
-    if max_chars == 0 {
+    if max_chars == 0 || trimmed.is_empty() {
         return String::new();
     }
     if trimmed.chars().count() <= max_chars {
@@ -92,7 +113,13 @@ pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
     if let Some(end) = sentence_end {
         let sentence = prefix[..end].trim_end();
         if !sentence.is_empty() {
-            return sentence.to_owned();
+            if ellipsis_on_sentence {
+                if sentence.chars().count() + 2 <= max_chars {
+                    return format!("{sentence} …");
+                }
+            } else {
+                return sentence.to_owned();
+            }
         }
     }
 
@@ -107,4 +134,8 @@ pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 
     format!("{prefix}…")
+}
+
+pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
+    truncate_sentence_or_word(text, max_chars, false)
 }

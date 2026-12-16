@@ -247,7 +247,13 @@ pub(crate) async fn reset_hero_to_base(
                 .collect(),
             clear: Vec::new(),
         };
-        let _ = choose(app, seat, ask).await;
+        if let Err(error) = choose(app, seat, ask).await {
+            app.record_line(format!(
+                "CREATION reset_base_picks_failed seat={seat} hero={} error={}",
+                hero.hero,
+                error.key()
+            ));
+        }
     }
     view(app, seat).await
 }
@@ -260,7 +266,7 @@ pub(crate) async fn link_account(
     ask: df_playground::pages::creation::AccountLinkAsk,
 ) -> Result<CreationView, CreationRouteError> {
     let hero = locked_hero_of(app, seat).await?;
-    let secret = df_campaign::account_grant::secret_from_env();
+    let secret = app.account_secret();
     {
         let mut open = app.seats().open().await?;
         let seat_account_id = open

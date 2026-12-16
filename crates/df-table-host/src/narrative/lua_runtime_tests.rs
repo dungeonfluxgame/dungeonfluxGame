@@ -6,9 +6,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use df_roleplay_script::{
-    PacingInput, RoleplayActorView, RoleplayClockView, RoleplayCommand, RoleplayEvent,
-    RoleplayHostSnapshot, RoleplayLocationView, StageActorInput, StageComposeInput, UiBlockKind,
-    UiContextInput, UiCustomBlock, UiMountSlot, UiSurface, VisualStrategyInput,
+    DialogueRoutingInput, EncounterRouteInput, PacingInput, RoleplayActorView, RoleplayClockView,
+    RoleplayCommand, RoleplayEvent, RoleplayHostSnapshot, RoleplayLocationView, RoleplayLuaError,
+    SocialVoicePolicyInput, StageActorInput, StageComposeInput, UiBlockKind, UiContextInput,
+    UiCustomBlock, UiMountSlot, UiSurface, VisualStrategyInput, WorldClockPolicyInput,
 };
 use tempfile::TempDir;
 
@@ -50,6 +51,7 @@ fn sample_stage_input() -> StageComposeInput {
                 fallback_picture: Some("ready-1.png".to_owned()),
                 layer: "foreground".to_owned(),
                 damage_state: "none".to_owned(),
+                ..Default::default()
             },
             StageActorInput {
                 actor_key: "npc-barkeep".to_owned(),
@@ -63,6 +65,7 @@ fn sample_stage_input() -> StageComposeInput {
                 fallback_picture: Some("npc-barkeep.png".to_owned()),
                 layer: "foreground".to_owned(),
                 damage_state: "none".to_owned(),
+                ..Default::default()
             },
         ],
     }
@@ -177,6 +180,7 @@ fn live_hot_reload_updates_speaker_scale_and_rolls_back_on_syntax_error() {
     copy_lua_scripts(&repo_roleplay_scripts_dir(), &scripts_dir);
 
     let runtime = RoleplayLuaRuntime::load(scripts_dir.clone());
+    runtime.set_reload_throttle(std::time::Duration::ZERO);
     assert!(runtime.status().last_reload_ok);
 
     let before = runtime
@@ -411,7 +415,7 @@ fn compose_ui_and_runtime_crud_overlay_work_end_to_end() {
     assert!(tv_doc.revision >= 1);
     assert_eq!(
         tv_doc.css_vars.get("--df-ui-accent").map(String::as_str),
-        Some("#d4a657")
+        Some("var(--df-brass)")
     );
     assert!(tv_doc.css_vars.contains_key("--df-tv-stage-vignette"));
 
@@ -484,6 +488,144 @@ fn compose_ui_and_runtime_crud_overlay_work_end_to_end() {
     let cleared = runtime.apply_ui_crud(UiCrudRequest::ClearAll);
     assert_eq!(
         cleared.css_vars.get("--df-ui-accent").map(String::as_str),
-        Some("#d4a657")
+        Some("var(--df-brass)")
+    );
+}
+
+#[test]
+fn script_crud_list_read_write_rollback_and_delete_work_end_to_end() {
+    let temp = TempDir::new().expect("temp dir");
+    let scripts_dir = temp.path().join("scripts");
+    fs::create_dir_all(&scripts_dir).expect("create scripts dir");
+    copy_lua_scripts(&repo_roleplay_scripts_dir(), &scripts_dir);
+
+    let runtime = RoleplayLuaRuntime::load(scripts_dir);
+    assert!(runtime.status().last_reload_ok);
+
+    let listed = runtime.list_scripts().expect("list scripts");
+    assert!(listed.iter().any(|item| item.name == "director.lua"));
+    assert!(listed.iter().any(|item| item.name == "config.lua"));
+
+    let original_config = runtime.read_script("config.lua").expect("read config.lua");
+    assert!(original_config.content.contains("M.speaker_scale = 1.06"));
+    assert!(original_config.bytes > 0);
+
+    // Create a brand-new script via write_script_and_reload.
+    let created = runtime
+        .write_script_and_reload("custom_note.lua", "return { value = 42 }\n", None)
+        .expect("write custom_note.lua");
+    assert_eq!(created.name, "custom_note.lua");
+    assert_eq!(created.action, "write");
+    assert!(created.status.last_reload_ok);
+
+    let custom_doc = runtime
+        .read_script("custom_note.lua")
+        .expect("read custom_note.lua");
+    assert_eq!(custom_doc.content, "return { value = 42 }\n");
+
+    // Syntax error on config.lua must reject and atomically roll back to original bytes.
+    let err = runtime
+        .write_script_and_reload("config.lua", "local M = { broken = !!!", None)
+        .expect_err("syntax error must be rejected");
+    assert!(
+        matches!(
+            err,
+            RoleplayLuaError::ScriptReloadRejected {
+                ref name,
+                rolled_back: true,
+                ..
+            } if name == "config.lua"
+        ),
+        "expected ScriptReloadRejected with rolled_back=true, got {err:?}"
+    );
+    let restored_config = runtime
+        .read_script("config.lua")
+        .expect("read rolled-back config.lua");
+    assert_eq!(restored_config.content, original_config.content);
+    assert!(runtime.status().last_reload_ok);
+
+    // Delete custom_note.lua cleanly.
+    let deleted = runtime
+        .delete_script_and_reload("custom_note.lua", None)
+        .expect("delete custom_note.lua");
+    assert_eq!(deleted.name, "custom_note.lua");
+    assert_eq!(deleted.action, "delete");
+    assert!(matches!(
+        runtime.read_script("custom_note.lua"),
+        Err(RoleplayLuaError::ScriptNotFound(_))
+    ));
+
+    // Protected director.lua cannot be deleted.
+    assert!(matches!(
+        runtime.delete_script_and_reload("director.lua", None),
+        Err(RoleplayLuaError::InvalidScript(_))
+    ));
+}
+
+#[test]
+fn batched_ui_crud_and_policy_methods_execute_cleanly() {
+    let runtime = RoleplayLuaRuntime::load(repo_roleplay_scripts_dir());
+    assert!(runtime.status().enabled);
+
+    runtime.apply_ui_crud_batch(vec![
+        UiCrudRequest::SetCssVar {
+            name: "--batch-a".to_owned(),
+            value: "1px".to_owned(),
+        },
+        UiCrudRequest::SetCssVar {
+            name: "--batch-b".to_owned(),
+            value: "2px".to_owned(),
+        },
+    ]);
+    let doc = runtime.compose_ui(None, &UiContextInput::default());
+    assert_eq!(doc.css_vars.get("--batch-a").map(String::as_str), Some("1px"));
+    assert_eq!(doc.css_vars.get("--batch-b").map(String::as_str), Some("2px"));
+
+    assert!(
+        runtime
+            .eval_world_clock_policy(&WorldClockPolicyInput {
+                hour: 18,
+                minute: 30,
+                period: "dusk".to_owned(),
+                weather: "rain".to_owned(),
+                role: Some("guard".to_owned()),
+            })
+            .is_some()
+    );
+    assert!(
+        runtime
+            .decide_dialogue_routing(&DialogueRoutingInput {
+                action_kind: "speak".to_owned(),
+                target_npc: Some("Barkeep".to_owned()),
+                target_is_present: true,
+                present_npc_count: 1,
+                ..Default::default()
+            })
+            .is_some()
+    );
+    assert!(
+        runtime
+            .eval_social_voice_policy(&SocialVoicePolicyInput {
+                attitude: "friendly".to_owned(),
+                rapport: 2,
+                primary_emotion: "joy".to_owned(),
+                intensity: 60,
+                requested_delivery: "warm".to_owned(),
+                music_mood: "tavern".to_owned(),
+                expressive_tts: true,
+                raw_rapport_delta: 1,
+            })
+            .is_some()
+    );
+    assert!(runtime.eval_presentation_timing().is_some());
+    assert!(
+        runtime
+            .resolve_encounter_route(&EncounterRouteInput {
+                scene_key: "tavern".to_owned(),
+                preset_key: "bandit_captain".to_owned(),
+                location_id: "tavern_common_room".to_owned(),
+                music_mood: "combat".to_owned(),
+            })
+            .is_some()
     );
 }

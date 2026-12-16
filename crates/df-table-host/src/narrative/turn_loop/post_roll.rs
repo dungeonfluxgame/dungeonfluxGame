@@ -3,8 +3,8 @@
 
 use crate::creation::{NarrativeMagicAction, execute_narrative_magic_action};
 use crate::narrative::engine_v2::{
-    Pass2NpcContextInput, WitnessedBeatInput, record_v2_witnessed_beat,
-    resolve_narration_tts_expression, resolve_npc_tts_expression, sanitize_narration_for_npc,
+    WitnessedBeatInput, record_v2_witnessed_beat, resolve_narration_tts_expression,
+    resolve_npc_tts_expression, sanitize_narration_for_npc,
 };
 use crate::narrative::scene_plate::PlateSlot;
 use crate::narrative::story_spine::{
@@ -27,20 +27,17 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::asks::{ResolvedSeatAsks, resolve_seat_asks};
-use super::card_history::{
-    attach_previous_suggested_labels, collect_prior_npc_knows, record_granted_npc_knows,
-};
+use super::card_history::{collect_prior_npc_knows, record_granted_npc_knows};
 use super::clues::{apply_lead_update, record_witnessed_beat};
 use super::epistemic::{
-    NpcEpistemicContext, apply_pass2_fallback_to_turn, apply_pass2_reply_to_turn,
-    attach_proposed_clue_from_pass1, build_npc_epistemic_facts_with_spine,
-    build_post_roll_action_text_with_breakthrough, finalize_npc_speech_line,
-    generate_npc_dialogue_bounded, resolve_exchange_target, sanitize_post_roll_turn,
+    EnrichedPass2FactsInput, apply_pass2_fallback_to_turn, apply_pass2_reply_to_turn,
+    build_enriched_pass2_npc_facts, build_post_roll_action_text_with_breakthrough,
+    finalize_npc_speech_line, generate_npc_dialogue_bounded, resolve_exchange_target,
+    sanitize_post_roll_turn,
 };
 use super::facts::{PartyHeroSnapshot, TurnFactsContext, build_turn_facts_with_spine};
 use super::inventory_spells::{
-    apply_narrative_inventory_changes, attach_timed_spell_facts, expire_timed_spells_against_clock,
-    record_active_timed_spell,
+    apply_narrative_inventory_changes, expire_timed_spells_against_clock, record_active_timed_spell,
 };
 use super::npc_exchange::NpcExchangeSeed;
 use super::plates::{TurnPlateContext, trigger_turn_plate_render};
@@ -59,7 +56,6 @@ use super::speech_timing::{
 use super::v2_bridge::{
     TurnFailure, apply_spatial_update_resilient, ask_storyteller_turn_with_guard,
     attach_v2_context_to_turn_facts, commit_npc_emotion_shift, commit_v2_turn_effects_inner,
-    enrich_pass2_facts_from_v2,
 };
 use super::{DmLoopState, IncomingAction};
 
@@ -173,7 +169,7 @@ pub(super) async fn run_post_roll_resolution_beat(
         }
     };
     let mut followup = sanitize_post_roll_turn(raw_followup);
-    reconcile_npc_renames(app, state, plate_slot, &followup.scene_npcs);
+    let followup_renames = reconcile_npc_renames(app, state, plate_slot, &followup.scene_npcs);
 
     let hero_names_by_seat: BTreeMap<u64, String> = party
         .iter()
@@ -341,7 +337,7 @@ pub(super) async fn run_post_roll_resolution_beat(
         .narrative()
         .atlas_snapshot()
         .and_then(|atlas| {
-            atlas.node(active_place_id).map(|node| {
+            atlas.node(&effective_place_id).map(|node| {
                 (
                     node.cached_plate.clone(),
                     node.room_blueprint.clone(),
@@ -389,7 +385,6 @@ pub(super) async fn run_post_roll_resolution_beat(
     {
         record_granted_npc_knows(&state.adventure_title, &npc.speaker, &npc.npc_knows);
     }
-    let followup_renames = reconcile_npc_renames(app, state, plate_slot, &followup.scene_npcs);
     if let Some(npc) = followup_npc.as_mut()
         && let Some((_, new_name)) = followup_renames
             .iter()
@@ -435,7 +430,7 @@ pub(super) async fn run_post_roll_resolution_beat(
         state,
         plate_slot,
         &effective_place_id,
-        false,
+        post_roll_moved,
         false,
         &followup_scene_npcs,
         &followup_removed,
@@ -463,54 +458,25 @@ pub(super) async fn run_post_roll_resolution_beat(
     {
         // Strip raw mechanical dice/DC numbers from `roll_summary` before Pass-2 NPC speech!
         let sanitized_roll = sanitize_narration_for_npc(roll_summary);
-        let (mut npc_facts, witnessed_count) = build_npc_epistemic_facts_with_spine(
-            &NpcEpistemicContext {
+        let (npc_facts, witnessed_count) = build_enriched_pass2_npc_facts(
+            app,
+            &EnrichedPass2FactsInput {
+                state,
                 npc,
-                current_place_id: &effective_place_id,
-                place_name: &state.current_location,
+                place_id: &effective_place_id,
                 room_blueprint: room_blueprint.as_ref(),
                 room_state: room_state.as_ref(),
-                scene_npcs: &state.scene_npcs,
                 party,
-                witnessed_beats: &state.witnessed_beats,
-                current_action_actor: actor_name,
-                current_action_kind: "roll_outcome",
-                current_action_text: &sanitized_roll,
-                current_action_target: Some(npc.speaker.as_str()),
-            },
-            Some(&post_roll_spine),
-        );
-        attach_previous_suggested_labels(
-            &mut npc_facts,
-            &state.adventure_title,
-            &effective_place_id,
-        );
-        attach_timed_spell_facts(
-            &mut npc_facts,
-            &state.active_timed_spells,
-            Some(post_roll_spine.world_clock.total_minutes()),
-        );
-        enrich_pass2_facts_from_v2(
-            app,
-            &mut npc_facts,
-            &Pass2NpcContextInput {
-                speaker_id_or_name: &npc.speaker,
-                place_id: &effective_place_id,
-                place_name: &state.current_location,
+                spine: Some(&post_roll_spine),
+                action_actor: actor_name,
+                action_kind: "roll_outcome",
+                action_text: &sanitized_roll,
+                action_target: Some(npc.speaker.as_str()),
                 pass1_narration: &followup.narration,
                 beat_intent: followup.npc_beat_intent.as_ref(),
-                room_blueprint: room_blueprint.as_ref(),
-                room_state: room_state.as_ref(),
-                current_action_actor: actor_name,
-                current_action_kind: "roll_outcome",
-                current_action_text: &sanitized_roll,
-                extra_legitimate_knowledge: &npc.npc_knows,
+                lead_update: followup.lead_update.as_ref(),
+                story_lead_update: followup.story_lead_update.as_deref(),
             },
-        );
-        attach_proposed_clue_from_pass1(
-            &mut npc_facts,
-            followup.lead_update.as_ref(),
-            followup.story_lead_update.as_deref(),
         );
         if let Some(reply) = generate_npc_dialogue_bounded(app, npc_facts).await {
             apply_pass2_reply_to_turn(
@@ -640,9 +606,8 @@ pub(super) async fn run_post_roll_resolution_beat(
         Some(&post_roll_spine.world_clock),
         Some(action_seat),
     );
-    let _ = post_roll_moved;
 
-    let expressive_tts = app.narrative().v2_config().expressive_tts;
+    let expressive_tts = crate::narrative::engine_v2::is_expressive_tts_enabled(app);
     let (narration_voiced, npc_voiced) = match app.speech_if_audible() {
         Some(speech) => {
             let narrate_fut = async {
@@ -839,9 +804,9 @@ pub(super) async fn run_post_roll_resolution_beat(
                 state,
                 plate_slot,
                 TurnPlateContext {
-                    active_place_id,
+                    active_place_id: &effective_place_id,
                     turn: &followup,
-                    location_changed: false,
+                    location_changed: post_roll_moved,
                     cached_plate: cached_plate.as_ref(),
                     room_blueprint: room_blueprint.as_ref(),
                     room_state: room_state.as_ref(),
@@ -854,7 +819,7 @@ pub(super) async fn run_post_roll_resolution_beat(
     let _ = apply_lead_update(
         app,
         state,
-        active_place_id,
+        &effective_place_id,
         followup.lead_update.as_ref(),
         followup.story_lead_update.as_deref(),
     )

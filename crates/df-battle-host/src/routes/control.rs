@@ -231,7 +231,9 @@ async fn dev_action(
         paused: false,
         errors: Vec::new(),
     };
-    if let (DevAction::Reset, Err(error)) = (action, host.reread_party().await) {
+    if matches!(action, DevAction::Reset)
+        && let Err(error) = host.reread_party().await
+    {
         record(format!("BATTLE party unreadable error={error}"));
         reply.errors.push(format!("party: {error}"));
     }

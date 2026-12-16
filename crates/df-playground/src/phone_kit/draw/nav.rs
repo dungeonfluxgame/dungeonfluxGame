@@ -410,15 +410,18 @@ pub fn paint_live(document: &Document, screen: &Element) -> Result<(), JsValue> 
     }
     // On Roll, pin a thumb-zone one-tap CTA for any active called check right above the tab bar.
     if nav.page == crate::pages::sheet::ROLL_PAGE
-        && let Some(view) = crate::app::seat::seat_view()
-        && let Some(called) = view.pending_roll.as_deref()
+        && let Some(label) = crate::app::seat::with_seat_view(|view| {
+            let called = view.pending_roll.as_deref()?;
+            let mut label = format!("Roll {}", called.title.trim_end_matches(" check"));
+            if let Some(target) = &called.target {
+                label.push_str(&format!(" · {} {}", target.label, target.value));
+            }
+            Some(label)
+        })
+        .flatten()
         && let Some(dock) = screen.query_selector(".ph-dock")?
     {
         let bar = element(document, "div", "ph-roll-dock-cta")?;
-        let mut label = format!("Roll {}", called.title.trim_end_matches(" check"));
-        if let Some(target) = &called.target {
-            label.push_str(&format!(" · {} {}", target.label, target.value));
-        }
         append(
             &bar,
             &shell::button(

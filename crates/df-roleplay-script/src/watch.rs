@@ -1,16 +1,19 @@
 //! Lightweight mtime + size snapshot scanner over `scripts_dir` (`*.lua` recursively, bounded
-//! file count) requiring no background watcher threads.
+//! file count) requiring no background watcher threads, with a 250ms stat throttle.
 
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 /// Upper bound on `.lua` files tracked in a single scan.
 const MAX_WATCHED_FILES: usize = 512;
 /// Upper bound on directory recursion depth under `scripts_dir`.
 const MAX_SCAN_DEPTH: usize = 8;
+
+/// Default minimum interval between automatic filesystem scans in [`ScriptWatch::poll_changed`].
+pub const DEFAULT_RELOAD_THROTTLE: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileStamp {
@@ -23,19 +26,54 @@ struct FileStamp {
 pub struct ScriptWatch {
     root: PathBuf,
     seen: BTreeMap<String, FileStamp>,
+    min_poll_interval: Duration,
+    last_scan: Instant,
 }
 
 impl ScriptWatch {
-    /// Captures the initial snapshot of all `.lua` files under `root`.
+    /// Captures the initial snapshot of all `.lua` files under `root` with the default
+    /// [`DEFAULT_RELOAD_THROTTLE`] (250ms) poll interval.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        let root = root.into();
-        let seen = scan_root(&root);
-        Self { root, seen }
+        Self::with_min_interval(root, DEFAULT_RELOAD_THROTTLE)
     }
 
-    /// Re-scans `root` and returns the relative path (using `/` separators) of the first added,
-    /// modified, or removed `.lua` file since the previous snapshot, if any.
+    /// Captures the initial snapshot of all `.lua` files under `root` with a custom minimum poll
+    /// interval.
+    pub fn with_min_interval(root: impl Into<PathBuf>, min_poll_interval: Duration) -> Self {
+        let root = root.into();
+        let seen = scan_root(&root);
+        Self {
+            root,
+            seen,
+            min_poll_interval,
+            last_scan: Instant::now(),
+        }
+    }
+
+    /// Updates the minimum interval between automatic [`Self::poll_changed`] filesystem scans.
+    pub fn set_min_interval(&mut self, min_poll_interval: Duration) {
+        self.min_poll_interval = min_poll_interval;
+    }
+
+    /// Returns the configured minimum poll interval.
+    pub const fn min_interval(&self) -> Duration {
+        self.min_poll_interval
+    }
+
+    /// Re-scans `root` at most once per `min_poll_interval` (default 250ms) and returns the
+    /// relative path (using `/` separators) of the first added, modified, or removed `.lua` file
+    /// since the previous snapshot, if any.
     pub fn poll_changed(&mut self) -> Option<String> {
+        if !self.min_poll_interval.is_zero() && self.last_scan.elapsed() < self.min_poll_interval {
+            return None;
+        }
+        self.poll_changed_now()
+    }
+
+    /// Immediately re-scans `root`, bypassing the throttle interval, and returns the relative path
+    /// of the first added, modified, or removed `.lua` file since the previous snapshot, if any.
+    pub fn poll_changed_now(&mut self) -> Option<String> {
+        self.last_scan = Instant::now();
         let current = scan_root(&self.root);
         let mut first_changed: Option<String> = None;
 

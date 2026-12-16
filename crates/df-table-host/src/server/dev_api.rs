@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, QueryRejection};
-use axum::extract::{DefaultBodyLimit, MatchedPath, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, MatchedPath, Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -168,8 +168,84 @@ const ROLEPLAY_LUA_STATUS_PATH: &str = "/dev/roleplay/lua/status";
 const ROLEPLAY_LUA_RELOAD_PATH: &str = "/dev/roleplay/lua/reload";
 const ROLEPLAY_LUA_UI_PATH: &str = "/dev/roleplay/lua/ui";
 const ROLEPLAY_LUA_UI_CRUD_PATH: &str = "/dev/roleplay/lua/ui/crud";
+const ROLEPLAY_LUA_SCRIPTS_PATH: &str = "/dev/roleplay/lua/scripts";
+const ROLEPLAY_LUA_SCRIPT_ITEM_PATH: &str = "/dev/roleplay/lua/scripts/{name}";
 const NARRATIVE_TOWN_PATH: &str = "/dev/narrative/town";
 const NARRATIVE_TOWN_GENERATE_PATH: &str = "/dev/narrative/town/generate";
+const PLAYGROUND_TOGGLES_PATH: &str = "/dev/playground/toggles";
+const PLAYGROUND_TOGGLES_SET_PATH: &str = "/dev/playground/toggles/set";
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlaygroundToggleSetBody {
+    key: String,
+    enabled: bool,
+}
+
+/// Lists all built-in and custom toggles synced with current live controls and event level.
+async fn playground_toggles_list(State(state): State<Arc<AppState>>) -> Response {
+    crate::mcp::sync_registry_from_state(state.as_ref());
+    let toggles = state.toggles().list(None);
+    Json(serde_json::json!({ "toggles": toggles })).into_response()
+}
+
+/// Updates one toggle by `key`, syncs it to live runtime subsystems via the shared MCP wiring
+/// path, and emits a uniform `TOGGLE set` structured audit line.
+async fn playground_toggles_set(
+    State(state): State<Arc<AppState>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let payload: PlaygroundToggleSetBody = match dev_http::read_body(body) {
+        Ok(payload) => payload,
+        Err(error) => {
+            return (
+                error.status(),
+                Json(serde_json::json!({
+                    "error": "invalid_body",
+                    "message": error.to_string(),
+                })),
+            )
+                .into_response();
+        }
+    };
+    let key = payload.key.trim();
+    if key.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "invalid_toggle_key",
+                "message": "toggle key must not be empty",
+            })),
+        )
+            .into_response();
+    }
+    match state.toggles().update(key, Some(payload.enabled), None) {
+        Ok(record) => {
+            crate::mcp::sync_toggle_to_live_state(state.as_ref(), &record.key, payload.enabled);
+            state.record_line(format!(
+                "TOGGLE set key={} enabled={} source=playground",
+                record.key, payload.enabled
+            ));
+            Json(serde_json::json!({ "toggle": record })).into_response()
+        }
+        Err(crate::mcp::ToggleError::NotFound { key: missing }) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error": "toggle_not_found",
+                "message": format!("toggle '{missing}' was not found"),
+            })),
+        )
+            .into_response(),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": error.code(),
+                "message": error.to_string(),
+            })),
+        )
+            .into_response(),
+    }
+}
 
 /// Returns the live DM-only town roster (locations, NPCs, activities, stay windows, and ticking
 /// 1h-per-10m world clock). The clock only ticks when `world_clock_phase == "running"`.
@@ -243,9 +319,83 @@ async fn narrative_town_generate(State(state): State<Arc<AppState>>) -> Response
     }
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoleplayLuaScriptWriteBody {
+    content: String,
+}
+
+fn roleplay_lua_error_response(error: &df_roleplay_script::RoleplayLuaError) -> Response {
+    use df_roleplay_script::RoleplayLuaError;
+
+    match error {
+        RoleplayLuaError::InvalidScript(_) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "invalid_script",
+                "message": error.to_string(),
+            })),
+        )
+            .into_response(),
+        RoleplayLuaError::PathEscape(_) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "path_escape",
+                "message": error.to_string(),
+            })),
+        )
+            .into_response(),
+        RoleplayLuaError::ScriptNotFound(_) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error": "script_not_found",
+                "message": error.to_string(),
+            })),
+        )
+            .into_response(),
+        RoleplayLuaError::ScriptReloadRejected {
+            name,
+            error: lua_error,
+            rolled_back,
+        } => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({
+                "error": "script_reload_rejected",
+                "name": name,
+                "rolled_back": rolled_back,
+                "lua_error": lua_error,
+                "message": error.to_string(),
+            })),
+        )
+            .into_response(),
+        RoleplayLuaError::Lua(_)
+        | RoleplayLuaError::InvalidOutput(_)
+        | RoleplayLuaError::MissingEntrypoint(_) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({
+                "error": "lua_error",
+                "message": error.to_string(),
+            })),
+        )
+            .into_response(),
+        RoleplayLuaError::Io(_) | RoleplayLuaError::Sandbox(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "runtime_unavailable",
+                "message": error.to_string(),
+            })),
+        )
+            .into_response(),
+    }
+}
+
 /// Live health and hot-reload status of the server-side roleplay Lua director runtime.
 async fn roleplay_lua_status(State(state): State<Arc<AppState>>) -> Response {
     let status = state.narrative().lua_runtime().status();
+    state.record_line(format!(
+        "ROLEPLAY_LUA route_status enabled={} reload_count={}",
+        status.enabled, status.reload_count
+    ));
     Json(status).into_response()
 }
 
@@ -258,6 +408,96 @@ async fn roleplay_lua_reload(State(state): State<Arc<AppState>>) -> Response {
     Json(status).into_response()
 }
 
+/// Lists all top-level `.lua` scripts in the root-jailed roleplay scripts directory.
+async fn roleplay_lua_scripts_list(State(state): State<Arc<AppState>>) -> Response {
+    match state.narrative().lua_runtime().list_scripts() {
+        Ok(scripts) => {
+            state.record_line(format!(
+                "ROLEPLAY_LUA route_script_list ok=true count={}",
+                scripts.len()
+            ));
+            Json(serde_json::json!({
+                "count": scripts.len(),
+                "scripts": scripts,
+            }))
+            .into_response()
+        }
+        Err(error) => {
+            state.record_line(format!("ROLEPLAY_LUA route_script_list ok=false error={error}"));
+            roleplay_lua_error_response(&error)
+        }
+    }
+}
+
+/// Reads one validated top-level `.lua` script from the roleplay scripts directory.
+async fn roleplay_lua_script_read(
+    State(state): State<Arc<AppState>>,
+    UrlPath(name): UrlPath<String>,
+) -> Response {
+    match state.narrative().lua_runtime().read_script(&name) {
+        Ok(doc) => {
+            state.record_line(format!(
+                "ROLEPLAY_LUA route_script_read name={} ok=true bytes={}",
+                doc.name, doc.bytes
+            ));
+            Json(doc).into_response()
+        }
+        Err(error) => {
+            state.record_line(format!(
+                "ROLEPLAY_LUA route_script_read name={name} ok=false error={error}"
+            ));
+            roleplay_lua_error_response(&error)
+        }
+    }
+}
+
+/// Atomically writes and hot-reloads one `.lua` script, rolling back on any syntax or load error.
+async fn roleplay_lua_script_write(
+    State(state): State<Arc<AppState>>,
+    UrlPath(name): UrlPath<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let payload: RoleplayLuaScriptWriteBody = match dev_http::read_body(body) {
+        Ok(payload) => payload,
+        Err(error) => {
+            state.record_line(format!(
+                "ROLEPLAY_LUA route_script_write name={name} ok=false error=invalid_body"
+            ));
+            return (
+                error.status(),
+                Json(serde_json::json!({
+                    "error": "invalid_body",
+                    "message": error.to_string(),
+                })),
+            )
+                .into_response();
+        }
+    };
+    match state.narrative().lua_runtime().write_script_and_reload(
+        &name,
+        &payload.content,
+        Some(state.as_ref()),
+    ) {
+        Ok(result) => Json(result).into_response(),
+        Err(error) => roleplay_lua_error_response(&error),
+    }
+}
+
+/// Deletes one non-core `.lua` script and hot-reloads, rolling back if reload fails.
+async fn roleplay_lua_script_delete(
+    State(state): State<Arc<AppState>>,
+    UrlPath(name): UrlPath<String>,
+) -> Response {
+    match state
+        .narrative()
+        .lua_runtime()
+        .delete_script_and_reload(&name, Some(state.as_ref()))
+    {
+        Ok(result) => Json(result).into_response(),
+        Err(error) => roleplay_lua_error_response(&error),
+    }
+}
+
 /// Applies a live runtime UI CRUD mutation on top of the Lua UI layer and returns the updated
 /// [`df_roleplay_script::UiPatchDocument`].
 async fn roleplay_lua_ui_crud(
@@ -266,9 +506,16 @@ async fn roleplay_lua_ui_crud(
 ) -> Response {
     let op: crate::narrative::lua_runtime::UiCrudRequest = match dev_http::read_body(body) {
         Ok(op) => op,
-        Err(error) => return dev_http::reply::<(), HostError>(Err(HostError::InvalidBody(error))),
+        Err(error) => {
+            state.record_line("ROLEPLAY_LUA route_ui_crud ok=false error=invalid_body".to_owned());
+            return dev_http::reply::<(), HostError>(Err(HostError::InvalidBody(error)));
+        }
     };
     let doc = state.narrative().lua_runtime().apply_ui_crud(op);
+    state.record_line(format!(
+        "ROLEPLAY_LUA route_ui_crud ok=true revision={}",
+        doc.revision
+    ));
     Json(doc).into_response()
 }
 
@@ -452,10 +699,19 @@ pub fn router_with_playground(state: Arc<AppState>, dev_playground: bool) -> Rou
         .route(path::HOST_STATUS, get(host_status))
         .route(ROLEPLAY_LUA_STATUS_PATH, get(roleplay_lua_status))
         .route(ROLEPLAY_LUA_RELOAD_PATH, post(roleplay_lua_reload))
+        .route(ROLEPLAY_LUA_SCRIPTS_PATH, get(roleplay_lua_scripts_list))
+        .route(
+            ROLEPLAY_LUA_SCRIPT_ITEM_PATH,
+            get(roleplay_lua_script_read)
+                .put(roleplay_lua_script_write)
+                .delete(roleplay_lua_script_delete),
+        )
         .route(ROLEPLAY_LUA_UI_PATH, get(crate::player::play_ui_lua))
         .route(ROLEPLAY_LUA_UI_CRUD_PATH, post(roleplay_lua_ui_crud))
         .route(NARRATIVE_TOWN_PATH, get(narrative_town_roster))
         .route(NARRATIVE_TOWN_GENERATE_PATH, post(narrative_town_generate))
+        .route(PLAYGROUND_TOGGLES_PATH, get(playground_toggles_list))
+        .route(PLAYGROUND_TOGGLES_SET_PATH, post(playground_toggles_set))
         .route(
             crate::player::PLAY_UI_LUA_PATH,
             get(crate::player::play_ui_lua),

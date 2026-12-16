@@ -3,11 +3,12 @@
 
 use crate::narrative::engine_v2::{
     HarvestTurnInput, HeroSnapshot, NarrativeV2State, Pass1ContextInput, Pass2NpcContextInput,
-    VerifyTurnInput, build_pass1_v2_facts, build_pass2_v2_npc_facts, spawn_canon_harvester,
-    sync_schedule_moves_to_atlas, verify_turn_semantics,
+    SemanticVerdict, build_pass1_v2_facts, build_pass2_v2_npc_facts, spawn_canon_harvester,
+    sync_schedule_moves_to_atlas, verify_turn_semantics_with_route,
 };
 use crate::narrative::story_spine::{
-    PacingDirective, StorySpineState, save_story_spine, storyteller_route, truncate_chars,
+    PacingDirective, StorySpineState, save_story_spine, storyteller_route,
+    storyteller_route_with_override, truncate_chars,
 };
 use crate::seat::adventure::AdventureMode;
 use crate::speech::Speech;
@@ -15,8 +16,8 @@ use crate::state::AppState;
 use crate::text::{ServiceReason, TEXT_DEADLINE, TextAskError, TextRuntime};
 use crate::world::atlas::{OccupantDelta, PlaceDiscovery, PlaceMutation, SpatialUpdate};
 use df_ai::text::{TextPurpose, TextRequest};
-use df_knowledge::memory::{EmotionalState, FactDelta, FactKind, StoryMemoryStore};
-use df_narrative::engine::{CanonGate, DirectorProposal, NpcBeatIntent};
+use df_knowledge::memory::{EmotionalState, FactDelta, FactKind, FactVisibility, StoryMemoryStore};
+use df_narrative::engine::{CanonGate, DirectorProposal, GateViolationKind, NpcBeatIntent};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -412,8 +413,9 @@ pub(in crate::narrative) async fn ask_storyteller_turn_with_guard(
                     if !verdict.passed
                         && let Some(first) = verdict.violations.first()
                     {
-                        return Err(TurnParseError::CanonContradiction {
-                            speaker: first.detail.clone(),
+                        return Err(TurnParseError::CanonGateViolation {
+                            kind: first.kind,
+                            detail: first.detail.clone(),
                         });
                     }
                 }
@@ -423,33 +425,51 @@ pub(in crate::narrative) async fn ask_storyteller_turn_with_guard(
         {
             Ok(asked) => {
                 let candidate = asked.value;
-                let (verdict, graph_for_verify) = app.narrative().with_v2_ref(app, |v2| {
-                    let proposal = build_director_proposal_for_turn(
-                        &candidate,
-                        atlas_snapshot.as_ref(),
-                        v2,
-                        turn_number,
-                        &active_place_id,
-                    );
-                    (
-                        CanonGate::validate(v2.graph(), &v2.runtime, &proposal),
-                        v2.graph().clone(),
+                let hidden_secrets_for_verify: Option<Vec<String>> = if v2_config.verifier_enabled
+                    && !text.status().profile.starts_with("scripted")
+                {
+                    app.narrative().with_v2_ref(app, |v2| {
+                        let proposal = build_director_proposal_for_turn(
+                            &candidate,
+                            atlas_snapshot.as_ref(),
+                            v2,
+                            turn_number,
+                            &active_place_id,
+                        );
+                        let verdict = CanonGate::validate(v2.graph(), &v2.runtime, &proposal);
+                        verdict.needs_semantic_verifier.then(|| {
+                            v2.graph()
+                                .facts()
+                                .filter(|fact| {
+                                    fact.is_active()
+                                        && (fact.kind == FactKind::Secret
+                                            || matches!(fact.visibility, FactVisibility::DmOnly))
+                                })
+                                .take(12)
+                                .map(|fact| fact.text.clone())
+                                .collect()
+                        })
+                    })
+                } else {
+                    None
+                };
+                if let Some(hidden_secrets) = hidden_secrets_for_verify
+                    && let Ok(verifier_route) =
+                        storyteller_route_with_override(&text, v2_config.verifier_model.as_deref())
+                {
+                    let semantic = match verify_turn_semantics_with_route(
+                        &verifier_route,
+                        &candidate.narration,
+                        candidate.npc_speech.as_ref().map(|s| s.line.as_str()),
+                        &hidden_secrets,
+                        &[],
+                        false,
                     )
-                });
-                if verdict.needs_semantic_verifier && v2_config.verifier_enabled {
-                    let semantic = verify_turn_semantics(
-                        app,
-                        &v2_config,
-                        &VerifyTurnInput {
-                            gate_verdict: &verdict,
-                            graph: &graph_for_verify,
-                            narration: &candidate.narration,
-                            npc_line: candidate.npc_speech.as_ref().map(|s| s.line.as_str()),
-                            resolved_mechanics: &[],
-                            failed_roll: false,
-                        },
-                    )
-                    .await;
+                    .await
+                    {
+                        Ok(verdict) => verdict,
+                        Err(_) => SemanticVerdict::pass(),
+                    };
                     if !semantic.passed {
                         app.record_line_and_echo(format!(
                             "NARRATIVE semantic_verifier_rejected attempt={attempt} spoiler={} \
@@ -487,19 +507,34 @@ pub(in crate::narrative) async fn ask_storyteller_turn_with_guard(
             ) => {
                 let (cause, detail) = error.service_cause();
                 let reason = detail.unwrap_or_else(|| cause.key().to_owned());
-                if let Some(obstacle) = resolve_obstacle_now.as_deref()
-                    && reason.contains("pacing cap exceeded")
-                {
-                    app.record_line_and_echo(format!(
-                        "NARRATIVE pacing_obstacle_cap_hit obstacle={obstacle} \
-                         checks={obstacle_checks} attempt={attempt}"
-                    ));
-                }
-                if reason.contains("canon contradiction") {
-                    app.record_line_and_echo(format!(
-                        "NARRATIVE canon_contradiction_detected detail={reason:?} \
-                         canon_status=dead"
-                    ));
+                let refused_error = match &error {
+                    TextAskError::AnswerRefused(err) | TextAskError::ReplayRefused(err) => {
+                        Some(err)
+                    }
+                    TextAskError::Service { .. } => None,
+                };
+                match refused_error {
+                    Some(TurnParseError::ObstacleStallCapExceeded { obstacle }) => {
+                        app.record_line_and_echo(format!(
+                            "NARRATIVE pacing_obstacle_cap_hit obstacle={obstacle} \
+                             checks={obstacle_checks} attempt={attempt}"
+                        ));
+                    }
+                    Some(TurnParseError::CanonContradiction { .. }) => {
+                        app.record_line_and_echo(format!(
+                            "NARRATIVE canon_contradiction_detected detail={reason:?} \
+                             kind={}",
+                            GateViolationKind::DeadNpcResurrection.key()
+                        ));
+                    }
+                    Some(TurnParseError::CanonGateViolation { kind, .. }) => {
+                        app.record_line_and_echo(format!(
+                            "NARRATIVE canon_contradiction_detected detail={reason:?} \
+                             kind={}",
+                            kind.key()
+                        ));
+                    }
+                    _ => {}
                 }
                 app.record_line_and_echo(format!(
                     "NARRATIVE turn_answer_rejected reason={reason} attempt={attempt}"
@@ -995,9 +1030,10 @@ pub(super) fn commit_v2_turn_effects_inner(
                     }
                 }
 
+                let graph_snap = (!moved.is_empty()).then(|| graph.clone());
                 (
                     moved,
-                    graph.clone(),
+                    graph_snap,
                     cues,
                     runtime.world_clock.total_minutes(),
                 )
@@ -1007,7 +1043,7 @@ pub(super) fn commit_v2_turn_effects_inner(
                 Ok(tuple) => tuple,
                 Err(_) => (
                     Vec::new(),
-                    v2.graph().clone(),
+                    None,
                     Vec::new(),
                     v2.runtime.world_clock.total_minutes(),
                 ),
@@ -1059,8 +1095,10 @@ pub(super) fn commit_v2_turn_effects_inner(
 
     if !moved_npcs.is_empty() || (!is_private_turn && !room_features_to_append.is_empty()) {
         app.narrative().with_atlas_mut(|atlas| {
-            if !moved_npcs.is_empty() {
-                sync_schedule_moves_to_atlas(atlas, &graph_snapshot, &moved_npcs);
+            if !moved_npcs.is_empty()
+                && let Some(graph_snapshot) = graph_snapshot.as_ref()
+            {
+                sync_schedule_moves_to_atlas(atlas, graph_snapshot, &moved_npcs);
             }
             if !is_private_turn && !active_place_id.is_empty() {
                 for feat in room_features_to_append {

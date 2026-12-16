@@ -397,6 +397,18 @@ body {
   position: relative;
   z-index: var(--z-local-base);
 }
+/* Resolution segment when 16:9 lock is off: dimmed while staying clickable to engage 16:9. */
+.studio-segment[data-inactive="true"] {
+  opacity: 0.55;
+  border-style: dashed;
+}
+.studio-option[data-inactive="true"] {
+  opacity: 0.65;
+}
+.studio-option[data-inactive="true"][aria-pressed="true"] {
+  color: var(--ivory);
+  background: var(--studio-edge);
+}
 /* An on/off switch: a hollow dot when off, a lit dot when on. */
 .studio-switch {
   display: inline-flex;
@@ -466,6 +478,152 @@ body {
   gap: var(--studio-space-2);
   padding: 0 var(--studio-space-1);
   color: var(--ivory);
+}
+
+/* Compact live feedback next to Runtime controls (Lua reload / runtime toggle updates). */
+.studio-lua-status {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--studio-control-h);
+  max-width: 28ch;
+  overflow: hidden;
+  padding: 0 var(--studio-space-2);
+  border: 1px solid transparent;
+  border-radius: var(--studio-radius);
+  color: var(--muted);
+  font-size: var(--studio-text-label);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.studio-lua-status:empty {
+  display: none;
+}
+.studio-lua-status[data-state="ok"] {
+  border-color: var(--ui-ready-rim);
+  background: var(--ui-ready-fill);
+  color: var(--ui-ready);
+}
+.studio-lua-status[data-state="error"] {
+  border-color: var(--alarm);
+  background: var(--ph-danger-soft);
+  color: var(--ph-danger-soft-ink);
+}
+.studio-lua-status[data-state="busy"] {
+  border-color: var(--df-brass-rim-fade);
+  background: var(--panel);
+  color: var(--df-brass-meta);
+}
+
+/* Runtime Toggles drawer: dark-brass studio panel mounted directly after `header.studio-bar`. */
+.studio-toggles-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--studio-space-3);
+  padding: var(--studio-space-3) var(--studio-space-5) var(--studio-space-4);
+  border-bottom: 1px solid var(--df-brass-rim-fade);
+  background: var(--df-obsidian-surface);
+  box-shadow: 0 var(--studio-space-2) var(--studio-space-4) var(--df-obsidian-scrim);
+}
+.studio-toggles-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--studio-space-2) var(--studio-space-4);
+  padding-bottom: var(--studio-space-2);
+  border-bottom: 1px solid var(--line);
+}
+.studio-toggles-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--studio-space-1) var(--studio-space-3);
+}
+.studio-toggles-title {
+  margin: 0;
+  font: 400 var(--studio-text-title)/1.25 var(--serif);
+  color: var(--ui-brass-hi);
+}
+.studio-toggles-caption {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--studio-text-label);
+  letter-spacing: .04em;
+}
+.studio-toggles-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--studio-space-2);
+}
+.studio-toggles-close {
+  height: var(--studio-control-h);
+  padding: 0 var(--studio-space-3);
+  border: 1px solid var(--studio-edge);
+  border-radius: var(--studio-radius);
+  color: var(--ivory);
+  background: transparent;
+  font: inherit;
+  font-size: var(--studio-text);
+  cursor: pointer;
+}
+.studio-toggles-close:hover {
+  border-color: var(--brass);
+  color: var(--ui-brass-hi);
+}
+.studio-toggles-refresh:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.studio-toggles-error {
+  padding: var(--studio-space-2) var(--studio-space-3);
+  border: 1px solid var(--alarm);
+  border-radius: var(--studio-radius);
+  background: var(--ph-danger-soft);
+  color: var(--ph-danger-soft-ink);
+  font-size: var(--studio-text);
+}
+.studio-toggles-empty {
+  padding: var(--studio-space-2) var(--studio-space-3);
+  border: 1px dashed var(--line);
+  border-radius: var(--studio-radius);
+  color: var(--muted);
+  font-size: var(--studio-text);
+}
+.studio-toggles-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--studio-space-3);
+}
+.studio-toggles-cat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--studio-space-2);
+  min-width: 0;
+  padding: var(--studio-space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--studio-radius);
+  background: var(--panel);
+}
+.studio-toggles-cat-title {
+  margin: 0;
+  padding-bottom: var(--studio-space-1);
+  border-bottom: 1px solid var(--line);
+  color: var(--df-brass-meta);
+  font-size: var(--studio-text-label);
+  font-weight: 600;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.studio-toggles-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--studio-space-2);
+}
+.studio-toggle-item {
+  max-width: 100%;
+  text-align: left;
 }
 
 /* A piece of a device is drawn into a slot that takes no box of its own, so the page can redraw one piece alone */
@@ -609,6 +767,9 @@ body {
     gap: var(--studio-space-2);
     padding: var(--studio-space-3) var(--studio-space-4);
   }
+  .studio-toggles-drawer {
+    padding: var(--studio-space-3) var(--studio-space-4);
+  }
   .studio-group {
     flex: 1 1 100%;
     flex-direction: row;
@@ -705,6 +866,46 @@ body:has(.tv-role) {
   width: min(100%, calc(100cqh * 16 / 9));
   height: min(100%, calc(100cqw * 9 / 16));
   container-type: inline-size;
+}
+/* Strict 16:9 stage aspect ratio lock (`720p` = 1280x720, `1080p` = 1920x1080). */
+.studio[data-aspect="16:9"] .device-tv {
+  max-inline-size: 100%;
+}
+.studio[data-aspect="16:9"] .tv-stage {
+  aspect-ratio: 16 / 9;
+  height: auto;
+  margin-inline: auto;
+  container-type: inline-size;
+}
+.studio[data-aspect="16:9"][data-resolution="720p"] .tv-stage {
+  width: min(1280px, 100%);
+}
+.studio[data-aspect="16:9"][data-resolution="1080p"] .tv-stage {
+  width: min(1920px, 100%);
+}
+.tv-role[data-aspect="16:9"] .device-tv {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+}
+.tv-role[data-aspect="16:9"] .tv-stage {
+  aspect-ratio: 16 / 9;
+  height: auto;
+  max-height: 100%;
+  margin: auto;
+  container-type: inline-size;
+}
+.tv-role[data-aspect="16:9"][data-resolution="720p"] .tv-stage {
+  width: min(1280px, 100vw, calc(100vh * 16 / 9));
+}
+.tv-role[data-aspect="16:9"][data-resolution="1080p"] .tv-stage {
+  width: min(1920px, 100vw, calc(100vh * 16 / 9));
+}
+.tv-role[data-aspect="16:9"] .pl,
+.tv-role[data-aspect="16:9"] .hm {
+  width: 100%;
+  height: 100%;
 }
 .tv-stage {
   --ui-reserved-bottom: 24%;

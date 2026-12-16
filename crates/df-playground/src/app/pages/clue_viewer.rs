@@ -86,14 +86,16 @@ fn sync_talk_scroll(screen: &Element, is_talk: bool) -> Result<(), JsValue> {
             let _ = thread.set_attribute("data-talk-scroll-bound", "");
         }
     }
-    apply_talk_scroll(&sample, &thread, action);
-    if let Some(window) = web_sys::window() {
-        let sample_next = sample.clone();
-        let thread_next = thread.clone();
-        let deferred = Closure::once_into_js(move || {
-            apply_talk_scroll(&sample_next, &thread_next, action);
-        });
-        let _ = window.request_animation_frame(deferred.unchecked_ref());
+    if action != TalkScrollAction::None {
+        apply_talk_scroll(&sample, &thread, action);
+        if let Some(window) = web_sys::window() {
+            let sample_next = sample.clone();
+            let thread_next = thread.clone();
+            let deferred = Closure::once_into_js(move || {
+                apply_talk_scroll(&sample_next, &thread_next, action);
+            });
+            let _ = window.request_animation_frame(deferred.unchecked_ref());
+        }
     }
     Ok(())
 }

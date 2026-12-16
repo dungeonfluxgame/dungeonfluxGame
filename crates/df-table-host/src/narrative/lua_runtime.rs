@@ -10,20 +10,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use serde::Deserialize;
 
 use df_roleplay_script::{
-    DirectorHookInput, DirectorHookKind, DirectorHookOutput, ExpressionSchedulePlan,
-    JournalPolicyOutput, PacingDecision, PacingInput, PromptPolicyInput, PromptPolicyOutput,
+    DialogueRoutingDecision, DialogueRoutingInput, DirectorHookInput, DirectorHookKind,
+    DirectorHookOutput, EncounterRouteInput, EncounterRouteOutput, ExpressionSchedulePlan,
+    JournalPolicyOutput, LuaScriptDocument, LuaScriptMutationResult, LuaScriptSummary,
+    PacingDecision, PacingInput, PresentationTimingPolicy, PromptPolicyInput, PromptPolicyOutput,
     RoleplayCommand, RoleplayDispatchResult, RoleplayEvent, RoleplayHostSnapshot,
     RoleplayLuaEngine, RoleplayLuaError, RoleplayLuaStatus, ScheduleDecision, ScheduleInput,
-    StageComposeInput, StageComposeOutput, TurnPolicyInput, TurnPolicyOutput, UiContextInput,
-    UiCustomBlock, UiNodeOverride, UiPatchDocument, UiStyleRule, VisualStrategyDecision,
-    VisualStrategyInput,
+    SocialVoicePolicyInput, SocialVoicePolicyOutput, StageComposeInput, StageComposeOutput,
+    TurnPolicyInput, TurnPolicyOutput, UiContextInput, UiCustomBlock, UiNodeOverride,
+    UiPatchDocument, UiStyleRule, VisualStrategyDecision, VisualStrategyInput,
+    WorldClockPolicyInput, WorldClockPolicyOutput,
 };
 
 use crate::state::AppState;
@@ -303,6 +307,36 @@ enum Command {
     EvalTurnPolicy(TurnPolicyInput, Sender<CallOutcome<TurnPolicyOutput>>),
     EvalJournalPolicy(Sender<CallOutcome<JournalPolicyOutput>>),
     ShowStageNameplates(Sender<CallOutcome<bool>>),
+    EvalWorldClockPolicy(
+        WorldClockPolicyInput,
+        Sender<CallOutcome<WorldClockPolicyOutput>>,
+    ),
+    DecideDialogueRouting(
+        DialogueRoutingInput,
+        Sender<CallOutcome<DialogueRoutingDecision>>,
+    ),
+    EvalSocialVoicePolicy(
+        SocialVoicePolicyInput,
+        Sender<CallOutcome<SocialVoicePolicyOutput>>,
+    ),
+    EvalPresentationTiming(Sender<CallOutcome<PresentationTimingPolicy>>),
+    ResolveEncounterRoute(
+        EncounterRouteInput,
+        Sender<CallOutcome<EncounterRouteOutput>>,
+    ),
+    ListScripts(Sender<Result<Vec<LuaScriptSummary>, RoleplayLuaError>>),
+    ReadScript(String, Sender<Result<LuaScriptDocument, RoleplayLuaError>>),
+    WriteScriptAndReload {
+        name: String,
+        content: String,
+        reply: Sender<Result<LuaScriptMutationResult, RoleplayLuaError>>,
+    },
+    DeleteScriptAndReload {
+        name: String,
+        reply: Sender<Result<LuaScriptMutationResult, RoleplayLuaError>>,
+    },
+    #[cfg(test)]
+    SetReloadThrottle(std::time::Duration, Sender<()>),
 }
 
 struct RoleplayLuaWorker {
@@ -324,6 +358,7 @@ impl Drop for RoleplayLuaWorker {
 /// graceful degradation when disabled or when the scripts directory is absent.
 pub(crate) struct RoleplayLuaRuntime {
     worker: Mutex<Option<RoleplayLuaWorker>>,
+    runtime_enabled: Arc<AtomicBool>,
     disabled_status: RoleplayLuaStatus,
     ui_overlay: Mutex<UiRuntimeOverlay>,
 }
@@ -338,6 +373,7 @@ impl fmt::Debug for RoleplayLuaRuntime {
         formatter
             .debug_struct("RoleplayLuaRuntime")
             .field("active", &active)
+            .field("runtime_enabled", &self.is_runtime_enabled())
             .field("scripts_dir", &self.disabled_status.scripts_dir)
             .finish()
     }
@@ -394,6 +430,7 @@ impl RoleplayLuaRuntime {
                     tx: Some(tx),
                     handle: Some(handle),
                 })),
+                runtime_enabled: Arc::new(AtomicBool::new(true)),
                 disabled_status: RoleplayLuaStatus {
                     enabled: false,
                     scripts_dir: scripts_dir_text,
@@ -435,6 +472,17 @@ impl RoleplayLuaRuntime {
         Self::load(scripts_dir)
     }
 
+    /// Enables or pauses live Lua script evaluation without restarting the worker thread.
+    pub(crate) fn set_runtime_enabled(&self, enabled: bool) {
+        self.runtime_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Returns `true` when live Lua script evaluation is permitted by the runtime toggle.
+    #[must_use]
+    pub(crate) fn is_runtime_enabled(&self) -> bool {
+        self.runtime_enabled.load(Ordering::Relaxed)
+    }
+
     /// Returns the live status of the roleplay Lua engine, or `disabled_status` when inactive.
     #[must_use]
     pub(crate) fn status(&self) -> RoleplayLuaStatus {
@@ -445,9 +493,13 @@ impl RoleplayLuaRuntime {
         if tx.send(Command::Status(reply_tx)).is_err() {
             return self.disabled_status.clone();
         }
-        reply_rx
+        let mut status = reply_rx
             .recv()
-            .unwrap_or_else(|_| self.disabled_status.clone())
+            .unwrap_or_else(|_| self.disabled_status.clone());
+        if !self.is_runtime_enabled() {
+            status.enabled = false;
+        }
+        status
     }
 
     /// Forces an immediate hot-reload of `director.lua` and its required modules, logging the
@@ -572,6 +624,267 @@ impl RoleplayLuaRuntime {
         self.call(app, "show_stage_nameplates", Command::ShowStageNameplates)
     }
 
+    /// Evaluates `clock_policy.lua` via `director.eval_world_clock_policy`, returning `None`
+    /// gracefully when Lua is disabled or errors.
+    #[allow(dead_code, reason = "Lua director host API")]
+    #[must_use]
+    pub(crate) fn eval_world_clock_policy(
+        &self,
+        input: &WorldClockPolicyInput,
+    ) -> Option<WorldClockPolicyOutput> {
+        self.call(None, "eval_world_clock_policy", |reply| {
+            Command::EvalWorldClockPolicy(input.clone(), reply)
+        })
+    }
+
+    /// Evaluates `director.decide_dialogue_routing`, returning `None` gracefully when Lua is
+    /// disabled or errors.
+    #[allow(dead_code, reason = "Lua director host API")]
+    #[must_use]
+    pub(crate) fn decide_dialogue_routing(
+        &self,
+        input: &DialogueRoutingInput,
+    ) -> Option<DialogueRoutingDecision> {
+        self.call(None, "decide_dialogue_routing", |reply| {
+            Command::DecideDialogueRouting(input.clone(), reply)
+        })
+    }
+
+    /// Evaluates `social_voice.lua` via `director.eval_social_voice_policy`, returning `None`
+    /// gracefully when Lua is disabled or errors.
+    #[allow(dead_code, reason = "Lua director host API")]
+    #[must_use]
+    pub(crate) fn eval_social_voice_policy(
+        &self,
+        input: &SocialVoicePolicyInput,
+    ) -> Option<SocialVoicePolicyOutput> {
+        self.call(None, "eval_social_voice_policy", |reply| {
+            Command::EvalSocialVoicePolicy(input.clone(), reply)
+        })
+    }
+
+    /// Evaluates `director.eval_presentation_timing`, returning `None` gracefully when Lua is
+    /// disabled or errors.
+    #[allow(dead_code, reason = "Lua director host API")]
+    #[must_use]
+    pub(crate) fn eval_presentation_timing(&self) -> Option<PresentationTimingPolicy> {
+        self.call(
+            None,
+            "eval_presentation_timing",
+            Command::EvalPresentationTiming,
+        )
+    }
+
+    /// Evaluates `director.resolve_encounter_route`, returning `None` gracefully when Lua is
+    /// disabled or errors.
+    #[allow(dead_code, reason = "Lua director host API")]
+    #[must_use]
+    pub(crate) fn resolve_encounter_route(
+        &self,
+        input: &EncounterRouteInput,
+    ) -> Option<EncounterRouteOutput> {
+        self.call(None, "resolve_encounter_route", |reply| {
+            Command::ResolveEncounterRoute(input.clone(), reply)
+        })
+    }
+
+    /// Lists all top-level `.lua` scripts inside the root-jailed roleplay scripts directory.
+    #[allow(dead_code, reason = "dev-mode script CRUD API")]
+    pub(crate) fn list_scripts(&self) -> Result<Vec<LuaScriptSummary>, RoleplayLuaError> {
+        let Some(tx) = self.sender() else {
+            let err = self.disabled_crud_error();
+            record_lua_audit(None, format!("script_list ok=false error={err}"));
+            return Err(err);
+        };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if tx.send(Command::ListScripts(reply_tx)).is_err() {
+            let err = self.disabled_crud_error();
+            record_lua_audit(None, format!("script_list ok=false error={err}"));
+            return Err(err);
+        }
+        let result = reply_rx
+            .recv()
+            .unwrap_or_else(|_| Err(self.disabled_crud_error()));
+        match &result {
+            Ok(scripts) => record_lua_audit(
+                None,
+                format!("script_list ok=true count={}", scripts.len()),
+            ),
+            Err(err) => record_lua_audit(None, format!("script_list ok=false error={err}")),
+        }
+        result
+    }
+
+    /// Reads one validated top-level `.lua` script inside the roleplay scripts directory.
+    #[allow(dead_code, reason = "dev-mode script CRUD API")]
+    pub(crate) fn read_script(&self, name: &str) -> Result<LuaScriptDocument, RoleplayLuaError> {
+        let Some(tx) = self.sender() else {
+            let err = self.disabled_crud_error();
+            record_lua_audit(None, format!("script_read name={name} ok=false error={err}"));
+            return Err(err);
+        };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if tx
+            .send(Command::ReadScript(name.to_owned(), reply_tx))
+            .is_err()
+        {
+            let err = self.disabled_crud_error();
+            record_lua_audit(None, format!("script_read name={name} ok=false error={err}"));
+            return Err(err);
+        }
+        let result = reply_rx
+            .recv()
+            .unwrap_or_else(|_| Err(self.disabled_crud_error()));
+        match &result {
+            Ok(doc) => record_lua_audit(
+                None,
+                format!("script_read name={} ok=true bytes={}", doc.name, doc.bytes),
+            ),
+            Err(err) => {
+                record_lua_audit(None, format!("script_read name={name} ok=false error={err}"));
+            }
+        }
+        result
+    }
+
+    /// Validates, atomically writes `name`, and immediately reloads the Lua VM with fail-closed
+    /// rollback on error.
+    #[allow(dead_code, reason = "dev-mode script CRUD API")]
+    pub(crate) fn write_script_and_reload(
+        &self,
+        name: &str,
+        content: &str,
+        app: Option<&AppState>,
+    ) -> Result<LuaScriptMutationResult, RoleplayLuaError> {
+        let Some(tx) = self.sender() else {
+            let err = self.disabled_crud_error();
+            record_lua_audit(
+                app,
+                format!("script_write name={name} ok=false error={err}"),
+            );
+            return Err(err);
+        };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if tx
+            .send(Command::WriteScriptAndReload {
+                name: name.to_owned(),
+                content: content.to_owned(),
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            let err = self.disabled_crud_error();
+            record_lua_audit(
+                app,
+                format!("script_write name={name} ok=false error={err}"),
+            );
+            return Err(err);
+        }
+        let result = reply_rx
+            .recv()
+            .unwrap_or_else(|_| Err(self.disabled_crud_error()));
+        match &result {
+            Ok(res) => record_lua_audit(
+                app,
+                format!(
+                    "script_write name={} ok=true bytes={} reload_count={}",
+                    res.name, res.bytes, res.status.reload_count
+                ),
+            ),
+            Err(RoleplayLuaError::ScriptReloadRejected {
+                name: rejected_name,
+                error,
+                rolled_back,
+            }) => record_lua_audit(
+                app,
+                format!(
+                    "script_rollback action=write name={rejected_name} rolled_back={rolled_back} error={error}"
+                ),
+            ),
+            Err(err) => record_lua_audit(
+                app,
+                format!("script_write name={name} ok=false error={err}"),
+            ),
+        }
+        result
+    }
+
+    /// Validates and deletes `name` (refusing `director.lua`) and immediately reloads the Lua VM
+    /// with fail-closed rollback on error.
+    #[allow(dead_code, reason = "dev-mode script CRUD API")]
+    pub(crate) fn delete_script_and_reload(
+        &self,
+        name: &str,
+        app: Option<&AppState>,
+    ) -> Result<LuaScriptMutationResult, RoleplayLuaError> {
+        let Some(tx) = self.sender() else {
+            let err = self.disabled_crud_error();
+            record_lua_audit(
+                app,
+                format!("script_delete name={name} ok=false error={err}"),
+            );
+            return Err(err);
+        };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if tx
+            .send(Command::DeleteScriptAndReload {
+                name: name.to_owned(),
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            let err = self.disabled_crud_error();
+            record_lua_audit(
+                app,
+                format!("script_delete name={name} ok=false error={err}"),
+            );
+            return Err(err);
+        }
+        let result = reply_rx
+            .recv()
+            .unwrap_or_else(|_| Err(self.disabled_crud_error()));
+        match &result {
+            Ok(res) => record_lua_audit(
+                app,
+                format!(
+                    "script_delete name={} ok=true reload_count={}",
+                    res.name, res.status.reload_count
+                ),
+            ),
+            Err(RoleplayLuaError::ScriptReloadRejected {
+                name: rejected_name,
+                error,
+                rolled_back,
+            }) => record_lua_audit(
+                app,
+                format!(
+                    "script_rollback action=delete name={rejected_name} rolled_back={rolled_back} error={error}"
+                ),
+            ),
+            Err(err) => record_lua_audit(
+                app,
+                format!("script_delete name={name} ok=false error={err}"),
+            ),
+        }
+        result
+    }
+
+    /// Configures the automatic filesystem stat throttle interval for deterministic hot-reload
+    /// unit tests.
+    #[cfg(test)]
+    pub(crate) fn set_reload_throttle(&self, interval: std::time::Duration) {
+        let Some(tx) = self.sender() else {
+            return;
+        };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if tx
+            .send(Command::SetReloadThrottle(interval, reply_tx))
+            .is_ok()
+        {
+            let _ = reply_rx.recv();
+        }
+    }
+
     /// Calls `director.run_director_hook`, auto-reloading modified scripts first.
     #[must_use]
     pub(crate) fn run_director_hook(
@@ -645,9 +958,35 @@ impl RoleplayLuaRuntime {
         self.compose_ui(None, &UiContextInput::default())
     }
 
+    /// Applies a batch of live runtime UI CRUD mutations under a single `ui_overlay` lock without
+    /// invoking `compose_ui` on the Lua VM thread.
+    #[allow(dead_code, reason = "UI CRUD overlay")]
+    pub(crate) fn apply_ui_crud_batch(&self, ops: Vec<UiCrudRequest>) {
+        if ops.is_empty() {
+            return;
+        }
+        let mut overlay = self
+            .ui_overlay
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for op in ops {
+            overlay.apply(op);
+        }
+    }
+
+    fn disabled_crud_error(&self) -> RoleplayLuaError {
+        RoleplayLuaError::Sandbox(
+            self.disabled_status
+                .last_error
+                .clone()
+                .unwrap_or_else(|| "roleplay Lua runtime is disabled".to_owned()),
+        )
+    }
+
     fn disabled(scripts_dir: String, last_error: Option<String>) -> Self {
         Self {
             worker: Mutex::new(None),
+            runtime_enabled: Arc::new(AtomicBool::new(false)),
             disabled_status: RoleplayLuaStatus {
                 enabled: false,
                 scripts_dir,
@@ -667,6 +1006,9 @@ impl RoleplayLuaRuntime {
         fn_name: &str,
         build: impl FnOnce(Sender<CallOutcome<T>>) -> Command,
     ) -> Option<T> {
+        if !self.is_runtime_enabled() {
+            return None;
+        }
         let tx = self.sender()?;
         let (reply_tx, reply_rx) = mpsc::channel();
         tx.send(build(reply_tx)).ok()?;
@@ -801,18 +1143,63 @@ fn handle_command(engine: &mut RoleplayLuaEngine, command: Command) {
         Command::ShowStageNameplates(reply) => {
             reply_with_reload(engine, reply, |e| Ok(e.show_stage_nameplates()));
         }
+        Command::EvalWorldClockPolicy(input, reply) => {
+            reply_with_reload(engine, reply, |e| e.eval_world_clock_policy(&input));
+        }
+        Command::DecideDialogueRouting(input, reply) => {
+            reply_with_reload(engine, reply, |e| e.decide_dialogue_routing(&input));
+        }
+        Command::EvalSocialVoicePolicy(input, reply) => {
+            reply_with_reload(engine, reply, |e| e.eval_social_voice_policy(&input));
+        }
+        Command::EvalPresentationTiming(reply) => {
+            reply_with_reload(engine, reply, RoleplayLuaEngine::eval_presentation_timing);
+        }
+        Command::ResolveEncounterRoute(input, reply) => {
+            reply_with_reload(engine, reply, |e| e.resolve_encounter_route(&input));
+        }
+        Command::ListScripts(reply) => {
+            let _ = reply.send(engine.list_scripts());
+        }
+        Command::ReadScript(name, reply) => {
+            let _ = reply.send(engine.read_script(&name));
+        }
+        Command::WriteScriptAndReload {
+            name,
+            content,
+            reply,
+        } => {
+            let _ = reply.send(engine.write_script_and_reload(&name, &content));
+        }
+        Command::DeleteScriptAndReload { name, reply } => {
+            let _ = reply.send(engine.delete_script_and_reload(&name));
+        }
+        #[cfg(test)]
+        Command::SetReloadThrottle(interval, reply) => {
+            engine.set_reload_throttle(interval);
+            let _ = reply.send(());
+        }
+    }
+}
+
+fn record_lua_audit(app: Option<&AppState>, detail: String) {
+    let line = format!("ROLEPLAY_LUA {detail}");
+    if let Some(app) = app {
+        app.record_line_and_echo(line);
+    } else {
+        df_observe::record_audit_line("ROLEPLAY_LUA", line);
     }
 }
 
 fn log_reload_event(app: Option<&AppState>, event: &ReloadEvent) {
-    let Some(app) = app else {
-        return;
-    };
     let error = event.error.as_deref().unwrap_or("none");
-    app.record_line_and_echo(format!(
-        "ROLEPLAY script reloaded file={} ok={} reload_count={} error={error}",
-        event.file, event.ok, event.reload_count
-    ));
+    record_lua_audit(
+        app,
+        format!(
+            "script_reload file={} ok={} reload_count={} error={error}",
+            event.file, event.ok, event.reload_count
+        ),
+    );
 }
 
 fn finish_call<T>(app: Option<&AppState>, fn_name: &str, outcome: CallOutcome<T>) -> Option<T> {
@@ -822,9 +1209,7 @@ fn finish_call<T>(app: Option<&AppState>, fn_name: &str, outcome: CallOutcome<T>
     match outcome.result {
         Ok(value) => Some(value),
         Err(err) => {
-            if let Some(app) = app {
-                app.record_line(format!("ROLEPLAY lua_call_error fn={fn_name} error={err}"));
-            }
+            record_lua_audit(app, format!("call_error fn={fn_name} error={err}"));
             None
         }
     }

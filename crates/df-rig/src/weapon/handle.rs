@@ -170,7 +170,7 @@ impl Handle {
         wanted: usize,
         thickness_weight: f32,
     ) -> Option<usize> {
-        let thinnest = self.thinnest()?;
+        let thinnest = self.thinnest()?.max(1e-6);
         let on_handle: Vec<(usize, f32)> = centres
             .filter_map(|centre| Some((centre, self.thickness(centre)?)))
             .filter(|(_, thickness)| *thickness <= HANDLE_SLACK * thinnest)

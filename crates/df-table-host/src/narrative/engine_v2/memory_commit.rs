@@ -1,7 +1,7 @@
 //! Canonical entity-id resolution, NPC/hero entity synchronization, fact deduplication and
 //! commit, and witness-scoped spoken beat recording.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 
 use df_knowledge::memory::{
     Attitude, EmotionalState, EntityCard, EntityId, EntityKind, EntityStatus, FactDelta, FactId,
@@ -168,26 +168,69 @@ fn normalize_fact_text_for_dedup(text: &str) -> String {
     words.join(" ")
 }
 
-fn is_near_duplicate_fact(existing_norm: &str, candidate_norm: &str) -> bool {
-    if existing_norm == candidate_norm {
+#[derive(Clone)]
+struct DedupEntry {
+    norm_text: String,
+    tokens: Vec<String>,
+}
+
+impl DedupEntry {
+    fn new(norm_text: String) -> Self {
+        let mut tokens: Vec<String> = norm_text.split_whitespace().map(str::to_owned).collect();
+        tokens.sort_unstable();
+        tokens.dedup();
+        Self { norm_text, tokens }
+    }
+}
+
+fn is_near_duplicate_fact(
+    existing: &DedupEntry,
+    candidate_norm: &str,
+    candidate_tokens: &HashSet<&str>,
+) -> bool {
+    if existing.norm_text == candidate_norm {
         return true;
     }
-    let shorter_len = existing_norm.len().min(candidate_norm.len());
+    let shorter_len = existing.norm_text.len().min(candidate_norm.len());
     if shorter_len >= 20
-        && (existing_norm.contains(candidate_norm) || candidate_norm.contains(existing_norm))
+        && (existing.norm_text.contains(candidate_norm)
+            || candidate_norm.contains(&existing.norm_text))
     {
         return true;
     }
-    let a: BTreeSet<&str> = existing_norm.split_whitespace().collect();
-    let b: BTreeSet<&str> = candidate_norm.split_whitespace().collect();
-    if a.len() >= 4 && b.len() >= 4 {
-        let intersection = a.intersection(&b).count();
-        let union = a.union(&b).count();
+    let a_len = existing.tokens.len();
+    let b_len = candidate_tokens.len();
+    if a_len >= 4 && b_len >= 4 && a_len * 5 >= b_len * 4 && b_len * 5 >= a_len * 4 {
+        let intersection = existing
+            .tokens
+            .iter()
+            .filter(|token| candidate_tokens.contains(token.as_str()))
+            .count();
+        let union = a_len + b_len - intersection;
         if union > 0 && intersection * 5 >= union * 4 {
             return true;
         }
     }
     false
+}
+
+fn seed_place_bucket<'a>(
+    buckets: &'a mut HashMap<String, Vec<DedupEntry>>,
+    graph: &InMemoryFactGraph,
+    place_key: &str,
+    raw_place_id: &str,
+) -> &'a mut Vec<DedupEntry> {
+    buckets.entry(place_key.to_owned()).or_insert_with(|| {
+        graph
+            .facts_for_place(raw_place_id)
+            .into_iter()
+            .filter(|existing| existing.valid_until_world_min.is_none())
+            .filter_map(|existing| {
+                let norm = normalize_fact_text_for_dedup(&existing.text);
+                (!norm.is_empty()).then(|| DedupEntry::new(norm))
+            })
+            .collect()
+    })
 }
 
 /// Resolves an NPC display name or alias to its canonical `npc:<slug>` [`EntityId`], preserving
@@ -460,85 +503,91 @@ pub fn commit_harvested_facts(
     if facts.is_empty() {
         return Ok(Vec::new());
     }
-    let mut existing_by_subject: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut existing_by_place: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for existing in v2.memory.graph().facts() {
-        if existing.valid_until_world_min.is_some() {
-            continue;
-        }
-        let canonical_subject = resolve_canonical_subject_id(
-            v2.memory.graph(),
-            &existing.subject_id,
-            existing.place_id.as_deref(),
-        );
-        let norm_text = normalize_fact_text_for_dedup(&existing.text);
-        if !norm_text.is_empty() {
-            existing_by_subject
-                .entry(canonical_subject)
-                .or_default()
-                .push(norm_text.clone());
-            if let Some(place_id) = trimmed_non_empty(existing.place_id.as_deref()) {
-                existing_by_place
-                    .entry(normalize_entity_id(place_id))
-                    .or_default()
-                    .push(norm_text);
-            }
-        }
-    }
 
     // Process non-RoomFeature facts (such as transient Events) before RoomFeature facts so that
     // if a batch emits the same occurrence as both Event and RoomFeature, the Event wins.
     facts.sort_by_key(|fact| fact.kind == FactKind::RoomFeature);
 
+    let graph = v2.memory.graph();
+    let mut existing_by_subject: HashMap<String, Vec<DedupEntry>> = HashMap::new();
+    let mut existing_by_place: HashMap<String, Vec<DedupEntry>> = HashMap::new();
     let mut room_features: Vec<(String, String)> = Vec::new();
     let mut deltas = Vec::with_capacity(facts.len());
+
     for mut fact in facts {
         let trimmed_text = fact.text.trim();
         if trimmed_text.is_empty() {
             continue;
         }
         fact.text = trimmed_text.to_owned();
-        fact.subject_id = resolve_canonical_subject_id(
-            v2.memory.graph(),
-            &fact.subject_id,
-            fact.place_id.as_deref(),
-        );
+        fact.subject_id =
+            resolve_canonical_subject_id(graph, &fact.subject_id, fact.place_id.as_deref());
 
         let norm_text = normalize_fact_text_for_dedup(&fact.text);
         if norm_text.is_empty() {
             continue;
         }
+        let candidate_tokens: HashSet<&str> = norm_text.split_whitespace().collect();
         let subject_bucket = existing_by_subject
             .entry(fact.subject_id.clone())
-            .or_default();
+            .or_insert_with(|| {
+                let subject_norm = normalize_entity_id(&fact.subject_id);
+                graph
+                    .facts_for_entity(&fact.subject_id)
+                    .into_iter()
+                    .filter(|existing| {
+                        existing.valid_until_world_min.is_none()
+                            && (normalize_entity_id(&existing.subject_id) == subject_norm
+                                || resolve_canonical_subject_id(
+                                    graph,
+                                    &existing.subject_id,
+                                    existing.place_id.as_deref(),
+                                ) == fact.subject_id)
+                    })
+                    .filter_map(|existing| {
+                        let norm = normalize_fact_text_for_dedup(&existing.text);
+                        (!norm.is_empty()).then(|| DedupEntry::new(norm))
+                    })
+                    .collect()
+            });
         if subject_bucket
             .iter()
-            .any(|seen| is_near_duplicate_fact(seen, &norm_text))
+            .any(|seen| is_near_duplicate_fact(seen, &norm_text, &candidate_tokens))
         {
             continue;
         }
-        let canonical_place = trimmed_non_empty(fact.place_id.as_deref()).map(normalize_entity_id);
+
+        let raw_place = trimmed_non_empty(fact.place_id.as_deref());
+        let canonical_place = raw_place.map(|place| {
+            graph
+                .resolve_entity_id(place)
+                .map(normalize_entity_id)
+                .unwrap_or_else(|| normalize_entity_id(place))
+        });
         if matches!(fact.kind, FactKind::RoomFeature | FactKind::Event)
-            && let Some(place_key) = canonical_place.as_deref()
-            && existing_by_place.get(place_key).is_some_and(|seen_list| {
-                seen_list
-                    .iter()
-                    .any(|seen| is_near_duplicate_fact(seen, &norm_text))
-            })
+            && let (Some(place_key), Some(raw_place_id)) = (canonical_place.as_deref(), raw_place)
         {
-            continue;
+            let place_bucket =
+                seed_place_bucket(&mut existing_by_place, graph, place_key, raw_place_id);
+            if place_bucket
+                .iter()
+                .any(|seen| is_near_duplicate_fact(seen, &norm_text, &candidate_tokens))
+            {
+                continue;
+            }
         }
-        subject_bucket.push(norm_text.clone());
-        if let Some(place_key) = canonical_place {
-            existing_by_place
-                .entry(place_key)
-                .or_default()
-                .push(norm_text);
+        drop(candidate_tokens);
+
+        let entry = DedupEntry::new(norm_text);
+        if let (Some(place_key), Some(raw_place_id)) = (canonical_place.as_deref(), raw_place) {
+            subject_bucket.push(entry.clone());
+            seed_place_bucket(&mut existing_by_place, graph, place_key, raw_place_id).push(entry);
+        } else {
+            subject_bucket.push(entry);
         }
 
         if fact.kind == FactKind::RoomFeature
-            && let Some(place_id) = fact.place_id.as_deref()
-            && !place_id.trim().is_empty()
+            && let Some(place_id) = raw_place
         {
             room_features.push((place_id.to_owned(), fact.text.clone()));
         }

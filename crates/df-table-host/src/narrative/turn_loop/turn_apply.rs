@@ -406,7 +406,7 @@ async fn voice_and_present_primary_turn(
     // 2. Voice Storyteller 3rd-person narration (when non-empty) and optional 1st-person NPC
     //    dialogue concurrently in distinct voices (`ALPHA-040`, `ALPHA-045`, `ALPHA-057`,
     //    `ALPHA-086`). When `narration` is empty for a direct NPC reply, skip DM TTS completely.
-    let expressive_tts = app.narrative().v2_config().expressive_tts;
+    let expressive_tts = crate::narrative::engine_v2::is_expressive_tts_enabled(app);
     let (narration_voiced, npc_voiced) = match app.speech_if_audible() {
         Some(speech) => {
             let narrate_fut = async {

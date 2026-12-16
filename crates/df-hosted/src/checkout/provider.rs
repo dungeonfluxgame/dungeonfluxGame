@@ -57,10 +57,14 @@ impl Error {
     }
 
     pub(super) fn audit(&self) {
-        self.audit_for("stripe");
+        self.audit_processor(super::Processor::STRIPE);
     }
 
     pub(super) fn audit_for(&self, processor: &str) {
+        self.audit_processor(super::Processor::named(processor));
+    }
+
+    pub(super) fn audit_processor(&self, processor: super::Processor) {
         let class = match self {
             Self::Configuration => "configuration",
             Self::Transport(cause) => {
@@ -86,13 +90,13 @@ impl Error {
             Self::PricesNotApproved => "prices_not_approved",
             Self::BalanceCapExceeded => "balance_cap_exceeded",
         };
+        let event = match processor {
+            super::Processor::PAYPAL => "hosted.paypal_failed",
+            _ => "hosted.stripe_failed",
+        };
         df_observe::record_audit_line(
-            if processor == "paypal" {
-                "hosted.paypal_failed"
-            } else {
-                "hosted.stripe_failed"
-            },
-            format!("SPEND {processor}_failed error={class}"),
+            event,
+            format!("SPEND {}_failed error={class}", processor.name()),
         );
     }
 }
@@ -131,14 +135,9 @@ impl Provider {
         {
             return Err(Error::Configuration);
         }
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(9))
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .no_proxy()
-            .build()
-            .map_err(Error::Transport)?;
+        let client =
+            crate::mail::hardened_https_client(Duration::from_secs(5), Duration::from_secs(9))
+                .map_err(Error::Transport)?;
         Ok(Self {
             client,
             endpoint,

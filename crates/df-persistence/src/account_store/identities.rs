@@ -392,6 +392,8 @@ pub(super) async fn link_identity(
                     "SELECT $1, $2, a.account_id, $4 FROM account a ",
                     "WHERE a.account_id = $3 AND a.status = 'active' ",
                     "AND a.email_verified_at_ms IS NOT NULL AND a.email_normalized = $5 ",
+                    "AND NOT EXISTS (SELECT 1 FROM account_suspension s ",
+                    "WHERE s.account_id = a.account_id AND s.ended_at_ms IS NULL) ",
                     "FOR SHARE OF a"
                 ),
                 &[

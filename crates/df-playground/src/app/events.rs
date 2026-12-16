@@ -17,7 +17,9 @@ use super::state::{with_app, with_app_mut};
 use super::voice;
 use crate::audio;
 #[cfg(feature = "studio")]
-use crate::controls::{ControlsChange, Device, Switch};
+use crate::controls::{
+    ControlsChange, Device, StageResolution, Switch, TransitionStyle, ZoomLimit,
+};
 #[cfg(feature = "studio")]
 use crate::copy::ReadingPace;
 use crate::page_log;
@@ -160,9 +162,32 @@ pub fn on_click(event: &Event) {
     // The studio's controls change what the development host shows; the release client has none.
     #[cfg(feature = "studio")]
     if !handled {
+        if action == "lua:reload" {
+            super::toggles::reload_lua();
+            return;
+        }
+        if action == "toggles:drawer" {
+            super::toggles::toggle_drawer();
+            return;
+        }
+        if action == "toggles:refresh" {
+            super::toggles::refresh_toggles();
+            return;
+        }
+        if let Some(key) = action.strip_prefix("runtime-toggle:") {
+            super::toggles::flip_runtime_toggle(key);
+            return;
+        }
         let change = with_app(|app| match action.split_once(':') {
             Some(("device", key)) => Device::from_key(key).map(ControlsChange::Device),
             Some(("pace", key)) => ReadingPace::from_key(key).map(ControlsChange::Pace),
+            Some(("transition", key)) => {
+                TransitionStyle::from_key(key).map(ControlsChange::TransitionStyle)
+            }
+            Some(("zoom", key)) => ZoomLimit::from_key(key).map(ControlsChange::ZoomLimit),
+            Some(("resolution", key)) => {
+                StageResolution::from_key(key).map(ControlsChange::StageResolution)
+            }
             Some(("toggle", key)) => {
                 Switch::from_key(key).map(|switch| switch.toggled(&app.controls))
             }
@@ -188,6 +213,34 @@ pub fn on_click(event: &Event) {
                     });
                     audio::set_prefs(next);
                     sound::sync_audio();
+                    render();
+                }
+                ControlsChange::TransitionStyle(style) => {
+                    with_app_mut(|app| {
+                        app.controls.transition.style = *style;
+                    });
+                    super::toolbar::refresh_stage_controls();
+                }
+                ControlsChange::ZoomLimit(limit) => {
+                    with_app_mut(|app| {
+                        app.controls.zoom_limit = *limit;
+                    });
+                    super::toolbar::refresh_stage_controls();
+                    render();
+                }
+                ControlsChange::MaintainAspect16x9(on) => {
+                    with_app_mut(|app| {
+                        app.controls.maintain_aspect_16_9 = *on;
+                    });
+                    super::toolbar::refresh_stage_controls();
+                    render();
+                }
+                ControlsChange::StageResolution(resolution) => {
+                    with_app_mut(|app| {
+                        app.controls.stage_resolution = *resolution;
+                        app.controls.maintain_aspect_16_9 = true;
+                    });
+                    super::toolbar::refresh_stage_controls();
                     render();
                 }
                 _ => {}

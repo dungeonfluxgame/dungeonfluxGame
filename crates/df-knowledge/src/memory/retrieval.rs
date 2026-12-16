@@ -21,6 +21,26 @@ const BM25_K1: f32 = 1.5;
 const BM25_B: f32 = 0.75;
 const RECENCY_HALF_LIFE_TURNS: f32 = 25.0;
 
+impl MemoryAudience {
+    /// Returns the ordered dossier audience tier keys this observer is permitted to read,
+    /// from most specific to most general.
+    #[must_use]
+    pub fn allowed_dossier_tiers(&self) -> Vec<String> {
+        match self {
+            Self::Dm => vec![
+                Self::Dm.dossier_tier(),
+                Self::Party.dossier_tier(),
+                Self::Public.dossier_tier(),
+            ],
+            Self::Public => vec![Self::Public.dossier_tier()],
+            Self::Party | Self::Member(_) => {
+                vec![Self::Party.dossier_tier(), Self::Public.dossier_tier()]
+            }
+            Self::Npc(_) => vec![self.dossier_tier(), Self::Public.dossier_tier()],
+        }
+    }
+}
+
 /// Retrieval tier that admitted a fact into a [`ContextPack`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -377,18 +397,19 @@ fn select_pinned_facts<'a>(
     out
 }
 
-fn select_history_callbacks(
+fn select_history_callbacks<'q>(
     graph: &InMemoryFactGraph,
     query: &RetrievalQuery,
     current_place_norm: Option<&str>,
     present_faction_norms: &HashSet<String>,
-    query_tokens: &HashSet<&str>,
+    query_tokens: &HashSet<&'q str>,
     limit: usize,
     budget: &mut CharBudget,
 ) -> Vec<WorldHistoryEntry> {
     if limit == 0 {
         return Vec::new();
     }
+    let max_token_matches = query_tokens.len().min(4);
     let mut scored: Vec<(&WorldHistoryEntry, f32)> = Vec::new();
     for entry in graph.history_entries() {
         if !query.audience.allows_history(entry) {
@@ -410,14 +431,37 @@ fn select_history_callbacks(
         {
             relevance += 3.0;
         }
-        if !query_tokens.is_empty() {
-            let entry_tokens = history_tokens(entry);
-            let matches = entry_tokens
-                .iter()
-                .filter(|token| query_tokens.contains(token.as_str()))
-                .count();
-            if matches > 0 {
-                relevance += (matches as f32).min(4.0) * 1.5;
+        if max_token_matches > 0 {
+            let mut matched: [&'q str; 4] = [""; 4];
+            let mut match_count = 0_usize;
+            let fields = [
+                entry.title.as_str(),
+                entry.summary.as_str(),
+                entry.era.as_str(),
+            ];
+            for text in fields
+                .into_iter()
+                .chain(entry.lingering_effects.iter().map(String::as_str))
+                .chain(entry.hooks_into_present.iter().map(String::as_str))
+            {
+                if match_count >= max_token_matches {
+                    break;
+                }
+                for_each_lexical_token(text, |token| {
+                    if let Some(&qtok) = query_tokens.get(token)
+                        && !matched[..match_count].contains(&qtok)
+                    {
+                        matched[match_count] = qtok;
+                        match_count += 1;
+                        if match_count >= max_token_matches {
+                            return false;
+                        }
+                    }
+                    true
+                });
+            }
+            if match_count > 0 {
+                relevance += (match_count as f32).min(4.0) * 1.5;
             }
         }
         if relevance > 0.0 || entry.salience >= 5 {
@@ -464,7 +508,7 @@ fn collect_related_entities(
         }
     }
     for entity_norm in focus_norms {
-        for fact in graph.facts_for_entity_key(entity_norm) {
+        for fact in graph.facts_for_entity(entity_norm) {
             if !permitted_facts.contains_key(fact.id.as_str()) {
                 continue;
             }
@@ -512,17 +556,7 @@ fn collect_dossiers(
     entity_ids.sort();
     entity_ids.dedup();
 
-    let allowed_tiers: Vec<String> = match audience {
-        MemoryAudience::Dm => vec!["dm".to_owned(), "party".to_owned(), "public".to_owned()],
-        MemoryAudience::Public => vec!["public".to_owned()],
-        MemoryAudience::Party | MemoryAudience::Member(_) => {
-            vec!["party".to_owned(), "public".to_owned()]
-        }
-        MemoryAudience::Npc(npc_id) => vec![
-            format!("npc:{}", normalize_entity_id(npc_id)),
-            "public".to_owned(),
-        ],
-    };
+    let allowed_tiers = audience.allowed_dossier_tiers();
 
     let mut out = Vec::new();
     for entity_id in entity_ids {
@@ -557,7 +591,7 @@ fn select_room_facts<'a>(
     let mut candidates: Vec<(&'a CanonicalFact, u8)> = Vec::new();
 
     if let Some(place_norm) = current_place_norm {
-        for fact in graph.facts_for_place_key(place_norm) {
+        for fact in graph.facts_for_place(place_norm) {
             if let Some(eligible) = permitted_facts.get(fact.id.as_str())
                 && !used_fact_ids.contains(eligible.id.as_str())
                 && seen.insert(eligible.id.as_str())
@@ -572,7 +606,7 @@ fn select_room_facts<'a>(
     }
 
     for entity_norm in present_norms {
-        for fact in graph.facts_for_entity_key(entity_norm) {
+        for fact in graph.facts_for_entity(entity_norm) {
             if let Some(eligible) = permitted_facts.get(fact.id.as_str())
                 && !used_fact_ids.contains(eligible.id.as_str())
                 && seen.insert(eligible.id.as_str())
@@ -867,6 +901,48 @@ fn entity_overlap_score(fact: &CanonicalFact, focus_norms: &HashSet<String>) -> 
     (hits as f32 / total as f32).min(1.0)
 }
 
+fn eq_norm(raw: &str, normalized_target: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_ascii() && normalized_target.is_ascii() {
+        trimmed.eq_ignore_ascii_case(normalized_target)
+    } else {
+        trimmed.to_lowercase() == normalized_target
+    }
+}
+
+fn for_each_lexical_token(text: &str, mut visit: impl FnMut(&str) -> bool) {
+    let mut ascii_buf = [0_u8; 64];
+    for raw in text.split(|ch: char| !ch.is_alphanumeric()) {
+        if raw.is_empty() {
+            continue;
+        }
+        if raw.is_ascii() {
+            if raw.len() == 1 && !raw.as_bytes()[0].is_ascii_digit() {
+                continue;
+            }
+            if raw.len() <= ascii_buf.len() {
+                for (dst, &src) in ascii_buf.iter_mut().zip(raw.as_bytes()) {
+                    *dst = src.to_ascii_lowercase();
+                }
+                if let Ok(token) = std::str::from_utf8(&ascii_buf[..raw.len()])
+                    && !visit(token)
+                {
+                    return;
+                }
+                continue;
+            }
+        }
+        let lower = raw.to_lowercase();
+        let is_digit_token = lower.chars().all(|ch| ch.is_ascii_digit());
+        if !is_digit_token && lower.len() < 2 {
+            continue;
+        }
+        if !visit(&lower) {
+            return;
+        }
+    }
+}
+
 fn quick_affinity(
     fact: &CanonicalFact,
     query_tokens: &HashSet<&str>,
@@ -878,32 +954,24 @@ fn quick_affinity(
         && fact
             .place_id
             .as_deref()
-            .is_some_and(|place| normalize_entity_id(place) == place_norm)
+            .is_some_and(|place| eq_norm(place, place_norm))
     {
         score += 0.5;
     }
     if !query_tokens.is_empty() {
-        let tokens = tokenize_lexical(&fact.text);
-        let hits = tokens
-            .iter()
-            .filter(|token| query_tokens.contains(token.as_str()))
-            .count();
+        let mut hits = 0_usize;
+        for_each_lexical_token(&fact.text, |token| {
+            if query_tokens.contains(token) {
+                hits += 1;
+                if hits >= 4 {
+                    return false;
+                }
+            }
+            true
+        });
         score += (hits as f32 * 0.25).min(1.0);
     }
     score
-}
-
-fn history_tokens(entry: &WorldHistoryEntry) -> Vec<String> {
-    let mut tokens = tokenize_lexical(&entry.title);
-    tokens.extend(tokenize_lexical(&entry.summary));
-    tokens.extend(tokenize_lexical(&entry.era));
-    for effect in &entry.lingering_effects {
-        tokens.extend(tokenize_lexical(effect));
-    }
-    for hook in &entry.hooks_into_present {
-        tokens.extend(tokenize_lexical(hook));
-    }
-    dedup_tokens(tokens)
 }
 
 pub(crate) fn cosine_similarity(left: &[f32], right: &[f32]) -> Option<f32> {

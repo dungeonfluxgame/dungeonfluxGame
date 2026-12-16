@@ -30,7 +30,10 @@ impl PostgresAccountStore {
                     "SELECT t.account_id, t.purpose, t.expires_at_ms, t.consumed_at_ms, \
                      t.attempts, t.attempt_limit, a.credential_generation, a.status \
                      FROM account_token t JOIN account a USING (account_id) \
-                     WHERE t.token_digest = $1 FOR UPDATE OF t, a",
+                     WHERE t.token_digest = $1 \
+                     AND NOT EXISTS (SELECT 1 FROM account_suspension s \
+                                     WHERE s.account_id = a.account_id AND s.ended_at_ms IS NULL) \
+                     FOR UPDATE OF t, a",
                     &[&&digest.as_bytes()[..]],
                 )
                 .await

@@ -93,13 +93,16 @@ impl GaitCycle {
 
     /// How long the cycle takes at its own speed, in seconds.
     pub(crate) fn duration_s(&self) -> f32 {
-        self.frame_s * (self.poses.len() - 1) as f32
+        self.frame_s * self.poses.len().saturating_sub(1) as f32
     }
 
     /// The pose `share` of the way through the cycle (wrapping).
     pub(crate) fn pose(&self, share: f32) -> StandardPose {
-        let at = share.rem_euclid(1.0) * (self.poses.len() - 1) as f32;
-        let sample = (at.floor() as usize).min(self.poses.len() - 2);
+        let Some(last) = self.poses.len().checked_sub(1).filter(|&last| last > 0) else {
+            return self.poses.first().cloned().unwrap_or(StandardPose::REST);
+        };
+        let at = share.rem_euclid(1.0) * last as f32;
+        let sample = (at.floor() as usize).min(last - 1);
         self.poses[sample].blend(&self.poses[sample + 1], at - sample as f32)
     }
 

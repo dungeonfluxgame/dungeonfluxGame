@@ -201,6 +201,10 @@ fn install_query_api(
             .create_function(move |_, (level, msg): (String, String)| {
                 let level = normalize_log_level(&level);
                 let message = truncate_utf8(msg.trim(), MAX_LOG_MESSAGE_BYTES);
+                df_observe::record_audit_line(
+                    "ROLEPLAY",
+                    format!("lua_script_log level={level} msg={message}"),
+                );
                 push_command(&cmds, RoleplayCommand::Log { level, message })
             })
             .map_err(|err| sandbox_err("rp.log", err))?;

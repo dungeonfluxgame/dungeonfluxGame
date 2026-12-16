@@ -183,8 +183,14 @@ impl Pool {
     }
 
     pub(super) async fn checkout(&self) -> StoreResult<tokio::sync::MutexGuard<'_, Slot>> {
-        let index = self.next.fetch_add(1, Ordering::Relaxed) % self.slots.len();
-        let mut slot = self.slots[index].lock().await;
+        let len = self.slots.len();
+        let start = self.next.fetch_add(1, Ordering::Relaxed) % len;
+        let mut slot = match (0..len)
+            .find_map(|offset| self.slots[(start + offset) % len].try_lock().ok())
+        {
+            Some(guard) => guard,
+            None => self.slots[start].lock().await,
+        };
         if slot.client.as_ref().is_none_or(Client::is_closed) {
             let (client, driver) = Self::connect(&self.config, &self.transport).await?;
             if let Some(old) = slot.driver.replace(driver) {
@@ -680,21 +686,20 @@ impl PostgresAccountStore {
         first_pause_ms: u64,
         longest_pause_ms: u64,
     ) -> StoreResult<Option<u32>> {
+        let now = super::rows::to_i64(now_ms)?;
+        let pause_ms = first_pause_ms
+            .saturating_mul(1_u64 << seen_failures.min(16))
+            .min(longest_pause_ms);
+        let retry_after_ms = now.saturating_add(i64::try_from(pause_ms).unwrap_or(i64::MAX));
+        let seen = i32::try_from(seen_failures).map_err(|_| StoreError::InvalidRecord)?;
         with_client!(self, client => {
             let row = client
                 .query_opt(
                     "UPDATE account SET trial_failures = trial_failures + 1, \
-                     trial_retry_after_ms = $2::bigint + LEAST($3::bigint * \
-                         (1::bigint << LEAST(trial_failures, 16)), $4::bigint) \
-                     WHERE account_id = $1 AND trial_failures = $5 \
+                     trial_retry_after_ms = $2 \
+                     WHERE account_id = $1 AND trial_failures = $3 \
                      RETURNING trial_failures",
-                    &[
-                        &&account.as_bytes()[..],
-                        &super::rows::to_i64(now_ms)?,
-                        &super::rows::to_i64(first_pause_ms)?,
-                        &super::rows::to_i64(longest_pause_ms)?,
-                        &i32::try_from(seen_failures).map_err(|_| StoreError::InvalidRecord)?,
-                    ],
+                    &[&&account.as_bytes()[..], &retry_after_ms, &seen],
                 )
                 .await
                 .map_err(|_| StoreError::Unavailable)?;

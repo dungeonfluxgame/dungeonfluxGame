@@ -127,7 +127,7 @@ impl BodyRigFrame {
         placed: Mat4,
         arms: &[bool],
     ) {
-        let h = self.height_m;
+        let h = self.height_m.max(0.1);
         let up = self.torso_up();
         let mut rear = [[0.0_f32; BANDS]; COLUMNS];
         let mut front = [0.0_f32; BANDS];
@@ -144,10 +144,12 @@ impl BodyRigFrame {
             let mut arm = false;
             let mut skinned = Vec3::ZERO;
             for (&joint, &weight) in mesh.joints[i].iter().zip(&mesh.weights[i]) {
-                arm |= weight > 0.24 && arms[joint as usize];
-                if weight > 0.0 {
-                    skinned =
-                        skinned + Mat4(joints[joint as usize]).transform_point(point) * weight;
+                let idx = joint as usize;
+                arm |= weight > 0.24 && arms.get(idx).copied().unwrap_or(false);
+                if weight > 0.0
+                    && let Some(&matrix) = joints.get(idx)
+                {
+                    skinned = skinned + Mat4(matrix).transform_point(point) * weight;
                 }
             }
             let world = placed.transform_point(skinned).to_array();
@@ -166,7 +168,7 @@ impl BodyRigFrame {
                 );
             }
             let row = -neck_height / (h * STEP);
-            if row < -2.55 || row >= BANDS as f32 {
+            if !(-2.55..BANDS as f32).contains(&row) {
                 continue;
             }
             let x = dot(local, self.right) / h;

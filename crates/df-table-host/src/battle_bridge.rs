@@ -19,6 +19,7 @@ pub use self::gauntlet::{
     GauntletRunReport, SyncedWaveResult, WaveRunResult, run_ashen_crown_gauntlet,
     run_gauntlet_wave, run_gauntlet_wave_synced, translate_feed_event,
 };
+pub(crate) use self::gauntlet::set_battle_bridge_logging_enabled;
 pub use self::sync::{
     BagSyncResources, TabletopHeroSync, apply_battle_state_to_tabletop, extract_bag_resources,
     hero_state_from_tabletop, inventory_consumptions_from_battle, vitals_changes_from_battle,

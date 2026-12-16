@@ -188,23 +188,39 @@ pub(crate) async fn reset_owner(
     may_reset: impl FnOnce(&[InventoryItem]) -> bool + Send + 'static,
 ) -> Result<bool, InventoryError> {
     let book = inventory_book(app);
-    let request = SetRequest {
-        owner: owner.to_owned(),
-        kind,
-        items: Vec::new(),
-        operation: None,
-    };
+    let owner_owned = owner.to_owned();
     let reset = run_blocking(
         move || {
-            let held: Vec<InventoryItem> = match get_owner(&book, &request.owner) {
-                Ok(view) => view.inventory.held().cloned().collect(),
-                Err(InventoryError::UnknownOwner { .. }) => Vec::new(),
-                Err(error) => return Err(error),
-            };
-            if !may_reset(&held) {
-                return Ok(None);
+            let mut declined = false;
+            let outcome = super::store::transact(&book, &[owner_owned.as_str()], |stored| {
+                let held: Vec<InventoryItem> = stored
+                    .into_iter()
+                    .next()
+                    .flatten()
+                    .map(|inventory| inventory.held().cloned().collect())
+                    .unwrap_or_default();
+                if !may_reset(&held) {
+                    declined = true;
+                    return Err(InventoryError::Stopped);
+                }
+                let before = held.len();
+                let inventory = super::Inventory::new(&owner_owned, kind, Vec::new())?;
+                Ok((
+                    vec![inventory.clone()],
+                    (
+                        before,
+                        Changed {
+                            applied: Vec::new(),
+                            owners: vec![super::operations::view_of(inventory)],
+                        },
+                    ),
+                ))
+            });
+            match outcome {
+                Ok(done) => Ok(Some(done)),
+                Err(_) if declined => Ok(None),
+                Err(error) => Err(error),
             }
-            set(&book, None, request).map(|once| Some((held.len(), once.value)))
         },
         InventoryError::Stopped,
     )

@@ -295,15 +295,6 @@ fn save_checkpoint_wire_to_dir(
     crate::atomic_file::write_atomically(directory, LIVE_STATE_FILE, &bytes).map_err(|_| "io")
 }
 
-/// Loads persisted `(visual_mode, storyboard_insets)` from `<players_dir>/live-state.json`.
-pub(crate) fn load_storyboard_from_dir(
-    directory: &Path,
-) -> (VisualDisplayMode, Vec<StoryboardInset>) {
-    load_checkpoint_wire_from_dir(directory)
-        .map(|wire| (wire.visual_mode, wire.storyboard_insets))
-        .unwrap_or_default()
-}
-
 /// Loads `<players_dir>/live-state.json` when present and valid; returns `None` if absent or
 /// unreadable.
 pub(crate) fn load_checkpoint(state: &AppState) -> Option<LiveSessionCheckpoint> {
@@ -322,12 +313,6 @@ pub(crate) fn load_checkpoint_wire_from_dir(directory: &Path) -> Option<LiveSess
 
 fn load_checkpoint_from_dir(directory: &Path) -> Option<LiveSessionCheckpoint> {
     load_checkpoint_wire_from_dir(directory).map(|wire| wire.checkpoint)
-}
-
-pub(crate) fn load_seat_asks_from_dir(directory: &Path) -> BTreeMap<u64, PersistedSeatAsk> {
-    load_checkpoint_wire_from_dir(directory)
-        .map(|wire| wire.active_seat_asks)
-        .unwrap_or_default()
 }
 
 /// Deletes `<players_dir>/live-state.json`, `<players_dir>/clues-state.json`, and

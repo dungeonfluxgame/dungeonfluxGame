@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod lua_ui;
 pub mod qr;
 pub mod table;
 

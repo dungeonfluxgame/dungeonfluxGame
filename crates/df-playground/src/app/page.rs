@@ -42,6 +42,8 @@ use crate::view;
 pub struct Page {
     /// The playground's toolbar and scenario strip, or a phone's link line.
     chrome: Chrome,
+    /// The role container (`.studio`, `.tv-role`, or `.phone-role`) mounted inside `#root`.
+    shell: Element,
     wrap: Element,
     devices: Element,
     tv: Option<view::tv::TvHandles>,
@@ -135,9 +137,8 @@ fn build_part(
     } else {
         // Only Act says which seat answered the party's ask.
         let answered_by = (part == Part::PhoneChoices)
-            .then(super::seat::seat_view)
-            .flatten()
-            .and_then(|view| view.answered_by);
+            .then(|| super::seat::with_seat_view(|view| view.answered_by.clone()).flatten())
+            .flatten();
         let live = view::phone::LivePhone {
             act: app.seat_play.as_ref().map(|play| &play.act),
             header: app.seat_header.as_ref(),
@@ -592,6 +593,26 @@ pub fn sync_tv_disconnect_pill() {
     });
 }
 
+/// Keeps `data-aspect` and `data-resolution` on the root `.studio` / `.tv-role` container in
+/// sync with `app.controls` so strict 16:9 framing applies immediately on both Studio TV and
+/// standalone `/tv`.
+fn sync_aspect_attributes(shell: &Element, app: &App) -> Result<(), JsValue> {
+    #[cfg(feature = "studio")]
+    let applies = matches!(app.role, PageRole::Playground | PageRole::Tv);
+    #[cfg(not(feature = "studio"))]
+    let applies = app.role == PageRole::Tv;
+    if !applies {
+        return Ok(());
+    }
+    if app.controls.maintain_aspect_16_9 {
+        shell.set_attribute("data-aspect", "16:9")?;
+    } else {
+        shell.remove_attribute("data-aspect")?;
+    }
+    shell.set_attribute("data-resolution", app.controls.stage_resolution.key())?;
+    Ok(())
+}
+
 fn build_page(document: &Document, root: &Element, app: &App) -> Result<Page, JsValue> {
     let wrap = element(document, "div", "stage-wrap")?;
     let built = build_devices(document, app)?;
@@ -630,15 +651,24 @@ fn build_page(document: &Document, root: &Element, app: &App) -> Result<Page, Js
         #[cfg(not(feature = "studio"))]
         PageRole::Phone | PageRole::Playground => phone_chrome(document, &wrap, app)?,
     };
+    sync_aspect_attributes(&shell, app)?;
     clear(root);
     append(root, &shell)?;
     Ok(Page {
         chrome,
+        shell,
         wrap,
         devices: built.element,
         tv: built.tv,
         slots: built.slots,
     })
+}
+
+/// Which live phone parts a [`render_tracking`] pass already painted.
+#[derive(Debug, Clone, Copy, Default)]
+pub(in crate::app) struct RenderedPhone {
+    pub choices: bool,
+    pub narration: bool,
 }
 
 /// What a draw changed on the devices, for its timeline record.
@@ -649,6 +679,7 @@ struct DrawnChange {
     transition: Option<TransitionStyle>,
     /// Only the figures and the camera were moved.
     stage_only: bool,
+    phone: RenderedPhone,
 }
 
 /// Notes a draw on the page's timeline: a record for one that rebuilt the devices or pieces of
@@ -679,12 +710,13 @@ fn observe_shown(app: &App, transition: Option<TransitionStyle>) {
     with_log(|log| log.observe(showing, now));
 }
 
-fn draw(document: &Document, root: &Element, app: &mut App) -> Result<(), JsValue> {
+fn draw(document: &Document, root: &Element, app: &mut App) -> Result<RenderedPhone, JsValue> {
     let unlocked = audio::state() == AudioState::Unlocked;
     let now = app.snapshot(unlocked);
     let Some(mut page) = app.page.take() else {
         app.page = Some(build_page(document, root, app)?);
         app.drawn = Some(now);
+        crate::app::lua_ui::reapply(document);
         place_bubbles_of(app);
         let change = DrawnChange {
             devices: true,
@@ -692,10 +724,18 @@ fn draw(document: &Document, root: &Element, app: &mut App) -> Result<(), JsValu
         };
         note_draw(app, &change);
         observe_shown(app, None);
-        return Ok(());
+        return Ok(RenderedPhone {
+            choices: true,
+            narration: true,
+        });
     };
     let plan = DrawPlan::between(app.drawn.as_ref(), &now);
-    let mut result = apply_plan(document, &mut page, app, &plan);
+    let aspect_changed = app.drawn.as_ref().is_some_and(|old| {
+        old.controls.maintain_aspect_16_9 != now.controls.maintain_aspect_16_9
+            || old.controls.stage_resolution != now.controls.stage_resolution
+    });
+    let mut result = sync_aspect_attributes(&page.shell, app)
+        .and_then(|()| apply_plan(document, &mut page, app, &plan));
     // A real phone's scene follows the shared screen's place as it changes, without a rebuild.
     if result.is_ok()
         && app.role == PageRole::Phone
@@ -708,7 +748,8 @@ fn draw(document: &Document, root: &Element, app: &mut App) -> Result<(), JsValu
     app.page = Some(page);
     app.drawn = Some(now);
     let change = result?;
-    if change.devices || !change.parts.is_empty() {
+    if change.devices || !change.parts.is_empty() || aspect_changed {
+        crate::app::lua_ui::reapply(document);
         place_bubbles_of(app);
     }
     // A full-frame picture (a reveal, a close-up insert) or the roll card fades the inventory
@@ -737,7 +778,7 @@ fn draw(document: &Document, root: &Element, app: &mut App) -> Result<(), JsValu
     }
     note_draw(app, &change);
     observe_shown(app, change.transition);
-    Ok(())
+    Ok(change.phone)
 }
 
 fn apply_plan(
@@ -758,6 +799,10 @@ fn apply_plan(
         let drawn = rebuild_devices(document, page, app, leaving)?;
         change.devices = true;
         change.transition = drawn.map(|transition| transition.style);
+        change.phone = RenderedPhone {
+            choices: true,
+            narration: true,
+        };
     } else {
         change.parts = plan
             .parts
@@ -765,6 +810,12 @@ fn apply_plan(
             .filter(|part| page.slots.contains_key(part))
             .map(|part| part.dom_marker().to_owned())
             .collect();
+        change.phone = RenderedPhone {
+            choices: plan.parts.contains(&Part::PhoneChoices)
+                && page.slots.contains_key(&Part::PhoneChoices),
+            narration: plan.parts.contains(&Part::PhoneNarration)
+                && page.slots.contains_key(&Part::PhoneNarration),
+        };
         change.stage_only = plan.stage && change.parts.is_empty();
         redraw_parts(document, page, app, plan.parts.iter().copied())?;
         if plan.stage
@@ -839,7 +890,7 @@ pub fn redraw_part(part: Part) {
     }
 }
 
-pub fn render() {
+pub(in crate::app) fn render_tracking() -> RenderedPhone {
     let kept = view::composer::keep_field();
     let drawn = document().and_then(|document| {
         let root = document
@@ -847,13 +898,21 @@ pub fn render() {
             .ok_or_else(|| JsValue::from_str("the playground root is missing"))?;
         with_app_mut(|app| draw(&document, &root, app))
     });
-    let drawn = drawn.and_then(|()| kept_back(kept.as_ref()));
-    if let Err(error) = drawn {
-        log_error(
-            ErrorSource::Draw,
-            &format!("could not draw the playground: {}", js_message(&error)),
-        );
+    let drawn = drawn.and_then(|phone| kept_back(kept.as_ref()).map(|()| phone));
+    match drawn {
+        Ok(phone) => phone,
+        Err(error) => {
+            log_error(
+                ErrorSource::Draw,
+                &format!("could not draw the playground: {}", js_message(&error)),
+            );
+            RenderedPhone::default()
+        }
     }
+}
+
+pub fn render() {
+    let _ = render_tracking();
 }
 
 /// Moves the figures to the newest canvas and frames the camera again, leaving everything else as

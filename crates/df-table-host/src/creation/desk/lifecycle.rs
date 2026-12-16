@@ -73,13 +73,35 @@ pub(crate) async fn submit(
     // Snapshot the saved base character (picks + backstory + revision) and queue any missing
     // profile photos or 3-view character reference sheet for the UI.
     {
-        if let Ok(mut open) = app.seats().open().await
-            && open
+        match app.seats().open().await {
+            Ok(mut open) => match open
                 .books()
                 .snapshot_base(hero.hero, submitted.picks.clone())
-                .is_ok()
-        {
-            let _ = open.save(crate::seat::book::Book::Heroes).await;
+            {
+                Ok(()) => {
+                    if let Err(error) = open.save(crate::seat::book::Book::Heroes).await {
+                        app.record_line(format!(
+                            "CREATION snapshot_base_save_failed hero={} error={}",
+                            hero.hero,
+                            error.key()
+                        ));
+                    }
+                }
+                Err(error) => {
+                    app.record_line(format!(
+                        "CREATION snapshot_base_failed hero={} error={}",
+                        hero.hero,
+                        error.key()
+                    ));
+                }
+            },
+            Err(error) => {
+                app.record_line(format!(
+                    "CREATION snapshot_base_open_failed hero={} error={}",
+                    hero.hero,
+                    error.key()
+                ));
+            }
         }
     }
     if let Some(look) = app.look() {

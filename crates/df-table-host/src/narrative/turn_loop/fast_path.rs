@@ -1,7 +1,6 @@
 //! Direct-dialogue Pass-2 fast path and speculative parallel Pass-1 / Pass-2 dispatch (`P0-A`,
 //! `R5 P0-1`).
 
-use crate::narrative::engine_v2::Pass2NpcContextInput;
 use crate::narrative::scene_plate::CameraShot;
 use crate::narrative::story_spine::{PacingDirective, StorySpineState, set_world_updating_badge};
 use crate::narrative::storybook_stage::npc_actor_key;
@@ -11,15 +10,14 @@ use df_playground::seat::wire::SuggestedLine;
 use serde_json::Value;
 use std::sync::Arc;
 
-use super::card_history::{attach_previous_suggested_labels, collect_prior_npc_knows};
+use super::card_history::collect_prior_npc_knows;
 use super::epistemic::{
-    GmAdjudicationNeeded, NpcDialogueReply, NpcEpistemicContext, apply_pass2_grounded_asks,
-    build_npc_epistemic_facts_with_spine, generate_npc_dialogue_bounded,
+    EnrichedPass2FactsInput, GmAdjudicationNeeded, NpcDialogueReply, apply_pass2_grounded_asks,
+    build_enriched_pass2_npc_facts, generate_npc_dialogue_bounded,
 };
 use super::facts::PartyHeroSnapshot;
-use super::inventory_spells::attach_timed_spell_facts;
 use super::schema::{ArrivalMode, NpcSpeech, SceneNpc, SpeakerKind, StorytellerTurn, TurnSceneNpc};
-use super::v2_bridge::{TurnFailure, ask_storyteller_turn_with_guard, enrich_pass2_facts_from_v2};
+use super::v2_bridge::{TurnFailure, ask_storyteller_turn_with_guard};
 use super::{DmLoopState, IncomingAction};
 
 pub(super) struct Pass1DispatchContext<'a> {
@@ -96,44 +94,24 @@ pub(super) async fn dispatch_pass1_and_speculative_pass2(
             addressed_npc: None,
             private_to_acting_hero: false,
         };
-        let (mut npc_facts, _) = build_npc_epistemic_facts_with_spine(
-            &NpcEpistemicContext {
+        let (npc_facts, _) = build_enriched_pass2_npc_facts(
+            app,
+            &EnrichedPass2FactsInput {
+                state,
                 npc: &synthetic_npc,
-                current_place_id,
-                place_name: &state.current_location,
+                place_id: current_place_id,
                 room_blueprint: active_room_blueprint,
                 room_state: active_room_state,
-                scene_npcs: &state.scene_npcs,
                 party,
-                witnessed_beats: &state.witnessed_beats,
-                current_action_actor: actor_name,
-                current_action_kind: action.kind,
-                current_action_text: &action.text,
-                current_action_target: action.target.as_deref(),
-            },
-            Some(spine_snapshot),
-        );
-        attach_previous_suggested_labels(&mut npc_facts, &state.adventure_title, current_place_id);
-        attach_timed_spell_facts(
-            &mut npc_facts,
-            &state.active_timed_spells,
-            Some(spine_snapshot.world_clock.total_minutes()),
-        );
-        enrich_pass2_facts_from_v2(
-            app,
-            &mut npc_facts,
-            &Pass2NpcContextInput {
-                speaker_id_or_name: &target_npc.name,
-                place_id: current_place_id,
-                place_name: &state.current_location,
+                spine: Some(spine_snapshot),
+                action_actor: actor_name,
+                action_kind: action.kind,
+                action_text: &action.text,
+                action_target: action.target.as_deref(),
                 pass1_narration: "",
                 beat_intent: None,
-                room_blueprint: active_room_blueprint,
-                room_state: active_room_state,
-                current_action_actor: actor_name,
-                current_action_kind: action.kind,
-                current_action_text: &action.text,
-                extra_legitimate_knowledge: &synthetic_npc.npc_knows,
+                lead_update: None,
+                story_lead_update: None,
             },
         );
         (target_npc.name.clone(), npc_facts, prior_knows)
@@ -311,48 +289,24 @@ pub(super) async fn dispatch_pass1_and_speculative_pass2(
                         addressed_npc: None,
                         private_to_acting_hero: false,
                     };
-                    let (mut npc_facts, _) = build_npc_epistemic_facts_with_spine(
-                        &NpcEpistemicContext {
+                    let (npc_facts, _) = build_enriched_pass2_npc_facts(
+                        app,
+                        &EnrichedPass2FactsInput {
+                            state,
                             npc: &synthetic_npc,
-                            current_place_id,
-                            place_name: &state.current_location,
+                            place_id: current_place_id,
                             room_blueprint: active_room_blueprint,
                             room_state: active_room_state,
-                            scene_npcs: &state.scene_npcs,
                             party,
-                            witnessed_beats: &state.witnessed_beats,
-                            current_action_actor: actor_name,
-                            current_action_kind: action.kind,
-                            current_action_text: &action.text,
-                            current_action_target: None,
-                        },
-                        Some(spine_snapshot),
-                    );
-                    attach_previous_suggested_labels(
-                        &mut npc_facts,
-                        &state.adventure_title,
-                        current_place_id,
-                    );
-                    attach_timed_spell_facts(
-                        &mut npc_facts,
-                        &state.active_timed_spells,
-                        Some(spine_snapshot.world_clock.total_minutes()),
-                    );
-                    enrich_pass2_facts_from_v2(
-                        app,
-                        &mut npc_facts,
-                        &Pass2NpcContextInput {
-                            speaker_id_or_name: &lead_npc.name,
-                            place_id: current_place_id,
-                            place_name: &state.current_location,
+                            spine: Some(spine_snapshot),
+                            action_actor: actor_name,
+                            action_kind: action.kind,
+                            action_text: &action.text,
+                            action_target: None,
                             pass1_narration: "",
                             beat_intent: None,
-                            room_blueprint: active_room_blueprint,
-                            room_state: active_room_state,
-                            current_action_actor: actor_name,
-                            current_action_kind: action.kind,
-                            current_action_text: &action.text,
-                            extra_legitimate_knowledge: &synthetic_npc.npc_knows,
+                            lead_update: None,
+                            story_lead_update: None,
                         },
                     );
                     (lead_npc.name.clone(), npc_facts)

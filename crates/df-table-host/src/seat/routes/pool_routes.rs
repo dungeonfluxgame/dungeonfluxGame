@@ -8,7 +8,7 @@ use axum::extract::rejection::BytesRejection;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
-use df_playground::seat::wire::{PoolContributeRequest, SessionPoolView};
+use df_playground::seat::wire::PoolContributeRequest;
 
 use super::helpers::{answer_phone, authenticated_seat};
 use crate::dev_http::read_body;
@@ -23,29 +23,13 @@ fn payer_id_for(record: &SeatRecord) -> String {
         .unwrap_or_else(|| format!("seat-{}", record.seat))
 }
 
-fn pool_view_for(snapshot: &crate::spend::SessionPoolSnapshot, payer_id: &str) -> SessionPoolView {
-    // Privacy guardrail: never expose other players' raw account_ids or individual contribution
-    // amounts to other seats by default.
-    SessionPoolView {
-        balance_micro_usd: snapshot.pool_balance_micro_usd,
-        total_contributed_micro_usd: snapshot.total_contributed_micro_usd,
-        total_billed_micro_usd: snapshot.total_billed_micro_usd,
-        profit_margin_bps: snapshot.profit_margin_bps,
-        enforced: snapshot.enforced,
-        your_account_balance_micro_usd: snapshot.account_balances.get(payer_id).copied(),
-        your_contributed_micro_usd: snapshot.contributions.get(payer_id).copied().unwrap_or(0),
-        contributors: Vec::new(),
-    }
-}
-
 /// `GET PLAY_SEAT_POOL`: returns the shared session pool status for any seated player (host or
 /// non-host).
 pub(super) async fn seat_pool(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let result = async {
         let record = authenticated_seat(&state, &headers).await?;
         let payer_id = payer_id_for(&record);
-        let snapshot = state.spend().snapshot();
-        Ok::<_, SeatError>(pool_view_for(&snapshot, &payer_id))
+        Ok::<_, SeatError>(state.spend().payer_pool_view(&payer_id))
     }
     .await;
     answer_phone(&state, result)
@@ -78,12 +62,12 @@ pub(super) async fn seat_pool_contribute(
             ));
             return Err(SeatError::NotApplied);
         }
-        let snapshot = match state.spend().contribute_idempotent(
+        let view = match state.spend().contribute_idempotent_view(
             &payer_id,
             amount_cents,
             operation_id.as_deref(),
         ) {
-            Ok(snapshot) => snapshot,
+            Ok(view) => view,
             Err(error @ crate::spend::PoolContributeError::IdempotencyConflict { .. }) => {
                 state.record_line(format!(
                     "SEAT pool_contribute_refused seat={} payer={payer_id} \
@@ -137,9 +121,9 @@ pub(super) async fn seat_pool_contribute(
         state.record_line_and_echo(format!(
             "SEAT pool_contributed seat={} payer={payer_id} amount_cents={amount_cents} \
              pool_balance_micro_usd={}",
-            record.seat, snapshot.pool_balance_micro_usd
+            record.seat, view.balance_micro_usd
         ));
-        Ok::<_, SeatError>(pool_view_for(&snapshot, &payer_id))
+        Ok::<_, SeatError>(view)
     }
     .await;
     if let Some((code, message)) = conflict_error {

@@ -43,6 +43,12 @@ pub const CAPABILITIES: &str = "/playground/capabilities.json";
 pub const CLIENT_REPORT: &str = "/dev/playground/report";
 /// The host's current players and room code (GET, dev hosts only).
 pub const DEV_PLAYERS: &str = "/dev/players";
+/// The host's runtime feature toggles (GET, dev hosts only).
+pub const DEV_TOGGLES: &str = "/dev/playground/toggles";
+/// Flips one runtime feature toggle on the dev host (POST `{ "key", "enabled" }`).
+pub const DEV_TOGGLES_SET: &str = "/dev/playground/toggles/set";
+/// Reloads roleplay Lua scripts on the dev host (POST `{}`).
+pub const DEV_LUA_RELOAD: &str = "/dev/roleplay/lua/reload";
 /// Whether speech to text is set up on the host (GET).
 pub const SPEECH_STATUS: &str = "/dev/speech/status";
 /// Turns a recording into text (POST raw 16 kHz mono signed 16-bit little-endian PCM).

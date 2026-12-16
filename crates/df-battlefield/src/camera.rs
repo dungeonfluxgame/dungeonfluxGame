@@ -60,8 +60,9 @@ impl CameraFrame {
         focus: f32,
     ) -> [[f32; 4]; 2] {
         let focal = 0.010125 * self.projection[5];
-        let diameter =
-            focal * focal / (aperture.max(1.) * (focus - focal)) * self.height as f32 / 0.02025;
+        let diameter = focal * focal / (aperture.max(1.) * (focus - focal).max(1e-3))
+            * self.height as f32
+            / 0.02025;
         [
             [self.near, self.far, focus, diameter],
             crate::focus::floor_depth(grid, self.target, self.eye, &self.view, &self.projection),

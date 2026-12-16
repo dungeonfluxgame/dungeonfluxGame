@@ -149,7 +149,7 @@ pub(super) fn foothold_shift(
         };
         let (from, to) = (ground(heel), ground(tip));
         let flat = [0.0, length * 0.5, length].into_iter().all(|offset| {
-            let share = (offset - heel) / (tip - heel);
+            let share = (offset - heel) / (tip - heel).max(1e-4);
             (ground(offset) - (from + (to - from) * share)).abs() <= FOOTHOLD_FLATNESS_M * size
         });
         flat && rise.is_none_or(|rise| (ground(length * 0.5) - rise.from_y).abs() <= rise.most_m)
@@ -201,20 +201,30 @@ pub(super) fn body_mass(profile: &RigProfile, worlds: &[Mat4], placed: &Mat4) ->
         .or_else(|| at(StandardBone::Head))
         .unwrap_or(chest);
     let head = at(StandardBone::Head).unwrap_or(neck);
-    let mut upper = vec![
-        ((spine + chest) * 0.5, ABDOMEN_MASS),
-        ((chest + neck) * 0.5, THORAX_MASS),
-        (head, HEAD_MASS),
-    ];
-    let mut lower = vec![(hips, PELVIS_MASS)];
+    let mut upper = (Vec3::ZERO, 0.0_f32);
+    let mut lower = (Vec3::ZERO, 0.0_f32);
+    let add = |acc: &mut (Vec3, f32), point: Vec3, mass: f32| {
+        acc.0 = acc.0 + point * mass;
+        acc.1 += mass;
+    };
+    add(&mut upper, (spine + chest) * 0.5, ABDOMEN_MASS);
+    add(&mut upper, (chest + neck) * 0.5, THORAX_MASS);
+    add(&mut upper, head, HEAD_MASS);
+    add(&mut lower, hips, PELVIS_MASS);
     use StandardBone as B;
     for (arm, forearm, hand) in [
         (B::LeftUpperArm, B::LeftLowerArm, B::LeftHand),
         (B::RightUpperArm, B::RightLowerArm, B::RightHand),
     ] {
-        upper.extend(mid(arm, forearm).map(|point| (point, UPPER_ARM_MASS)));
-        upper.extend(mid(forearm, hand).map(|point| (point, FOREARM_MASS)));
-        upper.extend(at(hand).map(|point| (point, HAND_MASS)));
+        if let Some(point) = mid(arm, forearm) {
+            add(&mut upper, point, UPPER_ARM_MASS);
+        }
+        if let Some(point) = mid(forearm, hand) {
+            add(&mut upper, point, FOREARM_MASS);
+        }
+        if let Some(point) = at(hand) {
+            add(&mut upper, point, HAND_MASS);
+        }
     }
     for (thigh, shank, foot, toes) in [
         (B::LeftUpperLeg, B::LeftLowerLeg, B::LeftFoot, B::LeftToes),
@@ -225,27 +235,20 @@ pub(super) fn body_mass(profile: &RigProfile, worlds: &[Mat4], placed: &Mat4) ->
             B::RightToes,
         ),
     ] {
-        lower.push((mid(thigh, shank)?, THIGH_MASS));
-        lower.push((mid(shank, foot)?, SHANK_MASS));
-        lower.push((mid(foot, toes).or_else(|| at(foot))?, FOOT_MASS));
+        add(&mut lower, mid(thigh, shank)?, THIGH_MASS);
+        add(&mut lower, mid(shank, foot)?, SHANK_MASS);
+        add(&mut lower, mid(foot, toes).or_else(|| at(foot))?, FOOT_MASS);
     }
-    let centre = |parts: &[(Vec3, f32)]| {
-        let mass: f32 = parts.iter().map(|(_, mass)| mass).sum();
-        let sum = parts
-            .iter()
-            .fold(Vec3::ZERO, |sum, (point, mass)| sum + *point * *mass);
-        (sum * (1.0 / mass.max(1e-6)), mass)
-    };
-    let (upper_at, upper_mass) = centre(&upper);
-    let all: Vec<(Vec3, f32)> = upper.iter().chain(&lower).copied().collect();
-    let (whole, whole_mass) = centre(&all);
+    let upper_at = upper.0 * (1.0 / upper.1.max(1e-6));
+    let whole_mass = upper.1 + lower.1;
+    let whole = (upper.0 + lower.0) * (1.0 / whole_mass.max(1e-6));
     let scale = Vec3::new(placed.0[0], placed.0[1], placed.0[2])
         .length()
         .max(1e-4);
     Some(BodyMass {
         whole,
         upper: upper_at,
-        upper_share: upper_mass / whole_mass.max(1e-6),
+        upper_share: upper.1 / whole_mass.max(1e-6),
         scale,
     })
 }

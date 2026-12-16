@@ -796,6 +796,32 @@ impl WorldDocument {
                 self.changed(NAMES);
             }
             Write::RestoreWorld { put } => {
+                if !inventories_are_whole(&put.inventories) {
+                    return conflict(WorldPart::Inventory);
+                }
+                if put.galleries.len() > MAXIMUM_GALLERIES {
+                    return Err(WorldRefusal::Full {
+                        part: WorldPart::Galleries,
+                    });
+                }
+                if !memory_is_whole(&put.memory, &put.galleries) {
+                    return conflict(WorldPart::Memory);
+                }
+                if put.names.len() > MAXIMUM_NAMES {
+                    return Err(WorldRefusal::Full {
+                        part: WorldPart::Names,
+                    });
+                }
+                if !names_are_whole(&put.names) {
+                    return conflict(WorldPart::Names);
+                }
+                if !personas_are_whole(&put.personas) {
+                    return conflict(WorldPart::Persona);
+                }
+                self.operations = Arc::default();
+                self.forgotten = Arc::default();
+                self.evicted_through = 0;
+                self.gallery_scope.clear();
                 self.place = Arc::new(put.place.clone());
                 self.inventories = Arc::new(put.inventories.clone());
                 self.memory = Arc::new(put.memory.clone());

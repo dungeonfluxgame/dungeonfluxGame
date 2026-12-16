@@ -18,14 +18,17 @@ use super::css_sync::{show_stage_nameplates_enabled, sync_scene_lighting_css};
 use super::disguise::{
     is_actor_disguised, normalize_actor_key, visual_condition_indicates_disguise,
 };
-use super::layout::{filter_transparent_sprite, resolve_storybook_stage_with_lua};
+use super::layout::{
+    filter_transparent_sprite_str, load_expression_manifests,
+    resolve_storybook_stage_with_lua_and_manifests,
+};
 use super::types::{
     LISTENER_STAGE_Y, SINGLE_ACTOR_CENTER_X, StagedActorInput, StagedFigurePlacement,
     StorybookStagePlan, clamp_stage_percent, compute_character_scale_pct, normalize_facing,
     normalize_scale_pct, normalize_stage_layer, npc_actor_key, resolve_figure_scale,
 };
 use crate::creation::expressions::{
-    EXPRESSION_TALKING_KEY, ExpressionSetStatus, hero_actor_key, load_expression_manifest,
+    EXPRESSION_TALKING_KEY, ExpressionManifest, ExpressionSetStatus, hero_actor_key,
 };
 use crate::media_library::media_directory;
 use crate::narrative::prewarm::{
@@ -113,7 +116,8 @@ async fn execute_roleplay_commands_with_actors(
                 {
                     continue;
                 }
-                let normalized_picture = filter_transparent_sprite(&media_dir, picture.clone());
+                let normalized_picture =
+                    filter_transparent_sprite_str(&media_dir, picture.as_deref());
                 let (scale_pct, player_label) = actor_meta
                     .get(actor_key.as_str())
                     .cloned()
@@ -226,36 +230,35 @@ async fn execute_roleplay_commands_with_actors(
 }
 
 fn build_actor_view(
-    players_dir: &Path,
     media_dir: &Path,
     actor: &StagedActorInput,
+    manifest: Option<&ExpressionManifest>,
     location_id: &str,
     spine: &StorySpineState,
 ) -> RoleplayActorView {
-    let manifest = load_expression_manifest(players_dir, &actor.actor_key);
     let mut ready_emotions = Vec::new();
     let mut has_talking_frames = false;
     let mut pose_map = BTreeMap::new();
 
     if let Some(entry) = manifest {
-        for (key, set) in entry.sets {
+        for (key, set) in &entry.sets {
             if set.status != ExpressionSetStatus::Ready || set.frames.is_empty() {
                 continue;
             }
             let valid_frames: Vec<String> = set
                 .frames
-                .into_iter()
-                .filter_map(|frame| filter_transparent_sprite(media_dir, Some(frame)))
+                .iter()
+                .filter_map(|frame| filter_transparent_sprite_str(media_dir, Some(frame.as_str())))
                 .collect();
             if valid_frames.is_empty() {
                 continue;
             }
-            if key == EXPRESSION_TALKING_KEY {
+            if key.as_str() == EXPRESSION_TALKING_KEY {
                 has_talking_frames = true;
             } else {
                 ready_emotions.push(key.clone());
             }
-            pose_map.insert(key, valid_frames);
+            pose_map.insert(key.clone(), valid_frames);
         }
     }
 
@@ -286,7 +289,10 @@ fn build_actor_view(
         next_location_id: None,
         ready_emotions,
         has_talking_frames,
-        fallback_picture: filter_transparent_sprite(media_dir, actor.fallback_picture.clone()),
+        fallback_picture: filter_transparent_sprite_str(
+            media_dir,
+            actor.fallback_picture.as_deref(),
+        ),
         layer: if actor.layer.eq_ignore_ascii_case("background") && !actor.is_party_hero {
             "background".to_owned()
         } else {
@@ -307,6 +313,7 @@ fn build_host_snapshot(
     location_id: &str,
     pov_id: &str,
     actors: &[StagedActorInput],
+    manifests: &BTreeMap<String, Option<ExpressionManifest>>,
 ) -> RoleplayHostSnapshot {
     let clock = &spine.world_clock;
     let timestamp = clock.timestamp();
@@ -367,7 +374,8 @@ fn build_host_snapshot(
     let mut party = Vec::new();
     let mut npcs = Vec::new();
     for actor in actors {
-        let view = build_actor_view(app.players_dir(), &media_dir, actor, location_id, spine);
+        let manifest = manifests.get(actor.actor_key.as_str()).and_then(Option::as_ref);
+        let view = build_actor_view(&media_dir, actor, manifest, location_id, spine);
         if actor.is_party_hero {
             party.push(view);
         } else {
@@ -621,7 +629,8 @@ pub(in crate::narrative) async fn sync_live_storybook_stage(
         .and_then(|plan| plan.povs.first())
         .map_or(fallback_pov_id, |pov| pov.pov_id.as_str());
 
-    let snapshot = build_host_snapshot(app, &spine, location_id, pov_id, &actors);
+    let manifests = load_expression_manifests(app.players_dir(), &actors);
+    let snapshot = build_host_snapshot(app, &spine, location_id, pov_id, &actors, &manifests);
     let active_speaker = actors
         .iter()
         .find(|actor| actor.speaking)
@@ -701,11 +710,11 @@ pub(in crate::narrative) async fn sync_live_storybook_stage(
             .filter(|pov| !pov.is_empty())
             .unwrap_or(pov_id);
 
-        let mut plan = resolve_storybook_stage_with_lua(
-            app.players_dir(),
+        let mut plan = resolve_storybook_stage_with_lua_and_manifests(
             location_id,
             effective_pov,
             &actors,
+            &manifests,
             lua_runtime.as_ref(),
             Some(app.as_ref()),
         );
@@ -725,12 +734,14 @@ pub(in crate::narrative) async fn sync_live_storybook_stage(
         let expressions = look.expressions_pipeline();
         if expressions.is_enabled() {
             for actor in &actors {
-                let has_ready = load_expression_manifest(app.players_dir(), &actor.actor_key)
+                let has_ready = manifests
+                    .get(actor.actor_key.as_str())
+                    .and_then(Option::as_ref)
                     .is_some_and(|m| {
                         m.sets.values().any(|s| {
                             s.status == ExpressionSetStatus::Ready
                                 && s.frames.iter().any(|frame| {
-                                    filter_transparent_sprite(&media_dir, Some(frame.clone()))
+                                    filter_transparent_sprite_str(&media_dir, Some(frame.as_str()))
                                         .is_some()
                                 })
                         })

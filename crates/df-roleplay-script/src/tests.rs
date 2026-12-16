@@ -1,12 +1,14 @@
-use std::{collections::BTreeMap, fs};
+use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 
 use tempfile::TempDir;
 
 use crate::{
-    DirectorHookInput, DirectorHookKind, PacingInput, RoleplayActorView, RoleplayClockView,
-    RoleplayCommand, RoleplayEvent, RoleplayHostSnapshot, RoleplayLocationView, RoleplayLuaEngine,
-    RoleplayLuaError, ScheduleActorInput, ScheduleInput, ScheduleLocationInput, StageActorInput,
-    StageComposeInput, UiBlockKind, UiContextInput, UiMountSlot, UiSurface, VisualStrategyInput,
+    DialogueRoutingInput, DirectorHookInput, DirectorHookKind, EncounterRouteInput, PacingInput,
+    PresentationTimingPolicy, RoleplayActorView, RoleplayClockView, RoleplayCommand, RoleplayEvent,
+    RoleplayHostSnapshot, RoleplayLocationView, RoleplayLuaEngine, RoleplayLuaError,
+    ScheduleActorInput, ScheduleInput, ScheduleLocationInput, SocialVoicePolicyInput,
+    StageActorInput, StageComposeInput, UiBlockKind, UiContextInput, UiMountSlot, UiSurface,
+    VisualStrategyInput, WorldClockPolicyInput,
 };
 
 fn write_script(dir: &TempDir, rel: &str, content: &str) {
@@ -166,6 +168,7 @@ return M
     );
 
     let mut engine = RoleplayLuaEngine::load(dir.path()).expect("load engine");
+    engine.set_reload_throttle(Duration::ZERO);
     assert_eq!(engine.status().reload_count, 0);
     assert!(engine.status().last_reload_ok);
     assert!(
@@ -243,6 +246,7 @@ return M
     );
 
     let mut engine = RoleplayLuaEngine::load(dir.path()).expect("load engine");
+    engine.set_reload_throttle(Duration::ZERO);
     let input = PacingInput {
         turns_in_room: 3,
         obstacle_checks: 2,
@@ -390,6 +394,7 @@ return M
                 fallback_picture: None,
                 layer: String::new(),
                 damage_state: String::new(),
+                ..StageActorInput::default()
             }],
         })
         .expect("compose stage");
@@ -722,6 +727,7 @@ return M
     );
 
     let mut engine = RoleplayLuaEngine::load(dir.path()).expect("load engine");
+    engine.set_reload_throttle(Duration::ZERO);
     let event = RoleplayEvent {
         kind: "clock_tick".to_owned(),
         ..RoleplayEvent::default()
@@ -937,6 +943,7 @@ return M
         active_speaker: Some("Aria".to_owned()),
         hero_name: Some("Lyra".to_owned()),
         turn_index: 4,
+        ..UiContextInput::default()
     };
 
     let patch = engine.compose_ui(&ctx).expect("compose_ui should succeed");
@@ -1027,6 +1034,7 @@ return { compose_ui = ui.compose_ui }
     );
 
     let mut engine = RoleplayLuaEngine::load(dir.path()).expect("load engine");
+    engine.set_reload_throttle(Duration::ZERO);
     let ctx = UiContextInput {
         surface: UiSurface::Tv,
         screen: "roleplay".to_owned(),
@@ -1094,6 +1102,7 @@ fn compose_ui_returns_empty_patch_when_entrypoint_is_absent_and_enforces_caps() 
     write_script(&dir, "director.lua", "return {}");
 
     let mut engine = RoleplayLuaEngine::load(dir.path()).expect("load engine");
+    engine.set_reload_throttle(Duration::ZERO);
     let empty = engine
         .compose_ui(&UiContextInput::default())
         .expect("missing compose_ui must return empty patch");
@@ -1131,4 +1140,443 @@ return M
         }
         other => panic!("expected Lua error, got {other:?}"),
     }
+}
+
+#[test]
+fn reload_throttle_skips_rapid_polls_and_force_reload_is_immediate() {
+    let dir = TempDir::new().expect("tempdir");
+    write_script(
+        &dir,
+        "director.lua",
+        r#"
+local M = {}
+function M.evaluate_pacing(_input)
+    return {
+        force_obstacle_resolution = false,
+        inject_world_move = false,
+        clamped_time_advance_min = 5,
+        settle_emotions = false,
+    }
+end
+return M
+"#,
+    );
+
+    let mut engine = RoleplayLuaEngine::load(dir.path()).expect("load engine");
+    let before = engine
+        .evaluate_pacing(&PacingInput::default())
+        .expect("initial pacing");
+    assert_eq!(before.clamped_time_advance_min, 5);
+
+    // Edit immediately within the 250ms throttle window: reload_if_changed skips disk scan.
+    write_script(
+        &dir,
+        "director.lua",
+        r#"
+-- updated pacing inside throttle window
+local M = {}
+function M.evaluate_pacing(_input)
+    return {
+        force_obstacle_resolution = false,
+        inject_world_move = false,
+        clamped_time_advance_min = 42,
+        settle_emotions = false,
+    }
+end
+return M
+"#,
+    );
+    assert!(
+        engine.reload_if_changed().is_none(),
+        "reload_if_changed must skip filesystem scan within 250ms throttle"
+    );
+    assert_eq!(engine.status().reload_count, 0);
+
+    // force_reload must always bypass the throttle immediately.
+    engine.force_reload().expect("force_reload succeeds");
+    assert_eq!(engine.status().reload_count, 1);
+    let after = engine
+        .evaluate_pacing(&PacingInput::default())
+        .expect("reloaded pacing");
+    assert_eq!(after.clamped_time_advance_min, 42);
+}
+
+#[test]
+fn real_scripts_evaluate_new_gameplay_policies_and_live_ui_context() {
+    let scripts_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/roleplay/scripts");
+    let mut engine = RoleplayLuaEngine::load(&scripts_dir).expect("load repo roleplay scripts");
+
+    assert!(
+        !engine.show_stage_nameplates(),
+        "show_stage_nameplates must stay false by default"
+    );
+
+    // 1. World clock policy (dawn/evening/guard/weather parity with story_spine::clock).
+    let clock_guard = engine
+        .eval_world_clock_policy(&WorldClockPolicyInput {
+            hour: 22,
+            minute: 15,
+            period: String::new(),
+            weather: "rain".to_owned(),
+            role: Some("guard".to_owned()),
+        })
+        .expect("eval_world_clock_policy");
+    assert!((clock_guard.game_minutes_per_real_minute - 6.0).abs() < 1e-6);
+    assert_eq!(clock_guard.max_time_advance_min, 480);
+    assert_eq!(clock_guard.period, "night");
+    assert!(clock_guard.plate_lighting_cue.contains("moonlight"));
+    assert!(
+        clock_guard
+            .weather_plate_cue
+            .as_deref()
+            .is_some_and(|cue| cue.contains("rainfall"))
+    );
+    assert_eq!(
+        clock_guard.npc_role_feeling,
+        "alert, guarded, operating quietly in the dark"
+    );
+
+    let clock_civilian = engine
+        .eval_world_clock_policy(&WorldClockPolicyInput {
+            hour: 22,
+            minute: 0,
+            period: "night".to_owned(),
+            weather: "unknown_weather".to_owned(),
+            role: Some("merchant".to_owned()),
+        })
+        .expect("eval_world_clock_policy civilian");
+    assert_eq!(clock_civilian.weather_plate_cue, None);
+    assert_eq!(
+        clock_civilian.npc_role_feeling,
+        "drowsy, hushed, irritable if kept awake"
+    );
+
+    // 2. Dialogue routing policy.
+    let direct = engine
+        .decide_dialogue_routing(&DialogueRoutingInput {
+            is_admin_override: false,
+            action_kind: "talk".to_owned(),
+            target_npc: Some("Bram".to_owned()),
+            target_is_present: true,
+            present_npc_count: 2,
+            pacing_directive: "normal".to_owned(),
+        })
+        .expect("direct routing");
+    assert_eq!(direct.mode, "direct_npc_fast_path");
+    assert!(direct.use_direct_fast_path);
+    assert!(!direct.is_ambiguous_group);
+    assert!(direct.suppress_dm_narration);
+    assert_eq!(direct.clock_advance_minutes, 1);
+
+    let blocked_by_pacing = engine
+        .decide_dialogue_routing(&DialogueRoutingInput {
+            is_admin_override: false,
+            action_kind: "talk".to_owned(),
+            target_npc: Some("Bram".to_owned()),
+            target_is_present: true,
+            present_npc_count: 2,
+            pacing_directive: "inject_world_move".to_owned(),
+        })
+        .expect("pacing blocked routing");
+    assert!(!blocked_by_pacing.use_direct_fast_path);
+    assert_eq!(blocked_by_pacing.mode, "storyteller_turn");
+
+    let group = engine
+        .decide_dialogue_routing(&DialogueRoutingInput {
+            is_admin_override: false,
+            action_kind: "talk".to_owned(),
+            target_npc: None,
+            target_is_present: false,
+            present_npc_count: 3,
+            pacing_directive: "normal".to_owned(),
+        })
+        .expect("group routing");
+    assert_eq!(group.mode, "ambiguous_group_direction");
+    assert!(group.is_ambiguous_group);
+    assert_eq!(group.max_speculative_npcs, 2);
+    assert_eq!(group.max_exchange_beats, 2);
+
+    let admin = engine
+        .decide_dialogue_routing(&DialogueRoutingInput {
+            is_admin_override: true,
+            action_kind: "admin".to_owned(),
+            target_npc: Some("Bram".to_owned()),
+            target_is_present: true,
+            present_npc_count: 2,
+            pacing_directive: "normal".to_owned(),
+        })
+        .expect("admin routing");
+    assert_eq!(admin.mode, "admin_storyteller");
+    assert!(!admin.use_direct_fast_path);
+    assert_eq!(admin.max_speculative_npcs, 0);
+
+    // 3. Social voice policy.
+    let expressive = engine
+        .eval_social_voice_policy(&SocialVoicePolicyInput {
+            attitude: "friendly".to_owned(),
+            rapport: 50,
+            primary_emotion: "angry".to_owned(),
+            intensity: 40,
+            requested_delivery: "neutral".to_owned(),
+            music_mood: "danger".to_owned(),
+            expressive_tts: true,
+            raw_rapport_delta: 250,
+        })
+        .expect("social voice expressive");
+    assert_eq!(expressive.disposition, "allied");
+    assert_eq!(expressive.expression_key, "irritation");
+    assert_eq!(expressive.effective_delivery, "angry");
+    assert_eq!(expressive.intensity, Some(65));
+    assert_eq!(expressive.narration_delivery, "urgent");
+    assert_eq!(expressive.narration_intensity, Some(70));
+    assert_eq!(expressive.clamped_rapport_delta, 100);
+    assert_eq!(expressive.high_drama_intensity_floor, 65);
+
+    let flat = engine
+        .eval_social_voice_policy(&SocialVoicePolicyInput {
+            attitude: "guarded".to_owned(),
+            rapport: -20,
+            primary_emotion: "weary".to_owned(),
+            intensity: 50,
+            requested_delivery: "weary".to_owned(),
+            music_mood: "mystery".to_owned(),
+            expressive_tts: false,
+            raw_rapport_delta: -500,
+        })
+        .expect("social voice non-expressive");
+    assert_eq!(flat.disposition, "wary");
+    assert_eq!(flat.expression_key, "sadness");
+    assert_eq!(flat.effective_delivery, "neutral");
+    assert_eq!(flat.intensity, None);
+    assert_eq!(flat.narration_delivery, "neutral");
+    assert_eq!(flat.narration_intensity, None);
+    assert_eq!(flat.clamped_rapport_delta, -100);
+
+    // 4. Presentation timing policy parity with Rust defaults.
+    let timing = engine
+        .eval_presentation_timing()
+        .expect("eval_presentation_timing");
+    assert_eq!(timing, PresentationTimingPolicy::default());
+
+    // 5. Encounter route resolution.
+    let barn = engine
+        .resolve_encounter_route(&EncounterRouteInput {
+            scene_key: "barn".to_owned(),
+            preset_key: String::new(),
+            location_id: "crossroads".to_owned(),
+            music_mood: "combat_start".to_owned(),
+        })
+        .expect("barn encounter route");
+    assert_eq!(barn.level_id, "58d333ae");
+    assert_eq!(barn.preset, "bandit_captain");
+    assert_eq!(barn.fallback_brawl_ac, 10);
+
+    let default_route = engine
+        .resolve_encounter_route(&EncounterRouteInput::default())
+        .expect("default encounter route");
+    assert_eq!(default_route.level_id, "34eb266d");
+    assert_eq!(default_route.preset, "bandit_captain");
+
+    // 6. Live UI context drives lighting CSS vars + clock & updating badges cleanly.
+    let tv_live = engine
+        .compose_ui(&UiContextInput {
+            surface: UiSurface::Tv,
+            screen: "roleplay".to_owned(),
+            clock_day: Some(2),
+            clock_hour: Some(19),
+            clock_minute: Some(45),
+            clock_period: Some("dusk".to_owned()),
+            lighting_band: Some("dusk".to_owned()),
+            weather: Some("rain".to_owned()),
+            world_updating: true,
+            world_updating_detail: Some("Storyteller".to_owned()),
+            ..UiContextInput::default()
+        })
+        .expect("compose_ui with live clock & updating");
+    assert!(tv_live.css_vars.contains_key("--stage-light-filter"));
+    assert!(tv_live.css_vars.contains_key("--stage-light-tint"));
+    assert_eq!(
+        tv_live.css_vars.get("--df-figure-filter").map(String::as_str),
+        Some("var(--stage-light-filter)")
+    );
+    let clock_block = tv_live
+        .custom_blocks
+        .iter()
+        .find(|b| b.id == "world_clock_badge")
+        .expect("world_clock_badge emitted");
+    assert_eq!(clock_block.label.as_deref(), Some("19:45"));
+    assert_eq!(clock_block.tone.as_deref(), Some("dusk"));
+    assert!(
+        clock_block
+            .styles
+            .get("--df-clock-hands")
+            .is_some_and(|svg| svg.ends_with("%3C/svg%3E\")")),
+        "SVG clock hands data URI must not be truncated"
+    );
+    let updating_block = tv_live
+        .custom_blocks
+        .iter()
+        .find(|b| b.id == "world_updating_badge")
+        .expect("world_updating_badge emitted");
+    assert_eq!(
+        updating_block.label.as_deref(),
+        Some("Updating the world — Storyteller…")
+    );
+
+    // Fallback cleanly when live clock/updating are absent.
+    let tv_idle = engine
+        .compose_ui(&UiContextInput {
+            surface: UiSurface::Tv,
+            screen: "lobby".to_owned(),
+            ..UiContextInput::default()
+        })
+        .expect("compose_ui fallback without clock");
+    assert!(tv_idle.custom_blocks.is_empty());
+}
+
+#[test]
+fn script_crud_supports_list_read_write_delete_and_rolls_back_on_error() {
+    let dir = TempDir::new().expect("tempdir");
+    let initial_helper = "return { level_id = \"34eb266d\", preset = \"bandit_captain\", fallback_brawl_ac = 10 }\n";
+    write_script(&dir, "helper.lua", initial_helper);
+    write_script(
+        &dir,
+        "director.lua",
+        r#"
+local helper = require("helper")
+local M = {}
+function M.resolve_encounter_route(_input)
+    return {
+        level_id = helper.level_id,
+        preset = helper.preset,
+        fallback_brawl_ac = helper.fallback_brawl_ac,
+    }
+end
+return M
+"#,
+    );
+
+    let mut engine = RoleplayLuaEngine::load(dir.path()).expect("load engine");
+
+    // List & read scripts.
+    let listed = engine.list_scripts().expect("list_scripts");
+    let names: Vec<&str> = listed.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, vec!["director.lua", "helper.lua"]);
+
+    let doc = engine.read_script("helper.lua").expect("read_script");
+    assert_eq!(doc.content, initial_helper);
+
+    // Security & validation guards.
+    assert!(matches!(
+        engine.read_script("../escape.lua"),
+        Err(RoleplayLuaError::PathEscape(_))
+    ));
+    assert!(matches!(
+        engine.write_script_and_reload("sub/bad.lua", "return {}"),
+        Err(RoleplayLuaError::PathEscape(_))
+    ));
+    assert!(matches!(
+        engine.write_script_and_reload("bad\0.lua", "return {}"),
+        Err(RoleplayLuaError::PathEscape(_))
+    ));
+    assert!(matches!(
+        engine.write_script_and_reload("notes.txt", "hello"),
+        Err(RoleplayLuaError::InvalidScript(_))
+    ));
+    let oversized = "a".repeat(256 * 1024 + 1);
+    assert!(matches!(
+        engine.write_script_and_reload("huge.lua", &oversized),
+        Err(RoleplayLuaError::InvalidScript(_))
+    ));
+    assert!(matches!(
+        engine.delete_script_and_reload("director.lua"),
+        Err(RoleplayLuaError::InvalidScript(_))
+    ));
+
+    // Valid write_script_and_reload updates live VM immediately.
+    let updated_helper = "return { level_id = \"58d333ae\", preset = \"wolves\", fallback_brawl_ac = 12 }\n";
+    let write_res = engine
+        .write_script_and_reload("helper.lua", updated_helper)
+        .expect("valid write succeeds");
+    assert_eq!(write_res.name, "helper.lua");
+    assert_eq!(write_res.action, "write");
+    assert!(write_res.status.last_reload_ok);
+    let route = engine
+        .resolve_encounter_route(&EncounterRouteInput::default())
+        .expect("route after valid write");
+    assert_eq!(route.level_id, "58d333ae");
+    assert_eq!(route.fallback_brawl_ac, 12);
+
+    // Broken syntax on existing script must roll back file AND keep VM clean on updated_helper!
+    let bad_err = engine
+        .write_script_and_reload("helper.lua", "return { broken = !!!")
+        .expect_err("syntax error must be rejected");
+    match bad_err {
+        RoleplayLuaError::ScriptReloadRejected {
+            name,
+            error,
+            rolled_back,
+        } => {
+            assert_eq!(name, "helper.lua");
+            assert!(rolled_back, "existing script must roll back cleanly");
+            assert!(!error.is_empty(), "exact Lua error must be reported");
+        }
+        other => panic!("expected ScriptReloadRejected, got {other:?}"),
+    }
+    assert!(engine.status().last_reload_ok);
+    assert_eq!(
+        engine.read_script("helper.lua").expect("re-read").content,
+        updated_helper
+    );
+    let after_rollback = engine
+        .resolve_encounter_route(&EncounterRouteInput::default())
+        .expect("VM stays alive after rollback");
+    assert_eq!(after_rollback.level_id, "58d333ae");
+
+    // Broken syntax on a brand-new script must remove the file on rollback.
+    let new_bad = engine
+        .write_script_and_reload("brand_new.lua", "local x = ???")
+        .expect_err("broken new script must be rejected");
+    assert!(matches!(
+        new_bad,
+        RoleplayLuaError::ScriptReloadRejected {
+            rolled_back: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        engine.read_script("brand_new.lua"),
+        Err(RoleplayLuaError::ScriptNotFound(_))
+    ));
+
+    // Deleting a required script must fail reload and restore the file!
+    let del_required = engine
+        .delete_script_and_reload("helper.lua")
+        .expect_err("deleting required helper must roll back");
+    assert!(matches!(
+        del_required,
+        RoleplayLuaError::ScriptReloadRejected {
+            rolled_back: true,
+            ..
+        }
+    ));
+    assert!(engine.status().last_reload_ok);
+    assert_eq!(
+        engine.read_script("helper.lua").expect("restored").content,
+        updated_helper
+    );
+
+    // Creating and deleting an unrequired scratch script succeeds cleanly.
+    engine
+        .write_script_and_reload("scratch.lua", "return { ok = true }\n")
+        .expect("create scratch.lua");
+    let del_ok = engine
+        .delete_script_and_reload("scratch.lua")
+        .expect("delete scratch.lua");
+    assert_eq!(del_ok.action, "delete");
+    assert_eq!(del_ok.bytes, 0);
+    assert!(matches!(
+        engine.read_script("scratch.lua"),
+        Err(RoleplayLuaError::ScriptNotFound(_))
+    ));
 }

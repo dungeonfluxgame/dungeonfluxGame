@@ -458,6 +458,39 @@ impl ButtonKind {
             Self::Quiet => "btn btn-quiet",
         }
     }
+
+    const fn small_class(self) -> &'static str {
+        match self {
+            Self::Primary => "btn btn-gilt btn-small",
+            Self::Secondary => "btn btn-outline btn-small",
+            Self::Destructive => "btn btn-danger btn-small",
+            Self::Quiet => "btn btn-quiet btn-small",
+        }
+    }
+}
+
+fn button_with_class(
+    class: &str,
+    label: &str,
+    accessible_name: &str,
+    intent: Option<Intent>,
+    is_busy: bool,
+) -> Node {
+    let mut control = el("button")
+        .class(class)
+        .attr("type", if intent.is_some() { "button" } else { "submit" })
+        .flag("disabled", is_busy)
+        .text(label);
+    if accessible_name != label {
+        control = control.attr("aria-label", accessible_name);
+    }
+    if is_busy {
+        control = control.attr("aria-busy", "true");
+    }
+    if let Some(intent) = intent {
+        control = control.on_click(intent);
+    }
+    control.into()
 }
 
 /// A `type=button` control with a click intent, or `type=submit` when `intent` is `None`.
@@ -474,21 +507,52 @@ pub(crate) fn button_named(
     kind: ButtonKind,
     is_busy: bool,
 ) -> Node {
-    let mut control = el("button")
+    button_with_class(kind.class(), label, accessible_name, intent, is_busy)
+}
+
+/// A compact row action button whose accessible name says more than its short visible label so a
+/// screen reader can tell repeated rows apart.
+pub(crate) fn small_button_named(
+    label: &str,
+    accessible_name: &str,
+    intent: Intent,
+    kind: ButtonKind,
+    is_busy: bool,
+) -> Node {
+    button_with_class(
+        kind.small_class(),
+        label,
+        accessible_name,
+        Some(intent),
+        is_busy,
+    )
+}
+
+/// A `type=button` control that cannot be pressed yet (disabled, not busy), paired with nearby
+/// copy explaining why.
+pub(crate) fn disabled_button(label: &str, kind: ButtonKind) -> Node {
+    el("button")
         .class(kind.class())
-        .attr("type", if intent.is_some() { "button" } else { "submit" })
-        .flag("disabled", is_busy)
-        .text(label);
-    if accessible_name != label {
-        control = control.attr("aria-label", accessible_name);
-    }
-    if is_busy {
-        control = control.attr("aria-busy", "true");
-    }
-    if let Some(intent) = intent {
-        control = control.on_click(intent);
-    }
-    control.into()
+        .attr("type", "button")
+        .flag("disabled", true)
+        .text(label)
+        .into()
+}
+
+/// An inline confirmation dialog panel (`role="dialog"`), with a focusable heading marked for
+/// `FocusTarget::Dialog` and linked via `aria-labelledby`.
+pub(crate) fn dialog_panel(class: &str, title_id: &str, title: &str) -> Element {
+    el("section")
+        .class(class)
+        .attr("role", "dialog")
+        .attr("aria-labelledby", title_id)
+        .child(
+            el("h2")
+                .attr("id", title_id)
+                .attr("tabindex", "-1")
+                .attr("data-df-focus", "dialog")
+                .text(title),
+        )
 }
 
 /// A stateful `<button type="button">` element with custom `class` and `aria-pressed`, returned as

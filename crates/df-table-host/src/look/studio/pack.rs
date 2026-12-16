@@ -131,9 +131,20 @@ impl LookStudio {
                 .unwrap_or_default();
             if !pending_items.is_empty() {
                 for item in pending_items {
-                    let _ = open.books().set_pack(hero, item, PackStatus::Missing);
+                    if let Err(error) = open.books().set_pack(hero, item, PackStatus::Missing) {
+                        app.record_line_and_echo(format!(
+                            "LOOK pack_cancel_reset_failed seat={seat} hero={hero} item={} error={}",
+                            item.key(),
+                            error.key()
+                        ));
+                    }
                 }
-                let _ = open.save(Book::Heroes).await;
+                if let Err(error) = open.save(Book::Heroes).await {
+                    app.record_line_and_echo(format!(
+                        "LOOK pack_cancel_save_failed seat={seat} hero={hero} error={}",
+                        error.key()
+                    ));
+                }
             }
         }
         app.record_line_and_echo(format!("LOOK pack_cancelled seat={seat} hero={hero}"));

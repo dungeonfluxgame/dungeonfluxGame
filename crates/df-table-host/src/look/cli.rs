@@ -297,14 +297,21 @@ fn format_studio(view: &LookStudioView) -> String {
     lines.join("\n")
 }
 
-fn format_controls(controls: &LookControls) -> String {
+fn format_controls(controls: &LookControls) -> Result<String, DevError> {
     let mut lines = vec![format!("frame: {}", controls.frame.key())];
-    lines.extend(controls.controls.iter().map(|control| {
-        let kind = serde_json::to_string(&control.kind).unwrap_or_default();
-        let default = serde_json::to_string(&control.default).unwrap_or_default();
-        format!("  {}  default={default}  {kind}", control.id)
-    }));
-    lines.join("\n")
+    for control in &controls.controls {
+        let kind = serde_json::to_string(&control.kind).map_err(|error| DevError::Unwritable {
+            what: "look control kind",
+            reason: error.to_string(),
+        })?;
+        let default =
+            serde_json::to_string(&control.default).map_err(|error| DevError::Unwritable {
+                what: "look control default",
+                reason: error.to_string(),
+            })?;
+        lines.push(format!("  {}  default={default}  {kind}", control.id));
+    }
+    Ok(lines.join("\n"))
 }
 
 fn format_poses(poses: &PosesView) -> String {
@@ -414,7 +421,7 @@ pub async fn run(port: u16, command: LookCommand) -> Result<String, DevError> {
         LookCommand::Show(seat) => Ok(format_studio(&studio(port, seat).await?)),
         LookCommand::Controls(seat) => {
             let controls: LookControls = get_as(port, seat, PLAY_LOOK_CONTROLS).await?;
-            Ok(format_controls(&controls))
+            format_controls(&controls)
         }
         LookCommand::Details(seat, words) => {
             let read: LookDetails = post_as(
@@ -424,7 +431,10 @@ pub async fn run(port: u16, command: LookCommand) -> Result<String, DevError> {
                 &LookDetailsAsk { words },
             )
             .await?;
-            Ok(serde_json::to_string_pretty(&read.details).unwrap_or_default())
+            serde_json::to_string_pretty(&read.details).map_err(|error| DevError::Unwritable {
+                what: "look details",
+                reason: error.to_string(),
+            })
         }
         LookCommand::Refine {
             seat,
@@ -486,7 +496,10 @@ pub async fn run(port: u16, command: LookCommand) -> Result<String, DevError> {
         LookCommand::Roll(seat) => {
             let draft: LookDraft =
                 post_as(port, (seat, false), PLAY_LOOK_ROLL, &LookRollAsk {}).await?;
-            Ok(serde_json::to_string(&draft).unwrap_or_default())
+            serde_json::to_string(&draft).map_err(|error| DevError::Unwritable {
+                what: "look draft",
+                reason: error.to_string(),
+            })
         }
         LookCommand::StartOptions => {
             let options: LookStartOptions = get(port, PLAY_LOOK_START).await?;

@@ -1,10 +1,12 @@
 //! Deterministic storybook pose resolution, cutout PNG transparency validation, and two-shot /
 //! ensemble / crowd screen-slot layout computation (with optional Lua composition override).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::BufReader;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::UNIX_EPOCH;
 
 use df_roleplay_script::{StageActorInput, StageComposeInput, StageFigureOutput};
 
@@ -46,13 +48,31 @@ const BACKGROUND_STAGE_Y: f32 = 66.0;
 const BACKGROUND_STAGE_SCALE: f32 = 0.64;
 const BACKGROUND_BASE_Z_INDEX: u16 = 1;
 
-/// Fast PNG corner-alpha sanity check rejecting any opaque studio-backdrop PNG so no rectangular
-/// non-cutout image can ever be staged as a full-body cutout figure.
-///
-/// Returns `true` only when the PNG carries an alpha channel and both top corners plus at least
-/// 3 of the 4 image corners are transparent (`alpha < 32`).
-#[must_use]
-pub(crate) fn has_transparent_corners(path: &Path) -> bool {
+const TRANSPARENT_CORNERS_CACHE_MAX_ENTRIES: usize = 512;
+
+type TransparentCornersCache = HashMap<PathBuf, (u64, u128, bool)>;
+
+static TRANSPARENT_CORNERS_CACHE: OnceLock<Mutex<TransparentCornersCache>> = OnceLock::new();
+
+fn transparent_corners_cache() -> &'static Mutex<TransparentCornersCache> {
+    TRANSPARENT_CORNERS_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn file_cache_fingerprint(path: &Path) -> Option<(u64, u128)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let file_len = metadata.len();
+    let modified_nanos = metadata
+        .modified()
+        .ok()
+        .and_then(|mtime| mtime.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |duration| duration.as_nanos());
+    Some((file_len, modified_nanos))
+}
+
+fn decode_has_transparent_corners(path: &Path) -> bool {
     const CORNER_ALPHA_MAX: u8 = 32;
     const MAX_PNG_BYTES: usize = 64 * 1024 * 1024;
 
@@ -102,6 +122,53 @@ pub(crate) fn has_transparent_corners(path: &Path) -> bool {
     tl && tr && transparent_count >= 3
 }
 
+fn insert_bounded_cache_entry(
+    cache: &mut TransparentCornersCache,
+    path: PathBuf,
+    entry: (u64, u128, bool),
+) {
+    if cache.len() >= TRANSPARENT_CORNERS_CACHE_MAX_ENTRIES && !cache.contains_key(&path) {
+        cache.clear();
+    }
+    cache.insert(path, entry);
+}
+
+fn has_transparent_corners_cached(path: &Path, file_len: u64, modified_nanos: u128) -> bool {
+    {
+        let guard = transparent_corners_cache()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(&(cached_len, cached_mtime, cached_result)) = guard.get(path)
+            && cached_len == file_len
+            && cached_mtime == modified_nanos
+        {
+            return cached_result;
+        }
+    }
+
+    let result = decode_has_transparent_corners(path);
+
+    let mut guard = transparent_corners_cache()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    insert_bounded_cache_entry(&mut guard, path.to_path_buf(), (file_len, modified_nanos, result));
+    result
+}
+
+/// Fast PNG corner-alpha sanity check rejecting any opaque studio-backdrop PNG so no rectangular
+/// non-cutout image can ever be staged as a full-body cutout figure.
+///
+/// Returns `true` only when the PNG carries an alpha channel and both top corners plus at least
+/// 3 of the 4 image corners are transparent (`alpha < 32`). Results are cached per path keyed by
+/// `(file_len, modified_nanos)` in a bounded cache so repeated stage syncs skip redundant decodes.
+#[must_use]
+pub(crate) fn has_transparent_corners(path: &Path) -> bool {
+    let Some((file_len, modified_nanos)) = file_cache_fingerprint(path) else {
+        return false;
+    };
+    has_transparent_corners_cached(path, file_len, modified_nanos)
+}
+
 /// Filters a candidate sprite path against `media_dir`: if the file exists on disk and fails
 /// [`has_transparent_corners`], returns `None` so an opaque backdrop PNG is never staged.
 #[must_use]
@@ -109,15 +176,41 @@ pub(super) fn filter_transparent_sprite(
     media_dir: &Path,
     picture: Option<String>,
 ) -> Option<String> {
-    let name = picture?.trim().to_owned();
+    filter_transparent_sprite_str(media_dir, picture.as_deref())
+}
+
+#[must_use]
+pub(super) fn filter_transparent_sprite_str(
+    media_dir: &Path,
+    picture: Option<&str>,
+) -> Option<String> {
+    let name = picture?.trim();
     if name.is_empty() {
         return None;
     }
-    let candidate = media_dir.join(&name);
-    if candidate.is_file() && !has_transparent_corners(&candidate) {
+    let candidate = media_dir.join(name);
+    if let Some((file_len, modified_nanos)) = file_cache_fingerprint(&candidate)
+        && !has_transparent_corners_cached(&candidate, file_len, modified_nanos)
+    {
         return None;
     }
-    Some(name)
+    Some(name.to_owned())
+}
+
+/// Loads each distinct actor's [`ExpressionManifest`] from `players_dir` once into a lookup map so
+/// a single stage-sync pass never re-reads the same JSON files multiple times.
+#[must_use]
+pub(super) fn load_expression_manifests(
+    players_dir: &Path,
+    actors: &[StagedActorInput],
+) -> BTreeMap<String, Option<ExpressionManifest>> {
+    let mut manifests = BTreeMap::new();
+    for actor in actors {
+        manifests
+            .entry(actor.actor_key.clone())
+            .or_insert_with(|| load_expression_manifest(players_dir, &actor.actor_key));
+    }
+    manifests
 }
 
 /// Pure helper resolving one actor's pose frame from an optional in-memory [`ExpressionManifest`],
@@ -148,6 +241,17 @@ pub(crate) fn resolve_storybook_stage(
     location_id: &str,
     pov_id: &str,
     actors: &[StagedActorInput],
+) -> StorybookStagePlan {
+    let manifests = load_expression_manifests(players_dir, actors);
+    resolve_storybook_stage_with_manifests(location_id, pov_id, actors, &manifests)
+}
+
+#[must_use]
+pub(super) fn resolve_storybook_stage_with_manifests(
+    location_id: &str,
+    pov_id: &str,
+    actors: &[StagedActorInput],
+    manifests: &BTreeMap<String, Option<ExpressionManifest>>,
 ) -> StorybookStagePlan {
     let hero_count = actors.iter().filter(|actor| actor.is_party_hero).count();
     let npc_count = actors.len().saturating_sub(hero_count);
@@ -202,8 +306,8 @@ pub(crate) fn resolve_storybook_stage(
     let mut figures = Vec::with_capacity(actors.len());
 
     for (order_idx, actor) in actors.iter().enumerate() {
-        let manifest = load_expression_manifest(players_dir, &actor.actor_key);
-        let picture = resolve_actor_pose_from_manifest(manifest.as_ref(), actor);
+        let manifest = manifests.get(actor.actor_key.as_str()).and_then(Option::as_ref);
+        let picture = resolve_actor_pose_from_manifest(manifest, actor);
         let layer = effective_layers[order_idx];
 
         let (side, x_percent) = if single_actor {
@@ -365,7 +469,11 @@ fn map_lua_figure_to_placement(
         fallback_picture,
     );
     let normalized_scale_pct = normalize_scale_pct(scale_pct);
-    let scale = resolve_figure_scale(figure.scale, figure.speaking, normalized_scale_pct);
+    let scale = if figure.scale.is_finite() && figure.scale > 0.0 {
+        figure.scale
+    } else {
+        resolve_figure_scale(figure.scale, figure.speaking, normalized_scale_pct)
+    };
     let disguised = is_actor_disguised(&figure.actor_key);
     StagedFigurePlacement {
         actor_key: figure.actor_key,
@@ -396,14 +504,42 @@ pub(crate) fn resolve_storybook_stage_with_lua(
     lua_runtime: &RoleplayLuaRuntime,
     app: Option<&AppState>,
 ) -> StorybookStagePlan {
-    let mut manifests: BTreeMap<&str, Option<ExpressionManifest>> = BTreeMap::new();
+    let manifests = load_expression_manifests(players_dir, actors);
+    resolve_storybook_stage_with_lua_and_manifests(
+        location_id,
+        pov_id,
+        actors,
+        &manifests,
+        lua_runtime,
+        app,
+    )
+}
+
+#[must_use]
+pub(super) fn resolve_storybook_stage_with_lua_and_manifests(
+    location_id: &str,
+    pov_id: &str,
+    actors: &[StagedActorInput],
+    manifests: &BTreeMap<String, Option<ExpressionManifest>>,
+    lua_runtime: &RoleplayLuaRuntime,
+    app: Option<&AppState>,
+) -> StorybookStagePlan {
     let mut fallbacks: BTreeMap<&str, Option<&str>> = BTreeMap::new();
     let mut actor_meta: BTreeMap<&str, (u16, Option<String>)> = BTreeMap::new();
     let mut lua_actors = Vec::with_capacity(actors.len());
+    let time_of_day_period = app.map(|state| {
+        state
+            .narrative()
+            .spine_snapshot()
+            .world_clock
+            .period
+            .key()
+            .to_owned()
+    });
 
     for actor in actors {
-        let manifest = load_expression_manifest(players_dir, &actor.actor_key);
-        let (ready_emotions, has_talking_frames) = manifest.as_ref().map_or_else(
+        let manifest = manifests.get(actor.actor_key.as_str()).and_then(Option::as_ref);
+        let (ready_emotions, has_talking_frames) = manifest.map_or_else(
             || (Vec::new(), false),
             |entry| {
                 let ready = entry
@@ -434,8 +570,12 @@ pub(crate) fn resolve_storybook_stage_with_lua(
             fallback_picture: actor.fallback_picture.clone(),
             layer: actor.layer.clone(),
             damage_state: actor.damage_state.clone(),
+            species: None,
+            height_inches: None,
+            scale_pct: Some(actor.scale_pct),
+            time_of_day_period: time_of_day_period.clone(),
+            player_label: actor.player_label.clone(),
         });
-        manifests.insert(actor.actor_key.as_str(), manifest);
         fallbacks.insert(actor.actor_key.as_str(), actor.fallback_picture.as_deref());
         actor_meta.insert(
             actor.actor_key.as_str(),
@@ -453,16 +593,14 @@ pub(crate) fn resolve_storybook_stage_with_lua(
     };
 
     let Some(output) = lua_runtime.compose_storybook_stage(app, &stage_input) else {
-        return resolve_storybook_stage(players_dir, location_id, pov_id, actors);
+        return resolve_storybook_stage_with_manifests(location_id, pov_id, actors, manifests);
     };
 
     let figures = output
         .figures
         .into_iter()
         .map(|figure| {
-            let manifest = manifests
-                .get(figure.actor_key.as_str())
-                .and_then(Option::as_ref);
+            let manifest = manifests.get(figure.actor_key.as_str()).and_then(Option::as_ref);
             let fallback = fallbacks.get(figure.actor_key.as_str()).copied().flatten();
             let (scale_pct, player_label) = actor_meta
                 .get(figure.actor_key.as_str())
@@ -502,4 +640,62 @@ fn distribute_slot(slot_index: usize, count: usize, min_x: f32, max_x: f32) -> f
     let numerator = f32::from(u16::try_from(clamped_index).unwrap_or(u16::MAX));
     let denominator = f32::from(u16::try_from(last_slot).unwrap_or(u16::MAX));
     min_x + (max_x - min_x) * (numerator / denominator)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    use super::{
+        TRANSPARENT_CORNERS_CACHE_MAX_ENTRIES, has_transparent_corners, insert_bounded_cache_entry,
+    };
+
+    fn write_rgba_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) {
+        let file = std::fs::File::create(path).expect("create test PNG");
+        let mut encoder = png::Encoder::new(file, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("write PNG header");
+        writer.write_image_data(rgba).expect("write PNG data");
+    }
+
+    #[test]
+    fn transparent_corners_cache_invalidates_when_file_changes() {
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let sprite_path = temp.path().join("sprite.png");
+
+        let opaque_rgba = vec![180u8, 160, 140, 255].repeat(8 * 8);
+        write_rgba_png(&sprite_path, 8, 8, &opaque_rgba);
+        assert!(!has_transparent_corners(&sprite_path));
+        assert!(!has_transparent_corners(&sprite_path));
+
+        // Replace with a different-size transparent cutout so file_len changes immediately.
+        let mut cutout_rgba = vec![0u8; 12 * 12 * 4];
+        for y in 3..9 {
+            for x in 3..9 {
+                let idx = (y * 12 + x) * 4;
+                cutout_rgba[idx..idx + 4].copy_from_slice(&[120, 90, 70, 255]);
+            }
+        }
+        write_rgba_png(&sprite_path, 12, 12, &cutout_rgba);
+        assert!(has_transparent_corners(&sprite_path));
+    }
+
+    #[test]
+    fn transparent_corners_cache_evicts_when_over_limit() {
+        let mut cache = HashMap::new();
+        for idx in 0..TRANSPARENT_CORNERS_CACHE_MAX_ENTRIES {
+            insert_bounded_cache_entry(
+                &mut cache,
+                PathBuf::from(format!("p-{idx}.png")),
+                (1, 1, true),
+            );
+        }
+        assert_eq!(cache.len(), TRANSPARENT_CORNERS_CACHE_MAX_ENTRIES);
+
+        insert_bounded_cache_entry(&mut cache, PathBuf::from("overflow.png"), (2, 2, false));
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.get(&PathBuf::from("overflow.png")), Some(&(2, 2, false)));
+    }
 }

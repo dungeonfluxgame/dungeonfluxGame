@@ -130,6 +130,31 @@ impl SessionSpendLedger {
         }
     }
 
+    /// Zero-entry-clone pool view for a single payer (`GET /play/seat/pool`), avoiding cloning
+    /// up to [`MAX_SPEND_ENTRIES`] itemized spend entries on every poll.
+    pub fn payer_pool_view(&self, payer_id: &str) -> df_playground::seat::wire::SessionPoolView {
+        let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::payer_pool_view_from(&guard.snapshot, payer_id)
+    }
+
+    fn payer_pool_view_from(
+        snapshot: &SessionPoolSnapshot,
+        payer_id: &str,
+    ) -> df_playground::seat::wire::SessionPoolView {
+        // Privacy guardrail: never expose other players' raw account_ids or individual contribution
+        // amounts to other seats by default.
+        df_playground::seat::wire::SessionPoolView {
+            balance_micro_usd: snapshot.pool_balance_micro_usd,
+            total_contributed_micro_usd: snapshot.total_contributed_micro_usd,
+            total_billed_micro_usd: snapshot.total_billed_micro_usd,
+            profit_margin_bps: snapshot.profit_margin_bps,
+            enforced: snapshot.enforced,
+            your_account_balance_micro_usd: snapshot.account_balances.get(payer_id).copied(),
+            your_contributed_micro_usd: snapshot.contributions.get(payer_id).copied().unwrap_or(0),
+            contributors: Vec::new(),
+        }
+    }
+
     /// Current remaining session pool balance in micro-dollars.
     pub fn pool_balance_micro_usd(&self) -> u64 {
         self.state
@@ -215,17 +240,11 @@ impl SessionSpendLedger {
         self.contribute_idempotent(payer_id, amount_cents, None)
     }
 
-    /// Idempotently contributes `amount_cents` from `payer_id` into the shared session pool.
-    ///
-    /// When `operation_id` is supplied and matches a recently applied operation for `payer_id`,
-    /// returns the current snapshot without double-debiting `account_balances`. Any outstanding
-    /// `pool_deficit_micro_usd` is paid down before crediting `pool_balance_micro_usd`.
-    pub fn contribute_idempotent(
-        &self,
+    fn prepare_contribution(
         payer_id: &str,
         amount_cents: u64,
         operation_id: Option<&str>,
-    ) -> Result<SessionPoolSnapshot, PoolContributeError> {
+    ) -> Result<(u64, Option<String>), PoolContributeError> {
         if amount_cents == 0 {
             return Err(PoolContributeError::ZeroAmount);
         }
@@ -245,8 +264,18 @@ impl SessionSpendLedger {
                     && !id.chars().any(char::is_control)
             })
             .map(|id| format!("{payer_id}:{id}"));
+        Ok((amount_micro_usd, op_key))
+    }
 
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Applies an idempotent contribution under `guard`, returning `Ok(true)` when newly applied
+    /// (requiring persistence) or `Ok(false)` when satisfied by an existing idempotency record.
+    fn apply_contribution_locked(
+        guard: &mut LedgerState,
+        payer_id: &str,
+        amount_cents: u64,
+        amount_micro_usd: u64,
+        op_key: Option<String>,
+    ) -> Result<bool, PoolContributeError> {
         if let Some(ref key) = op_key
             && let Some(&recorded_amount) = guard.applied_ops_index.get(key)
         {
@@ -258,7 +287,7 @@ impl SessionSpendLedger {
                     requested_amount_cents: amount_cents,
                 });
             }
-            return Ok(guard.snapshot.clone());
+            return Ok(false);
         }
         let deficit_paid = guard.snapshot.pool_deficit_micro_usd.min(amount_micro_usd);
         let net_to_pool = amount_micro_usd - deficit_paid;
@@ -320,11 +349,65 @@ impl SessionSpendLedger {
                 .insert(key.clone(), amount_cents);
             guard.snapshot.applied_contribution_ops.push_back(key);
         }
+        Ok(true)
+    }
 
+    /// Idempotently contributes `amount_cents` from `payer_id` into the shared session pool and
+    /// returns the caller's [`SessionPoolView`] without double-cloning [`SessionPoolSnapshot`].
+    pub fn contribute_idempotent_view(
+        &self,
+        payer_id: &str,
+        amount_cents: u64,
+        operation_id: Option<&str>,
+    ) -> Result<df_playground::seat::wire::SessionPoolView, PoolContributeError> {
+        let (amount_micro_usd, op_key) =
+            Self::prepare_contribution(payer_id, amount_cents, operation_id)?;
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let applied = Self::apply_contribution_locked(
+            &mut guard,
+            payer_id,
+            amount_cents,
+            amount_micro_usd,
+            op_key,
+        )?;
+        let view = Self::payer_pool_view_from(&guard.snapshot, payer_id);
+        if applied {
+            let (revision, snapshot) = guard.next_snapshot();
+            drop(guard);
+            self.schedule_persist(revision, snapshot);
+        }
+        Ok(view)
+    }
+
+    /// Idempotently contributes `amount_cents` from `payer_id` into the shared session pool.
+    ///
+    /// When `operation_id` is supplied and matches a recently applied operation for `payer_id`,
+    /// returns the current snapshot without double-debiting `account_balances`. Any outstanding
+    /// `pool_deficit_micro_usd` is paid down before crediting `pool_balance_micro_usd`.
+    pub fn contribute_idempotent(
+        &self,
+        payer_id: &str,
+        amount_cents: u64,
+        operation_id: Option<&str>,
+    ) -> Result<SessionPoolSnapshot, PoolContributeError> {
+        let (amount_micro_usd, op_key) =
+            Self::prepare_contribution(payer_id, amount_cents, operation_id)?;
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let applied = Self::apply_contribution_locked(
+            &mut guard,
+            payer_id,
+            amount_cents,
+            amount_micro_usd,
+            op_key,
+        )?;
+        if !applied {
+            return Ok(guard.snapshot.clone());
+        }
         let (revision, snapshot) = guard.next_snapshot();
         drop(guard);
-        self.schedule_persist(revision, snapshot.clone());
-        Ok(snapshot)
+        let returned = snapshot.clone();
+        self.schedule_persist(revision, snapshot);
+        Ok(returned)
     }
 
     /// Checks whether the session pool (minus active in-flight reservations) can cover a call with

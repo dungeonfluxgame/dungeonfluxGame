@@ -426,6 +426,16 @@ impl JsonStoryMemoryStore {
         &self.graph
     }
 
+    /// Mutates the underlying [`InMemoryFactGraph`] in place and flushes the JSON snapshot once.
+    pub fn batch_mutate<R>(
+        &mut self,
+        f: impl FnOnce(&mut InMemoryFactGraph) -> R,
+    ) -> Result<R, MemoryError> {
+        let output = f(&mut self.graph);
+        self.flush()?;
+        Ok(output)
+    }
+
     /// Writes the full graph snapshot via temp-file + fsync + atomic rename.
     pub fn flush(&self) -> Result<(), MemoryError> {
         let payload = self.graph.snapshot_json()?;

@@ -6,7 +6,7 @@ use crate::narrative::clean_phrase;
 use crate::narrative::scene_plate::{
     PlateSlot, SceneVisualStrategy, background_plate_cache_key, cached_plate_covers_npcs,
     is_beat_inset_shot, lighting_band_from_clock, restore_cached_plate,
-    scene_visual_strategy_from_env, should_render_beat_inset, should_render_composition_plate,
+    scene_visual_strategy_for_state, should_render_beat_inset, should_render_composition_plate,
     should_render_turn_plate_for_slot,
 };
 use crate::narrative::story_spine::{NpcCanonStatus, StorySpineState};
@@ -288,7 +288,7 @@ pub(super) async fn sync_stage_plates_and_npcs(
         turn.camera_shot,
         turn.render_scene_plate,
     );
-    let visual_strategy = scene_visual_strategy_from_env();
+    let visual_strategy = scene_visual_strategy_for_state(app);
     let render_plate = if restored_backtrack {
         state.turns_since_last_plate = 0;
         false

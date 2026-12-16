@@ -238,24 +238,55 @@ fn build_hero_profile(
 }
 
 /// Builds audience-safe public hero profiles for every seated hero while the lobby gathers,
-/// reading live creation sheets (`Reviewing` / `Ready`) and falling back to saved `base_picks`
-/// for locked or imported heroes.
+/// reading `creation.json` once on a blocking thread for all seats and falling back to saved
+/// `base_picks` for locked or imported heroes.
 async fn party_profiles(state: &AppState, seeds: Vec<HeroProfileSeed>) -> Vec<SeatHeroProfile> {
-    futures_util::future::join_all(seeds.into_iter().map(|seed| async move {
-        let sheet = match crate::creation::hero_sheet(state, seed.seat).await {
-            Ok(Some(sheet)) => Some(sheet),
-            _ if !seed.base_picks.is_empty() => df_rules::hero::derive_hero(
-                &format!("hero-{}", seed.hero_id),
-                &seed.name,
-                &seed.base_picks,
+    if seeds.is_empty() {
+        return Vec::new();
+    }
+    let creation_path = state.players_dir().join("creation.json");
+    run_blocking(
+        move || {
+            let table: Option<df_table::creation::CreationTable> = std::fs::read(&creation_path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            Ok::<_, ()>(
+                seeds
+                    .into_iter()
+                    .map(|seed| {
+                        let sheet = table
+                            .as_ref()
+                            .and_then(|table| table.build_of(seed.hero_id))
+                            .and_then(|build| {
+                                crate::creation::HeroRules::sheet(
+                                    build.hero.as_ref()?,
+                                    &build.draft,
+                                )
+                                .ok()
+                            })
+                            .map(|derived| crate::creation::sheet_view(&derived))
+                            .or_else(|| {
+                                (!seed.base_picks.is_empty())
+                                    .then(|| {
+                                        df_rules::hero::derive_hero(
+                                            &format!("hero-{}", seed.hero_id),
+                                            &seed.name,
+                                            &seed.base_picks,
+                                        )
+                                        .ok()
+                                        .map(|derived| crate::creation::sheet_view(&derived))
+                                    })
+                                    .flatten()
+                            });
+                        build_hero_profile(seed, sheet)
+                    })
+                    .collect(),
             )
-            .ok()
-            .map(|derived| crate::creation::sheet_view(&derived)),
-            _ => None,
-        };
-        build_hero_profile(seed, sheet)
-    }))
+        },
+        (),
+    )
     .await
+    .unwrap_or_default()
 }
 
 /// The hero each of `records` plays, from the hero library, with its pack.
@@ -512,15 +543,21 @@ pub(crate) async fn party_personas(state: &AppState) -> Vec<String> {
 /// lines, a name they learned, else what the speaker does ("The innkeeper"); the narrator is "The
 /// story". The one place a speaker's label is made (the phone's story and its notebook).
 pub(crate) async fn speaker_name(state: &Arc<AppState>, hero: &str, line: &StoryLine) -> String {
-    speaker_names(state, hero, std::slice::from_ref(line))
+    speaker_names(state, hero, std::slice::from_ref(line), None)
         .await
         .pop()
         .unwrap_or_else(|| UNKNOWN_SPEAKER.to_owned())
 }
 
 /// [`speaker_name`] of each of `lines`, in order, with the hero's state, stored personas, and
-/// seated heroes read once for all of them.
-async fn speaker_names(state: &Arc<AppState>, hero: &str, lines: &[StoryLine]) -> Vec<String> {
+/// seated heroes read once for all of them. Pass `own_name` when the caller already resolved
+/// `hero_name(state, hero)` so it is not loaded a second time.
+async fn speaker_names(
+    state: &Arc<AppState>,
+    hero: &str,
+    lines: &[StoryLine],
+    own_name: Option<&str>,
+) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for raw in lines
         .iter()
@@ -533,16 +570,31 @@ async fn speaker_names(state: &Arc<AppState>, hero: &str, lines: &[StoryLine]) -
         }
     }
     let has_speakers = !ids.is_empty();
-    let summaries = crate::persona::summaries_of(state, ids).await;
-    // A state that cannot be read knows no names: the speakers are told by what they do.
-    let known = known_to(state, hero).await;
-    let seated = if has_speakers {
-        seated_speaker_names(state).await
+    let (summaries, known, seated) = if has_speakers {
+        let summaries = crate::persona::summaries_of(state, ids).await;
+        let (party, seated) = seated_personas_and_names(state).await;
+        // A state that cannot be read knows no names: the speakers are told by what they do.
+        let (reader, hero_owned) = (Arc::clone(state), hero.to_owned());
+        let known = run_blocking(
+            move || {
+                Ok::<_, ()>(crate::persona::known_names(
+                    &crate::persona::load_state(&reader, &hero_owned),
+                    &party,
+                ))
+            },
+            (),
+        )
+        .await
+        .unwrap_or_default();
+        (summaries, known, seated)
     } else {
-        BTreeMap::new()
+        (Vec::new(), Vec::new(), BTreeMap::new())
     };
     let own = if lines.iter().any(|line| line.you) {
-        Some(hero_name(state, hero).await)
+        match own_name {
+            Some(name) => Some(name.to_owned()),
+            None => Some(hero_name(state, hero).await),
+        }
     } else {
         None
     };
@@ -574,15 +626,20 @@ async fn speaker_names(state: &Arc<AppState>, hero: &str, lines: &[StoryLine]) -
         .collect()
 }
 
-/// Maps seated characters' internal identifiers (`persona`, `hero-<id>`, `seat-<n>`) and display
-/// names to their authoritative hero or seat display name in one lock of the seat book.
-async fn seated_speaker_names(state: &AppState) -> BTreeMap<String, String> {
+/// Collects seated party persona ids and maps seated characters' internal identifiers (`persona`,
+/// `hero-<id>`, `seat-<n>`) and display names to their authoritative hero or seat display name in
+/// one lock of the seat book.
+async fn seated_personas_and_names(state: &AppState) -> (Vec<String>, BTreeMap<String, String>) {
+    let mut party = Vec::new();
     let mut names = BTreeMap::new();
     let Ok(mut open) = state.seats().open().await else {
-        return names;
+        return (party, names);
     };
     let books = open.books();
     for record in books.records() {
+        if let Some(persona) = &record.persona {
+            party.push(persona.clone());
+        }
         let display = record
             .hero
             .and_then(|hero| books.hero(hero))
@@ -605,7 +662,7 @@ async fn seated_speaker_names(state: &AppState) -> BTreeMap<String, String> {
         names.insert(format!("seat-{}", record.seat), display.clone());
         names.insert(display.clone(), display);
     }
-    names
+    (party, names)
 }
 
 /// Whether an unmapped speaker string is an opaque internal identifier (`hero-2`, `seat-1`,
@@ -713,7 +770,7 @@ pub(super) async fn story_of(state: &Arc<AppState>, seat: u64, persona: &str) ->
         .story_lines_for_seat(Some(seat), persona);
     // A speaker is shown by the name the hero knows them by, never by an id; the names are read
     // once for the whole story.
-    let names = speaker_names(state, persona, &heard).await;
+    let names = speaker_names(state, persona, &heard, Some(&hero)).await;
     let lines = heard
         .into_iter()
         .zip(names)

@@ -4,6 +4,7 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use axum::http::Uri;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde_json::{Value, json};
@@ -22,6 +23,7 @@ use super::port::{
 };
 
 const FAL_QUEUE_ORIGIN: &str = "https://queue.fal.run";
+const MAXIMUM_QUEUE_URL_BYTES: usize = 2_048;
 const FAL_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const FAL_SINGLE_HTTP_TIMEOUT: Duration = Duration::from_secs(90);
 const MAXIMUM_JSON_REQUEST_BYTES: usize = 32 * 1024 * 1024;
@@ -207,15 +209,41 @@ impl FalBattleModelAdapter {
             let polled: Value = serde_json::from_slice(&status_resp.body).map_err(|_| {
                 BattleModelError::new(BattleModelCause::InvalidOutput, "unreadable status JSON")
             })?;
+            if let Some(error_value) = polled.get("error").filter(|value| !value.is_null()) {
+                let detail = error_value
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map_or_else(
+                        || "fal queue reported error".to_owned(),
+                        |text| format!("fal queue reported error: {text}"),
+                    );
+                return Err(BattleModelError::new(
+                    BattleModelCause::ProviderFailed,
+                    detail,
+                ));
+            }
             match polled.get("status").and_then(Value::as_str) {
                 Some("COMPLETED") => break,
+                Some("IN_QUEUE" | "IN_PROGRESS") => continue,
                 Some("FAILED" | "CANCELLED") => {
                     return Err(BattleModelError::new(
                         BattleModelCause::ProviderFailed,
                         "fal queue reported failed status",
                     ));
                 }
-                _ => continue,
+                Some(unexpected) => {
+                    return Err(BattleModelError::new(
+                        BattleModelCause::InvalidOutput,
+                        format!("unexpected fal queue status: {unexpected}"),
+                    ));
+                }
+                None => {
+                    return Err(BattleModelError::new(
+                        BattleModelCause::InvalidOutput,
+                        "missing fal queue status",
+                    ));
+                }
             }
         }
 
@@ -247,12 +275,71 @@ impl FalBattleModelAdapter {
     }
 
     fn validate_queue_url(&self, url: &str) -> Result<(), BattleModelError> {
-        let prefix = format!("{}/", self.config.queue_origin);
-        if !url.starts_with(&prefix) {
-            return Err(BattleModelError::new(
+        let reject = |detail: &'static str| {
+            Err(BattleModelError::new(
                 BattleModelCause::InvalidOutput,
-                "fal queue url left allowed origin",
+                detail,
+            ))
+        };
+        if url.is_empty()
+            || url.len() > MAXIMUM_QUEUE_URL_BYTES
+            || url.bytes().any(|byte| !(0x21..=0x7e).contains(&byte))
+            || url.contains(['#', '\\', '%'])
+        {
+            return reject("fal queue url failed confinement check");
+        }
+        let Ok(origin) = self.config.queue_origin.parse::<Uri>() else {
+            return Err(BattleModelError::new(
+                BattleModelCause::InvalidConfig,
+                "invalid fal queue origin",
             ));
+        };
+        let Ok(parsed) = url.parse::<Uri>() else {
+            return reject("unparseable fal queue url");
+        };
+        let (Some(origin_scheme), Some(origin_authority)) =
+            (origin.scheme_str(), origin.authority())
+        else {
+            return Err(BattleModelError::new(
+                BattleModelCause::InvalidConfig,
+                "invalid fal queue origin",
+            ));
+        };
+        let (Some(scheme), Some(authority)) = (parsed.scheme_str(), parsed.authority()) else {
+            return reject("fal queue url missing scheme or authority");
+        };
+        if authority.as_str().contains('@') {
+            return reject("fal queue url must not contain userinfo");
+        }
+        #[cfg(not(test))]
+        let scheme_allowed = scheme.eq_ignore_ascii_case("https");
+        #[cfg(test)]
+        let scheme_allowed = scheme.eq_ignore_ascii_case("https")
+            || (self.config.fixture.is_some() && scheme.eq_ignore_ascii_case("http"));
+        if !scheme_allowed || !scheme.eq_ignore_ascii_case(origin_scheme) {
+            return reject("fal queue url scheme not allowed");
+        }
+        let origin_port = effective_port(origin_scheme, origin_authority.port_u16());
+        let parsed_port = effective_port(scheme, authority.port_u16());
+        if !authority.host().eq_ignore_ascii_case(origin_authority.host())
+            || parsed_port.is_none()
+            || parsed_port != origin_port
+        {
+            return reject("fal queue url left allowed origin");
+        }
+        let Some(path_and_query) = parsed.path_and_query() else {
+            return reject("fal queue url missing path");
+        };
+        if !path_and_query.as_str().starts_with('/') {
+            return reject("fal queue url path must start with /");
+        }
+        let path = path_and_query.path();
+        if path.len() <= 1
+            || path[1..]
+                .split('/')
+                .any(|segment| segment.is_empty() || matches!(segment, "." | ".."))
+        {
+            return reject("fal queue url path failed confinement check");
         }
         Ok(())
     }
@@ -422,6 +509,19 @@ fn extract_mesh_url(result: &Value) -> Option<&str> {
     None
 }
 
+fn effective_port(scheme: &str, port: Option<u16>) -> Option<u16> {
+    if let Some(port) = port {
+        return Some(port);
+    }
+    if scheme.eq_ignore_ascii_case("https") {
+        Some(443)
+    } else if scheme.eq_ignore_ascii_case("http") {
+        Some(80)
+    } else {
+        None
+    }
+}
+
 fn map_http_cause(cause: NativeHttpCause) -> BattleModelCause {
     match cause {
         NativeHttpCause::Deadline => BattleModelCause::Deadline,
@@ -430,5 +530,203 @@ fn map_http_cause(cause: NativeHttpCause) -> BattleModelCause {
         | NativeHttpCause::InvalidConfiguration
         | NativeHttpCause::InvalidCredential => BattleModelCause::InvalidConfig,
         _ => BattleModelCause::Transport,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    fn mesh_request() -> MeshRequest {
+        MeshRequest {
+            hero_id: 1,
+            front_image_bytes: b"png".to_vec(),
+            front_mime: "image/png".to_owned(),
+            back_image_bytes: None,
+            back_mime: None,
+        }
+    }
+
+    async fn serve_fal_poll_sequence(
+        statuses: Vec<Value>,
+    ) -> (SocketAddr, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen = Arc::new(AtomicUsize::new(0));
+        let seen_server = Arc::clone(&seen);
+        let handle = tokio::spawn(async move {
+            let total_steps = 1 + statuses.len();
+            for step in 0..total_steps {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                seen_server.fetch_add(1, Ordering::SeqCst);
+                let mut buffer = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let (header_end, content_length) = loop {
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    assert!(n > 0, "unexpected EOF reading loopback HTTP request");
+                    buffer.extend_from_slice(&chunk[..n]);
+                    if let Some(pos) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buffer[..pos]);
+                        let len = head
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                        break (pos + 4, len);
+                    }
+                };
+                while buffer.len() < header_end + content_length {
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    assert!(n > 0, "unexpected EOF reading loopback HTTP body");
+                    buffer.extend_from_slice(&chunk[..n]);
+                }
+                let body = if step == 0 {
+                    json!({
+                        "request_id": "req-poll",
+                        "status_url": format!("http://{address}/status/req-poll"),
+                        "response_url": format!("http://{address}/result/req-poll"),
+                    })
+                } else {
+                    statuses[step - 1].clone()
+                }
+                .to_string()
+                .into_bytes();
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n",
+                    body.len()
+                );
+                socket.write_all(header.as_bytes()).await.unwrap();
+                socket.write_all(&body).await.unwrap();
+            }
+        });
+        (address, seen, handle)
+    }
+
+    #[test]
+    fn validate_queue_url_enforces_origin_scheme_and_path_confinement() {
+        let live = FalBattleModelAdapter::new(
+            FalBattleModelConfig::live("test-fal-key", false).unwrap(),
+        );
+        assert!(
+            live.validate_queue_url("https://queue.fal.run/fal-ai/tripo3d/requests/abc/status")
+                .is_ok()
+        );
+        assert!(
+            live.validate_queue_url("https://queue.fal.run:443/fal-ai/tripo3d/requests/abc")
+                .is_ok()
+        );
+
+        for rejected in [
+            "http://queue.fal.run/fal-ai/tripo3d/requests/abc/status",
+            "https://queue.fal.run.evil.example/status/abc",
+            "https://evil.example/status/abc",
+            "https://queue.fal.run:8443/status/abc",
+            "https://user:pass@queue.fal.run/status/abc",
+            "https://queue.fal.run@evil.example/status/abc",
+            "https://queue.fal.run/status/../other",
+            "https://queue.fal.run/status/./abc",
+            "https://queue.fal.run/status/%2e%2e/other",
+            "https://queue.fal.run/status/abc#frag",
+            "https://queue.fal.run/status\\abc",
+            "https://queue.fal.run",
+            "https://queue.fal.run/",
+            "https://queue.fal.run//evil",
+            "https://queue.fal.run?foo=1",
+        ] {
+            let Err(error) = live.validate_queue_url(rejected) else {
+                panic!("must reject {rejected}");
+            };
+            assert_eq!(error.cause, BattleModelCause::InvalidOutput, "{rejected}");
+        }
+
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 43_210);
+        let fixture = FalBattleModelAdapter::new(
+            FalBattleModelConfig::loopback_fixture(addr, "test-fal-key", false).unwrap(),
+        );
+        assert!(
+            fixture
+                .validate_queue_url("http://127.0.0.1:43210/status/req-1")
+                .is_ok()
+        );
+        assert!(
+            fixture
+                .validate_queue_url("http://127.0.0.1:43211/status/req-1")
+                .is_err()
+        );
+        assert!(
+            fixture
+                .validate_queue_url("https://127.0.0.1:43210/status/req-1")
+                .is_err()
+        );
+        assert!(
+            fixture
+                .validate_queue_url("http://127.0.0.1:43210/status/../req-1")
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn poll_loop_fails_immediately_on_error_field_without_spinning() {
+        let (address, seen, server) = serve_fal_poll_sequence(vec![json!({
+            "status": "IN_PROGRESS",
+            "error": "upstream worker crashed"
+        })])
+        .await;
+        let config =
+            FalBattleModelConfig::loopback_fixture(address, "test-fal-key", false).unwrap();
+        let adapter = FalBattleModelAdapter::new(config);
+        let error = adapter
+            .generate_mesh(&mesh_request(), Duration::from_secs(5))
+            .await
+            .expect_err("non-null error field must fail immediately");
+        server.await.unwrap();
+        assert_eq!(error.cause, BattleModelCause::ProviderFailed);
+        assert!(error.detail.contains("upstream worker crashed"));
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn poll_loop_rejects_unexpected_and_missing_status_and_polls_only_active_states() {
+        for (statuses, expected_cause, expected_requests) in [
+            (
+                vec![json!({ "status": "MYSTERY_STATE" })],
+                BattleModelCause::InvalidOutput,
+                2usize,
+            ),
+            (vec![json!({})], BattleModelCause::InvalidOutput, 2usize),
+            (
+                vec![
+                    json!({ "status": "IN_QUEUE", "error": null }),
+                    json!({ "status": "IN_PROGRESS" }),
+                    json!({ "status": "FAILED" }),
+                ],
+                BattleModelCause::ProviderFailed,
+                4usize,
+            ),
+        ] {
+            let (address, seen, server) = serve_fal_poll_sequence(statuses).await;
+            let config =
+                FalBattleModelConfig::loopback_fixture(address, "test-fal-key", false).unwrap();
+            let adapter = FalBattleModelAdapter::new(config);
+            let error = adapter
+                .generate_mesh(&mesh_request(), Duration::from_secs(5))
+                .await
+                .expect_err("poll sequence must terminate with error");
+            server.await.unwrap();
+            assert_eq!(error.cause, expected_cause);
+            assert_eq!(seen.load(Ordering::SeqCst), expected_requests);
+        }
     }
 }

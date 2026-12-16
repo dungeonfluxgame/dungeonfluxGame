@@ -20,7 +20,7 @@ pub(crate) mod prewarm;
 mod prewarm_tests;
 mod scene_plate;
 mod session_lifecycle;
-mod story_spine;
+pub(crate) mod story_spine;
 #[cfg(test)]
 mod story_spine_tests;
 mod storyboard;
@@ -68,6 +68,7 @@ pub use self::scene_plate::{
     SCENE_VISUAL_STRATEGY_VARIABLE, SceneVisualStrategy, scene_visual_strategy_from_env,
     scene_visual_strategy_from_str,
 };
+pub(crate) use self::scene_plate::set_runtime_composition_stage;
 use self::story_spine::StorySpineState;
 pub(crate) use self::story_spine::{clear_story_spine, generate_location_town_dossier};
 pub(crate) use self::storyboard::sync_storyboard_to_tv;

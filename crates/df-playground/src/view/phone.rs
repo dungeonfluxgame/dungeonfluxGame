@@ -319,6 +319,26 @@ const FOLLOW_BOUND_ATTRIBUTE: &str = "data-follow-bound";
 /// How far from the bottom, in pixels, still counts as reading the newest line.
 const FOLLOW_SLACK: i32 = 24;
 
+thread_local! {
+    /// Shared scroll listener for `.ph-story` so device rebuilds never leak WASM closures or
+    /// detached DOM subtrees.
+    static STORY_SCROLL_LISTENER: Closure<dyn FnMut(web_sys::Event)> =
+        Closure::new(|event: web_sys::Event| {
+            let Some(watched) = event
+                .current_target()
+                .and_then(|target| target.dyn_into::<Element>().ok())
+            else {
+                return;
+            };
+            // A story that is hidden (another tab is open) has no height to judge by.
+            if watched.client_height() > 0 {
+                let gap = watched.scroll_height() - watched.scroll_top() - watched.client_height();
+                let mark = if gap <= FOLLOW_SLACK { "on" } else { "off" };
+                let _ = watched.set_attribute(FOLLOW_ATTRIBUTE, mark);
+            }
+        });
+}
+
 fn journal_section(
     document: &Document,
     panels: &crate::phone_kit::PhonePanels,
@@ -405,20 +425,11 @@ pub fn follow_story(reopen: bool) -> Result<(), JsValue> {
             return;
         }
         if story.get_attribute(FOLLOW_BOUND_ATTRIBUTE).is_none() {
-            let watched = story.clone();
-            let on_scroll = Closure::<dyn FnMut()>::new(move || {
-                let gap = watched.scroll_height() - watched.scroll_top() - watched.client_height();
-                let mark = if gap <= FOLLOW_SLACK { "on" } else { "off" };
-                // A story that is hidden (another tab is open) has no height to judge by.
-                if watched.client_height() > 0 {
-                    let _ = watched.set_attribute(FOLLOW_ATTRIBUTE, mark);
-                }
+            let bound = STORY_SCROLL_LISTENER.with(|listener| {
+                story.add_event_listener_with_callback("scroll", listener.as_ref().unchecked_ref())
             });
-            let bound = story
-                .add_event_listener_with_callback("scroll", on_scroll.as_ref().unchecked_ref())
-                .and_then(|()| story.set_attribute(FOLLOW_BOUND_ATTRIBUTE, ""));
             if bound.is_ok() {
-                on_scroll.forget();
+                let _ = story.set_attribute(FOLLOW_BOUND_ATTRIBUTE, "");
             }
         }
         if reopen {

@@ -69,34 +69,96 @@ pub(crate) fn inventory_in(world: &WorldDocument, owner: &str) -> Vec<InventoryI
         .unwrap_or_default()
 }
 
-/// Loads `(item_id, base_value_cp)` pairs from the active world bible; empty when none exists.
-fn read_bible_item_values(app: &AppState) -> Vec<(String, u64)> {
-    world_store::read_bible(&world_store::world_directory(app))
-        .map(|bible| {
-            bible
-                .items
-                .into_iter()
-                .map(|item| (item.id, item.base_value_cp))
-                .collect()
-        })
-        .unwrap_or_default()
+/// World-bible and active-place facts loaded once per judged-change call so `world/bible.json`
+/// is never re-read repeatedly across judging, ground moves, and post-commit logging.
+#[derive(Default)]
+struct JudgedWorldContext {
+    place_id: Option<String>,
+    place_thing_ids: Vec<String>,
+    bible_items: Vec<(String, u64)>,
+    lying: Vec<ItemCount>,
+    bible_error: Option<&'static str>,
 }
 
-/// [`judge_deltas`] of `deltas` against `inventory`, with the things offered at the place read
-/// when a gain is found there.
+impl JudgedWorldContext {
+    fn load(app: &AppState, book: &crate::world::book::WorldBook) -> Self {
+        let home = world_store::world_directory(app);
+        let bible = match world_store::read_bible(&home) {
+            Ok(bible) => bible,
+            Err(error) => {
+                return Self {
+                    bible_error: Some(error.key()),
+                    ..Self::default()
+                };
+            }
+        };
+        let place = world_store::read_active_place(&home, &bible)
+            .ok()
+            .flatten();
+        let place_id = place.as_ref().map(|place| place.id.clone());
+        let mut place_thing_ids: Vec<String> = Vec::new();
+        if let Some(place) = &place {
+            for stall in &place.stalls {
+                for id in &stall.sells {
+                    if let Some(item) = bible.item(id)
+                        && !place_thing_ids.iter().any(|seen| seen == &item.id)
+                    {
+                        place_thing_ids.push(item.id.clone());
+                    }
+                }
+            }
+            for thing in &place.things {
+                place_thing_ids.push(thing.id.clone());
+            }
+        }
+        let lying: Vec<ItemCount> = place_id
+            .as_deref()
+            .and_then(|place| store::read_inventory(book, &ground_of(place)).ok())
+            .map(|ground| {
+                ground
+                    .held()
+                    .map(|item| ItemCount {
+                        item: item.id.clone(),
+                        count: item.count,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let bible_items = bible
+            .items
+            .into_iter()
+            .map(|item| (item.id, item.base_value_cp))
+            .collect();
+        Self {
+            place_id,
+            place_thing_ids,
+            bible_items,
+            lying,
+            bible_error: None,
+        }
+    }
+}
+
+/// [`judge_deltas`] of `deltas` against `inventory`, using preloaded `ctx` so `world/bible.json`
+/// is read at most once.
 fn judge_line(
     app: &AppState,
     inventory: &Inventory,
     deltas: &[InventoryDelta],
     present: &[String],
+    ctx: &JudgedWorldContext,
 ) -> Judged {
     let finds = deltas
         .iter()
         .any(|delta| matches!(delta.source, Some(GainSource::Found | GainSource::Gathered)));
+    if finds && let Some(error_key) = ctx.bible_error {
+        app.record_line(format!("WORLD items_unavailable error={error_key}"));
+    }
     let things: Vec<String> = if finds {
-        crate::world::place_items(app)
-            .into_iter()
-            .map(|offered| offered.id)
+        ctx.place_thing_ids
+            .iter()
+            .cloned()
+            .chain(ctx.lying.iter().map(|lies| lies.item.clone()))
             .collect()
     } else {
         Vec::new()
@@ -108,27 +170,23 @@ fn judge_line(
         )
     });
     // A world with no bible knows no items of its own; the catalog still counts.
-    let known = if needs_known {
-        read_bible_item_values(app)
-    } else {
-        Vec::new()
-    };
+    let known: &[(String, u64)] = if needs_known { &ctx.bible_items } else { &[] };
     let searched = if finds {
-        active_place_id(app).map_or_else(Vec::new, |place| app.deals().searched_at(&place))
+        ctx.place_id
+            .as_deref()
+            .map_or_else(Vec::new, |place| app.deals().searched_at(place))
     } else {
         Vec::new()
     };
-    let lying = if finds { lying_here(app) } else { Vec::new() };
-    let mut things = things;
-    things.extend(lying.iter().map(|lies| lies.item.clone()));
+    let lying: &[ItemCount] = if finds { &ctx.lying } else { &[] };
     judge_deltas(
         inventory,
         deltas,
         &GainContext {
             things: &things,
-            lying: &lying,
+            lying,
             searched: &searched,
-            known: &known,
+            known,
             present,
         },
     )
@@ -174,8 +232,7 @@ fn active_place_id(app: &AppState) -> Option<String> {
 /// Each found or gathered gain of `deltas`, a line of `owner` just taken: one `INVENTORY found
 /// owner= item= from_thing=` line (`-` for what was gathered from the place itself), and a thing
 /// found at marked searched at the active place, so it yields nothing more for the run.
-fn record_found(app: &AppState, owner: &str, deltas: &[InventoryDelta]) {
-    let place = active_place_id(app);
+fn record_found(app: &AppState, owner: &str, deltas: &[InventoryDelta], place: Option<&str>) {
     for delta in deltas.iter().filter(|delta| {
         matches!(delta.source, Some(GainSource::Found | GainSource::Gathered)) && delta.change > 0
     }) {
@@ -189,7 +246,7 @@ fn record_found(app: &AppState, owner: &str, deltas: &[InventoryDelta]) {
         // A thing searched to a find yields nothing more; what was picked back up off the
         // ground is no thing searched.
         let picked_up = delta.place_thing.as_deref() == Some(delta.item.as_str());
-        if let (Some(place), Some(GainSource::Found), false) = (&place, delta.source, picked_up) {
+        if let (Some(place), Some(GainSource::Found), false) = (place, delta.source, picked_up) {
             app.deals().mark_searched(place, thing);
         }
     }
@@ -289,10 +346,22 @@ pub fn judged_miss(
     if deltas.iter().all(|delta| delta.change == 0) {
         return None;
     }
-    let inventory = store::read_inventory(&store::inventory_book(app), owner).ok()?;
+    let book = store::inventory_book(app);
+    let inventory = store::read_inventory(&book, owner).ok()?;
+    let needs_world = deltas.iter().any(|delta| {
+        matches!(
+            delta.source,
+            Some(GainSource::Found | GainSource::Gathered | GainSource::Made)
+        )
+    });
+    let ctx = if needs_world {
+        JudgedWorldContext::load(app, &book)
+    } else {
+        JudgedWorldContext::default()
+    };
     let Judged {
         refused, repaired, ..
-    } = judge_line(app, &inventory, deltas, present);
+    } = judge_line(app, &inventory, deltas, present, &ctx);
     if refused.is_empty() {
         return None;
     }
@@ -334,11 +403,12 @@ pub fn take_judged_changes(
             return Vec::new();
         }
     };
+    let ctx = JudgedWorldContext::load(app, &book);
     let Judged {
         changes,
         refused,
         repaired,
-    } = judge_line(app, &inventory, deltas, present);
+    } = judge_line(app, &inventory, deltas, present, &ctx);
     for error in &refused {
         record_refused(app, "judged", error);
     }
@@ -362,21 +432,19 @@ pub fn take_judged_changes(
             count: delta.change.unsigned_abs(),
         })
         .collect();
-    let lying = lying_here(app);
     let picked: Vec<ItemCount> = deltas
         .iter()
         .filter(|delta| {
             delta.source == Some(GainSource::Found)
                 && delta.place_thing.as_deref() == Some(delta.item.as_str())
-                && lying.iter().any(|lies| lies.item == delta.item)
+                && ctx.lying.iter().any(|lies| lies.item == delta.item)
         })
         .map(|delta| ItemCount {
             item: delta.item.clone(),
             count: delta.change.unsigned_abs(),
         })
         .collect();
-    let place = active_place_id(app);
-    let ground = place.as_deref().map(ground_of);
+    let ground = ctx.place_id.as_deref().map(ground_of);
     let moves = ground
         .as_deref()
         .filter(|_| !left.is_empty() || !picked.is_empty())
@@ -385,12 +453,11 @@ pub fn take_judged_changes(
             left: &left,
             picked: &picked,
         });
-    let known = read_bible_item_values(app);
     let gather_ctx = GainContext {
         things: &[],
         lying: &[],
         searched: &[],
-        known: &known,
+        known: &ctx.bible_items,
         present,
     };
     let non_sellable: Vec<String> = deltas
@@ -417,8 +484,8 @@ pub fn take_judged_changes(
     match operations::change_tagged(&book, owner, &changes, capacity, moves, &non_sellable) {
         Ok(changed) => {
             record_changed(app, &changed);
-            record_left(app, owner, &left, place.as_deref());
-            record_found(app, owner, deltas);
+            record_left(app, owner, &left, ctx.place_id.as_deref());
+            record_found(app, owner, deltas, ctx.place_id.as_deref());
             changed.applied
         }
         Err(error) => {

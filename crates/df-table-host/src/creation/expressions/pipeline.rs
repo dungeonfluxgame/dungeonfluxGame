@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use sha2::{Digest, Sha256};
@@ -70,6 +71,7 @@ pub(in crate::creation::expressions) struct InFlightExpressionJob {
 pub struct HeroExpressionPipeline {
     pub(in crate::creation::expressions) generator: Arc<ImageGenerator>,
     enabled: bool,
+    runtime_enabled: Arc<AtomicBool>,
     concurrency: usize,
     pub(in crate::creation::expressions) strip_options: ExpressionStripOptions,
     pub(in crate::creation::expressions) in_flight: Mutex<BTreeMap<String, InFlightExpressionJob>>,
@@ -80,6 +82,7 @@ impl HeroExpressionPipeline {
         Self {
             generator,
             enabled,
+            runtime_enabled: Arc::new(AtomicBool::new(true)),
             concurrency: DEFAULT_EXPRESSION_CONCURRENCY,
             strip_options: ExpressionStripOptions::default(),
             in_flight: Mutex::new(BTreeMap::new()),
@@ -121,11 +124,16 @@ impl HeroExpressionPipeline {
         self
     }
 
+    /// Live-toggles background expression strip generation on or off at runtime.
+    pub(crate) fn set_runtime_enabled(&self, enabled: bool) {
+        self.runtime_enabled.store(enabled, Ordering::Relaxed);
+    }
+
     /// Whether expression generation is enabled and the underlying image generator can produce
     /// artwork.
     #[must_use]
     pub fn is_enabled(&self) -> bool {
-        self.enabled && self.generator.generates()
+        self.enabled && self.runtime_enabled.load(Ordering::Relaxed) && self.generator.generates()
     }
 
     /// Whether a background expression pipeline task is currently running for `actor_key`.
@@ -176,7 +184,7 @@ impl HeroExpressionPipeline {
         if !is_valid_actor_key(&actor_key) {
             return ExpressionTriggerOutcome::InvalidActorKey;
         }
-        if !self.is_enabled() {
+        if !self.is_enabled() || !app.toggles().is_enabled("visuals.hero_expressions", true) {
             return ExpressionTriggerOutcome::Disabled;
         }
 
@@ -248,7 +256,7 @@ impl HeroExpressionPipeline {
         app: &Arc<AppState>,
         hero_id: u64,
     ) -> ExpressionTriggerOutcome {
-        if !self.is_enabled() {
+        if !self.is_enabled() || !app.toggles().is_enabled("visuals.hero_expressions", true) {
             return ExpressionTriggerOutcome::Disabled;
         }
         let Some(plan) = load_hero_expression_plan(app, hero_id).await else {
@@ -276,7 +284,10 @@ impl HeroExpressionPipeline {
         portrait_revision: String,
         tier1_only: bool,
     ) -> ExpressionManifest {
-        if !is_valid_actor_key(&actor_key) || !self.is_enabled() {
+        if !is_valid_actor_key(&actor_key)
+            || !self.is_enabled()
+            || !app.toggles().is_enabled("visuals.hero_expressions", true)
+        {
             return ExpressionManifest::pending(actor_key, portrait_revision);
         }
         self.execute_actor(

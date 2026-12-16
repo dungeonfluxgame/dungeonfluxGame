@@ -1,7 +1,7 @@
 //! Autonomous interruptible NPC-to-NPC voice exchange loop (`ALPHA-114`).
 
 use crate::narrative::engine_v2::{
-    Pass2NpcContextInput, WitnessedBeatInput, record_v2_witnessed_beat, resolve_npc_tts_expression,
+    WitnessedBeatInput, record_v2_witnessed_beat, resolve_npc_tts_expression,
 };
 use crate::narrative::scene_plate::PlateSlot;
 use crate::speech::{VoiceDelivery, VoiceProfile};
@@ -15,14 +15,12 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 use super::DmLoopState;
-use super::card_history::attach_previous_suggested_labels;
 use super::clues::record_witnessed_beat;
 use super::epistemic::{
-    NpcDialogueReply, NpcEpistemicContext, build_npc_epistemic_facts_with_spine,
+    EnrichedPass2FactsInput, NpcDialogueReply, build_enriched_pass2_npc_facts,
     generate_npc_dialogue_bounded, resolve_exchange_target,
 };
 use super::facts::PartyHeroSnapshot;
-use super::inventory_spells::attach_timed_spell_facts;
 use super::lua_policy::exchange_escalation_directive_with_lua_policy;
 use super::schema::NpcSpeech;
 use super::speech_timing::{
@@ -30,7 +28,7 @@ use super::speech_timing::{
     observer_safe_private_speech, present_npc_speech, set_active_tv_speech_until,
     voice_speaker_for,
 };
-use super::v2_bridge::{commit_npc_emotion_shift, enrich_pass2_facts_from_v2};
+use super::v2_bridge::commit_npc_emotion_shift;
 
 /// Default additional NPC-to-NPC exchange replies after the primary NPC speaks (`ALPHA-114`;
 /// runtime cap is driven by `NarrativeEngineConfig::max_exchange_beats` up to
@@ -190,7 +188,7 @@ pub(super) async fn run_npc_exchange_loop(
         usize::from(df_narrative::engine::config::MAXIMUM_EXCHANGE_BEATS),
     );
     let mut beats_remaining = max_beats.min(configured_max_beats);
-    let expressive_tts = app.narrative().v2_config().expressive_tts;
+    let expressive_tts = crate::narrative::engine_v2::is_expressive_tts_enabled(app);
     let is_private_exchange = seed.npc.private_to_acting_hero;
     let mut delivered = 0_usize;
     let mut prev_speaker = seed.npc.speaker;
@@ -273,24 +271,26 @@ pub(super) async fn run_npc_exchange_loop(
             addressed_npc: None,
             private_to_acting_hero: is_private_exchange,
         };
-        let (mut npc_facts, _witnessed_count) = build_npc_epistemic_facts_with_spine(
-            &NpcEpistemicContext {
+        let (mut npc_facts, _witnessed_count) = build_enriched_pass2_npc_facts(
+            app,
+            &EnrichedPass2FactsInput {
+                state,
                 npc: &draft_speech,
-                current_place_id: active_place_id,
-                place_name: &state.current_location,
+                place_id: active_place_id,
                 room_blueprint,
                 room_state,
-                scene_npcs: &state.scene_npcs,
                 party,
-                witnessed_beats: &state.witnessed_beats,
-                current_action_actor: &prev_speaker,
-                current_action_kind: "npc_talk",
-                current_action_text: &prev_line,
-                current_action_target: Some(target_npc.name.as_str()),
+                spine: Some(&spine_snapshot),
+                action_actor: &prev_speaker,
+                action_kind: "npc_talk",
+                action_text: &prev_line,
+                action_target: Some(target_npc.name.as_str()),
+                pass1_narration: "",
+                beat_intent: None,
+                lead_update: None,
+                story_lead_update: None,
             },
-            Some(&spine_snapshot),
         );
-        attach_previous_suggested_labels(&mut npc_facts, &state.adventure_title, active_place_id);
         let escalation_directive = exchange_escalation_directive_with_lua_policy(
             app.as_ref(),
             active_place_id,
@@ -303,28 +303,6 @@ pub(super) async fn run_npc_exchange_loop(
         {
             obj.insert("exchange_escalation_directive".to_owned(), json!(directive));
         }
-        attach_timed_spell_facts(
-            &mut npc_facts,
-            &state.active_timed_spells,
-            Some(spine_snapshot.world_clock.total_minutes()),
-        );
-        enrich_pass2_facts_from_v2(
-            app,
-            &mut npc_facts,
-            &Pass2NpcContextInput {
-                speaker_id_or_name: &target_npc.name,
-                place_id: active_place_id,
-                place_name: &state.current_location,
-                pass1_narration: "",
-                beat_intent: None,
-                room_blueprint,
-                room_state,
-                current_action_actor: &prev_speaker,
-                current_action_kind: "npc_talk",
-                current_action_text: &prev_line,
-                extra_legitimate_knowledge: &draft_speech.npc_knows,
-            },
-        );
         // Race Beat N+1 generation against player interruption every 150ms (P1-1) so a player
         // speaking immediately cancels the in-flight exchange beat instead of stalling 7+ seconds!
         let gen_started = Instant::now();

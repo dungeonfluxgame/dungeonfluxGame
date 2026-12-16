@@ -250,20 +250,7 @@ pub(crate) fn storybook_element_id(actor_key: &str) -> Option<ElementId> {
 
 #[must_use]
 pub(crate) fn npc_actor_key(npc_name: &str) -> String {
-    let mut slug = String::new();
-    let mut prev_dash = false;
-    for ch in npc_name.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !slug.is_empty() && !prev_dash {
-            slug.push('-');
-            prev_dash = true;
-        }
-    }
-    while slug.ends_with('-') {
-        slug.pop();
-    }
+    let slug = crate::narrative::story_spine::text_util::ascii_slug(npc_name, '-', None);
     if slug.is_empty() {
         "npc-unknown".to_owned()
     } else {

@@ -67,25 +67,56 @@ impl NarrativeDirector {
         self.lock().world_clock_phase
     }
 
-    /// Advances `story_spine.world_clock` by real-time elapsed since the last tick at
-    /// **1 in-game hour per 10 real-time minutes** (10,000 real ms = 1 in-game minute).
+    /// Advances `story_spine.world_clock` by real-time elapsed since the last tick, querying Lua's
+    /// `clock_policy.lua` (`game_minutes_per_real_minute`, clamped to `>= 500` real ms per game
+    /// minute) and falling back to **1 in-game hour per 10 real-time minutes** (`10_000` real ms
+    /// = 1 in-game minute) when Lua is disabled or returns an invalid rate.
     /// Returns `(minutes_advanced, period_changed)`. Strictly no-ops unless [`WorldClockPhase::Running`].
     pub(crate) fn tick_world_clock_realtime(&self) -> (u32, bool) {
         const REAL_MS_PER_GAME_MINUTE: u64 = 10_000;
+        const MIN_REAL_MS_PER_GAME_MINUTE: u64 = 500;
+
+        let policy_input = {
+            let inner = self.lock();
+            if !inner.world_clock_phase.is_running() {
+                return (0, false);
+            }
+            let clock = &inner.story_spine.world_clock;
+            df_roleplay_script::WorldClockPolicyInput {
+                hour: clock.hour % 24,
+                minute: clock.minute % 60,
+                period: clock.period.key().to_owned(),
+                weather: clock.weather.clone(),
+                role: None,
+            }
+        };
+
+        let real_ms_per_game_minute = self
+            .lua_runtime()
+            .eval_world_clock_policy(&policy_input)
+            .map(|policy| policy.game_minutes_per_real_minute)
+            .filter(|rate| rate.is_finite() && *rate > 0.0)
+            .and_then(|rate| {
+                let raw_ms = 60_000.0 / rate;
+                (raw_ms.is_finite() && raw_ms > 0.0)
+                    .then(|| (raw_ms.round() as u64).max(MIN_REAL_MS_PER_GAME_MINUTE))
+            })
+            .unwrap_or(REAL_MS_PER_GAME_MINUTE);
+
         let now_ms = current_epoch_ms();
         let mut inner = self.lock();
         let WorldClockPhase::Running { last_real_ms } = inner.world_clock_phase else {
             return (0, false);
         };
         let elapsed_ms = now_ms.saturating_sub(last_real_ms);
-        let game_minutes = elapsed_ms / REAL_MS_PER_GAME_MINUTE;
+        let game_minutes = elapsed_ms / real_ms_per_game_minute;
         if game_minutes == 0 {
             return (0, false);
         }
         let clamped = u16::try_from(game_minutes).unwrap_or(u16::MAX);
         inner.world_clock_phase = WorldClockPhase::Running {
             last_real_ms: last_real_ms
-                .saturating_add(game_minutes.saturating_mul(REAL_MS_PER_GAME_MINUTE)),
+                .saturating_add(game_minutes.saturating_mul(real_ms_per_game_minute)),
         };
         let period_changed = inner.story_spine.world_clock.advance(clamped, None);
         (u32::from(clamped), period_changed)

@@ -4,6 +4,24 @@ use std::{sync::Arc, time::Duration};
 
 use df_customer::{DevOutbox, EmailError, EmailSender, Message};
 
+/// Builds a bounded HTTPS client with rustls TLS, no redirects, no automatic retries, and no
+/// ambient proxy resolution. In `#[cfg(test)]`, `https_only` is relaxed so loopback mock servers
+/// can serve HTTP.
+pub(crate) fn hardened_https_client(
+    connect: Duration,
+    total: Duration,
+) -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .tls_backend_rustls()
+        .https_only(!cfg!(test))
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .no_proxy()
+        .connect_timeout(connect)
+        .timeout(total)
+        .build()
+}
+
 #[derive(Clone)]
 pub(crate) enum Sender {
     Outbox(Arc<DevOutbox>),
@@ -16,15 +34,7 @@ pub(crate) enum Sender {
 impl Sender {
     pub(crate) fn resend(api_key: String) -> Result<Self, reqwest::Error> {
         Ok(Self::Resend {
-            client: reqwest::Client::builder()
-                .tls_backend_rustls()
-                .https_only(true)
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .no_proxy()
-                .connect_timeout(Duration::from_secs(5))
-                .timeout(Duration::from_secs(9))
-                .build()?,
+            client: hardened_https_client(Duration::from_secs(5), Duration::from_secs(9))?,
             api_key: Arc::from(api_key),
         })
     }

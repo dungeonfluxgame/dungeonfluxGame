@@ -11,7 +11,7 @@ use crate::world::atlas::{
 use df_knowledge::memory::{
     EmotionalTone, EntityStatus, FactDelta, FactKind, FactVisibility, NewFact,
 };
-use df_narrative::engine::NpcBeatIntent;
+use df_narrative::engine::{GateViolationKind, NpcBeatIntent};
 use df_playground::seat::wire::SuggestedLine;
 use df_rules::roll::{Ability, Skill};
 use serde::Deserialize;
@@ -601,6 +601,10 @@ pub(in crate::narrative) enum TurnParseError {
     MissingSkillForSkillCheck,
     ObstacleStallCapExceeded { obstacle: String },
     CanonContradiction { speaker: String },
+    CanonGateViolation {
+        kind: GateViolationKind,
+        detail: String,
+    },
 }
 
 impl fmt::Display for TurnParseError {
@@ -629,6 +633,64 @@ impl fmt::Display for TurnParseError {
                 "canon contradiction: '{speaker}' is canonically dead; omit them from live \
                  scene_npcs or provide spine_delta.npc_updates with explicit transition_reason"
             ),
+            Self::CanonGateViolation { kind, detail } => {
+                let guidance = match kind {
+                    GateViolationKind::DeadNpcResurrection => {
+                        "omit dead NPCs from live scene_npcs/occupants or provide an explicit \
+                         causal revival in spine_delta.npc_updates/fact_deltas with \
+                         transition_reason"
+                    }
+                    GateViolationKind::ForbiddenStatusRegression => {
+                        "omit captured, missing, fled, or destroyed entities from live \
+                         scene_npcs/occupants or supply an explicit transition_reason explaining \
+                         how their status changed"
+                    }
+                    GateViolationKind::IllegalExit => {
+                        "choose an open connected exit from the current place, unlock the \
+                         blocking edge in place_mutations, or keep spatial_update as stay"
+                    }
+                    GateViolationKind::FilledClockStall => {
+                        "do not keep ticking an already-filled clock; narrate or advance its \
+                         on-fill consequence instead"
+                    }
+                    GateViolationKind::UnresolvedMechanicalClaim => {
+                        "do not claim an unresolved spell, item, damage, or combat outcome; issue \
+                         a roll_request or magic_action instead"
+                    }
+                    GateViolationKind::EmptyNarration => {
+                        "provide non-empty narration or direct NPC dialogue for this turn"
+                    }
+                };
+                write!(
+                    formatter,
+                    "canon gate violation ({}): {detail}; {guidance}",
+                    kind.key()
+                )
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TurnParseError;
+    use df_narrative::engine::GateViolationKind;
+
+    #[test]
+    fn canon_gate_violation_display_matches_kind_without_false_dead_npc_guidance() {
+        for kind in GateViolationKind::ALL {
+            let rendered = TurnParseError::CanonGateViolation {
+                kind,
+                detail: "test detail".to_owned(),
+            }
+            .to_string();
+            assert!(rendered.contains(kind.key()));
+            assert!(rendered.contains("test detail"));
+            if kind == GateViolationKind::DeadNpcResurrection {
+                assert!(rendered.contains("dead NPCs"));
+            } else {
+                assert!(!rendered.contains("dead NPCs"));
+            }
         }
     }
 }

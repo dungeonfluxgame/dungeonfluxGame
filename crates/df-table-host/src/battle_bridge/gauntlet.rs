@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 
@@ -22,6 +23,19 @@ use super::sync::{TabletopHeroSync, apply_battle_state_to_tabletop, hero_state_f
 
 /// Maximum ticks per wave before guarding against a runaway battle.
 const MAX_TICKS_PER_WAVE: usize = 2_500;
+
+static BATTLE_BRIDGE_LOGGING_ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// Updates the live runtime flag for `tabletop.battle_bridge_logging`.
+pub(crate) fn set_battle_bridge_logging_enabled(enabled: bool) {
+    BATTLE_BRIDGE_LOGGING_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+fn record_battle_bridge_audit(line: String) {
+    if BATTLE_BRIDGE_LOGGING_ENABLED.load(Ordering::Relaxed) {
+        df_observe::record_audit_line("BATTLE_BRIDGE", line);
+    }
+}
 
 /// Result of running one wave with bidirectional tabletop-battle hero state synchronization.
 #[derive(Debug, Clone)]
@@ -191,15 +205,12 @@ pub fn run_gauntlet_wave_synced(
         story.steering.mark_surprise_foreshadowed(&id);
     }
     story.steering.mark_encounter_triggered(&wave.preset_id);
-    df_observe::record_audit_line(
-        "BATTLE_BRIDGE",
-        format!(
-            "BATTLE_BRIDGE wave_started wave={} preset={} scene={}",
-            wave.wave_index + 1,
-            wave.preset_id,
-            wave.scene_id,
-        ),
-    );
+    record_battle_bridge_audit(format!(
+        "BATTLE_BRIDGE wave_started wave={} preset={} scene={}",
+        wave.wave_index + 1,
+        wave.preset_id,
+        wave.scene_id,
+    ));
 
     let config = BattleConfig {
         assets_root: assets_root.to_path_buf(),
@@ -307,20 +318,17 @@ pub fn run_gauntlet_wave_synced(
                     is_hero && !is_token && hp > 0
                 })
                 .count();
-            df_observe::record_audit_line(
-                "BATTLE_BRIDGE",
-                format!(
-                    "BATTLE_BRIDGE wave_ended wave={} preset={} winner={} reason={} rounds={} \
-                     ticks={} survivors={}",
-                    wave.wave_index + 1,
-                    wave.preset_id,
-                    winner,
-                    reason,
-                    current_round,
-                    ticks,
-                    surviving_heroes,
-                ),
-            );
+            record_battle_bridge_audit(format!(
+                "BATTLE_BRIDGE wave_ended wave={} preset={} winner={} reason={} rounds={} \
+                 ticks={} survivors={}",
+                wave.wave_index + 1,
+                wave.preset_id,
+                winner,
+                reason,
+                current_round,
+                ticks,
+                surviving_heroes,
+            ));
             let hero_states_after = extract_hero_states(&snap);
             let party_after = merge_synced_party(party_before, &hero_states_after);
             return Ok(SyncedWaveResult {
@@ -344,18 +352,15 @@ pub fn run_gauntlet_wave_synced(
     let final_snap = runtime.snapshot()?;
     let hero_states_after = extract_hero_states(&final_snap);
     let party_after = merge_synced_party(party_before, &hero_states_after);
-    df_observe::record_audit_line(
-        "BATTLE_BRIDGE",
-        format!(
-            "BATTLE_BRIDGE wave_ended wave={} preset={} winner={} reason=tick_cap rounds={} \
-             ticks={} survivors=0",
-            wave.wave_index + 1,
-            wave.preset_id,
-            winner,
-            current_round,
-            ticks,
-        ),
-    );
+    record_battle_bridge_audit(format!(
+        "BATTLE_BRIDGE wave_ended wave={} preset={} winner={} reason=tick_cap rounds={} \
+         ticks={} survivors=0",
+        wave.wave_index + 1,
+        wave.preset_id,
+        winner,
+        current_round,
+        ticks,
+    ));
     Ok(SyncedWaveResult {
         wave: WaveRunResult {
             wave_index: wave.wave_index,
@@ -400,13 +405,10 @@ pub fn run_ashen_crown_gauntlet(
 ) -> Result<GauntletRunReport, String> {
     let (mut story, waves) = ashen_crown_gauntlet();
     check_story_coherence(&story).map_err(|e| format!("story coherence failed: {e}"))?;
-    df_observe::record_audit_line(
-        "BATTLE_BRIDGE",
-        format!(
-            "BATTLE_BRIDGE gauntlet_started waves={} seed={base_seed}",
-            waves.len()
-        ),
-    );
+    record_battle_bridge_audit(format!(
+        "BATTLE_BRIDGE gauntlet_started waves={} seed={base_seed}",
+        waves.len()
+    ));
 
     let mut summary = GauntletSummary::default();
     let mut wave_results = Vec::new();
@@ -441,14 +443,11 @@ pub fn run_ashen_crown_gauntlet(
         }
     }
     summary.survived_all = all_cleared;
-    df_observe::record_audit_line(
-        "BATTLE_BRIDGE",
-        format!(
-            "BATTLE_BRIDGE gauntlet_ended waves_attempted={} survived_all={} total_rounds={} \
-             kills={}",
-            summary.waves_attempted, summary.survived_all, summary.total_rounds, summary.kills,
-        ),
-    );
+    record_battle_bridge_audit(format!(
+        "BATTLE_BRIDGE gauntlet_ended waves_attempted={} survived_all={} total_rounds={} \
+         kills={}",
+        summary.waves_attempted, summary.survived_all, summary.total_rounds, summary.kills,
+    ));
 
     Ok(GauntletRunReport {
         story,

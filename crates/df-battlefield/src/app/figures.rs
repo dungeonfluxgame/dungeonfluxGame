@@ -1,7 +1,7 @@
 //! Combatant figure kinematics (`Mover`/`Face`), per-frame figure staging (`place_figures`),
 //! and pose/model resolution helpers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::animator::{Pace, TURN_RADIANS_PER_S, turn_toward};
 use crate::bases::FigureBase;
@@ -253,6 +253,17 @@ impl App {
         let Some(battle) = &self.battle else {
             return anchors;
         };
+        let mut combatants_by_id: HashMap<&str, usize> =
+            HashMap::with_capacity(battle.combatants.len());
+        for (index, combatant) in battle.combatants.iter().enumerate() {
+            combatants_by_id
+                .entry(combatant.id.as_str())
+                .or_insert(index);
+        }
+        let mut told_by_id: HashMap<&str, usize> = HashMap::with_capacity(self.told.len());
+        for (index, combatant) in self.told.iter().enumerate() {
+            told_by_id.entry(combatant.id.as_str()).or_insert(index);
+        }
         // The torso, feet, face and held prop all follow the same live target.
         // A roll in progress retains the standing actor until its result is shown.
         let mut faced = Vec::new();
@@ -368,8 +379,11 @@ impl App {
         let mut before = Vec::new();
         let mut moved = false;
         // A status rune and its turn-order glyph tell the same roll result.
-        let visible_conditions =
-            |id: &str| self.told.iter().find(|c| c.id == id).map(|c| &c.conditions);
+        let visible_conditions = |id: &str| {
+            told_by_id
+                .get(id)
+                .map(|&index| &self.told[index].conditions)
+        };
         let ended = peaceful;
         let at_rest: BTreeMap<&str, Vec<String>> = battle
             .combatants
@@ -616,11 +630,9 @@ impl App {
         );
         self.stage.set_figures(&pictured, now_ms);
         let insert = match self.director.current(now_ms) {
-            Focus::Combatant(id) => battle
-                .combatants
-                .iter()
-                .find(|c| &c.id == id)
-                .map(|c| c.id.as_str()),
+            Focus::Combatant(id) => combatants_by_id
+                .get(id.as_str())
+                .map(|&index| battle.combatants[index].id.as_str()),
             _ => None,
         };
         let flight = self.exchange.contact().and_then(|(seq, at)| {
@@ -638,7 +650,7 @@ impl App {
                 .movers
                 .get(crate::motion::Aim::action_target(line)?)?
                 .at(now_ms);
-            let side = battle.combatants.iter().find(|c| c.id == actor)?.side;
+            let side = battle.combatants[*combatants_by_id.get(actor)?].side;
             Some((source, target, side, left))
         });
         // The host may deliver a whole action surge in one tick. Bind to
@@ -650,7 +662,7 @@ impl App {
             let hit = line.shots.iter().find(|s| s.target == target)?.hit?;
             let crossing = if crate::animator::Crossing::applies(line) {
                 let mark = |id: &str| {
-                    let c = battle.combatants.iter().find(|c| c.id == id)?;
+                    let c = &battle.combatants[*combatants_by_id.get(id)?];
                     Some((
                         df_rig::Vec3::from_array(self.movers.get(id)?.at(now_ms)),
                         self.figure_height_m(c),
@@ -719,7 +731,7 @@ impl App {
                     .map(|anchors| anchors.chest)
                     .or_else(|| {
                         // A procedural wolf and sprite stand-ins have no rigged chest.
-                        let target = battle.combatants.iter().find(|c| c.id == id)?;
+                        let target = &battle.combatants[*combatants_by_id.get(id)?];
                         let mut at = self.movers.get(id)?.at(now_ms);
                         at[1] += self.figure_height_m(target) * 0.62;
                         Some(at)
@@ -750,11 +762,9 @@ impl App {
                         .map(|(_, at)| at)
                 })
                 .flatten();
-            let shown = self
-                .told
-                .iter()
-                .find(|c| c.id == combatant.id)
-                .unwrap_or(combatant);
+            let shown = told_by_id
+                .get(combatant.id.as_str())
+                .map_or(combatant, |&index| &self.told[index]);
             let controlled =
                 self.rear.active && self.rear.actor.as_deref() == Some(combatant.id.as_str());
             let (base, heading, moving, travel) = if controlled {
@@ -825,11 +835,9 @@ impl App {
                     .and_then(|visual| visual.loadout.as_ref()),
                 aim_target,
                 target_height: mover.foe.as_deref().and_then(|id| {
-                    battle
-                        .combatants
-                        .iter()
-                        .find(|other| other.id == id)
-                        .map(|other| self.figure_height_m(other))
+                    combatants_by_id
+                        .get(id)
+                        .map(|&index| self.figure_height_m(&battle.combatants[index]))
                 }),
                 watch_target: mover.watch_target,
                 duck: flight
@@ -961,9 +969,7 @@ impl App {
                     let (local, rotation) = self.wolf_falls.get(id)?.chest();
                     let mover = self.movers.get(id)?;
                     let (s, c) = mover.heading.sin_cos();
-                    let scale =
-                        height_m(battle.combatants.iter().find(|actor| actor.id == id)?.size)
-                            / 1.75;
+                    let scale = height_m(battle.combatants[*combatants_by_id.get(id)?].size) / 1.75;
                     let p = mover.at(now_ms);
                     Some((
                         [
@@ -977,12 +983,9 @@ impl App {
         });
         self.stage.pose_casts(now_ms, |id| {
             let body = self.models.anchors(id)?;
-            let staff = battle
-                .combatants
-                .iter()
-                .find(|actor| actor.id == id)
-                .filter(|actor| staff_caster(actor))
-                .is_some();
+            let staff = combatants_by_id
+                .get(id)
+                .is_some_and(|&index| staff_caster(&battle.combatants[index]));
             let focus = self
                 .models
                 .weapon_anchors(id)
@@ -1057,7 +1060,7 @@ impl App {
             }
             // A look over the head (stunned stars, a hunter's mark) sits between the head and the
             // plate, never over its text.
-            if let Some(combatant) = self.told.iter().find(|shown| shown.id == *id)
+            if let Some(combatant) = told_by_id.get(id.as_str()).map(|&index| &self.told[index])
                 && !procedural_wolf(combatant)
             {
                 anchor[1] +=

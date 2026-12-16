@@ -7,7 +7,9 @@ use wasm_bindgen_futures::spawn_local;
 
 use super::poll::poll_once;
 use super::render::{draw, follow_play};
-use super::state::{clear_stored_account_token, seat_key, with_seat, with_unsettled};
+use super::state::{
+    clear_stored_account_token, seat_key, with_seat, with_seat_view, with_unsettled,
+};
 use crate::app::frames::{seat_link_back, seat_link_lost, wait_or_wake};
 use crate::app::state::log_error;
 use crate::backoff::retry_delay_ms;
@@ -41,13 +43,7 @@ pub async fn say(
     let action = match kind {
         SayKind::Answer => SeatAction::Answer {
             said: 0,
-            ask: with_seat(|page| match page.machine.state() {
-                SeatState::Seated {
-                    view: Some(view), ..
-                } => view.ask.as_ref().map(|asked| asked.id),
-                _ => None,
-            })
-            .flatten(),
+            ask: with_seat_view(|view| view.ask.as_ref().map(|asked| asked.id)).flatten(),
             text: line.to_owned(),
             to,
             thing,
@@ -270,20 +266,28 @@ pub(in crate::app) async fn post<Body: Serialize, T: DeserializeOwned>(
 
 /// Applies `event` to the machine and draws what changed.
 pub(super) fn apply(event: SeatEvent) {
-    change_machine(|machine| {
-        machine.apply(event);
-    });
+    change_machine_if(|machine| machine.apply(event));
 }
 
 /// Changes the machine and draws what changed. Entering `creation` opens the look studio; leaving
 /// it lets the studio go.
 pub(super) fn change_machine(change: impl FnOnce(&mut SeatMachine)) {
+    change_machine_if(|machine| {
+        change(machine);
+        true
+    });
+}
+
+fn change_machine_if(change: impl FnOnce(&mut SeatMachine) -> bool) {
     let creating = || {
         with_seat(|page| matches!(page.machine.state(), SeatState::Creation { .. }))
             .unwrap_or(false)
     };
     let was_creating = creating();
-    with_seat(|page| change(&mut page.machine));
+    let changed = with_seat(|page| change(&mut page.machine)).unwrap_or(false);
+    if !changed {
+        return;
+    }
     let seated_now = with_seat(|page| {
         matches!(
             page.machine.state(),

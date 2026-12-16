@@ -274,15 +274,48 @@ fn parse_ui_surface(raw: Option<&str>) -> df_roleplay_script::UiSurface {
 }
 
 /// Composes the live Lua UI patch document (plus any runtime CRUD overlay) for the requested
-/// surface (`?surface=tv|phone|both&screen=...`).
+/// surface (`?surface=tv|phone|both&screen=...`), hydrating live `StorySpineState::world_clock`
+/// and active location lighting context so `ui.lua` receives real world state.
 pub(crate) async fn play_ui_lua(
     axum::extract::State(state): axum::extract::State<Arc<AppState>>,
     query: Result<axum::extract::Query<PlayUiQuery>, axum::extract::rejection::QueryRejection>,
 ) -> axum::Json<df_roleplay_script::UiPatchDocument> {
     let query = query.map(|q| q.0).unwrap_or_default();
+    let spine = state.narrative().spine_snapshot();
+    let clock = &spine.world_clock;
+    let location_id = state
+        .narrative()
+        .atlas_snapshot()
+        .and_then(|atlas| atlas.current_node().map(|node| node.id.clone()));
+    let period_key = clock.period.key().to_owned();
+    let is_indoor_fixed = location_id.as_deref().is_some_and(|loc_id| {
+        spine
+            .location_plan(loc_id)
+            .is_some_and(|plan| plan.lighting_mode.key() == "indoor_fixed")
+    });
+    let lighting_band = if is_indoor_fixed {
+        "indoor_fixed".to_owned()
+    } else {
+        period_key.clone()
+    };
+    let weather = {
+        let trimmed = clock.weather.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    };
+    let clock_active = !matches!(
+        state.narrative().world_clock_phase(),
+        crate::narrative::WorldClockPhase::Idle
+    );
     let input = df_roleplay_script::UiContextInput {
         surface: parse_ui_surface(query.surface.as_deref()),
         screen: query.screen.unwrap_or_default(),
+        location_id,
+        clock_day: clock_active.then_some(clock.day.max(1)),
+        clock_hour: clock_active.then_some(clock.hour % 24),
+        clock_minute: clock_active.then_some(clock.minute % 60),
+        clock_period: Some(period_key),
+        lighting_band: Some(lighting_band),
+        weather,
         ..df_roleplay_script::UiContextInput::default()
     };
     let doc = state

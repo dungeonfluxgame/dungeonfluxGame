@@ -23,6 +23,8 @@ pub(crate) mod seat;
 pub(crate) mod sound;
 mod state;
 #[cfg(feature = "studio")]
+pub mod toggles;
+#[cfg(feature = "studio")]
 mod toolbar;
 mod voice;
 

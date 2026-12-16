@@ -258,11 +258,12 @@ impl AppState {
         reply
     }
 
-    /// The sheets of `characters`, read from the creation record when the change count moved
-    /// since they were last read (a sheet is made or changed through a change). A record that
-    /// cannot be read gives no sheet and writes `PARTY sheet_unreadable character= error=`.
+    /// The sheets of `characters`, read from the creation record when a non-motion content change
+    /// moved since they were last read (a sheet is made or changed through a content change). A
+    /// record that cannot be read gives no sheet and writes `PARTY sheet_unreadable character=
+    /// error=`.
     async fn party_sheets(&self, characters: BTreeSet<String>) -> BTreeMap<String, PartyHero> {
-        let count = self.change_count();
+        let count = self.last_content_change();
         let mut kept = self.party_sheets.lock().await;
         if let Some(sheets) = kept.as_ref().filter(|sheets| {
             sheets.count == count
@@ -305,43 +306,58 @@ impl AppState {
         }
         self.announce_change();
         *self.party_sheets.lock().await = Some(PartySheets {
-            count: self.change_count(),
+            count: self.last_content_change(),
             sheets: fresh,
         });
         true
     }
 
-    /// Reads the sheet and the headshot of each of `characters`.
+    /// Reads the sheet and the headshot of each of `characters` in one batched creation load and
+    /// one seat-book lock.
     async fn read_party_heroes(&self, characters: BTreeSet<String>) -> BTreeMap<String, PartyHero> {
-        let mut sheets = BTreeMap::new();
-        for character in characters {
-            let sheet = match crate::creation::hero_summary(self, &character).await {
-                Ok(sheet) => sheet,
-                Err(error) => {
+        let chars: Vec<String> = characters.into_iter().collect();
+        let mut summaries = match crate::creation::hero_summaries(self, &chars).await {
+            Ok(summaries) => summaries,
+            Err(error) => {
+                for character in &chars {
                     self.record_line(format!(
                         "PARTY sheet_unreadable character={character} error={}",
                         error.key()
                     ));
-                    None
                 }
-            };
-            let headshot = self.headshot_of(&character).await;
+                BTreeMap::new()
+            }
+        };
+        let mut headshots = self.headshots_of(&chars).await;
+        let mut sheets = BTreeMap::new();
+        for character in chars {
+            let sheet = summaries.remove(&character).flatten();
+            let headshot = headshots.remove(&character);
             sheets.insert(character, PartyHero { sheet, headshot });
         }
         sheets
     }
 
-    /// The headshot of the pack of the hero whose character is `character` (a seat's hero, as its
-    /// persona names it), once it is made.
-    async fn headshot_of(&self, character: &str) -> Option<String> {
-        let mut open = self.seats().open().await.ok()?;
+    /// The headshot of the pack of each hero in `characters` (a seat's hero, as its persona names
+    /// it), read under one lock of the seat book.
+    async fn headshots_of(&self, characters: &[String]) -> BTreeMap<String, String> {
+        let mut headshots = BTreeMap::new();
+        let Ok(mut open) = self.seats().open().await else {
+            return headshots;
+        };
         let books = open.books();
-        let hero = books
-            .records()
-            .iter()
-            .filter_map(|record| record.hero)
-            .find(|hero| crate::seat::scenario::persona_of(*hero) == character)?;
-        books.hero(hero)?.pack.headshot.picture().map(str::to_owned)
+        for hero in books.records().iter().filter_map(|record| record.hero) {
+            let persona = crate::seat::scenario::persona_of(hero);
+            if characters.iter().any(|character| character == &persona)
+                && !headshots.contains_key(&persona)
+                && let Some(picture) = books
+                    .hero(hero)
+                    .and_then(|record| record.pack.headshot.picture())
+            {
+                headshots.insert(persona, picture.to_owned());
+            }
+        }
+        headshots
     }
 
     /// The revision of the playground's files the frames carry: the one kept, or the files read

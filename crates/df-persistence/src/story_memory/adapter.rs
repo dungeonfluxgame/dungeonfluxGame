@@ -94,104 +94,114 @@ impl PostgresStoryMemoryAdapter {
             },
         }
 
-        let (created_id, persist_op) = {
-            let mut graph = self.graph.write().await;
-            match delta {
-                FactDelta::AssertFact(new_fact) => {
-                    let id = graph.apply_delta(FactDelta::AssertFact(new_fact))?;
-                    let op = id
-                        .as_deref()
-                        .and_then(|fact_id| graph.fact(fact_id).cloned())
-                        .map_or(PersistOp::None, |fact| PersistOp::Insert(Box::new(fact)));
-                    (id, op)
-                }
-                FactDelta::SupersedeFact {
-                    old_fact_id,
+        let mut graph = self.graph.write().await;
+        if !matches!(
+            delta,
+            FactDelta::AssertFact(_)
+                | FactDelta::SupersedeFact { .. }
+                | FactDelta::ResolveFact { .. }
+                | FactDelta::SetEntityStatus { .. }
+                | FactDelta::RevealSecret { .. }
+        ) {
+            return graph.apply_delta(delta);
+        }
+
+        let mut staged = graph.clone();
+        let (created_id, persist_op) = match delta {
+            FactDelta::AssertFact(new_fact) => {
+                let id = staged.apply_delta(FactDelta::AssertFact(new_fact))?;
+                let op = id
+                    .as_deref()
+                    .and_then(|fact_id| staged.fact(fact_id).cloned())
+                    .map_or(PersistOp::None, |fact| PersistOp::Insert(Box::new(fact)));
+                (id, op)
+            }
+            FactDelta::SupersedeFact {
+                old_fact_id,
+                new_fact,
+                world_min,
+            } => {
+                let id = staged.apply_delta(FactDelta::SupersedeFact {
+                    old_fact_id: old_fact_id.clone(),
                     new_fact,
                     world_min,
-                } => {
-                    let id = graph.apply_delta(FactDelta::SupersedeFact {
-                        old_fact_id: old_fact_id.clone(),
-                        new_fact,
+                })?;
+                let op = id
+                    .as_deref()
+                    .and_then(|fact_id| staged.fact(fact_id).cloned())
+                    .map_or(PersistOp::None, |fact| PersistOp::Supersede {
+                        old_id: old_fact_id,
+                        new_fact: Box::new(fact),
                         world_min,
-                    })?;
-                    let op = id
-                        .as_deref()
-                        .and_then(|fact_id| graph.fact(fact_id).cloned())
-                        .map_or(PersistOp::None, |fact| PersistOp::Supersede {
-                            old_id: old_fact_id,
-                            new_fact: Box::new(fact),
-                            world_min,
-                        });
-                    (id, op)
-                }
-                FactDelta::ResolveFact {
-                    fact_id,
+                    });
+                (id, op)
+            }
+            FactDelta::ResolveFact {
+                fact_id,
+                world_min,
+                resolution_note,
+            } => {
+                let note_id = staged.apply_delta(FactDelta::ResolveFact {
+                    fact_id: fact_id.clone(),
                     world_min,
                     resolution_note,
-                } => {
-                    let note_id = graph.apply_delta(FactDelta::ResolveFact {
-                        fact_id: fact_id.clone(),
+                })?;
+                let note = note_id
+                    .as_deref()
+                    .and_then(|id| staged.fact(id).cloned())
+                    .map(Box::new);
+                (
+                    note_id,
+                    PersistOp::Resolve {
+                        fact_id,
                         world_min,
-                        resolution_note,
-                    })?;
-                    let note = note_id
-                        .as_deref()
-                        .and_then(|id| graph.fact(id).cloned())
-                        .map(Box::new);
-                    (
-                        note_id,
-                        PersistOp::Resolve {
-                            fact_id,
-                            world_min,
-                            note,
-                        },
-                    )
-                }
-                FactDelta::SetEntityStatus {
+                        note,
+                    },
+                )
+            }
+            FactDelta::SetEntityStatus {
+                entity_id,
+                status,
+                reason,
+                turn,
+                world_min,
+            } => {
+                let id = staged.apply_delta(FactDelta::SetEntityStatus {
                     entity_id,
                     status,
                     reason,
                     turn,
                     world_min,
-                } => {
-                    let id = graph.apply_delta(FactDelta::SetEntityStatus {
-                        entity_id,
-                        status,
-                        reason,
-                        turn,
-                        world_min,
-                    })?;
-                    let op = id
-                        .as_deref()
-                        .and_then(|fact_id| graph.fact(fact_id).cloned())
-                        .map_or(PersistOp::None, |fact| PersistOp::Insert(Box::new(fact)));
-                    (id, op)
-                }
-                FactDelta::RevealSecret {
-                    fact_id,
+                })?;
+                let op = id
+                    .as_deref()
+                    .and_then(|fact_id| staged.fact(fact_id).cloned())
+                    .map_or(PersistOp::None, |fact| PersistOp::Insert(Box::new(fact)));
+                (id, op)
+            }
+            FactDelta::RevealSecret {
+                fact_id,
+                to_entity_ids,
+                turn,
+            } => {
+                let id = staged.apply_delta(FactDelta::RevealSecret {
+                    fact_id: fact_id.clone(),
                     to_entity_ids,
                     turn,
-                } => {
-                    let id = graph.apply_delta(FactDelta::RevealSecret {
-                        fact_id: fact_id.clone(),
-                        to_entity_ids,
+                })?;
+                let op = staged
+                    .fact(&fact_id)
+                    .cloned()
+                    .map_or(PersistOp::None, |updated| PersistOp::Reveal {
+                        fact_id,
+                        updated: Box::new(updated),
                         turn,
-                    })?;
-                    let op = graph
-                        .fact(&fact_id)
-                        .cloned()
-                        .map_or(PersistOp::None, |updated| PersistOp::Reveal {
-                            fact_id,
-                            updated: Box::new(updated),
-                            turn,
-                        });
-                    (id, op)
-                }
-                other => {
-                    let id = graph.apply_delta(other)?;
-                    (id, PersistOp::None)
-                }
+                    });
+                (id, op)
+            }
+            other => {
+                let id = staged.apply_delta(other)?;
+                (id, PersistOp::None)
             }
         };
 
@@ -225,15 +235,15 @@ impl PostgresStoryMemoryAdapter {
                 note,
             } => {
                 self.db
-                    .resolve_bitemporal_fact(&self.run_id, &fact_id, world_min)
+                    .resolve_bitemporal_fact(
+                        &self.run_id,
+                        &fact_id,
+                        world_min,
+                        note.as_deref(),
+                        &self.embedding_model,
+                    )
                     .await
                     .map_err(map_story_memory_error)?;
-                if let Some(note_fact) = note {
-                    self.db
-                        .insert_bitemporal_fact(&self.run_id, &note_fact, &self.embedding_model)
-                        .await
-                        .map_err(map_story_memory_error)?;
-                }
             }
             PersistOp::Reveal {
                 fact_id,
@@ -253,15 +263,12 @@ impl PostgresStoryMemoryAdapter {
             }
         }
 
+        *graph = staged;
         Ok(created_id)
     }
 
-    async fn hydrate_dossiers_into(
-        &self,
-        graph: &mut InMemoryFactGraph,
-        query: &RetrievalQuery,
-    ) -> Result<(), MemoryError> {
-        let tiers: &[&str] = match query.audience {
+    fn dossier_lookup_targets(query: &RetrievalQuery) -> (&'static [&'static str], Vec<String>) {
+        let tiers: &'static [&'static str] = match query.audience {
             MemoryAudience::Dm | MemoryAudience::Party | MemoryAudience::Member(_) => {
                 &["party", "public"]
             }
@@ -276,22 +283,7 @@ impl PostgresStoryMemoryAdapter {
             .collect();
         entity_ids.sort();
         entity_ids.dedup();
-        for entity_id in entity_ids {
-            for tier in tiers {
-                if graph.dossier(&entity_id, tier).is_some() {
-                    continue;
-                }
-                if let Some(row) = self
-                    .db
-                    .dossier(&self.run_id, &entity_id, tier)
-                    .await
-                    .map_err(map_story_memory_error)?
-                {
-                    graph.upsert_dossier(row_to_dossier(row));
-                }
-            }
-        }
-        Ok(())
+        (tiers, entity_ids)
     }
 }
 
@@ -326,11 +318,47 @@ impl AsyncStoryMemoryStore for PostgresStoryMemoryAdapter {
                 .await
                 .map_err(map_story_memory_error)?;
 
-            let mut working_graph = self.graph.read().await.clone();
-            for fact in pg_facts {
-                if working_graph.fact(&fact.id).is_some() {
-                    continue;
+            let (tiers, entity_ids) = Self::dossier_lookup_targets(query);
+            let missing_dossier_entities: Vec<String> = {
+                let graph = self.graph.read().await;
+                let missing: Vec<String> = entity_ids
+                    .into_iter()
+                    .filter(|entity_id| {
+                        tiers
+                            .iter()
+                            .any(|tier| graph.dossier(entity_id, tier).is_none())
+                    })
+                    .collect();
+                if missing.is_empty() && pg_facts.iter().all(|fact| graph.fact(&fact.id).is_some()) {
+                    return Ok(retrieve_context(&graph, query, &cfg));
                 }
+                missing
+            };
+
+            let mut fetched_dossiers = if missing_dossier_entities.is_empty() {
+                Vec::new()
+            } else {
+                self.db
+                    .dossiers_batch(&self.run_id, &missing_dossier_entities, tiers)
+                    .await
+                    .map_err(map_story_memory_error)?
+            };
+
+            let graph = self.graph.read().await;
+            let missing_facts: Vec<CanonicalFact> = pg_facts
+                .into_iter()
+                .filter(|fact| graph.fact(&fact.id).is_none())
+                .collect();
+            fetched_dossiers.retain(|row| graph.dossier(&row.entity_id, &row.audience).is_none());
+
+            if missing_facts.is_empty() && fetched_dossiers.is_empty() {
+                return Ok(retrieve_context(&graph, query, &cfg));
+            }
+
+            let mut working_graph = graph.clone();
+            drop(graph);
+
+            for fact in missing_facts {
                 // Best-effort hydration of remote rows; invalid or duplicate rows stay skipped.
                 let _ = working_graph.assert_fact(NewFact {
                     id: Some(fact.id),
@@ -349,8 +377,9 @@ impl AsyncStoryMemoryStore for PostgresStoryMemoryAdapter {
                     embedding: fact.embedding,
                 });
             }
-            self.hydrate_dossiers_into(&mut working_graph, query)
-                .await?;
+            for row in fetched_dossiers {
+                working_graph.upsert_dossier(row_to_dossier(row));
+            }
             Ok(retrieve_context(&working_graph, query, &cfg))
         })
     }

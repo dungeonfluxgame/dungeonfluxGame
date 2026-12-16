@@ -3,35 +3,140 @@
 ## Tooling quick start
 
 Use [development/tooling.md](development/tooling.md) for the shared local commands
-(`check`, focused `test`, `fmt`, `lint`, `wasm`, `test-tools`, and `run`). Read
-`planning/coding-style.md` for mandatory verification and use the pinned
-`rust-toolchain.toml`; local helpers do not replace the lane gate or coordinator
-review. The coordinator owns integration, commits, and `CHANGELOG.md`. Product
-version impact and release steps are in [planning/versioning-policy.md](planning/versioning-policy.md).
+(`check`, focused `test`, `fmt`, `lint`, `wasm`, `test-tools`, and `run`) and
+[development/scripts/fast-dev.ps1](development/scripts/fast-dev.ps1) for fast local Windows
+iteration. Read `planning/coding-style.md` for mandatory verification and use the pinned
+`rust-toolchain.toml`; local helpers do not replace the lane gate or coordinator review. The
+coordinator owns integration, commits, and `CHANGELOG.md`. Product version impact and release steps
+are in [planning/versioning-policy.md](planning/versioning-policy.md).
 
-### Fast Local Iteration (Battle WASM, Lua Hot-Reload & Runtime Controls)
+### Fast Local Iteration (Build, Run, Zero-Recompile Lua/MCP & Testing)
 
-- **Prefer Lua (`assets/battle/` and `assets/roleplay/scripts/`) for gameplay, narrative policies, TV HUD, staging, encounters, presets, and tuning:** Saved Lua edits
-  hot-reload live in `df-battle` and `df-table` (`RoleplayLuaEngine` + `ScriptWatch`) with zero Rust compilation.
-  - **Permanent UI & Roleplay Lua Rules (owner decision):**
-    - **NEVER show persistent name tags / nameplate pills on TV stage figures** (`show_stage_nameplates = false` default, controlled via Lua `assets/roleplay/scripts/config.lua` / `ui.lua`).
-    - **All TV HUD widgets (world clock design/layout, status badges, crowd staging) and fast-iterating narrative/turn/journal/prompt policies MUST be exposed through hot-reloadable Lua APIs in `assets/roleplay/scripts/`**, never buried as hardcoded Rust constants requiring a 6-minute recompile.
-  Use `assets/battle/scripts/control.lua`
-  and `POST /mcp` (`battle_state`, `battle_config_set`, `battle_control`, `battle_combatant_add`,
-  `battle_combatant_remove`, `battle_player_control`, `battle_replays`) or `/dev/battle/config` to
-  switch maps, presets, combatants, and replays at runtime without restarting `df-battle`.
-- **Fast incremental battle WASM profile (`battle-wasm-dev`):** Local builds in `development/battle.sh`
-  default to `[profile.battle-wasm-dev]` (`opt-level = 1`, `debug = false`, `lto = false`,
-  `codegen-units = 16`, `incremental = true`) with a 4 MiB WASM shadow stack in `.cargo/config.toml`
-  (`-C link-arg=-z -C link-arg=stack-size=4194304`) so dev WASM builds never trap on the 1 MiB
-  default stack and rebuild in seconds instead of waiting on single-unit full LTO. Use
-  `DF_BATTLE_WASM_PROFILE=battle-wasm` only for release/production bundles.
-- **Consolidated local 3D maps:** All local CounterSplat/SuperSplat `.sog` levels live in the
-  gitignored/Docker-ignored folder `assets/battle/levels/` (auto-selected by `development/battle.sh`).
+#### 1. Fast Compile Paths
+
+- **Linker & WASM stack (`.cargo/config.toml`):** Windows targets link with `rust-lld`, and
+  `wasm32-unknown-unknown` sets a 4 MiB shadow stack (`-C link-arg=-z -C link-arg=stack-size=4194304`)
+  so non-LTO dev WASM builds never trap on the 1 MiB default stack.
+- **Fast local profiles (`Cargo.toml`):**
+  - `--profile dev-fast`: native iteration (`opt-level = 1`, `debug = false`, `lto = false`,
+    `codegen-units = 256`, `incremental = true`) — skips Windows `.pdb` bloat and links rapidly.
+  - `--profile playground-wasm-dev`: fast incremental WASM for `df-playground` / `df-account-app`
+    (inherits `battle-wasm-dev`).
+  - `--profile battle-wasm-dev`: default local profile in `development/battle.sh` (`opt-level = 1`,
+    `debug = false`, `lto = false`, `codegen-units = 16`, `incremental = true`). Use
+    `DF_BATTLE_WASM_PROFILE=battle-wasm` only for release/production bundles.
+- **Single-crate type-check without linking:** Prefer `cargo check -p <crate>` (e.g.,
+  `cargo check -p df-table-host -p df-roleplay-script`) while iterating on Rust types.
+- **Fast dev helper (`development/scripts/fast-dev.ps1`, PowerShell 5.1):**
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File development\scripts\fast-dev.ps1 -Task check-host
+  powershell -NoProfile -ExecutionPolicy Bypass -File development\scripts\fast-dev.ps1 -Task check-wasm
+  powershell -NoProfile -ExecutionPolicy Bypass -File development\scripts\fast-dev.ps1 -Task build-table -Deploy
+  powershell -NoProfile -ExecutionPolicy Bypass -File development\scripts\fast-dev.ps1 -Task build-playground-wasm
+  powershell -NoProfile -ExecutionPolicy Bypass -File development\scripts\fast-dev.ps1 -Task test-lua
+  powershell -NoProfile -ExecutionPolicy Bypass -File development\scripts\fast-dev.ps1 -Task test-fast
+  powershell -NoProfile -ExecutionPolicy Bypass -File development\scripts\fast-dev.ps1 -Task prune
+  ```
+  - `-Deploy` on `build-table` copies `<target>\dev-fast\df-table.exe` to
+    `artifacts\runtime\df-table.exe`.
+  - `build-playground-wasm` outputs `wasm-bindgen --target web --no-typescript` into
+    `artifacts/playground/pkg` (default `--package` dir of `df-table`; override with `-OutDir`).
+  - **Low-disk safety:** Add `-LowDisk` to set `CARGO_INCREMENTAL=0` and build in a disposable
+    `CARGO_TARGET_DIR` under `artifacts\tmp\fast-dev\` that is automatically deleted on exit.
+
+#### 2. Running Locally
+
 - **Default local AI backends = Codex CLI (NEVER paid OpenAI API):** Always run `df-table` with
   `DF_TEXT_BACKEND=codex`, `DF_IMAGERY_BACKEND=codex-cli`, `DF_TEXT_CODEX_EXECUTABLE`,
   `DF_IMAGERY_CODEX_EXECUTABLE`, and dedicated config-free `CODEX_HOME` (configured as defaults in
-  `.env`). Never override `DF_IMAGERY_BACKEND=openai` or route local dev chat through `OPENAI_API_KEY`.
+  `.env`). Never override `DF_IMAGERY_BACKEND=openai` or route local dev chat through
+  `OPENAI_API_KEY`.
+- **Start `df-table` (PowerShell 5.1):**
+  ```powershell
+  # Load non-OpenAI defaults from .env if needed, then enforce Codex CLI and Roleplay Lua
+  $env:DF_TEXT_BACKEND = "codex"
+  $env:DF_IMAGERY_BACKEND = "codex-cli"
+  $env:DF_TEXT_CODEX_EXECUTABLE = if ($env:DF_TEXT_CODEX_EXECUTABLE) { $env:DF_TEXT_CODEX_EXECUTABLE } else { "codex" }
+  $env:DF_IMAGERY_CODEX_EXECUTABLE = if ($env:DF_IMAGERY_CODEX_EXECUTABLE) { $env:DF_IMAGERY_CODEX_EXECUTABLE } else { "codex" }
+  $env:CODEX_HOME = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE ".codex-df" }
+  Remove-Item Env:OPENAI_API_KEY -ErrorAction SilentlyContinue
+
+  $env:DF_ROLEPLAY_LUA = "true"
+  $env:DF_ROLEPLAY_SCRIPTS_DIR = "assets/roleplay/scripts"
+  $env:DF_SRD_MANIFEST = "content/srd-5.2.1/manifest.json"
+
+  .\artifacts\runtime\df-table.exe serve --port 7878 --players 7879
+  ```
+  - Loopback dev/TV/Playground: `http://127.0.0.1:7878/playground` and `http://127.0.0.1:7878/tv`.
+  - LAN phones: `http://<LAN-IP>:7879/play` (QR approval at `http://127.0.0.1:7878/playground/phone-link`).
+- **Start `df-battle` (3D tactical combat):**
+  - All local CounterSplat/SuperSplat `.sog` levels live in the gitignored/Docker-ignored folder
+    `assets/battle/levels/` (auto-selected by `development/battle.sh`).
+  - Standalone battle host (port `7890`): `bash development/battle.sh run` (or `build` / `serve`).
+  - Full 1-6 player combined stack (`df-battle` + `df-table` + same-origin `/battle` proxy + 6
+    starter heroes): `powershell -NoProfile -ExecutionPolicy Bypass -File development\start-playtest.ps1`.
+
+#### 3. Zero-Recompile Runtime Iteration (Lua CRUD, Toggles & MCP)
+
+- **Prefer Lua (`assets/battle/` and `assets/roleplay/scripts/`) for gameplay, narrative policies,
+  TV HUD, staging, encounters, presets, and tuning:** Saved Lua edits hot-reload live in
+  `df-battle` and `df-table` (`RoleplayLuaEngine` + `ScriptWatch`) with zero Rust compilation.
+  - **Permanent UI & Roleplay Lua Rules (owner decision):**
+    - **NEVER show persistent name tags / nameplate pills on TV stage figures**
+      (`show_stage_nameplates = false` default, controlled via Lua
+      `assets/roleplay/scripts/config.lua` / `ui.lua`).
+    - **All TV HUD widgets (world clock design/layout, status badges, crowd staging) and
+      fast-iterating narrative/turn/journal/prompt policies MUST be exposed through hot-reloadable
+      Lua APIs in `assets/roleplay/scripts/`**, never buried as hardcoded Rust constants requiring
+      a 6-minute recompile.
+- **Dev-mode HTTP endpoints on `df-table` (`http://127.0.0.1:7878`, loopback `dev-surfaces`):**
+  - `GET /dev/roleplay/lua/status` — live health, loaded script list, and reload count/status.
+  - `POST /dev/roleplay/lua/reload` — force immediate hot-reload of `assets/roleplay/scripts/`.
+  - `GET /dev/roleplay/lua/ui` — read merged live `UiPatchDocument` (`?surface=tv|phone|both`).
+  - `POST /dev/roleplay/lua/ui/crud` — apply live `UiCrudRequest` overlay mutations (blocks,
+    overrides, CSS vars, styles, selectors, `clear_all`).
+  - `GET /dev/roleplay/lua/scripts` — list top-level `.lua` scripts in the root-jailed directory.
+  - `GET|PUT|DELETE /dev/roleplay/lua/scripts/{name}` — read, atomically write, or delete a
+    non-core `.lua` script (`director.lua` cannot be deleted); writes and deletes hot-reload
+    immediately and **atomically roll back** on syntax or VM load errors.
+  - `GET /dev/playground/toggles` — list built-in and custom toggles synced with live controls.
+  - `POST /dev/playground/toggles/set` — flip a toggle (`{"key":"...","enabled":true}`) through the
+    same live-wiring path as MCP.
+- **JSON-RPC 2.0 MCP tools (`POST /mcp`):**
+  - **On `df-table`:**
+    - Roleplay Lua CRUD & UI: `roleplay_lua_status`, `roleplay_lua_list`, `roleplay_lua_read`,
+      `roleplay_lua_write`, `roleplay_lua_delete`, `roleplay_lua_reload`, `roleplay_lua_ui_crud`
+      (same root-jailed atomic rollback guarantees as the HTTP routes).
+    - Runtime toggles CRUD: `toggle_list`, `toggle_get`, `toggle_create`, `toggle_update`,
+      `toggle_delete`.
+    - Structured log inspection: `logs_query` (filter by `subsystem`, `level`, `limit`).
+  - **On `df-battle` (`assets/battle/scripts/control.lua`, `/dev/battle/config`, and `POST /mcp`):**
+    - Battle Lua CRUD: `battle_lua_list`, `battle_lua_read`, `battle_lua_write`,
+      `battle_lua_delete`.
+    - Live battle runtime controls: `battle_state`, `battle_config_set`, `battle_control`,
+      `battle_combatant_add`, `battle_combatant_remove`, `battle_player_control`, `battle_replays`
+      to switch maps, presets, combatants, and replays without restarting `df-battle`.
+- **Uniform structured audit logging:** Mutating Lua, MCP, and Toggle actions emit uniform
+  `ROLEPLAY_LUA`, `MCP`, and `TOGGLE` log entries through the shared observability sink (queryable
+  live via `logs_query`).
+- **Playground Studio Toolbar (`/playground`, enabled under default `studio` feature):**
+  - `Stage` group: `Transition` (`Cut` / `Fade` / `Wipe`) and `Zoom` (`Model` / `Pixels`).
+  - `View` / TV stage preview: `16:9` aspect-locked `720p` / `1080p` TV framing controls.
+  - `Runtime` group: `Reload Lua` button (`POST /dev/roleplay/lua/reload`), `Toggles` runtime
+    drawer (`GET /dev/playground/toggles` + `POST /dev/playground/toggles/set`), and live status
+    pill.
+
+#### 4. Testing Matrix
+
+| Scope | Command |
+| --- | --- |
+| Lua suites (roleplay + battle) | `cargo test -p df-roleplay-script` ; `cargo test -p df-battle-script lua_tests` |
+| Fast focused native suite | `powershell -NoProfile -ExecutionPolicy Bypass -File development\scripts\fast-dev.ps1 -Task test-fast` |
+| Native targeted tests (manual) | `cargo test -p df-campaign-wire` ; `cargo test -p df-playground --lib motion_style_tests` ; `cargo test -p df-playground --lib controls_tests` ; `cargo test -p df-playground --lib recipient` ; `cargo test -p df-table-host --lib mcp_tests` ; `cargo test -p df-table-host --lib lua_runtime_tests` |
+| WASM check (default `studio` + browser crates) | `cargo check -p df-playground -p df-battlefield -p df-account-app --target wasm32-unknown-unknown` |
+| WASM & host release-feature parity | `cargo check -p df-playground --no-default-features --target wasm32-unknown-unknown` ; `cargo check -p df-table-host --no-default-features` |
+| Formatting (`rustfmt.toml`) | `cargo fmt --all -- --check` |
+| Lint (`clippy`, warnings denied) | `cargo clippy -p df-table-host -p df-roleplay-script -p df-playground --all-targets -- -D warnings` ; `cargo clippy -p df-playground --target wasm32-unknown-unknown --all-targets -- -D warnings` |
 
 ### Mandatory SemVer, Pre-Commit Hook & Docker CI/CD
 

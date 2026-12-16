@@ -15,7 +15,9 @@ use web_sys::{Document, Element};
 use super::sound::VOLUME_ACTION;
 use super::state::{App, try_with_app};
 use crate::audio;
-use crate::controls::{Controls, Device, FIXTURE_STATUS_KEY, Switch};
+use crate::controls::{
+    Controls, Device, FIXTURE_STATUS_KEY, StageResolution, Switch, TransitionStyle, ZoomLimit,
+};
 use crate::copy::{ReadingPace, STATUS_KEYS};
 use crate::dom::{append, element, now_ms, option, select, text_element};
 use crate::media::AudioState;
@@ -192,6 +194,182 @@ fn view_segment(document: &Document, app: &App) -> Result<Element, JsValue> {
     group(document, "View", &[segment(document, None, &options)?])
 }
 
+fn transition_label(style: TransitionStyle) -> &'static str {
+    match style {
+        TransitionStyle::Cut => "Cut",
+        TransitionStyle::Fade => "Fade",
+        TransitionStyle::Wipe => "Wipe",
+    }
+}
+
+fn zoom_label(limit: ZoomLimit) -> &'static str {
+    match limit {
+        ZoomLimit::Model => "Model",
+        ZoomLimit::Pixels => "Pixels",
+    }
+}
+
+/// Stage camera & scene-transition controls: scene transition style and camera zoom ceiling.
+fn stage_group(document: &Document, app: &App) -> Result<Element, JsValue> {
+    let transitions = TransitionStyle::ALL.map(|style| {
+        (
+            format!("transition:{}", style.key()),
+            transition_label(style),
+            app.controls.transition.style == style,
+        )
+    });
+    let transition = element(document, "div", "studio-field")?;
+    append(
+        &transition,
+        &text_element(document, "span", "studio-sublabel", "Transition")?,
+    )?;
+    append(
+        &transition,
+        &segment(document, Some("Scene transition"), &transitions)?,
+    )?;
+
+    let zooms = ZoomLimit::ALL.map(|limit| {
+        (
+            format!("zoom:{}", limit.key()),
+            zoom_label(limit),
+            app.controls.zoom_limit == limit,
+        )
+    });
+    let zoom = element(document, "div", "studio-field")?;
+    append(
+        &zoom,
+        &text_element(document, "span", "studio-sublabel", "Zoom")?,
+    )?;
+    append(&zoom, &segment(document, Some("Camera zoom limit"), &zooms)?)?;
+
+    let aspect = switch(document, Switch::Aspect16x9, &app.controls, None)?;
+
+    let resolutions = StageResolution::ALL.map(|res| {
+        (
+            format!("resolution:{}", res.key()),
+            res.label(),
+            app.controls.stage_resolution == res,
+        )
+    });
+    let resolution_segment = segment(document, Some("Stage resolution"), &resolutions)?;
+    if !app.controls.maintain_aspect_16_9 {
+        resolution_segment.set_attribute("data-inactive", "true")?;
+        for res in StageResolution::ALL {
+            let selector = format!("[data-action=\"resolution:{}\"]", res.key());
+            if let Ok(Some(button)) = resolution_segment.query_selector(&selector) {
+                button.set_attribute("data-inactive", "true")?;
+            }
+        }
+    }
+    let resolution = element(document, "div", "studio-field")?;
+    append(
+        &resolution,
+        &text_element(document, "span", "studio-sublabel", "Resolution")?,
+    )?;
+    append(&resolution, &resolution_segment)?;
+
+    group(document, "Stage", &[transition, zoom, aspect, resolution])
+}
+
+/// Syncs the Stage controls (`transition:*`, `zoom:*`, `toggle:aspect_16_9`, and `resolution:*`)
+/// in place from `app.controls`.
+pub fn refresh_stage_controls() {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    let Some((transition_style, zoom_limit, maintain_aspect_16_9, stage_resolution)) =
+        try_with_app(|app| {
+            (
+                app.controls.transition.style,
+                app.controls.zoom_limit,
+                app.controls.maintain_aspect_16_9,
+                app.controls.stage_resolution,
+            )
+        })
+    else {
+        return;
+    };
+    for style in TransitionStyle::ALL {
+        let selector = format!("[data-action=\"transition:{}\"]", style.key());
+        if let Ok(Some(button)) = document.query_selector(&selector) {
+            let pressed = if transition_style == style { "true" } else { "false" };
+            if button.get_attribute("aria-pressed").as_deref() != Some(pressed)
+                && let Err(error) = button.set_attribute("aria-pressed", pressed)
+            {
+                page_log::note_error(ErrorSource::Draw, &crate::dom::js_message(&error));
+            }
+        }
+    }
+    for limit in ZoomLimit::ALL {
+        let selector = format!("[data-action=\"zoom:{}\"]", limit.key());
+        if let Ok(Some(button)) = document.query_selector(&selector) {
+            let pressed = if zoom_limit == limit { "true" } else { "false" };
+            if button.get_attribute("aria-pressed").as_deref() != Some(pressed)
+                && let Err(error) = button.set_attribute("aria-pressed", pressed)
+            {
+                page_log::note_error(ErrorSource::Draw, &crate::dom::js_message(&error));
+            }
+        }
+    }
+    let aspect_selector = format!("[data-action=\"toggle:{}\"]", Switch::Aspect16x9.key());
+    if let Ok(Some(button)) = document.query_selector(&aspect_selector) {
+        let pressed = if maintain_aspect_16_9 { "true" } else { "false" };
+        if button.get_attribute("aria-pressed").as_deref() != Some(pressed)
+            && let Err(error) = button.set_attribute("aria-pressed", pressed)
+        {
+            page_log::note_error(ErrorSource::Draw, &crate::dom::js_message(&error));
+        }
+    }
+    for res in StageResolution::ALL {
+        let selector = format!("[data-action=\"resolution:{}\"]", res.key());
+        if let Ok(Some(button)) = document.query_selector(&selector) {
+            let pressed = if stage_resolution == res { "true" } else { "false" };
+            if button.get_attribute("aria-pressed").as_deref() != Some(pressed)
+                && let Err(error) = button.set_attribute("aria-pressed", pressed)
+            {
+                page_log::note_error(ErrorSource::Draw, &crate::dom::js_message(&error));
+            }
+            let inactive_result = if maintain_aspect_16_9 {
+                button.remove_attribute("data-inactive")
+            } else {
+                button.set_attribute("data-inactive", "true")
+            };
+            if let Err(error) = inactive_result {
+                page_log::note_error(ErrorSource::Draw, &crate::dom::js_message(&error));
+            }
+            if let Some(parent) = button.parent_element() {
+                let parent_result = if maintain_aspect_16_9 {
+                    parent.remove_attribute("data-inactive")
+                } else {
+                    parent.set_attribute("data-inactive", "true")
+                };
+                if let Err(error) = parent_result {
+                    page_log::note_error(ErrorSource::Draw, &crate::dom::js_message(&error));
+                }
+            }
+        }
+    }
+}
+
+/// Runtime dev-host controls: Lua script hot-reload, the live runtime toggles drawer, and a
+/// compact live status pill for reload / toggle feedback.
+fn runtime_group(document: &Document) -> Result<Element, JsValue> {
+    let reload = action_button(document, "lua:reload", "Reload Lua")?;
+    let toggles = kit_toggle_button(
+        document,
+        "studio-switch",
+        "studio-switch",
+        "Toggles",
+        super::toggles::is_drawer_open(),
+        Some("toggles:drawer"),
+    )?;
+    let status = text_element(document, "span", "studio-lua-status", "")?;
+    status.set_attribute("role", "status")?;
+    status.set_attribute("aria-live", "polite")?;
+    super::toggles::apply_lua_status(&status)?;
+    group(document, "Runtime", &[reload, toggles, status])
+}
+
 /// The words a status key shows in the menu: its key in sentence case.
 fn status_label(key: &str) -> String {
     let words = key.replace('_', " ");
@@ -356,6 +534,7 @@ pub fn refresh_plate() {
     if let Err(error) = timer.set_attribute(RUNNING_ATTRIBUTE, &running.to_string()) {
         page_log::note_error(ErrorSource::Draw, &crate::dom::js_message(&error));
     }
+    refresh_stage_controls();
 }
 
 /// The plate timer's words now: the host's timer, as many milliseconds on as the page has run
@@ -408,10 +587,12 @@ pub fn toolbar(document: &Document, app: &App) -> Result<Element, JsValue> {
     )?;
     append(&bar, &scenario_field(document, app)?)?;
     append(&bar, &view_segment(document, app)?)?;
+    append(&bar, &stage_group(document, app)?)?;
     append(&bar, &simulate_group(document, app)?)?;
     append(&bar, &overlay_switches(document, app)?)?;
     append(&bar, &sound_control(document, app)?)?;
     append(&bar, &speech_switches(document, app)?)?;
+    append(&bar, &runtime_group(document)?)?;
     append(&bar, &plate_timer(document, app)?)?;
     Ok(bar)
 }

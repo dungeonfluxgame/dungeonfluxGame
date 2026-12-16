@@ -47,4 +47,4 @@ pub(super) use rpc::{
     act, outcome, player_words, refusal_words, seat_call, seat_error, seat_refused,
 };
 pub(super) use state::seat_key;
-pub(crate) use state::seat_view;
+pub(crate) use state::{seat_view, with_seat_view};

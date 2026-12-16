@@ -59,17 +59,7 @@ fn row_button(
     kind: ButtonKind,
     is_busy: bool,
 ) -> Node {
-    let mut control = el("button")
-        .class(&format!("{} btn-small", kind.class()))
-        .attr("type", "button")
-        .attr("aria-label", accessible_name)
-        .flag("disabled", is_busy)
-        .on_click(intent)
-        .text(label);
-    if is_busy {
-        control = control.attr("aria-busy", "true");
-    }
-    control.into()
+    super::small_button_named(label, &accessible_name, intent, kind, is_busy)
 }
 
 #[cfg(test)]

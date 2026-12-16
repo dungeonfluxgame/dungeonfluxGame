@@ -206,13 +206,13 @@ const DISGUISE_BADGE_DECLARATIONS: &[(&str, &str)] = &[
     ("pointer-events", "none !important"),
 ];
 
-fn apply_tv_style(
-    lua_runtime: &RoleplayLuaRuntime,
+fn push_tv_style(
+    ops: &mut Vec<UiCrudRequest>,
     id: impl Into<String>,
     selector: impl Into<String>,
     declarations: &[(&str, &str)],
 ) {
-    let _ = lua_runtime.apply_ui_crud(UiCrudRequest::CreateStyle(UiStyleRule {
+    ops.push(UiCrudRequest::CreateStyle(UiStyleRule {
         id: id.into(),
         surface: UiSurface::Tv,
         selector: selector.into(),
@@ -223,20 +223,20 @@ fn apply_tv_style(
     }));
 }
 
-fn apply_static_tv_style(lua_runtime: &RoleplayLuaRuntime, spec: &StaticTvStyleSpec) {
-    apply_tv_style(lua_runtime, spec.id, spec.selector, spec.declarations);
+fn push_static_tv_style(ops: &mut Vec<UiCrudRequest>, spec: &StaticTvStyleSpec) {
+    push_tv_style(ops, spec.id, spec.selector, spec.declarations);
 }
 
-fn delete_tv_styles(lua_runtime: &RoleplayLuaRuntime, ids: impl IntoIterator<Item = String>) {
+fn push_delete_tv_styles(ops: &mut Vec<UiCrudRequest>, ids: impl IntoIterator<Item = String>) {
     for id in ids {
-        let _ = lua_runtime.apply_ui_crud(UiCrudRequest::DeleteStyle { id });
+        ops.push(UiCrudRequest::DeleteStyle { id });
     }
 }
 
-fn purge_stale_figure_styles(lua_runtime: &RoleplayLuaRuntime, stale_keys: &[String]) {
+fn push_purge_stale_figure_styles(ops: &mut Vec<UiCrudRequest>, stale_keys: &[String]) {
     for stale_key in stale_keys {
-        delete_tv_styles(
-            lua_runtime,
+        push_delete_tv_styles(
+            ops,
             FIGURE_STYLE_PREFIXES
                 .iter()
                 .map(|prefix| format!("{prefix}{stale_key}")),
@@ -244,8 +244,8 @@ fn purge_stale_figure_styles(lua_runtime: &RoleplayLuaRuntime, stale_keys: &[Str
     }
 }
 
-fn sync_figure_tv_styles(
-    lua_runtime: &RoleplayLuaRuntime,
+fn push_figure_tv_styles(
+    ops: &mut Vec<UiCrudRequest>,
     element_id: &str,
     placement: &StagedFigurePlacement,
 ) {
@@ -277,7 +277,7 @@ fn sync_figure_tv_styles(
                 "calc(var(--z-figure-fg) + 2) !important".to_owned(),
             );
         }
-        let _ = lua_runtime.apply_ui_crud(UiCrudRequest::CreateStyle(UiStyleRule {
+        ops.push(UiCrudRequest::CreateStyle(UiStyleRule {
             id: style_id,
             surface: UiSurface::Tv,
             selector: format!(
@@ -286,22 +286,22 @@ fn sync_figure_tv_styles(
             declarations,
         }));
     } else {
-        delete_tv_styles(lua_runtime, [style_id]);
+        push_delete_tv_styles(ops, [style_id]);
     }
 
     let disguise_style_id = format!("sb_disguise_{element_id}");
     let disguise_badge_id = format!("sb_disguise_badge_{element_id}");
     if placement.disguised {
-        apply_tv_style(
-            lua_runtime,
+        push_tv_style(
+            ops,
             disguise_style_id,
             format!(
                 ".tv-stage .tv-figures .figure[data-id=\"{element_id}\"]:has(.figure-portrait) .figure-portrait"
             ),
             DISGUISE_FILTER_DECLARATIONS,
         );
-        apply_tv_style(
-            lua_runtime,
+        push_tv_style(
+            ops,
             disguise_badge_id,
             format!(
                 ".tv-stage .tv-figures .figure[data-id=\"{element_id}\"]:has(.figure-portrait)::before"
@@ -309,7 +309,7 @@ fn sync_figure_tv_styles(
             DISGUISE_BADGE_DECLARATIONS,
         );
     } else {
-        delete_tv_styles(lua_runtime, [disguise_style_id, disguise_badge_id]);
+        push_delete_tv_styles(ops, [disguise_style_id, disguise_badge_id]);
     }
 }
 
@@ -319,38 +319,42 @@ pub(super) fn sync_stage_tv_styles(
     despawned_ids: &[String],
     show_nameplates: bool,
 ) {
+    let mut ops = Vec::with_capacity(
+        despawned_ids.len() * FIGURE_STYLE_PREFIXES.len() + sanitized_figures.len() * 3 + 8,
+    );
+
     // Purge per-figure TV CSS rules for any departed/stale `sb_*` figures (`V-ART03`) and sync
     // nameplate visibility (`config.show_stage_nameplates`, default OFF) + legible silhouette
     // placeholder rules (`V-ART01`).
-    purge_stale_figure_styles(lua_runtime, despawned_ids);
+    push_purge_stale_figure_styles(&mut ops, despawned_ids);
 
     // Reserve clean bottom viewport margin (`7.5%`).
-    let _ = lua_runtime.apply_ui_crud(UiCrudRequest::SetCssVar {
+    ops.push(UiCrudRequest::SetCssVar {
         name: "--stage-fg-bottom".to_owned(),
         value: "7.5%".to_owned(),
     });
     if show_nameplates {
-        delete_tv_styles(lua_runtime, [NAMEPLATE_HIDDEN_STYLE.id.to_owned()]);
-        apply_static_tv_style(lua_runtime, &NAMEPLATE_CLEARANCE_STYLE);
+        push_delete_tv_styles(&mut ops, [NAMEPLATE_HIDDEN_STYLE.id.to_owned()]);
+        push_static_tv_style(&mut ops, &NAMEPLATE_CLEARANCE_STYLE);
     } else {
-        delete_tv_styles(
-            lua_runtime,
+        push_delete_tv_styles(
+            &mut ops,
             [
                 NAMEPLATE_CLEARANCE_STYLE.id.to_owned(),
                 PLACEHOLDER_LABEL_STYLE.id.to_owned(),
             ],
         );
-        apply_static_tv_style(lua_runtime, &NAMEPLATE_HIDDEN_STYLE);
+        push_static_tv_style(&mut ops, &NAMEPLATE_HIDDEN_STYLE);
     }
 
     // Render staged figures awaiting cutout art as a clean, legible character silhouette card
     // with an `"Art loading…"` badge and visible nameplate instead of a bare glowing orb
     // (`V-ART01`).
     for spec in PLACEHOLDER_STYLE_SPECS {
-        apply_static_tv_style(lua_runtime, spec);
+        push_static_tv_style(&mut ops, spec);
     }
     if show_nameplates {
-        apply_static_tv_style(lua_runtime, &PLACEHOLDER_LABEL_STYLE);
+        push_static_tv_style(&mut ops, &PLACEHOLDER_LABEL_STYLE);
     }
 
     // Sync per-figure height/width scaling, active-speaker z-order (`V-ART04`), and arcane
@@ -359,8 +363,44 @@ pub(super) fn sync_stage_tv_styles(
         let Some(element_id) = storybook_element_id(&placement.actor_key) else {
             continue;
         };
-        sync_figure_tv_styles(lua_runtime, element_id.as_str(), placement);
+        push_figure_tv_styles(&mut ops, element_id.as_str(), placement);
     }
+
+    lua_runtime.apply_ui_crud_batch(ops);
+}
+
+const DAYLIGHT_LIGHTING_CSS: (&str, &str) = (
+    "saturate(0.84) contrast(0.92) brightness(0.94) sepia(0.06) drop-shadow(-0.4cqw 0.2cqw 0.8cqw rgba(4, 8, 16, 0.45))",
+    "rgba(216, 228, 244, 0.04)",
+);
+
+#[must_use]
+fn scene_lighting_css_for_band(band: &str) -> (&'static str, &'static str) {
+    match band {
+        "dawn" => Some((
+            "saturate(0.86) contrast(0.93) brightness(0.92) sepia(0.12) drop-shadow(-0.4cqw 0.2cqw 0.85cqw rgba(16, 12, 24, 0.50))",
+            "rgba(248, 174, 126, 0.10)",
+        )),
+        "morning" => Some((
+            "saturate(0.88) contrast(0.93) brightness(0.95) sepia(0.08) drop-shadow(-0.35cqw 0.2cqw 0.8cqw rgba(12, 10, 18, 0.46))",
+            "rgba(252, 228, 186, 0.06)",
+        )),
+        "midday" | "afternoon" | "day" => Some(DAYLIGHT_LIGHTING_CSS),
+        "dusk" | "evening" => Some((
+            "saturate(0.90) contrast(0.95) brightness(0.86) sepia(0.18) drop-shadow(-0.5cqw 0.25cqw 0.95cqw rgba(18, 8, 12, 0.58))",
+            "rgba(228, 118, 68, 0.14)",
+        )),
+        "night" | "midnight" => Some((
+            "saturate(0.74) contrast(0.96) brightness(0.75) hue-rotate(-10deg) drop-shadow(-0.4cqw 0.25cqw 1.0cqw rgba(2, 5, 14, 0.74))",
+            "rgba(22, 40, 86, 0.22)",
+        )),
+        "indoor_fixed" => Some((
+            "saturate(0.88) contrast(0.94) brightness(0.90) sepia(0.12) drop-shadow(-0.35cqw 0.2cqw 0.85cqw rgba(12, 8, 6, 0.58))",
+            "rgba(216, 148, 72, 0.11)",
+        )),
+        _ => None,
+    }
+    .unwrap_or(DAYLIGHT_LIGHTING_CSS)
 }
 
 /// Syncs the active scene lighting band into TV CSS custom properties (`--stage-light-filter`,
@@ -380,42 +420,68 @@ pub(super) fn sync_scene_lighting_css(
     } else {
         raw_band
     };
-    let (stage_light_filter, stage_light_tint) = match effective_band {
-        "dawn" => (
-            "saturate(0.86) contrast(0.93) brightness(0.92) sepia(0.12) drop-shadow(-0.4cqw 0.2cqw 0.85cqw rgba(16, 12, 24, 0.50))",
-            "rgba(248, 174, 126, 0.10)",
-        ),
-        "morning" => (
-            "saturate(0.88) contrast(0.93) brightness(0.95) sepia(0.08) drop-shadow(-0.35cqw 0.2cqw 0.8cqw rgba(12, 10, 18, 0.46))",
-            "rgba(252, 228, 186, 0.06)",
-        ),
-        "dusk" => (
-            "saturate(0.90) contrast(0.95) brightness(0.86) sepia(0.18) drop-shadow(-0.5cqw 0.25cqw 0.95cqw rgba(18, 8, 12, 0.58))",
-            "rgba(228, 118, 68, 0.14)",
-        ),
-        "night" => (
-            "saturate(0.74) contrast(0.96) brightness(0.75) hue-rotate(-10deg) drop-shadow(-0.4cqw 0.25cqw 1.0cqw rgba(2, 5, 14, 0.74))",
-            "rgba(22, 40, 86, 0.22)",
-        ),
-        "indoor_fixed" => (
-            "saturate(0.88) contrast(0.94) brightness(0.90) sepia(0.12) drop-shadow(-0.35cqw 0.2cqw 0.85cqw rgba(12, 8, 6, 0.58))",
-            "rgba(216, 148, 72, 0.11)",
-        ),
-        _ => (
-            "saturate(0.84) contrast(0.92) brightness(0.94) sepia(0.06) drop-shadow(-0.4cqw 0.2cqw 0.8cqw rgba(4, 8, 16, 0.45))",
-            "rgba(216, 228, 244, 0.04)",
-        ),
-    };
-    let _ = lua_runtime.apply_ui_crud(UiCrudRequest::SetCssVar {
-        name: "--stage-light-filter".to_owned(),
-        value: stage_light_filter.to_owned(),
-    });
-    let _ = lua_runtime.apply_ui_crud(UiCrudRequest::SetCssVar {
-        name: "--stage-light-tint".to_owned(),
-        value: stage_light_tint.to_owned(),
-    });
-    let _ = lua_runtime.apply_ui_crud(UiCrudRequest::SetCssVar {
-        name: "--df-figure-filter".to_owned(),
-        value: "var(--stage-light-filter)".to_owned(),
-    });
+    let (stage_light_filter, stage_light_tint) = scene_lighting_css_for_band(effective_band);
+    lua_runtime.apply_ui_crud_batch(vec![
+        UiCrudRequest::SetCssVar {
+            name: "--stage-light-filter".to_owned(),
+            value: stage_light_filter.to_owned(),
+        },
+        UiCrudRequest::SetCssVar {
+            name: "--stage-light-tint".to_owned(),
+            value: stage_light_tint.to_owned(),
+        },
+        UiCrudRequest::SetCssVar {
+            name: "--df-figure-filter".to_owned(),
+            value: "var(--stage-light-filter)".to_owned(),
+        },
+    ]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DAYLIGHT_LIGHTING_CSS, scene_lighting_css_for_band};
+    use crate::narrative::story_spine::DayPeriod;
+
+    #[test]
+    fn evening_and_midnight_never_fall_through_to_daylight() {
+        assert_eq!(
+            scene_lighting_css_for_band(DayPeriod::Evening.key()),
+            scene_lighting_css_for_band(DayPeriod::Dusk.key())
+        );
+        assert_ne!(
+            scene_lighting_css_for_band(DayPeriod::Evening.key()),
+            DAYLIGHT_LIGHTING_CSS
+        );
+
+        assert_eq!(
+            scene_lighting_css_for_band(DayPeriod::Midnight.key()),
+            scene_lighting_css_for_band(DayPeriod::Night.key())
+        );
+        assert_ne!(
+            scene_lighting_css_for_band(DayPeriod::Midnight.key()),
+            DAYLIGHT_LIGHTING_CSS
+        );
+
+        assert_eq!(
+            scene_lighting_css_for_band(DayPeriod::Midday.key()),
+            DAYLIGHT_LIGHTING_CSS
+        );
+        assert_eq!(
+            scene_lighting_css_for_band(DayPeriod::Afternoon.key()),
+            DAYLIGHT_LIGHTING_CSS
+        );
+        assert_eq!(scene_lighting_css_for_band("day"), DAYLIGHT_LIGHTING_CSS);
+        assert_ne!(
+            scene_lighting_css_for_band(DayPeriod::Morning.key()),
+            DAYLIGHT_LIGHTING_CSS
+        );
+        assert_ne!(
+            scene_lighting_css_for_band(DayPeriod::Dawn.key()),
+            DAYLIGHT_LIGHTING_CSS
+        );
+        assert_ne!(
+            scene_lighting_css_for_band("indoor_fixed"),
+            DAYLIGHT_LIGHTING_CSS
+        );
+    }
 }

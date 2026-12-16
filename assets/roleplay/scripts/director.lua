@@ -12,6 +12,8 @@ local expressions = require("expressions")
 local prompts = require("prompts")
 local turn_policy = require("turn_policy")
 local journal_policy = require("journal_policy")
+local clock_policy = require("clock_policy")
+local social_voice = require("social_voice")
 
 local M = {}
 
@@ -161,10 +163,12 @@ M.compose_ui = ui.compose_ui
 --- Character expression & talking strip schedule (`assets/roleplay/scripts/expressions.lua`).
 M.plan_expressions = expressions.plan_expressions
 
---- Hot-reloadable narrative craft, turn-loop, and journal policies.
+--- Hot-reloadable narrative craft, turn-loop, journal, clock, and social voice policies.
 M.prompts = prompts
 M.evaluate_turn_policy = turn_policy.evaluate_turn_policy
 M.clue_policy = journal_policy.clue_policy
+M.eval_world_clock_policy = clock_policy.eval_world_clock_policy
+M.eval_social_voice_policy = social_voice.eval_social_voice_policy
 
 --------------------------------------------------------------------------------
 -- Host API (`rp.*` + `rp.cmd.*`) Event Director
@@ -726,33 +730,127 @@ end
 --- 7. Dialogue routing & DM direction policy (hot-reloadable in Lua).
 --- Decides whether an incoming player line should use the fast direct-NPC path,
 --- ambiguous multi-NPC group direction, or full Storyteller narration.
+---
+--- @param input table|nil `{ is_admin_override, action_kind, target_npc, target_is_present, present_npc_count, pacing_directive }`
+--- @return table `{ mode, use_direct_fast_path, is_ambiguous_group, suppress_dm_narration, clock_advance_minutes, max_speculative_npcs, max_exchange_beats }`
 function M.decide_dialogue_routing(input)
     input = util.as_table(input)
-    local policy = config.dialogue_direction or {}
-    local is_admin = input.is_admin_override == true
-    local target = type(input.target_npc) == "string" and input.target_npc or ""
-    local npc_count = tonumber(input.present_npc_count) or 0
+    local policy = util.as_table(config.dialogue_direction)
+    local action_kind = util.lower_str(util.trim(input.action_kind))
+    local is_admin = (input.is_admin_override == true) or (action_kind == "admin")
+    local target = util.trim(input.target_npc)
+    local target_present = input.target_is_present == true
+    local npc_count = util.to_non_negative_int(input.present_npc_count)
+    local pacing = util.lower_str(util.trim(input.pacing_directive))
+    local pacing_blocks_fast_path = (pacing == "inject_world_move")
+        or (pacing == "resolve_obstacle_now")
+    local configured_speculative = util.to_non_negative_int(policy.max_speculative_npcs or 2)
 
     if is_admin then
-        return { mode = "admin_storyteller", suppress_dm = false, max_exchange_beats = 1 }
-    end
-    if target ~= "" and policy.direct_npc_fast_path ~= false then
         return {
-            mode = "direct_npc_fast_path",
-            suppress_dm = policy.suppress_dm_narration_on_direct_npc ~= false,
-            clock_advance_minutes = policy.direct_npc_clock_advance_minutes or 1,
+            mode = "admin_storyteller",
+            use_direct_fast_path = false,
+            is_ambiguous_group = false,
+            suppress_dm_narration = false,
+            clock_advance_minutes = 0,
+            max_speculative_npcs = 0,
             max_exchange_beats = 1,
         }
     end
-    local min_group = policy.ambiguous_group_min_npcs or 2
+
+    if target ~= "" and target_present and (not pacing_blocks_fast_path) and policy.direct_npc_fast_path ~= false then
+        return {
+            mode = "direct_npc_fast_path",
+            use_direct_fast_path = true,
+            is_ambiguous_group = false,
+            suppress_dm_narration = policy.suppress_dm_narration_on_direct_npc ~= false,
+            clock_advance_minutes = util.to_non_negative_int(policy.direct_npc_clock_advance_minutes or 1),
+            max_speculative_npcs = 0,
+            max_exchange_beats = 1,
+        }
+    end
+
+    local min_group = util.to_non_negative_int(policy.ambiguous_group_min_npcs or 2)
     if target == "" and npc_count >= min_group then
         return {
             mode = "ambiguous_group_direction",
-            suppress_dm = false,
-            max_exchange_beats = policy.ambiguous_group_max_exchange_beats or 2,
+            use_direct_fast_path = false,
+            is_ambiguous_group = true,
+            suppress_dm_narration = false,
+            clock_advance_minutes = 0,
+            max_speculative_npcs = math.min(configured_speculative, npc_count),
+            max_exchange_beats = util.to_non_negative_int(policy.ambiguous_group_max_exchange_beats or 2),
         }
     end
-    return { mode = "storyteller_turn", suppress_dm = false, max_exchange_beats = 1 }
+
+    return {
+        mode = "storyteller_turn",
+        use_direct_fast_path = false,
+        is_ambiguous_group = false,
+        suppress_dm_narration = false,
+        clock_advance_minutes = 0,
+        max_speculative_npcs = (target == "" and npc_count > 0)
+            and math.min(configured_speculative, npc_count)
+            or 0,
+        max_exchange_beats = 1,
+    }
+end
+
+--- 8. TV presentation timing, camera grounding, and private-speech observer template policy.
+---
+--- @return table `{ dm_done_dwell_ms, dm_speaker_dwell_ms, min_player_bubble_dwell_ms, max_speech_queue_wait_ms, max_npc_sequencing_delay_ms, npc_exchange_breath_ms, grounded_speaker_zoom_percent, scenery_inspect_zoom_percent, scenery_inspect_camera_ms, private_speech_observer_template }`
+function M.eval_presentation_timing()
+    local timing = util.as_table(config.presentation_timing)
+    return {
+        dm_done_dwell_ms = util.to_non_negative_int(timing.dm_done_dwell_ms or 5000),
+        dm_speaker_dwell_ms = util.to_non_negative_int(timing.dm_speaker_dwell_ms or 2000),
+        min_player_bubble_dwell_ms = util.to_non_negative_int(timing.min_player_bubble_dwell_ms or 2400),
+        max_speech_queue_wait_ms = util.to_non_negative_int(timing.max_speech_queue_wait_ms or 45000),
+        max_npc_sequencing_delay_ms = util.to_non_negative_int(timing.max_npc_sequencing_delay_ms or 12000),
+        npc_exchange_breath_ms = util.to_non_negative_int(timing.npc_exchange_breath_ms or 300),
+        grounded_speaker_zoom_percent = util.to_non_negative_int(timing.grounded_speaker_zoom_percent or 105),
+        scenery_inspect_zoom_percent = util.to_non_negative_int(timing.scenery_inspect_zoom_percent or 104),
+        scenery_inspect_camera_ms = util.to_non_negative_int(timing.scenery_inspect_camera_ms or 2000),
+        private_speech_observer_template = util.non_empty_or(
+            timing.private_speech_observer_template,
+            "{speaker} answers quietly—only {hero} catches the words."
+        ),
+    }
+end
+
+--- 9. Resolve 3D tactical battle arena level id, encounter preset, and tabletop fallback brawl AC.
+---
+--- @param input table|nil `{ scene_key, preset_key, location_id, music_mood }`
+--- @return table `{ level_id, preset, fallback_brawl_ac }`
+function M.resolve_encounter_route(input)
+    input = util.as_table(input)
+    local routing = util.as_table(config.encounter_routing)
+    local scene_levels = util.as_table(routing.scene_levels)
+
+    local default_level_id = util.non_empty_or(routing.default_level_id, "34eb266d")
+    local default_preset = util.non_empty_or(routing.default_preset, "bandit_captain")
+    local fallback_brawl_ac = util.to_non_negative_int(routing.fallback_brawl_ac or 10)
+
+    local scene = util.trim(input.scene_key)
+    local level_id
+    if scene == "" then
+        level_id = default_level_id
+    else
+        local mapped = scene_levels[util.lower_str(scene)]
+        if util.non_empty(mapped) then
+            level_id = mapped
+        else
+            level_id = scene
+        end
+    end
+
+    local preset = util.non_empty_or(util.trim(input.preset_key), default_preset)
+
+    return {
+        level_id = level_id,
+        preset = preset,
+        fallback_brawl_ac = fallback_brawl_ac,
+    }
 end
 
 return M

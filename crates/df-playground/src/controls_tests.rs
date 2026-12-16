@@ -1,6 +1,7 @@
 use crate::controls::{
     Controls, ControlsChange, ControlsChangeReply, ControlsError, ControlsReply, Device,
-    FIXTURE_STATUS_KEY, PlateTimer, Switch, Transition, TransitionStyle, ZoomLimit,
+    FIXTURE_STATUS_KEY, PlateTimer, StageResolution, Switch, Transition, TransitionStyle,
+    ZoomLimit,
 };
 use crate::copy::ReadingPace;
 use crate::fixture::Status;
@@ -103,6 +104,8 @@ fn each_change_sets_its_own_control() {
             audio: AudioPrefs::default(),
             transition: Transition::default(),
             zoom_limit: ZoomLimit::default(),
+            maintain_aspect_16_9: false,
+            stage_resolution: StageResolution::default(),
             plate: PlateTimer::default(),
         }
     );
@@ -475,7 +478,12 @@ fn a_first_run_is_safe_nothing_that_spends_money_or_opens_a_microphone_is_on() {
         assert!(!switch.is_on(&controls), "{} starts off", switch.words());
     }
     assert!(Switch::Sound.is_on(&controls), "sound is harmless");
-    for switch in [Switch::Unavailable, Switch::Grid, Switch::Sam] {
+    for switch in [
+        Switch::Unavailable,
+        Switch::Grid,
+        Switch::Sam,
+        Switch::Aspect16x9,
+    ] {
         assert!(!switch.is_on(&controls), "{} starts off", switch.words());
     }
     assert_eq!(controls.audio.volume_percent, 80);
@@ -578,4 +586,40 @@ fn a_controls_record_written_before_the_sound_switches_reads_with_the_safe_defau
     .expect("reads");
     assert_eq!(old.audio, AudioPrefs::default());
     assert!(!old.audio.music_on);
+}
+
+#[test]
+fn stage_aspect_and_resolution_default_toggle_and_read_from_older_records() {
+    let mut controls = Controls::default();
+    assert!(!controls.maintain_aspect_16_9);
+    assert_eq!(controls.stage_resolution, StageResolution::Hd1080);
+    assert_eq!(StageResolution::Hd720.dimensions(), (1280, 720));
+    assert_eq!(StageResolution::Hd1080.dimensions(), (1920, 1080));
+    for res in StageResolution::ALL {
+        assert_eq!(StageResolution::from_key(res.key()), Some(res));
+        assert_eq!(res.key(), res.label());
+    }
+    assert_eq!(StageResolution::from_key("4k"), None);
+
+    // Selecting a resolution enables 16:9 aspect framing in one click.
+    controls
+        .apply(ControlsChange::StageResolution(StageResolution::Hd720))
+        .expect("applies");
+    assert!(controls.maintain_aspect_16_9);
+    assert_eq!(controls.stage_resolution, StageResolution::Hd720);
+
+    // Toggling 16:9 off preserves the selected resolution while unlocking aspect framing.
+    controls
+        .apply(ControlsChange::MaintainAspect16x9(false))
+        .expect("applies");
+    assert!(!controls.maintain_aspect_16_9);
+    assert_eq!(controls.stage_resolution, StageResolution::Hd720);
+
+    let old = concat!(
+        r#"{"fixture":null,"device":"both","pace":"normal","status_key":"fixture","#,
+        r#""show_unavailable":false,"show_grid":false}"#
+    );
+    let parsed: Controls = serde_json::from_str(old).expect("reads");
+    assert!(!parsed.maintain_aspect_16_9);
+    assert_eq!(parsed.stage_resolution, StageResolution::Hd1080);
 }

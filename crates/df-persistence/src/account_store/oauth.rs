@@ -111,7 +111,10 @@ fn identity_refusal(account: &AccountRecord, request: &GoogleResolution) -> Opti
         && account
             .delete_after_ms
             .is_some_and(|end| request.now_ms < end);
-    if (account.status != AccountStatus::Active && !may_reopen) || !account.is_verified {
+    if (account.status != AccountStatus::Active && !may_reopen)
+        || !account.is_verified
+        || account.is_suspended
+    {
         return Some(OAuthRefusal::AccountUnavailable);
     }
     if account.email.as_ref().map(|email| email.normalized()) != Some(request.email.normalized()) {
@@ -425,7 +428,10 @@ impl GoogleStore for PostgresAccountStore {
                 let Some(row) = account_for_id(&transaction, account).await? else {
                     return Ok(Err(OAuthRefusal::Conflict));
                 };
-                if row.status != AccountStatus::Active || row.credential_generation != generation {
+                if row.status != AccountStatus::Active
+                    || row.is_suspended
+                    || row.credential_generation != generation
+                {
                     return Ok(Err(OAuthRefusal::Conflict));
                 }
                 let password_provider = transaction

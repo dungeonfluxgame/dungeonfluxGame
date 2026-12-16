@@ -85,7 +85,7 @@ impl FootPlacementEngine {
         if self.sole.is_none() {
             self.sole = Some(sole_heights(frame.rig, frame.profile).unwrap_or((0.0, 0.0)));
         }
-        let hip_height_world_m = frame.profile.hip_height_m() * scale;
+        let hip_height_world_m = (frame.profile.hip_height_m() * scale).max(1e-4);
         let size = hip_height_world_m / FIGURE_HIP_HEIGHT_M;
         frame.profile.pose_locals(frame.rig, frame.pose, locals);
         frame.rig.world_matrices(locals, worlds);
@@ -160,8 +160,8 @@ impl FootPlacementEngine {
                     ..LegIkConfig::default()
                 },
             );
-            let (pitch, roll) = self.tilt_foot(&frame, leg, index, plan, front, dt_s, locals);
-            frame.rig.world_matrices(locals, worlds);
+            let (pitch, roll) =
+                self.tilt_foot(&frame, leg, index, plan, front, dt_s, locals, worlds);
             let ankle = placed.transform_point(worlds[leg.foot].translation());
             reports[index] = Some(FootReport {
                 target_ankle: plan.target,
@@ -192,15 +192,16 @@ impl FootPlacementEngine {
         let [Some(left_report), Some(right_report)] = reports else {
             return self.untouched(&placed, worlds, frame.terrain);
         };
-        let planted: Vec<f32> = plans
+        let (lag_sum, lag_count) = plans
             .iter()
             .filter(|plan| plan.planted)
-            .map(|plan| plan.foothold_shift.dot(front))
-            .collect();
-        let foothold_lag_m = if planted.is_empty() {
+            .fold((0.0_f32, 0_u32), |(sum, count), plan| {
+                (sum + plan.foothold_shift.dot(front), count + 1)
+            });
+        let foothold_lag_m = if lag_count == 0 {
             0.0
         } else {
-            planted.iter().sum::<f32>() / planted.len() as f32
+            lag_sum / lag_count as f32
         };
         FootPlacementReport {
             pelvis_offset_m: self.pelvis_offset_m,

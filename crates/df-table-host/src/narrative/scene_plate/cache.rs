@@ -38,18 +38,7 @@ fn next_ordinal_and_epoch() -> (u64, u64) {
 
 /// Normalizes a freeform location, POV, or lighting token into a lowercase ASCII cache segment.
 fn normalize_cache_token(raw: &str) -> String {
-    let mut out = String::new();
-    let mut prev_dash = false;
-    for ch in raw.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash && !out.is_empty() {
-            out.push('-');
-            prev_dash = true;
-        }
-    }
-    out.trim_matches('-').to_owned()
+    crate::narrative::story_spine::text_util::ascii_slug(raw, '-', None)
 }
 
 /// Derives a deterministic lighting-band token from [`WorldClock`] (`period` + optional weather)

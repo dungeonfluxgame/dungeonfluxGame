@@ -42,6 +42,20 @@ thread_local! {
     /// Each seeded throw as the server sent it, beside its tumble.
     static TUMBLED: RefCell<Vec<(DiceThrowView, DiceThrowView)>> =
         const { RefCell::new(Vec::new()) };
+    /// Finished RAF closures, dropped outside their own callback to avoid self-drop UAF in
+    /// `wasm-bindgen`.
+    static RETIRED: RefCell<Vec<Closure<dyn FnMut(f64)>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn drop_retired() {
+    let retired = RETIRED.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+    drop(retired);
+}
+
+fn retire(closure: Option<Closure<dyn FnMut(f64)>>) {
+    if let Some(closure) = closure {
+        RETIRED.with(|cell| cell.borrow_mut().push(closure));
+    }
 }
 
 /// `physics` with its tracks: a seeded throw is tumbled once with Rapier (and remembered), a throw
@@ -83,6 +97,7 @@ pub fn mount(
     delay_ms: u64,
     age_ms: u64,
 ) -> Result<Element, JsValue> {
+    drop_retired();
     let canvas: HtmlCanvasElement = document.create_element("canvas")?.dyn_into()?;
     canvas.set_class_name("kit-roll-canvas");
     canvas.set_width(CANVAS_W);
@@ -139,27 +154,34 @@ fn start_loop(
     let slot_inner = Rc::clone(&slot);
 
     let closure = Closure::wrap(Box::new(move |now_ms: f64| {
+        drop_retired();
         if !canvas.is_connected() {
-            slot_inner.borrow_mut().take();
+            retire(slot_inner.borrow_mut().take());
             return;
         }
         let elapsed = (now_ms - start_perf_ms).max(0.0);
         draw_frame(&ctx, &physics, &solids, elapsed as f32);
-        if elapsed < settle_ms + 250.0 {
-            if let Some(window) = web_sys::window()
-                && let Some(cb) = slot_inner.borrow().as_ref()
-            {
-                let _ = window.request_animation_frame(cb.as_ref().unchecked_ref());
-            }
-        } else {
-            slot_inner.borrow_mut().take();
+        let scheduled = elapsed < settle_ms + 250.0
+            && web_sys::window().is_some_and(|window| {
+                slot_inner.borrow().as_ref().is_some_and(|cb| {
+                    window
+                        .request_animation_frame(cb.as_ref().unchecked_ref())
+                        .is_ok()
+                })
+            });
+        if !scheduled {
+            retire(slot_inner.borrow_mut().take());
         }
     }) as Box<dyn FnMut(f64)>);
 
-    if let Some(window) = web_sys::window() {
-        let _ = window.request_animation_frame(closure.as_ref().unchecked_ref());
+    let scheduled = web_sys::window().is_some_and(|window| {
+        window
+            .request_animation_frame(closure.as_ref().unchecked_ref())
+            .is_ok()
+    });
+    if scheduled {
+        *slot.borrow_mut() = Some(closure);
     }
-    *slot.borrow_mut() = Some(closure);
 }
 
 struct Camera {

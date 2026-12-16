@@ -1,8 +1,9 @@
 //! Lightweight Browser Screen Wake Lock API wrapper for the 3D tactical battlefield page.
 //!
-//! Acquires `navigator.wakeLock.request("screen")` on boot, re-acquires on `visibilitychange`
-//! when the tab returns to visible, releases on `pagehide` / `beforeunload`, and degrades silently
-//! if unsupported or blocked by browser policy.
+//! Acquires `navigator.wakeLock.request("screen")` on boot, retries once on the first user
+//! gesture if blocked before user activation, re-acquires on `visibilitychange` when the tab
+//! returns to visible, releases on `pagehide` / `beforeunload`, and degrades silently if
+//! unsupported or blocked by browser policy.
 
 use std::cell::RefCell;
 
@@ -16,7 +17,9 @@ struct WakeLockState {
     enabled: bool,
     requesting: bool,
     listeners_bound: bool,
+    retried_on_gesture: bool,
     sentinel: Option<JsValue>,
+    unload_listeners: Vec<Closure<dyn FnMut(Event)>>,
 }
 
 thread_local! {
@@ -62,10 +65,36 @@ fn release_sentinel(sentinel: JsValue) {
     }
 }
 
-fn release() {
-    let held = WAKE_LOCK.with(|state| state.borrow_mut().sentinel.take());
-    if let Some(sentinel) = held {
-        release_sentinel(sentinel);
+fn bind_unload_listeners() {
+    let already_bound = WAKE_LOCK.with(|state| {
+        let mut state = state.borrow_mut();
+        if state.listeners_bound {
+            true
+        } else {
+            state.listeners_bound = true;
+            false
+        }
+    });
+    if already_bound {
+        return;
+    }
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let mut bound = Vec::with_capacity(2);
+    for event_name in ["pagehide", "beforeunload"] {
+        let on_leave = Closure::<dyn FnMut(Event)>::new(|_: Event| release());
+        if window
+            .add_event_listener_with_callback(event_name, on_leave.as_ref().unchecked_ref())
+            .is_ok()
+        {
+            bound.push(on_leave);
+        }
+    }
+    if !bound.is_empty() {
+        WAKE_LOCK.with(|state| {
+            state.borrow_mut().unload_listeners.extend(bound);
+        });
     }
 }
 
@@ -131,51 +160,45 @@ fn acquire() {
     });
 }
 
-fn bind_listeners() {
-    let already_bound = WAKE_LOCK.with(|state| {
-        let mut state = state.borrow_mut();
-        if state.listeners_bound {
-            true
-        } else {
-            state.listeners_bound = true;
-            false
-        }
-    });
-    if already_bound {
-        return;
-    }
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    if let Some(document) = window.document() {
-        let on_vis = Closure::<dyn FnMut(Event)>::new(|_: Event| {
-            if is_visible() {
-                acquire();
-            }
-        });
-        if document
-            .add_event_listener_with_callback("visibilitychange", on_vis.as_ref().unchecked_ref())
-            .is_ok()
-        {
-            on_vis.forget();
-        }
-    }
-    for event_name in ["pagehide", "beforeunload"] {
-        let on_leave = Closure::<dyn FnMut(Event)>::new(|_: Event| release());
-        if window
-            .add_event_listener_with_callback(event_name, on_leave.as_ref().unchecked_ref())
-            .is_ok()
-        {
-            on_leave.forget();
-        }
-    }
-}
-
 /// Enables automatic Screen Wake Lock management for the battlefield viewport.
 pub fn enable() {
     WAKE_LOCK.with(|state| {
         state.borrow_mut().enabled = true;
     });
-    bind_listeners();
+    bind_unload_listeners();
     acquire();
+}
+
+/// Re-acquires the Screen Wake Lock when the document becomes visible again.
+pub fn on_visibility_change() {
+    if is_visible() {
+        acquire();
+    }
+}
+
+/// Retries acquiring the Screen Wake Lock once on the first user gesture if an earlier automatic
+/// request was blocked by browser policy before user activation.
+pub fn on_user_gesture() {
+    let should_retry = WAKE_LOCK.with(|state| {
+        let mut state = state.borrow_mut();
+        if !state.enabled || state.requesting || state.retried_on_gesture {
+            return false;
+        }
+        if state.sentinel.as_ref().is_some_and(is_sentinel_active) {
+            return false;
+        }
+        state.retried_on_gesture = true;
+        true
+    });
+    if should_retry {
+        acquire();
+    }
+}
+
+/// Releases any held Screen Wake Lock sentinel cleanly.
+pub fn release() {
+    let held = WAKE_LOCK.with(|state| state.borrow_mut().sentinel.take());
+    if let Some(sentinel) = held {
+        release_sentinel(sentinel);
+    }
 }

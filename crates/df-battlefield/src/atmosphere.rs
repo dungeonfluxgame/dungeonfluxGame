@@ -262,6 +262,13 @@ pub mod gpu {
 
     const SHADER: &str = include_str!("atmosphere.wgsl");
 
+    struct CachedBindGroup {
+        copy_view: wgpu::TextureView,
+        depth_view: wgpu::TextureView,
+        fow_view: wgpu::TextureView,
+        group: wgpu::BindGroup,
+    }
+
     /// GPU stage rendering Volumetric Height Fog, League-of-Legends Fog of War, and 3D Dust Motes
     /// directly onto the linear-HDR scene buffer (`SCENE_FORMAT`) before ACES grading.
     pub struct AtmosphereStage {
@@ -271,6 +278,7 @@ pub mod gpu {
         atmo_pipeline: wgpu::RenderPipeline,
         dust_pipeline: wgpu::RenderPipeline,
         scene_copy: Option<(wgpu::Texture, wgpu::TextureView, [u32; 2])>,
+        bind_group: Option<CachedBindGroup>,
         fow_tex: wgpu::Texture,
         fow_view: wgpu::TextureView,
         fow_size: [u32; 2],
@@ -422,6 +430,7 @@ pub mod gpu {
                 atmo_pipeline,
                 dust_pipeline,
                 scene_copy: None,
+                bind_group: None,
                 fow_tex,
                 fow_view,
                 fow_size: [1, 1],
@@ -465,6 +474,7 @@ pub mod gpu {
                 let (tex, view) = create_fow_texture(device, queue, w, h, &vis.cells);
                 self.fow_tex = tex;
                 self.fow_view = view;
+                self.bind_group = None;
                 self.fow_size = [w, h];
                 self.fow_target = vis.cells.clone();
                 self.fow_smooth = vis.cells.iter().map(|&v| f32::from(v)).collect();
@@ -542,6 +552,7 @@ pub mod gpu {
                 });
                 let view = tex.create_view(&Default::default());
                 self.scene_copy = Some((tex, view, size));
+                self.bind_group = None;
             }
             let Some((copy_tex, copy_view, _)) = &self.scene_copy else {
                 return;
@@ -569,32 +580,48 @@ pub mod gpu {
             lights.pack(&mut bytes[super::ATMOSPHERE_PREFIX..]);
             queue.write_buffer(&self.uniform, 0, &bytes);
 
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("battlefield atmosphere group"),
-                layout: &self.bind_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.uniform.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(copy_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(depth),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&self.fow_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            });
+            if self.bind_group.as_ref().is_none_or(|cached| {
+                &cached.copy_view != copy_view
+                    || &cached.depth_view != depth
+                    || cached.fow_view != self.fow_view
+            }) {
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("battlefield atmosphere group"),
+                    layout: &self.bind_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.uniform.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(copy_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(depth),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(&self.fow_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                    ],
+                });
+                self.bind_group = Some(CachedBindGroup {
+                    copy_view: copy_view.clone(),
+                    depth_view: depth.clone(),
+                    fow_view: self.fow_view.clone(),
+                    group,
+                });
+            }
+            let Some(cached) = &self.bind_group else {
+                return;
+            };
+            let bind_group = &cached.group;
 
             if needs_atmo {
                 encoder.copy_texture_to_texture(
@@ -623,7 +650,7 @@ pub mod gpu {
                     multiview_mask: None,
                 });
                 pass.set_pipeline(&self.atmo_pipeline);
-                pass.set_bind_group(0, &bind_group, &[]);
+                pass.set_bind_group(0, bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }
 
@@ -645,7 +672,7 @@ pub mod gpu {
                     multiview_mask: None,
                 });
                 pass.set_pipeline(&self.dust_pipeline);
-                pass.set_bind_group(0, &bind_group, &[]);
+                pass.set_bind_group(0, bind_group, &[]);
                 let count = if self.settings.portrait {
                     3 * DUST_INSTANCE_COUNT
                 } else {

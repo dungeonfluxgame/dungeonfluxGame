@@ -110,6 +110,44 @@ impl ZoomLimit {
     }
 }
 
+/// The target display resolution used when maintaining a strict 16:9 stage aspect ratio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StageResolution {
+    Hd720,
+    #[default]
+    Hd1080,
+}
+
+impl StageResolution {
+    pub const ALL: [Self; 2] = [Self::Hd720, Self::Hd1080];
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|value| value.key() == key)
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Hd720 => "720p",
+            Self::Hd1080 => "1080p",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hd720 => "720p",
+            Self::Hd1080 => "1080p",
+        }
+    }
+
+    pub fn dimensions(self) -> (u32, u32) {
+        match self {
+            Self::Hd720 => (1280, 720),
+            Self::Hd1080 => (1920, 1080),
+        }
+    }
+}
+
 /// The style and length of the transition used the next time the scene changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -161,6 +199,12 @@ pub struct Controls {
     /// What bounds the camera's zoom.
     #[serde(default)]
     pub zoom_limit: ZoomLimit,
+    /// Whether the shared screen locks to a strict 16:9 aspect ratio at `stage_resolution`.
+    #[serde(default)]
+    pub maintain_aspect_16_9: bool,
+    /// Target display resolution used when `maintain_aspect_16_9` is enabled.
+    #[serde(default)]
+    pub stage_resolution: StageResolution,
     /// The frame watch's plate schedule, which only the host sets (no change of the page's names
     /// it), for the toolbar's plate timer.
     #[serde(default)]
@@ -380,6 +424,8 @@ impl Default for Controls {
             audio: AudioPrefs::default(),
             transition: Transition::default(),
             zoom_limit: ZoomLimit::default(),
+            maintain_aspect_16_9: false,
+            stage_resolution: StageResolution::default(),
             plate: PlateTimer::default(),
         }
     }
@@ -463,6 +509,11 @@ pub enum ControlsChange {
     TransitionMs(u64),
     /// Sets what bounds the camera's zoom.
     ZoomLimit(ZoomLimit),
+    /// Locks or unlocks the shared screen's strict 16:9 aspect ratio framing.
+    #[serde(rename = "maintain_aspect_16_9")]
+    MaintainAspect16x9(bool),
+    /// Selects the target 16:9 stage resolution (`720p` or `1080p`) and enables 16:9 framing.
+    StageResolution(StageResolution),
 }
 
 /// Why a change was refused.
@@ -508,10 +559,11 @@ pub enum Switch {
     Music,
     Tts,
     Stt,
+    Aspect16x9,
 }
 
 impl Switch {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Unavailable,
         Self::Grid,
         Self::Sam,
@@ -519,6 +571,7 @@ impl Switch {
         Self::Music,
         Self::Tts,
         Self::Stt,
+        Self::Aspect16x9,
     ];
 
     pub fn from_key(key: &str) -> Option<Self> {
@@ -535,6 +588,7 @@ impl Switch {
             Self::Music => "music",
             Self::Tts => "tts",
             Self::Stt => "stt",
+            Self::Aspect16x9 => "aspect_16_9",
         }
     }
 
@@ -548,6 +602,7 @@ impl Switch {
             Self::Music => "Music",
             Self::Tts => "TTS",
             Self::Stt => "STT",
+            Self::Aspect16x9 => "16:9",
         }
     }
 
@@ -561,6 +616,7 @@ impl Switch {
             Self::Music => controls.audio.music_on,
             Self::Tts => controls.tts_on,
             Self::Stt => controls.stt_on,
+            Self::Aspect16x9 => controls.maintain_aspect_16_9,
         }
     }
 
@@ -575,6 +631,7 @@ impl Switch {
             Self::Music => ControlsChange::Music(on),
             Self::Tts => ControlsChange::Tts(on),
             Self::Stt => ControlsChange::Stt(on),
+            Self::Aspect16x9 => ControlsChange::MaintainAspect16x9(on),
         }
     }
 }
@@ -623,6 +680,11 @@ impl Controls {
                 self.transition.duration_ms = ms;
             }
             ControlsChange::ZoomLimit(limit) => self.zoom_limit = limit,
+            ControlsChange::MaintainAspect16x9(on) => self.maintain_aspect_16_9 = on,
+            ControlsChange::StageResolution(resolution) => {
+                self.stage_resolution = resolution;
+                self.maintain_aspect_16_9 = true;
+            }
         }
         Ok(())
     }

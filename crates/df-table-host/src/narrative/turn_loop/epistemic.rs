@@ -1,7 +1,7 @@
 //! Epistemically isolated Pass-2 NPC dialogue schema, parsing, fact assembly, grounded asks,
 //! clue reconciliation, and fail-closed fallback helpers.
 
-use crate::narrative::engine_v2::build_safe_fallback_for_npc;
+use crate::narrative::engine_v2::{Pass2NpcContextInput, build_safe_fallback_for_npc};
 use crate::narrative::story_spine::{
     MAXIMUM_NPC_MEMORY_ACTIONS, StorySpineState, select_npc_participated_actions,
 };
@@ -17,18 +17,22 @@ use df_playground::seat::wire::SuggestedLine;
 use df_providers::{has_v3_audio_tags, strip_v3_audio_tags};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::NEXT_TURN_OPERATION;
+use super::card_history::attach_previous_suggested_labels;
 use super::clues::{MAXIMUM_NPC_KNOWS, MAXIMUM_NPC_WITNESSED_BEATS};
 use super::facts::PartyHeroSnapshot;
+use super::inventory_spells::attach_timed_spell_facts;
 use super::lua_policy::npc_dialogue_instructions_with_lua_policy;
 use super::prompts::{DEFAULT_SPEAKER, NPC_DIALOGUE_OUTPUT_NAME, TURN_SCOPE};
 use super::schema::{
     NpcEmotionShiftDraft, NpcSpeech, SceneNpc, SeatAskDraft, StoryLeadUpdate, StorytellerTurn,
     TurnParseError, emotion_shift_schema, suggested_actions_schema,
 };
+use super::v2_bridge::enrich_pass2_facts_from_v2;
+use super::{DmLoopState, NEXT_TURN_OPERATION};
 
 /// Closed-schema classification emitted by Pass 2 indicating whether `current_action` requires
 /// authoritative Storyteller (Pass 1) adjudication rather than a pure NPC fast-path reply.
@@ -82,9 +86,15 @@ pub(in crate::narrative) struct NpcDialogueReply {
     pub(in crate::narrative) disclosed_clue_detail: Option<String>,
 }
 
+static NPC_DIALOGUE_SCHEMA: LazyLock<Value> = LazyLock::new(build_npc_dialogue_schema);
+
 /// Strict closed JSON schema for the dedicated epistemic NPC dialogue pass (`ALPHA-069`,
 /// `ALPHA-114`, `ALPHA-139`).
 pub(in crate::narrative) fn npc_dialogue_schema() -> Value {
+    NPC_DIALOGUE_SCHEMA.clone()
+}
+
+fn build_npc_dialogue_schema() -> Value {
     let deliveries: Vec<&str> = VoiceDelivery::ALL.iter().map(|d| d.as_str()).collect();
     json!({
         "type": "object",
@@ -198,7 +208,7 @@ pub(in crate::narrative) fn parse_npc_dialogue_reply(
 /// Forwards Pass 1's proposed `lead_update` (or legacy `story_lead_update`) into Pass 2's facts
 /// as `proposed_clue_from_pass1` so Pass 2 can verify via closed schema whether the NPC actually
 /// disclosed it aloud (`V-DM03`, `V-DM05`, `H02`).
-pub(super) fn attach_proposed_clue_from_pass1(
+fn attach_proposed_clue_from_pass1(
     npc_facts: &mut Value,
     lead_update: Option<&StoryLeadUpdate>,
     legacy_lead: Option<&str>,
@@ -823,6 +833,78 @@ pub(in crate::narrative) fn build_npc_epistemic_facts_with_spine(
         }
     }
     (facts, witnessed_count)
+}
+
+/// Inputs for [`build_enriched_pass2_npc_facts`], unifying Pass-2 epistemic fact construction,
+/// prior card history, active timed spells, Narrative Engine v2 context enrichment, and optional
+/// Pass-1 clue forwarding across fast-path, normal turns, post-roll beats, and NPC exchanges.
+pub(super) struct EnrichedPass2FactsInput<'a> {
+    pub(super) state: &'a DmLoopState,
+    pub(super) npc: &'a NpcSpeech,
+    pub(super) place_id: &'a str,
+    pub(super) room_blueprint: Option<&'a RoomBlueprint>,
+    pub(super) room_state: Option<&'a RoomState>,
+    pub(super) party: &'a [PartyHeroSnapshot],
+    pub(super) spine: Option<&'a StorySpineState>,
+    pub(super) action_actor: &'a str,
+    pub(super) action_kind: &'a str,
+    pub(super) action_text: &'a str,
+    pub(super) action_target: Option<&'a str>,
+    pub(super) pass1_narration: &'a str,
+    pub(super) beat_intent: Option<&'a NpcBeatIntent>,
+    pub(super) lead_update: Option<&'a StoryLeadUpdate>,
+    pub(super) story_lead_update: Option<&'a str>,
+}
+
+/// Builds the full epistemically isolated Pass-2 NPC `facts` payload (base room/witnessed facts,
+/// recent suggested card labels, active timed spells, v2 `EntityCard`/beliefs/dossiers, and
+/// optional Pass-1 proposed clue). Returns `(npc_facts, witnessed_count)`.
+pub(super) fn build_enriched_pass2_npc_facts(
+    app: &AppState,
+    input: &EnrichedPass2FactsInput<'_>,
+) -> (Value, usize) {
+    let (mut npc_facts, witnessed_count) = build_npc_epistemic_facts_with_spine(
+        &NpcEpistemicContext {
+            npc: input.npc,
+            current_place_id: input.place_id,
+            place_name: &input.state.current_location,
+            room_blueprint: input.room_blueprint,
+            room_state: input.room_state,
+            scene_npcs: &input.state.scene_npcs,
+            party: input.party,
+            witnessed_beats: &input.state.witnessed_beats,
+            current_action_actor: input.action_actor,
+            current_action_kind: input.action_kind,
+            current_action_text: input.action_text,
+            current_action_target: input.action_target,
+        },
+        input.spine,
+    );
+    attach_previous_suggested_labels(&mut npc_facts, &input.state.adventure_title, input.place_id);
+    attach_timed_spell_facts(
+        &mut npc_facts,
+        &input.state.active_timed_spells,
+        input.spine.map(|s| s.world_clock.total_minutes()),
+    );
+    enrich_pass2_facts_from_v2(
+        app,
+        &mut npc_facts,
+        &Pass2NpcContextInput {
+            speaker_id_or_name: &input.npc.speaker,
+            place_id: input.place_id,
+            place_name: &input.state.current_location,
+            pass1_narration: input.pass1_narration,
+            beat_intent: input.beat_intent,
+            room_blueprint: input.room_blueprint,
+            room_state: input.room_state,
+            current_action_actor: input.action_actor,
+            current_action_kind: input.action_kind,
+            current_action_text: input.action_text,
+            extra_legitimate_knowledge: &input.npc.npc_knows,
+        },
+    );
+    attach_proposed_clue_from_pass1(&mut npc_facts, input.lead_update, input.story_lead_update);
+    (npc_facts, witnessed_count)
 }
 
 /// Runs a bounded, epistemically isolated NPC-only dialogue request through `TextRuntime::ask`

@@ -401,9 +401,9 @@ impl SeatMachine {
         true
     }
 
-    /// Applies `event`; `false` when the current state does not take it.
+    /// Applies `event`; `false` when the current state does not take it or nothing changed.
     pub fn apply(&mut self, event: SeatEvent) -> bool {
-        let state = self.state.clone();
+        let state = std::mem::replace(&mut self.state, SeatState::Room);
         match (state, event) {
             (SeatState::Room, SeatEvent::RoomLoaded(room)) => {
                 let closed = room.state == RoomState::Closed;
@@ -413,7 +413,8 @@ impl SeatMachine {
                 }
                 true
             }
-            (_, SeatEvent::RoomLoaded(room)) => {
+            (state, SeatEvent::RoomLoaded(room)) => {
+                self.state = state;
                 self.room = Some(room);
                 true
             }
@@ -431,9 +432,10 @@ impl SeatMachine {
                 self.switching_hero = true;
                 self.go(SeatState::ChooseHero { seat, heroes: None })
             }
-            (SeatState::ChooseHero { .. }, SeatEvent::Back)
+            (state @ SeatState::ChooseHero { .. }, SeatEvent::Back)
                 if self.hero_panel != HeroPickerPanel::Browse =>
             {
+                self.state = state;
                 self.problem = None;
                 self.hero_panel = HeroPickerPanel::Browse;
                 true
@@ -447,23 +449,29 @@ impl SeatMachine {
             }
             (
                 SeatState::ChooseHero {
+                    seat,
                     heroes: Some(heroes),
-                    ..
                 },
                 SeatEvent::OpenHeroManage(hero_id),
             ) if heroes.iter().any(|hero| hero.id == hero_id) => {
+                self.state = SeatState::ChooseHero {
+                    seat,
+                    heroes: Some(heroes),
+                };
                 self.problem = None;
                 self.hero_panel = HeroPickerPanel::Manage(hero_id);
                 true
             }
-            (SeatState::ChooseHero { .. }, SeatEvent::OpenHeroImport) => {
+            (state @ SeatState::ChooseHero { .. }, SeatEvent::OpenHeroImport) => {
+                self.state = state;
                 self.problem = None;
                 self.hero_panel = HeroPickerPanel::Import;
                 true
             }
-            (SeatState::ChooseHero { .. }, SeatEvent::CloseHeroPanel)
+            (state @ SeatState::ChooseHero { .. }, SeatEvent::CloseHeroPanel)
                 if self.hero_panel != HeroPickerPanel::Browse =>
             {
+                self.state = state;
                 self.problem = None;
                 self.hero_panel = HeroPickerPanel::Browse;
                 true
@@ -476,8 +484,8 @@ impl SeatMachine {
                 self.switching_hero = true;
                 self.go(SeatState::ChooseHero { seat, heroes: None })
             }
-            (state, SeatEvent::JoinAnswered(status)) => self.joined(&state, status),
-            (state, SeatEvent::Refused { kind, message }) => self.refused(&state, kind, message),
+            (state, SeatEvent::JoinAnswered(status)) => self.joined(state, status),
+            (state, SeatEvent::Refused { kind, message }) => self.refused(state, kind, message),
             (SeatState::ChooseHero { seat, .. }, SeatEvent::HeroesLoaded(heroes)) => {
                 if let HeroPickerPanel::Manage(hero_id) = self.hero_panel
                     && !heroes.iter().any(|hero| hero.id == hero_id)
@@ -489,8 +497,9 @@ impl SeatMachine {
                     heroes: Some(heroes),
                 })
             }
-            (SeatState::ChooseHero { .. }, SeatEvent::HeroChosen(seat)) => {
+            (state @ SeatState::ChooseHero { .. }, SeatEvent::HeroChosen(seat)) => {
                 if seat.hero.is_none() {
+                    self.state = state;
                     return false;
                 }
                 self.switching_hero = false;
@@ -503,7 +512,7 @@ impl SeatMachine {
                 seat.hero_locked = false;
                 self.go(SeatState::Creation { seat })
             }
-            (SeatState::ChooseHero { mut seat, .. }, SeatEvent::ViewLoaded(view)) => {
+            (SeatState::ChooseHero { mut seat, heroes }, SeatEvent::ViewLoaded(view)) => {
                 self.is_host = view.is_host;
                 let own_hero = view
                     .players
@@ -521,18 +530,26 @@ impl SeatMachine {
                         seat,
                         view: Some(view),
                     };
+                    true
                 } else {
+                    let unchanged = self.table.as_deref() == Some(view.as_ref());
+                    self.state = SeatState::ChooseHero { seat, heroes };
+                    if unchanged {
+                        return false;
+                    }
                     self.table = Some(view);
+                    true
                 }
-                true
             }
-            (_, SeatEvent::ShowSettings(shown)) => {
+            (state, SeatEvent::ShowSettings(shown)) => {
+                self.state = state;
                 self.settings = shown;
                 true
             }
             (
                 SeatState::Seated {
-                    view: Some(view), ..
+                    seat,
+                    view: Some(view),
                 },
                 SeatEvent::InspectHero(hero_id),
             ) if view.stage != wire::TableStage::Playing
@@ -542,26 +559,46 @@ impl SeatMachine {
                     .iter()
                     .any(|profile| profile.hero_id == hero_id) =>
             {
+                self.state = SeatState::Seated {
+                    seat,
+                    view: Some(view),
+                };
                 self.inspecting_hero = Some(hero_id);
                 true
             }
-            (SeatState::Seated { .. }, SeatEvent::AskConfirm(kind)) => {
+            (state @ SeatState::Seated { .. }, SeatEvent::AskConfirm(kind)) => {
+                self.state = state;
                 self.confirm = Some(kind);
                 true
             }
-            (SeatState::Seated { .. }, SeatEvent::CancelConfirm | SeatEvent::Back)
+            (state @ SeatState::Seated { .. }, SeatEvent::CancelConfirm | SeatEvent::Back)
                 if self.confirm.is_some() =>
             {
+                self.state = state;
                 self.confirm = None;
                 true
             }
-            (SeatState::Seated { .. }, SeatEvent::CloseHeroInspect | SeatEvent::Back)
+            (state @ SeatState::Seated { .. }, SeatEvent::CloseHeroInspect | SeatEvent::Back)
                 if self.inspecting_hero.is_some() =>
             {
+                self.state = state;
                 self.inspecting_hero = None;
                 true
             }
-            (SeatState::Seated { seat, .. }, SeatEvent::ViewLoaded(view)) => {
+            (
+                SeatState::Seated {
+                    seat,
+                    view: existing,
+                },
+                SeatEvent::ViewLoaded(view),
+            ) => {
+                if existing.as_deref() == Some(view.as_ref()) {
+                    self.state = SeatState::Seated {
+                        seat,
+                        view: existing,
+                    };
+                    return false;
+                }
                 self.is_host = view.is_host;
                 let playing = view.stage == wire::TableStage::Playing || view.story.is_some();
                 if playing {
@@ -581,7 +618,7 @@ impl SeatMachine {
                 };
                 true
             }
-            (SeatState::Seated { .. }, SeatEvent::IntentAnswered(reply)) => match reply {
+            (state @ SeatState::Seated { .. }, SeatEvent::IntentAnswered(reply)) => match reply {
                 SeatIntentReply::Left => {
                     self.returning = None;
                     self.switching_hero = false;
@@ -589,15 +626,20 @@ impl SeatMachine {
                     self.go(SeatState::WhoAreYou)
                 }
                 SeatIntentReply::Declined { reason } => {
+                    self.state = state;
                     self.problem = Some(reason);
                     true
                 }
                 SeatIntentReply::Applied => {
+                    self.state = state;
                     self.problem = None;
                     true
                 }
             },
-            _ => false,
+            (state, _) => {
+                self.state = state;
+                false
+            }
         }
     }
 
@@ -633,7 +675,7 @@ impl SeatMachine {
         self.go(SeatState::ChooseHero { seat, heroes: None })
     }
 
-    fn joined(&mut self, from: &SeatState, status: JoinStatus) -> bool {
+    fn joined(&mut self, from: SeatState, status: JoinStatus) -> bool {
         let asking = matches!(
             from,
             SeatState::WhoAreYou | SeatState::Guest | SeatState::Friend
@@ -641,16 +683,19 @@ impl SeatMachine {
         let waiting = matches!(from, SeatState::AwaitingApproval { .. });
         match status {
             JoinStatus::Seated { seat } if asking || waiting => self.seated(seat),
-            JoinStatus::AwaitingApproval { request } if *from == SeatState::Friend || waiting => {
+            JoinStatus::AwaitingApproval { request } if from == SeatState::Friend || waiting => {
                 self.go(SeatState::AwaitingApproval { request })
             }
             JoinStatus::Refused if waiting => self.go(SeatState::Refused(RefusedReason::ByHost)),
             JoinStatus::NotAsked if waiting => self.go(SeatState::WhoAreYou),
-            _ => false,
+            _ => {
+                self.state = from;
+                false
+            }
         }
     }
 
-    fn refused(&mut self, from: &SeatState, kind: Option<SeatErrorKind>, message: String) -> bool {
+    fn refused(&mut self, from: SeatState, kind: Option<SeatErrorKind>, message: String) -> bool {
         match kind {
             Some(SeatErrorKind::TableClosed) => self.go(SeatState::RoomEnded),
             Some(SeatErrorKind::TableFull) => self.go(SeatState::Refused(RefusedReason::TableFull)),
@@ -678,6 +723,7 @@ impl SeatMachine {
                 self.go(SeatState::WhoAreYou)
             }
             _ => {
+                self.state = from;
                 self.problem = Some(message);
                 true
             }

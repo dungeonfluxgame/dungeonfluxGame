@@ -69,56 +69,7 @@ pub(crate) fn normalize_clue_key(text: &str) -> String {
 /// Truncates clue text to at most `max_chars` characters on a clean sentence or word boundary
 /// with `"…"`, never mid-word (`V-UI03`).
 pub(crate) fn truncate_clue_text(text: &str, max_chars: usize) -> String {
-    let trimmed = text.trim();
-    if max_chars == 0 || trimmed.is_empty() {
-        return String::new();
-    }
-    if trimmed.chars().count() <= max_chars {
-        return trimmed.to_owned();
-    }
-    let keep = max_chars.saturating_sub(1);
-    if keep == 0 {
-        return "…".to_owned();
-    }
-    let cut_byte = trimmed
-        .char_indices()
-        .nth(keep)
-        .map_or(trimmed.len(), |(idx, _)| idx);
-    let prefix = &trimmed[..cut_byte];
-
-    // Prefer a complete sentence boundary in the latter half of the budget.
-    let mut sentence_end: Option<usize> = None;
-    let mut iter = prefix.char_indices().peekable();
-    while let Some((idx, ch)) = iter.next() {
-        if matches!(ch, '.' | '!' | '?') {
-            let next_byte = idx + ch.len_utf8();
-            let followed_by_space = iter
-                .peek()
-                .is_none_or(|(_, next_ch)| next_ch.is_whitespace());
-            if followed_by_space && next_byte >= prefix.len() / 2 {
-                sentence_end = Some(next_byte);
-            }
-        }
-    }
-    if let Some(end) = sentence_end {
-        let sentence = prefix[..end].trim_end();
-        if !sentence.is_empty() && sentence.chars().count() + 2 <= max_chars {
-            return format!("{sentence} …");
-        }
-    }
-
-    // Otherwise cut cleanly at the last word boundary.
-    if let Some(last_space) = prefix.rfind(char::is_whitespace) {
-        let word_cut = prefix[..last_space].trim_end_matches(|ch: char| {
-            ch.is_whitespace() || matches!(ch, ',' | ';' | ':' | '-' | '—' | '–' | '(')
-        });
-        if !word_cut.is_empty() {
-            return format!("{word_cut}…");
-        }
-    }
-
-    // Fallback only when the entire prefix is a single unbroken token with no whitespace.
-    format!("{prefix}…")
+    crate::narrative::story_spine::text_util::truncate_sentence_or_word(text, max_chars, true)
 }
 
 /// Splits a clue description into trimmed non-empty evidence sentences/clauses.

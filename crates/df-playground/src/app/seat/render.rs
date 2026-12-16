@@ -10,10 +10,10 @@ use super::queries::in_game;
 use super::rpc::apply;
 use super::state::{
     BROWSER_HISTORY_GUARD, CODE_FIELD_ID, SEAT, SeatPage, input_by_id, set_field_value_by_id,
-    typed_name, with_seat,
+    typed_name, with_seat, with_seat_view,
 };
 use super::taps::on_tap;
-use crate::app::page::{redraw_part, render};
+use crate::app::page::{RenderedPhone, redraw_part, render_tracking};
 use crate::app::state::{ROOT_ID, log_error, with_app, with_app_mut};
 use crate::dom::{append, clear, element, js_message, text_element};
 use crate::draw_plan::Part;
@@ -27,6 +27,16 @@ use crate::seat::{SeatEvent, SeatState};
 use crate::timeline::ErrorSource;
 use crate::view::kit::kit_button;
 use crate::view::seat::{NAME_FIELD_ID, build};
+
+thread_local! {
+    /// Shared click listener for `#phone-battle-host-exit` (mounted directly under `<body>`
+    /// outside `#root`'s click delegation), avoiding a leaked `Closure` on every battle mount.
+    static BATTLE_EXIT_CLICK: Closure<dyn FnMut(web_sys::Event)> =
+        Closure::new(|event: web_sys::Event| {
+            event.prevent_default();
+            let _ = on_action(&SeatTap::HostBattleFinish.action());
+        });
+}
 
 /// Pushes a single non-URL-changing `history.pushState` guard entry whenever the phone enters a
 /// navigable sub-view so pressing the mobile OS Back / swipe-back gesture pops one in-app state
@@ -381,13 +391,7 @@ pub(super) fn follow_play() {
         _ => None,
     })
     .flatten();
-    let header = with_seat(|page| match page.machine.state() {
-        SeatState::Seated {
-            view: Some(view), ..
-        } => hero_header(view),
-        _ => None,
-    })
-    .flatten();
+    let header = with_seat_view(hero_header).flatten();
     let header_changed = with_app_mut(|app| {
         if app.seat_header == header {
             return false;
@@ -408,14 +412,19 @@ pub(super) fn follow_play() {
         app.reshow();
         (true, act_changed)
     });
+    let mut rendered = RenderedPhone::default();
     if changed {
-        render();
+        rendered = render_tracking();
         crate::app::voice::refresh();
         crate::app::pages::on_story_updated();
     }
     if act_changed {
-        redraw_part(Part::PhoneChoices);
-        redraw_part(Part::PhoneNarration);
+        if !rendered.choices {
+            redraw_part(Part::PhoneChoices);
+        }
+        if !rendered.narration {
+            redraw_part(Part::PhoneNarration);
+        }
     }
     sync_phone_battle_overlay();
     sync_host_table_bar();
@@ -478,14 +487,10 @@ fn sync_host_table_bar() {
 /// Keeps a persistent full-viewport 3D battle handset iframe mounted on the phone while the table
 /// is inside an active 3D tactical encounter, and removes it cleanly when combat finishes.
 fn sync_phone_battle_overlay() {
-    let battle_state = with_seat(|page| match page.machine.state() {
-        SeatState::Seated {
-            view: Some(view), ..
-        } => view
-            .active_battle
+    let battle_state = with_seat_view(|view| {
+        view.active_battle
             .clone()
-            .map(|battle| (battle, view.is_host)),
-        _ => None,
+            .map(|battle| (battle, view.is_host))
     })
     .flatten();
     let Some(window) = web_sys::window() else {
@@ -544,14 +549,11 @@ fn sync_phone_battle_overlay() {
     {
         let _ = exit_btn.set_attribute("id", "phone-battle-host-exit");
         // `#phone-battle-overlay` is appended to `<body>` outside `#root`, so root click
-        // delegation does not receive clicks here; keep the direct click handler attached.
-        let handler = Closure::<dyn Fn(web_sys::Event)>::new(|event: web_sys::Event| {
-            event.prevent_default();
-            let _ = on_action(&SeatTap::HostBattleFinish.action());
+        // delegation does not receive clicks here; attach the shared click listener.
+        BATTLE_EXIT_CLICK.with(|handler| {
+            let _ = exit_btn
+                .add_event_listener_with_callback("click", handler.as_ref().unchecked_ref());
         });
-        let _ =
-            exit_btn.add_event_listener_with_callback("click", handler.as_ref().unchecked_ref());
-        handler.forget();
         let _ = overlay.append_child(&exit_btn);
     }
     if let Some(body) = document.body() {

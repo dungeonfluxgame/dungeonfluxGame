@@ -262,6 +262,20 @@ impl ModelStage {
             decoded.material.as_ref(),
         );
         let scale = height_m / decoded.footing.height.max(1e-3);
+        let arm_roots = [
+            decoded.profile.node(StandardBone::LeftUpperArm),
+            decoded.profile.node(StandardBone::RightUpperArm),
+        ];
+        let arm_joints: Vec<bool> = decoded
+            .model
+            .skin
+            .joints
+            .iter()
+            .map(|&joint| {
+                std::iter::successors(Some(joint), |&node| decoded.model.rig.parent(node))
+                    .any(|node| arm_roots.contains(&Some(node)))
+            })
+            .collect();
         Character {
             hip_height_m: hip_height_m(&decoded.profile, &decoded.footing, height_m),
             hands: FigureHands::measure(
@@ -270,6 +284,7 @@ impl ModelStage {
                 &decoded.convention,
                 scale,
             ),
+            arm_joints,
             base_colour_factor: mesh.base_colour_factor,
             pbr_factors: [
                 mesh.metallic_factor,
@@ -601,21 +616,6 @@ impl Character {
         joints: &[[f32; 16]],
         placed: Mat4,
     ) {
-        let character = self;
-        let arm_roots = [
-            character.profile.node(StandardBone::LeftUpperArm),
-            character.profile.node(StandardBone::RightUpperArm),
-        ];
-        let arms: Vec<bool> = character
-            .model
-            .skin
-            .joints
-            .iter()
-            .map(|&joint| {
-                std::iter::successors(Some(joint), |&node| character.model.rig.parent(node))
-                    .any(|node| arm_roots.contains(&Some(node)))
-            })
-            .collect();
-        cloth_rig.fit_surface(&character.model.mesh, joints, placed, &arms);
+        cloth_rig.fit_surface(&self.model.mesh, joints, placed, &self.arm_joints);
     }
 }

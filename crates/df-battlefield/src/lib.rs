@@ -157,6 +157,8 @@ mod sprites_tests;
 #[cfg(test)]
 mod status_tests;
 #[cfg(test)]
+mod style_tests;
+#[cfg(test)]
 mod turn_order_tests;
 #[cfg(test)]
 mod vfx_play_tests;

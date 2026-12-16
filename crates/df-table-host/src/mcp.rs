@@ -432,6 +432,12 @@ const BUILTIN_TOGGLES: &[BuiltinDefault] = &[
         default_enabled: false,
     },
     BuiltinDefault {
+        key: "playground.maintain_aspect_16_9",
+        category: "playground",
+        description: "Lock the shared TV stage to a strict 16:9 aspect ratio (720p/1080p)",
+        default_enabled: false,
+    },
+    BuiltinDefault {
         key: "audio.tts_on",
         category: "audio",
         description: "Enable text-to-speech voicing for spoken narration and character lines",
@@ -491,6 +497,37 @@ const BUILTIN_TOGGLES: &[BuiltinDefault] = &[
         description: "Emit structured audit events for battle bridge wave transitions",
         default_enabled: true,
     },
+    BuiltinDefault {
+        key: "roleplay.lua_director",
+        category: "roleplay",
+        description: "Enable hot-reloadable server-side Lua 5.4 roleplay director & policies",
+        default_enabled: true,
+    },
+    BuiltinDefault {
+        key: "visuals.composition_stage",
+        category: "visuals",
+        description: "Use storybook composition stage (layered background + cutouts) instead of \
+                      full-screen reference plates",
+        default_enabled: true,
+    },
+    BuiltinDefault {
+        key: "visuals.location_prewarm",
+        category: "visuals",
+        description: "Speculatively prewarm adjacent location background plates in the background",
+        default_enabled: true,
+    },
+    BuiltinDefault {
+        key: "visuals.hero_expressions",
+        category: "visuals",
+        description: "Generate 13-emotion and talking cutout sprites for heroes and NPCs",
+        default_enabled: true,
+    },
+    BuiltinDefault {
+        key: "narration.expressive_tts",
+        category: "narration",
+        description: "Enable expressive TTS audio cues and dynamic emotion delivery scaling",
+        default_enabled: true,
+    },
 ];
 
 /// Thread-safe registry of built-in and custom toggles.
@@ -514,8 +551,7 @@ impl ToggleRegistry {
         let now = WallClock.now_ms();
         let mut map = BTreeMap::new();
         for spec in BUILTIN_TOGGLES {
-            let enabled =
-                live_value_for(spec.key, controls, verbose_events).unwrap_or(spec.default_enabled);
+            let enabled = initial_enabled_for(spec, controls, verbose_events);
             map.insert(
                 spec.key.to_owned(),
                 ToggleRecord {
@@ -532,6 +568,17 @@ impl ToggleRegistry {
         Self {
             toggles: RwLock::new(map),
         }
+    }
+
+    /// Reads whether `key` is currently enabled under a shared read lock without cloning,
+    /// returning `default` when `key` is not registered.
+    #[must_use]
+    pub fn is_enabled(&self, key: &str, default: bool) -> bool {
+        let guard = self
+            .toggles
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.get(key).map_or(default, |record| record.enabled)
     }
 
     /// Synchronizes live-backed built-in toggle values from current playground controls & sink.
@@ -715,11 +762,49 @@ impl ToggleRegistry {
     }
 }
 
+fn initial_enabled_for(
+    spec: &BuiltinDefault,
+    controls: &Controls,
+    verbose_events: bool,
+) -> bool {
+    if let Some(live) = live_value_for(spec.key, controls, verbose_events) {
+        return live;
+    }
+    match spec.key {
+        "roleplay.lua_director" => crate::creation::model_3d::parse_env_toggle(
+            crate::environment::text(
+                crate::narrative::lua_runtime::ROLEPLAY_LUA_ENABLED_VARIABLE,
+            )
+            .as_deref(),
+            spec.default_enabled,
+        ),
+        "visuals.composition_stage" => crate::narrative::scene_visual_strategy_from_str(
+            crate::environment::text(crate::narrative::SCENE_VISUAL_STRATEGY_VARIABLE).as_deref(),
+        )
+        .is_composition(),
+        "visuals.location_prewarm" => crate::creation::model_3d::parse_env_toggle(
+            crate::environment::text(crate::narrative::prewarm::LOCATION_PREWARM_VARIABLE)
+                .as_deref(),
+            spec.default_enabled,
+        ),
+        "visuals.hero_expressions" => crate::creation::model_3d::parse_env_toggle(
+            crate::environment::text(crate::creation::expressions::HERO_EXPRESSIONS_VARIABLE)
+                .as_deref(),
+            spec.default_enabled,
+        ),
+        "narration.expressive_tts" => {
+            df_narrative::engine::NarrativeEngineConfig::from_env().expressive_tts
+        }
+        _ => spec.default_enabled,
+    }
+}
+
 fn live_value_for(key: &str, controls: &Controls, verbose_events: bool) -> Option<bool> {
     match key {
         "playground.show_unavailable" => Some(controls.show_unavailable),
         "playground.show_grid" => Some(controls.show_grid),
         "playground.show_sam" => Some(controls.show_sam),
+        "playground.maintain_aspect_16_9" => Some(controls.maintain_aspect_16_9),
         "audio.tts_on" => Some(controls.tts_on),
         "audio.stt_on" => Some(controls.stt_on),
         "audio.sound_on" => Some(controls.audio.sound_on),
@@ -729,11 +814,14 @@ fn live_value_for(key: &str, controls: &Controls, verbose_events: bool) -> Optio
     }
 }
 
-fn apply_live_toggle(state: &AppState, key: &str, enabled: bool) {
+/// Propagates a toggle mutation to live runtime subsystems so both MCP (`POST /mcp`) and dev HTTP
+/// (`POST /dev/playground/toggles/set`) share the exact same live-wiring path.
+pub(crate) fn sync_toggle_to_live_state(state: &AppState, key: &str, enabled: bool) {
     let control_change = match key {
         "playground.show_unavailable" => Some(ControlsChange::ShowUnavailable(enabled)),
         "playground.show_grid" => Some(ControlsChange::ShowGrid(enabled)),
         "playground.show_sam" => Some(ControlsChange::ShowSam(enabled)),
+        "playground.maintain_aspect_16_9" => Some(ControlsChange::MaintainAspect16x9(enabled)),
         "audio.tts_on" => Some(ControlsChange::Tts(enabled)),
         "audio.stt_on" => Some(ControlsChange::Stt(enabled)),
         "audio.sound_on" => Some(ControlsChange::Sound(enabled)),
@@ -751,12 +839,53 @@ fn apply_live_toggle(state: &AppState, key: &str, enabled: bool) {
         }
         return;
     }
-    if key == "tabletop.verbose_events" {
-        state.sink().set_level(if enabled {
-            EventLevel::Verbose
-        } else {
-            EventLevel::Always
-        });
+    match key {
+        "tabletop.verbose_events" => {
+            state.sink().set_level(if enabled {
+                EventLevel::Verbose
+            } else {
+                EventLevel::Always
+            });
+        }
+        "tabletop.battle_bridge_logging" => {
+            crate::battle_bridge::set_battle_bridge_logging_enabled(enabled);
+        }
+        "roleplay.lua_director" => {
+            state.narrative().lua_runtime().set_runtime_enabled(enabled);
+        }
+        "visuals.hero_expressions" => {
+            if let Some(look) = state.look() {
+                look.expressions_pipeline().set_runtime_enabled(enabled);
+            }
+        }
+        "visuals.composition_stage" => {
+            crate::narrative::set_runtime_composition_stage(enabled);
+            if !enabled {
+                state.narrative().prewarm_scheduler(state).cancel_all();
+            }
+        }
+        "visuals.location_prewarm" => {
+            if !enabled {
+                state.narrative().prewarm_scheduler(state).cancel_all();
+            }
+        }
+        "narration.auto_dwell" => {
+            if !enabled {
+                state.narration_rest().cancel();
+            }
+        }
+        "narration.world_experience_ticks" => {
+            crate::persona::world_experience::set_world_experience_ticks_enabled(enabled);
+        }
+        "world_experience.spotlight_fairness" => {
+            crate::persona::world_experience::set_spotlight_fairness_enabled(enabled);
+        }
+        "world_experience.macro_pacing" => {
+            crate::persona::world_experience::set_macro_pacing_enabled(enabled);
+        }
+        // `narration.expressive_tts` and custom toggles are read live directly from
+        // `state.toggles().is_enabled(...)`.
+        _ => {}
     }
 }
 
@@ -898,7 +1027,7 @@ fn tool_definitions() -> Value {
                     "category": {
                         "type": "string",
                         "description": "Optional category filter (playground, audio, narration, \
-                                        world_experience, tabletop)."
+                                        world_experience, tabletop, roleplay, visuals)."
                     }
                 },
                 "additionalProperties": false
@@ -1005,6 +1134,109 @@ fn tool_definitions() -> Value {
                 "properties": {},
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "roleplay_lua_status",
+            "description": "Read live health, loaded files, and hot-reload status of the server-side roleplay Lua director runtime.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "roleplay_lua_list",
+            "description": "List all top-level .lua scripts in the root-jailed roleplay scripts directory.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "roleplay_lua_read",
+            "description": "Read one top-level .lua script from the roleplay scripts directory.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Top-level .lua script filename (for example 'config.lua')."
+                    }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "roleplay_lua_write",
+            "description": "Atomically write a top-level .lua script and immediately hot-reload the Lua VM, rolling back on syntax or load errors.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Top-level .lua script filename (for example 'config.lua')."
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Complete Lua 5.4 source text to write."
+                    }
+                },
+                "required": ["name", "content"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "roleplay_lua_delete",
+            "description": "Delete a non-core top-level .lua script (refusing director.lua) and hot-reload, rolling back if reload fails.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Top-level .lua script filename to delete (for example 'custom.lua')."
+                    }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "roleplay_lua_reload",
+            "description": "Force an immediate hot-reload of the roleplay Lua director scripts.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "roleplay_lua_ui_crud",
+            "description": "Apply any live UiCrudRequest JSON mutation to the roleplay UI overlay and return the merged UiPatchDocument.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "op": {
+                        "type": "string",
+                        "enum": [
+                            "create_block",
+                            "update_block",
+                            "delete_block",
+                            "create_override",
+                            "delete_override",
+                            "set_css_var",
+                            "delete_css_var",
+                            "create_style",
+                            "delete_style",
+                            "delete_selector",
+                            "clear_all"
+                        ]
+                    }
+                },
+                "required": ["op"],
+                "additionalProperties": true
+            }
         }
     ])
 }
@@ -1032,7 +1264,7 @@ fn tool_error(code: &str, message: impl Into<String>) -> Value {
     })
 }
 
-fn sync_registry_from_state(state: &AppState) {
+pub(crate) fn sync_registry_from_state(state: &AppState) {
     let controls = state.playground().snapshot().controls;
     let verbose = state.sink().level() == EventLevel::Verbose;
     state.toggles().sync_from_live(&controls, verbose);
@@ -1089,6 +1321,49 @@ struct PricingMarginSetArgs {
     enforced: Option<bool>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoleplayLuaNameArgs {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoleplayLuaWriteArgs {
+    name: String,
+    content: String,
+}
+
+fn roleplay_lua_error_code(error: &df_roleplay_script::RoleplayLuaError) -> &'static str {
+    use df_roleplay_script::RoleplayLuaError;
+
+    match error {
+        RoleplayLuaError::InvalidScript(_) => "invalid_script",
+        RoleplayLuaError::PathEscape(_) => "path_escape",
+        RoleplayLuaError::ScriptNotFound(_) => "script_not_found",
+        RoleplayLuaError::ScriptReloadRejected { .. } => "script_reload_rejected",
+        RoleplayLuaError::Lua(_) => "lua_error",
+        RoleplayLuaError::InvalidOutput(_) => "invalid_output",
+        RoleplayLuaError::MissingEntrypoint(_) => "missing_entrypoint",
+        RoleplayLuaError::Io(_) => "io_error",
+        RoleplayLuaError::Sandbox(_) => "runtime_unavailable",
+    }
+}
+
+fn is_mutating_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "toggle_create"
+            | "toggle_update"
+            | "toggle_delete"
+            | "pricing_margin_set"
+            | "roleplay_lua_write"
+            | "roleplay_lua_delete"
+            | "roleplay_lua_reload"
+            | "roleplay_lua_ui_crud"
+    )
+}
+
 fn dispatch_tool_call(state: &AppState, id: Value, params: &Value) -> JsonRpcResponse {
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return JsonRpcResponse::err(id, -32602, "invalid params: missing tool 'name'");
@@ -1097,6 +1372,35 @@ fn dispatch_tool_call(state: &AppState, id: Value, params: &Value) -> JsonRpcRes
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
+
+    let response = execute_tool_call(state, id, name, arguments);
+    if is_mutating_tool(name) {
+        let mut ok = response.error.is_none()
+            && response
+                .result
+                .as_ref()
+                .and_then(|res| res.get("isError"))
+                .and_then(Value::as_bool)
+                != Some(true);
+        if ok && name == "roleplay_lua_reload" {
+            ok = response
+                .result
+                .as_ref()
+                .and_then(|res| res.pointer("/structuredContent/last_reload_ok"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        }
+        state.record_line(format!("MCP tool_call tool={name} ok={ok}"));
+    }
+    response
+}
+
+fn execute_tool_call(
+    state: &AppState,
+    id: Value,
+    name: &str,
+    arguments: Value,
+) -> JsonRpcResponse {
 
     match name {
         "toggle_list" => {
@@ -1182,7 +1486,11 @@ fn dispatch_tool_call(state: &AppState, id: Value, params: &Value) -> JsonRpcRes
             {
                 Ok(toggle) => {
                     if let Some(enabled) = args.enabled {
-                        apply_live_toggle(state, &toggle.key, enabled);
+                        sync_toggle_to_live_state(state, &toggle.key, enabled);
+                        state.record_line(format!(
+                            "TOGGLE set key={} enabled={enabled} source=mcp",
+                            toggle.key
+                        ));
                     }
                     state.emit_structured_log(
                         "info",
@@ -1213,7 +1521,11 @@ fn dispatch_tool_call(state: &AppState, id: Value, params: &Value) -> JsonRpcRes
             match state.toggles().delete(&args.key) {
                 Ok(deleted) => {
                     if let Some(ref reset) = deleted.toggle {
-                        apply_live_toggle(state, &reset.key, reset.enabled);
+                        sync_toggle_to_live_state(state, &reset.key, reset.enabled);
+                        state.record_line(format!(
+                            "TOGGLE set key={} enabled={} source=mcp",
+                            reset.key, reset.enabled
+                        ));
                     }
                     let action_str = match deleted.action {
                         DeleteAction::Deleted => "toggle_deleted",
@@ -1313,6 +1625,103 @@ fn dispatch_tool_call(state: &AppState, id: Value, params: &Value) -> JsonRpcRes
         "session_pool_status" => {
             let snapshot = state.spend().snapshot();
             JsonRpcResponse::ok(id, tool_ok(json!(snapshot)))
+        }
+        "roleplay_lua_status" => {
+            let status = state.narrative().lua_runtime().status();
+            JsonRpcResponse::ok(id, tool_ok(json!(status)))
+        }
+        "roleplay_lua_list" => match state.narrative().lua_runtime().list_scripts() {
+            Ok(scripts) => JsonRpcResponse::ok(
+                id,
+                tool_ok(json!({
+                    "count": scripts.len(),
+                    "scripts": scripts
+                })),
+            ),
+            Err(error) => JsonRpcResponse::ok(
+                id,
+                tool_error(roleplay_lua_error_code(&error), error.to_string()),
+            ),
+        },
+        "roleplay_lua_read" => {
+            let args: RoleplayLuaNameArgs = match serde_json::from_value(arguments) {
+                Ok(args) => args,
+                Err(error) => {
+                    return JsonRpcResponse::ok(
+                        id,
+                        tool_error("invalid_argument", error.to_string()),
+                    );
+                }
+            };
+            match state.narrative().lua_runtime().read_script(&args.name) {
+                Ok(doc) => JsonRpcResponse::ok(id, tool_ok(json!(doc))),
+                Err(error) => JsonRpcResponse::ok(
+                    id,
+                    tool_error(roleplay_lua_error_code(&error), error.to_string()),
+                ),
+            }
+        }
+        "roleplay_lua_write" => {
+            let args: RoleplayLuaWriteArgs = match serde_json::from_value(arguments) {
+                Ok(args) => args,
+                Err(error) => {
+                    return JsonRpcResponse::ok(
+                        id,
+                        tool_error("invalid_argument", error.to_string()),
+                    );
+                }
+            };
+            match state.narrative().lua_runtime().write_script_and_reload(
+                &args.name,
+                &args.content,
+                Some(state),
+            ) {
+                Ok(result) => JsonRpcResponse::ok(id, tool_ok(json!(result))),
+                Err(error) => JsonRpcResponse::ok(
+                    id,
+                    tool_error(roleplay_lua_error_code(&error), error.to_string()),
+                ),
+            }
+        }
+        "roleplay_lua_delete" => {
+            let args: RoleplayLuaNameArgs = match serde_json::from_value(arguments) {
+                Ok(args) => args,
+                Err(error) => {
+                    return JsonRpcResponse::ok(
+                        id,
+                        tool_error("invalid_argument", error.to_string()),
+                    );
+                }
+            };
+            match state
+                .narrative()
+                .lua_runtime()
+                .delete_script_and_reload(&args.name, Some(state))
+            {
+                Ok(result) => JsonRpcResponse::ok(id, tool_ok(json!(result))),
+                Err(error) => JsonRpcResponse::ok(
+                    id,
+                    tool_error(roleplay_lua_error_code(&error), error.to_string()),
+                ),
+            }
+        }
+        "roleplay_lua_reload" => {
+            let status = state.narrative().lua_runtime().force_reload(Some(state));
+            JsonRpcResponse::ok(id, tool_ok(json!(status)))
+        }
+        "roleplay_lua_ui_crud" => {
+            let op: crate::narrative::lua_runtime::UiCrudRequest =
+                match serde_json::from_value(arguments) {
+                    Ok(op) => op,
+                    Err(error) => {
+                        return JsonRpcResponse::ok(
+                            id,
+                            tool_error("invalid_argument", error.to_string()),
+                        );
+                    }
+                };
+            let doc = state.narrative().lua_runtime().apply_ui_crud(op);
+            JsonRpcResponse::ok(id, tool_ok(json!(doc)))
         }
         other => JsonRpcResponse::err(id, -32602, format!("unknown tool: {other}")),
     }

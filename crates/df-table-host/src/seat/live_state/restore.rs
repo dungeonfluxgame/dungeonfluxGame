@@ -13,7 +13,7 @@ use df_playground::seat::wire::AskKind;
 use df_table::lobby::LobbyAction;
 
 use super::checkpoint::{
-    LiveSessionCheckpoint, load_plate_layout, load_seat_asks_from_dir, load_storyboard_from_dir,
+    LiveSessionCheckpoint, load_checkpoint_wire_from_dir, load_plate_layout,
 };
 use super::clues::{
     MAXIMUM_CLUE_DETAIL_CHARS, MAXIMUM_CLUE_TITLE_CHARS, lead_fallback_id, lead_headline,
@@ -124,7 +124,21 @@ pub(crate) async fn restore_live_session(
         })
         .collect();
     let stt_on = state.playground().snapshot().controls.stt_on;
-    let active_seat_asks = load_seat_asks_from_dir(state.seats().directory());
+    let wire_dir = state.seats().directory().to_path_buf();
+    let (active_seat_asks, saved_visual_mode, saved_insets) =
+        tokio::task::spawn_blocking(move || {
+            load_checkpoint_wire_from_dir(&wire_dir)
+                .map(|wire| {
+                    (
+                        wire.active_seat_asks,
+                        wire.visual_mode,
+                        wire.storyboard_insets,
+                    )
+                })
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default();
     {
         let mut talk = state.seats().talk();
         talk.restore_heard(&seat_ids, &saved_lines);
@@ -214,7 +228,6 @@ pub(crate) async fn restore_live_session(
     let clues_media_dir = media_dir.clone();
     let inset_media_dir = media_dir.clone();
     let clues_dir = state.seats().directory().to_path_buf();
-    let (saved_visual_mode, saved_insets) = load_storyboard_from_dir(state.seats().directory());
     let surviving_insets: Vec<StoryboardInset> = saved_insets
         .into_iter()
         .filter(|inset| {

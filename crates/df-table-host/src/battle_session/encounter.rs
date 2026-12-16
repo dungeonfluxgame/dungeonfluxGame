@@ -620,23 +620,7 @@ pub fn fallback_encounter_from_atlas(atlas: Option<&WorldAtlas>) -> Option<Encou
 }
 
 fn slugify_combatant_id(name: &str, fallback_kind: &str) -> String {
-    let mut out = String::new();
-    let mut prev_sep = true;
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_sep = false;
-        } else if !prev_sep && !out.is_empty() {
-            out.push('_');
-            prev_sep = true;
-        }
-        if out.len() >= 28 {
-            break;
-        }
-    }
-    while out.ends_with('_') {
-        out.pop();
-    }
+    let out = crate::narrative::story_spine::text_util::ascii_slug(name, '_', Some(28));
     if out.is_empty() {
         fallback_kind.to_ascii_lowercase()
     } else {

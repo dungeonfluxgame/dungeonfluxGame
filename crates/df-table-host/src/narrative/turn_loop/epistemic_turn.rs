@@ -3,7 +3,7 @@
 //! `ALPHA-083`).
 
 use crate::narrative::engine_v2::{
-    Pass2NpcContextInput, WitnessedBeatInput, canonical_npc_id, record_v2_witnessed_beat,
+    WitnessedBeatInput, canonical_npc_id, record_v2_witnessed_beat,
 };
 use crate::narrative::scene_plate::PlateSlot;
 use crate::narrative::story_spine::{ActPhase, MilestoneStatus, StorySpineState};
@@ -16,22 +16,17 @@ use df_scene_layout::CueKind;
 use std::sync::Arc;
 
 use super::DmLoopState;
-use super::card_history::attach_previous_suggested_labels;
 use super::clues::record_witnessed_beat;
 use super::epistemic::{
-    NpcDialogueReply, NpcEpistemicContext, apply_npc_dialogue_reply_fields,
+    EnrichedPass2FactsInput, NpcDialogueReply, apply_npc_dialogue_reply_fields,
     apply_pass2_fallback_to_turn, apply_pass2_grounded_asks, apply_pass2_reply_to_turn,
-    attach_proposed_clue_from_pass1, build_npc_epistemic_facts_with_spine,
-    finalize_npc_speech_line, generate_npc_dialogue_bounded,
+    build_enriched_pass2_npc_facts, finalize_npc_speech_line, generate_npc_dialogue_bounded,
 };
 use super::facts::PartyHeroSnapshot;
-use super::inventory_spells::attach_timed_spell_facts;
 use super::prompts::DEFAULT_SPEAKER;
 use super::schema::{NpcSpeech, StorytellerTurn};
 use super::speech_timing::{cue_change, cue_change_with_name, observer_safe_private_speech};
-use super::v2_bridge::{
-    commit_npc_emotion_shift, commit_v2_turn_effects_inner, enrich_pass2_facts_from_v2,
-};
+use super::v2_bridge::{commit_npc_emotion_shift, commit_v2_turn_effects_inner};
 
 pub(super) struct EpistemicTurnContext<'a> {
     pub(super) party: &'a [PartyHeroSnapshot],
@@ -184,54 +179,25 @@ pub(super) async fn resolve_confirmed_npc_pass2_and_beats(
                     npc.speaker
                 ));
             }
-            let (mut npc_facts, witnessed_count) = build_npc_epistemic_facts_with_spine(
-                &NpcEpistemicContext {
+            let (npc_facts, witnessed_count) = build_enriched_pass2_npc_facts(
+                app,
+                &EnrichedPass2FactsInput {
+                    state,
                     npc,
-                    current_place_id: active_place_id,
-                    place_name: &state.current_location,
+                    place_id: active_place_id,
                     room_blueprint,
                     room_state,
-                    scene_npcs: &state.scene_npcs,
                     party,
-                    witnessed_beats: &state.witnessed_beats,
-                    current_action_actor: actor_name,
-                    current_action_kind: action_kind,
-                    current_action_text: action_text,
-                    current_action_target: action_target,
-                },
-                Some(updated_spine),
-            );
-            attach_previous_suggested_labels(
-                &mut npc_facts,
-                &state.adventure_title,
-                active_place_id,
-            );
-            attach_timed_spell_facts(
-                &mut npc_facts,
-                &state.active_timed_spells,
-                Some(updated_spine.world_clock.total_minutes()),
-            );
-            enrich_pass2_facts_from_v2(
-                app,
-                &mut npc_facts,
-                &Pass2NpcContextInput {
-                    speaker_id_or_name: &npc.speaker,
-                    place_id: active_place_id,
-                    place_name: &state.current_location,
+                    spine: Some(updated_spine),
+                    action_actor: actor_name,
+                    action_kind,
+                    action_text,
+                    action_target,
                     pass1_narration: &turn.narration,
                     beat_intent: turn.npc_beat_intent.as_ref(),
-                    room_blueprint,
-                    room_state,
-                    current_action_actor: actor_name,
-                    current_action_kind: action_kind,
-                    current_action_text: action_text,
-                    extra_legitimate_knowledge: &npc.npc_knows,
+                    lead_update: turn.lead_update.as_ref(),
+                    story_lead_update: turn.story_lead_update.as_deref(),
                 },
-            );
-            attach_proposed_clue_from_pass1(
-                &mut npc_facts,
-                turn.lead_update.as_ref(),
-                turn.story_lead_update.as_deref(),
             );
             if let Some(reply) = generate_npc_dialogue_bounded(app, npc_facts).await {
                 apply_pass2_reply_to_turn(

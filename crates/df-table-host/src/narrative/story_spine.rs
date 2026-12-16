@@ -22,7 +22,7 @@ mod persistence;
 mod schedule;
 mod schemas;
 mod selectors;
-mod text_util;
+pub(crate) mod text_util;
 mod turn_updates;
 mod types;
 

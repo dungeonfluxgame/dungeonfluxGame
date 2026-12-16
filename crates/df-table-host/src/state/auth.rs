@@ -53,12 +53,18 @@ impl PrincipalTunnelLimiter {
     }
 
     pub(crate) fn try_acquire(self: &Arc<Self>, key: String) -> Option<PrincipalTunnelGuard> {
-        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = counts.entry(key.clone()).or_insert(0);
-        if *entry >= self.max_per_key {
+        if self.max_per_key == 0 {
             return None;
         }
-        *entry += 1;
+        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = counts.get_mut(&key) {
+            if *count >= self.max_per_key {
+                return None;
+            }
+            *count += 1;
+        } else {
+            counts.insert(key.clone(), 1);
+        }
         Some(PrincipalTunnelGuard {
             limiter: Arc::clone(self),
             key,

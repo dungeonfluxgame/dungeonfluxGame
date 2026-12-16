@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use df_ai::text::{TextPurpose, TextRequest};
@@ -102,6 +102,35 @@ static HARVESTER_INSTRUCTION: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
+static HARVESTER_OUTPUT_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
+    let kinds: Vec<&str> = FactKind::ALL.iter().map(|k| k.key()).collect();
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["facts"],
+        "properties": {
+            "facts": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "text", "subject_id", "assertion_mode", "salience"],
+                    "properties": {
+                        "kind": { "type": "string", "enum": kinds },
+                        "text": { "type": "string" },
+                        "subject_id": { "type": "string" },
+                        "assertion_mode": {
+                            "type": "string",
+                            "enum": ["sincere", "sarcastic", "refuted", "hypothetical"]
+                        },
+                        "salience": { "type": "integer" }
+                    }
+                }
+            }
+        }
+    })
+});
+
 /// Runs the Canon Harvester extraction against `route`, returning normalized [`NewFact`] records.
 pub async fn harvest_turn_canon_with_route(
     route: &TextRoute,
@@ -130,39 +159,13 @@ pub async fn harvest_turn_canon_with_route(
         "npc_line": input.npc_line,
         "already_logged_facts": input.already_logged_facts,
     });
-    let kinds: Vec<&str> = FactKind::ALL.iter().map(|k| k.key()).collect();
-    let schema = json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["facts"],
-        "properties": {
-            "facts": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["kind", "text", "subject_id", "assertion_mode", "salience"],
-                    "properties": {
-                        "kind": { "type": "string", "enum": kinds },
-                        "text": { "type": "string" },
-                        "subject_id": { "type": "string" },
-                        "assertion_mode": {
-                            "type": "string",
-                            "enum": ["sincere", "sarcastic", "refuted", "hypothetical"]
-                        },
-                        "salience": { "type": "integer" }
-                    }
-                }
-            }
-        }
-    });
     let request = TextRequest {
         purpose: TextPurpose::Storyteller,
         profile: route.profile().clone(),
         instructions: HARVESTER_INSTRUCTION.clone(),
         facts,
         output_name: HARVESTER_OUTPUT_NAME.to_owned(),
-        output_schema: schema,
+        output_schema: HARVESTER_OUTPUT_SCHEMA.clone(),
         deadline: HARVESTER_DEADLINE,
         images: Vec::new(),
     };

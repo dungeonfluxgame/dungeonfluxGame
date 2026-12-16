@@ -29,7 +29,7 @@ pub(crate) struct ReqwestGmailTransport {
 }
 
 pub(crate) fn from_env(
-    store: std::sync::Arc<df_persistence::support_store::SupportStore>,
+    store: Arc<df_persistence::support_store::SupportStore>,
 ) -> Option<ProductionIngest> {
     let get = |name: &str| std::env::var(name).ok();
     let credentials = GmailCredentials::from_env_names(get).ok()?;
@@ -37,12 +37,9 @@ pub(crate) fn from_env(
     if get("DF_SUPPORT_IMPORT_ALL").as_deref() != Some("true") {
         return None;
     }
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(15))
-        .build()
-        .ok()?;
+    let client =
+        crate::mail::hardened_https_client(Duration::from_secs(5), Duration::from_secs(15))
+            .ok()?;
     let models_approved = get("DF_SUPPORT_MODELS_APPROVED").as_deref() == Some("true");
     let (judge, draft) = if models_approved {
         (
@@ -58,7 +55,9 @@ pub(crate) fn from_env(
         &config.database,
         &config.transport,
     ));
-    announce_attempt_store(&attempts);
+    let observer = crate::telemetry::diagnostic_sink()
+        .map(|sink| Arc::new(df_ai::text_telemetry::TextTelemetry::new(sink)));
+    announce_attempt_store(&attempts, observer.is_some());
     let (judge_model, draft_model) = (
         judge.as_ref().map(|route| route.model.clone()),
         draft.as_ref().map(|route| route.model.clone()),
@@ -68,10 +67,7 @@ pub(crate) fn from_env(
         judge: SupportJudgeBackend::new(client.clone(), judge),
         draft: SupportDraftBackend::new(client.clone(), draft),
         store: attempts,
-        observer: Arc::new(
-            crate::telemetry::diagnostic_sink()
-                .map(|sink| Arc::new(df_ai::text_telemetry::TextTelemetry::new(sink))),
-        ),
+        observer: Arc::new(observer),
         judge_model,
         draft_model,
     });
@@ -104,16 +100,20 @@ pub(crate) fn from_env(
 
 /// Says which attempt store this run has. The event name carries the answer because hosted audit
 /// payloads are redacted; no connection string is ever printed.
-fn announce_attempt_store(store: &SupportAttemptStore) {
+fn announce_attempt_store(store: &SupportAttemptStore, has_observer: bool) {
+    let observer = if has_observer { "telemetry" } else { "none" };
     match store.fallback_reason() {
         None => df_observe::record_audit_line(
             "hosted.support_text_postgres",
-            format!("HOSTED support_text store={} observer=none", store.label()),
+            format!(
+                "HOSTED support_text store={} observer={observer}",
+                store.label()
+            ),
         ),
         Some(reason) => df_observe::record_audit_line(
             "hosted.support_text_memory",
             format!(
-                "HOSTED support_text store={} reason={reason} observer=none",
+                "HOSTED support_text store={} reason={reason} observer={observer}",
                 store.label()
             ),
         ),

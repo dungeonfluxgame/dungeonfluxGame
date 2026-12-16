@@ -8,6 +8,7 @@ use crate::speech::VoiceDelivery;
 use df_knowledge::memory::{EmotionalTone, EntityStatus, FactKind};
 use df_rules::roll::{Ability, Skill};
 use serde_json::{Value, json};
+use std::sync::LazyLock;
 
 use super::spatial_schema::{
     place_discovery_schema, place_mutation_schema, room_blueprint_schema, room_state_delta_schema,
@@ -15,8 +16,16 @@ use super::spatial_schema::{
 };
 use super::types::{BattlePreset, BattleScene, LeadAction, LeadScope};
 
+static STORYTELLER_TURN_SCHEMA: LazyLock<Value> = LazyLock::new(build_storyteller_turn_schema);
+static EMOTION_SHIFT_SCHEMA: LazyLock<Value> = LazyLock::new(build_emotion_shift_schema);
+static SUGGESTED_ACTIONS_SCHEMA: LazyLock<Value> = LazyLock::new(build_suggested_actions_schema);
+
 /// Strict closed JSON schema accepted by OpenAI Responses structured outputs (`strict: true`).
 pub(in crate::narrative) fn storyteller_turn_schema() -> Value {
+    STORYTELLER_TURN_SCHEMA.clone()
+}
+
+fn build_storyteller_turn_schema() -> Value {
     let moods: Vec<&str> = MusicMood::ALL.iter().map(|mood| mood.key()).collect();
     let deliveries: Vec<&str> = VoiceDelivery::ALL.iter().map(|d| d.as_str()).collect();
     let shots: Vec<&str> = CameraShot::ALL.iter().map(|shot| shot.key()).collect();
@@ -253,6 +262,10 @@ fn turn_fact_delta_schema() -> Value {
 }
 
 pub(in crate::narrative::turn_loop) fn emotion_shift_schema() -> Value {
+    EMOTION_SHIFT_SCHEMA.clone()
+}
+
+fn build_emotion_shift_schema() -> Value {
     let tones: Vec<&str> = EmotionalTone::ALL.iter().map(|t| t.key()).collect();
     json!({
         "anyOf": [
@@ -370,6 +383,10 @@ fn visual_condition_updates_schema() -> Value {
 }
 
 pub(in crate::narrative::turn_loop) fn suggested_actions_schema() -> Value {
+    SUGGESTED_ACTIONS_SCHEMA.clone()
+}
+
+fn build_suggested_actions_schema() -> Value {
     json!({
         "type": "array",
         "items": {

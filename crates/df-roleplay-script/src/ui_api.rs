@@ -28,6 +28,7 @@ pub(crate) const MAX_CSS_VARS: usize = 128;
 pub(crate) const MAX_DELETED_SELECTORS: usize = 128;
 
 const MAX_KEY_BYTES: usize = 256;
+const MAX_CSS_VALUE_BYTES: usize = 1024;
 const MAX_TEXT_BYTES: usize = 1024;
 const MAX_MAP_ENTRIES: usize = 64;
 const MAX_CLASS_ITEMS: usize = 32;
@@ -124,7 +125,12 @@ fn install_create_fns(
                     tone: optional_string(&tbl, "tone", 64)?,
                     order: optional_i32(&tbl, "order")?.unwrap_or(0),
                     visible: tbl.get::<Option<bool>>("visible")?.unwrap_or(true),
-                    styles: optional_string_map(&tbl, "styles", MAX_MAP_ENTRIES, MAX_KEY_BYTES)?,
+                    styles: optional_string_map(
+                        &tbl,
+                        "styles",
+                        MAX_MAP_ENTRIES,
+                        MAX_CSS_VALUE_BYTES,
+                    )?,
                 };
                 if let Some(existing) = guard.custom_blocks.iter_mut().find(|b| b.id == id) {
                     *existing = block;
@@ -170,7 +176,12 @@ fn install_create_fns(
                         MAX_KEY_BYTES,
                     )?,
                     attrs: optional_string_map(&tbl, "attrs", MAX_MAP_ENTRIES, MAX_TEXT_BYTES)?,
-                    styles: optional_string_map(&tbl, "styles", MAX_MAP_ENTRIES, MAX_KEY_BYTES)?,
+                    styles: optional_string_map(
+                        &tbl,
+                        "styles",
+                        MAX_MAP_ENTRIES,
+                        MAX_CSS_VALUE_BYTES,
+                    )?,
                     order: optional_i32(&tbl, "order")?,
                 };
                 if let Some(existing) = guard.overrides.iter_mut().find(|o| o.id == id) {
@@ -198,11 +209,19 @@ fn install_create_fns(
                 let selector = required_string(&tbl, "selector", MAX_KEY_BYTES)?;
                 let id = optional_string(&tbl, "id", MAX_KEY_BYTES)?
                     .unwrap_or_else(|| guard.next_id("style"));
-                let mut declarations =
-                    optional_string_map(&tbl, "declarations", MAX_MAP_ENTRIES, MAX_KEY_BYTES)?;
+                let mut declarations = optional_string_map(
+                    &tbl,
+                    "declarations",
+                    MAX_MAP_ENTRIES,
+                    MAX_CSS_VALUE_BYTES,
+                )?;
                 if declarations.is_empty() {
-                    declarations =
-                        optional_string_map(&tbl, "styles", MAX_MAP_ENTRIES, MAX_KEY_BYTES)?;
+                    declarations = optional_string_map(
+                        &tbl,
+                        "styles",
+                        MAX_MAP_ENTRIES,
+                        MAX_CSS_VALUE_BYTES,
+                    )?;
                 }
                 let rule = UiStyleRule {
                     id: id.clone(),
@@ -354,8 +373,12 @@ fn install_update_fns(
                     block.visible = visible;
                 }
                 if patch.contains_key("styles")? {
-                    let styles =
-                        optional_string_map(&patch, "styles", MAX_MAP_ENTRIES, MAX_KEY_BYTES)?;
+                    let styles = optional_string_map(
+                        &patch,
+                        "styles",
+                        MAX_MAP_ENTRIES,
+                        MAX_CSS_VALUE_BYTES,
+                    )?;
                     for (k, v) in styles {
                         if block.styles.len() < MAX_MAP_ENTRIES || block.styles.contains_key(&k) {
                             block.styles.insert(k, v);
@@ -415,8 +438,12 @@ fn install_update_fns(
                     }
                 }
                 if patch.contains_key("styles")? {
-                    let styles =
-                        optional_string_map(&patch, "styles", MAX_MAP_ENTRIES, MAX_KEY_BYTES)?;
+                    let styles = optional_string_map(
+                        &patch,
+                        "styles",
+                        MAX_MAP_ENTRIES,
+                        MAX_CSS_VALUE_BYTES,
+                    )?;
                     for (k, v) in styles {
                         if ov.styles.len() < MAX_MAP_ENTRIES || ov.styles.contains_key(&k) {
                             ov.styles.insert(k, v);
@@ -439,7 +466,7 @@ fn install_update_fns(
             .create_function(move |_, (name, value): (String, String)| {
                 let mut guard = lock_state(&st)?;
                 let key = normalize_css_var_name(&name)?;
-                let val = truncate_utf8(value.trim(), MAX_KEY_BYTES);
+                let val = truncate_utf8(value.trim(), MAX_CSS_VALUE_BYTES);
                 if !guard.css_vars.contains_key(&key) && guard.css_vars.len() >= MAX_CSS_VARS {
                     return Err(mlua::Error::runtime(format!(
                         "ui css_var limit exceeded ({MAX_CSS_VARS})"

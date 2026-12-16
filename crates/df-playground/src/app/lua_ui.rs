@@ -4,8 +4,7 @@
 //! selector overrides, and custom blocks using safe DOM APIs (`create_element` and
 //! `set_text_content` only; never `innerHTML`).
 
-use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::cell::{Cell, RefCell};
 
 use gloo_timers::future::TimeoutFuture;
 use wasm_bindgen::{JsCast, JsValue};
@@ -33,6 +32,9 @@ const BLOCK_ID_ATTR: &str = "data-lua-ui-block";
 thread_local! {
     /// Ensures `start_polling` spawns at most one live poll loop per page load.
     static POLLING_STARTED: Cell<bool> = const { Cell::new(false) };
+    /// Most recent Lua UI patch applied, re-applied after DOM redraws so overrides and blocks
+    /// persist across device rebuilds and slot swaps.
+    static LAST_PATCH: RefCell<Option<UiPatchDocument>> = const { RefCell::new(None) };
 }
 
 /// Starts the background Lua UI patch poller once per page boot.
@@ -41,6 +43,16 @@ pub fn start_polling() {
         return;
     }
     spawn_local(poll_loop());
+}
+
+/// Re-applies the last fetched Lua UI patch to `dom_doc` after a DOM redraw.
+pub fn reapply(dom_doc: &Document) {
+    LAST_PATCH.with(|cell| {
+        if let Some(patch) = cell.borrow().as_ref() {
+            let surface = detect_surface(dom_doc);
+            apply_patch(dom_doc, patch, surface);
+        }
+    });
 }
 
 /// Detects whether the current DOM represents the TV shared screen or a phone client.
@@ -57,7 +69,9 @@ async fn poll_loop() {
     let mut last_surface: Option<UiSurface> = None;
 
     loop {
-        if let Ok(dom_doc) = document() {
+        if let Ok(dom_doc) = document()
+            && !dom_doc.hidden()
+        {
             let surface = detect_surface(&dom_doc);
             let url = format!("{UI_LUA}?surface={}", surface.as_query_str());
             if let Ok(body) = fetch_text(&url).await
@@ -67,6 +81,9 @@ async fn poll_loop() {
                 apply_patch(&dom_doc, &patch, surface);
                 last_revision = Some(patch.revision);
                 last_surface = Some(surface);
+                LAST_PATCH.with(|cell| {
+                    *cell.borrow_mut() = Some(patch);
+                });
             }
         }
         TimeoutFuture::new(POLL_INTERVAL_MS).await;
@@ -160,6 +177,8 @@ fn apply_override(dom_doc: &Document, ov: &UiNodeOverride) {
 }
 
 fn reconcile_custom_blocks(dom_doc: &Document, blocks: &[UiCustomBlock], surface: UiSurface) {
+    remove_all_blocks(dom_doc);
+
     let mut active: Vec<&UiCustomBlock> = blocks
         .iter()
         .filter(|block| !block.id.trim().is_empty() && surface_matches(block.surface, surface))
@@ -170,61 +189,49 @@ fn reconcile_custom_blocks(dom_doc: &Document, blocks: &[UiCustomBlock], surface
             .then_with(|| left.id.cmp(&right.id))
     });
 
-    let active_ids: BTreeSet<&str> = active.iter().map(|block| block.id.as_str()).collect();
-    remove_stale_blocks(dom_doc, &active_ids);
-
-    for block in active {
-        remove_block_by_id(dom_doc, &block.id);
+    for block in active
+        .iter()
+        .copied()
+        .filter(|block| block.slot != UiMountSlot::MainTop)
+    {
         let Some(target) = resolve_mount_target(dom_doc, block.slot) else {
             continue;
         };
         let Ok(node) = build_custom_block(dom_doc, block) else {
             continue;
         };
-        if block.slot == UiMountSlot::MainTop {
-            let first = target.first_child();
-            let _ = target.insert_before(&node, first.as_ref());
-        } else {
-            let _ = append(&target, &node);
-        }
+        let _ = append(&target, &node);
+    }
+
+    // Insert `MainTop` blocks in reverse sorted order at `first_child()` so ascending `order`
+    // renders top-to-bottom (`order: 1` above `order: 2`) and stays above `MainBottom` blocks.
+    for block in active
+        .iter()
+        .rev()
+        .copied()
+        .filter(|block| block.slot == UiMountSlot::MainTop)
+    {
+        let Some(target) = resolve_mount_target(dom_doc, block.slot) else {
+            continue;
+        };
+        let Ok(node) = build_custom_block(dom_doc, block) else {
+            continue;
+        };
+        let first = target.first_child();
+        let _ = target.insert_before(&node, first.as_ref());
     }
 }
 
-fn remove_stale_blocks(dom_doc: &Document, active_ids: &BTreeSet<&str>) {
+fn remove_all_blocks(dom_doc: &Document) {
     let Ok(existing) = dom_doc.query_selector_all("[data-lua-ui-block]") else {
         return;
     };
-    let mut to_remove = Vec::new();
+    let mut to_remove = Vec::with_capacity(existing.length() as usize);
     for index in 0..existing.length() {
-        let Some(el) = existing
+        if let Some(el) = existing
             .item(index)
             .and_then(|node| node.dyn_into::<Element>().ok())
-        else {
-            continue;
-        };
-        let id = el.get_attribute(BLOCK_ID_ATTR).unwrap_or_default();
-        if !active_ids.contains(id.as_str()) {
-            to_remove.push(el);
-        }
-    }
-    for el in to_remove {
-        el.remove();
-    }
-}
-
-fn remove_block_by_id(dom_doc: &Document, block_id: &str) {
-    let Ok(existing) = dom_doc.query_selector_all("[data-lua-ui-block]") else {
-        return;
-    };
-    let mut to_remove = Vec::new();
-    for index in 0..existing.length() {
-        let Some(el) = existing
-            .item(index)
-            .and_then(|node| node.dyn_into::<Element>().ok())
-        else {
-            continue;
-        };
-        if el.get_attribute(BLOCK_ID_ATTR).as_deref() == Some(block_id) {
+        {
             to_remove.push(el);
         }
     }
