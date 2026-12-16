@@ -2,9 +2,7 @@
 //! witness-scoped beat recording, emotion shift commit, and v2 turn effect commit (`ALPHA-069`,
 //! `ALPHA-083`).
 
-use crate::narrative::engine_v2::{
-    WitnessedBeatInput, canonical_npc_id, record_v2_witnessed_beat,
-};
+use crate::narrative::engine_v2::{WitnessedBeatInput, canonical_npc_id, record_v2_witnessed_beat};
 use crate::narrative::scene_plate::PlateSlot;
 use crate::narrative::story_spine::{ActPhase, MilestoneStatus, StorySpineState};
 use crate::narrative::storybook_stage::{npc_actor_key, storybook_element_id};

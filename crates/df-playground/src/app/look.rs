@@ -671,11 +671,8 @@ pub(super) fn draw_into(
             && let Ok(func) = focus_fn.dyn_into::<js_sys::Function>()
         {
             let opts = js_sys::Object::new();
-            let _ = js_sys::Reflect::set(
-                &opts,
-                &JsValue::from_str("preventScroll"),
-                &JsValue::TRUE,
-            );
+            let _ =
+                js_sys::Reflect::set(&opts, &JsValue::from_str("preventScroll"), &JsValue::TRUE);
             let _ = func.call1(&element, &opts);
         }
     }

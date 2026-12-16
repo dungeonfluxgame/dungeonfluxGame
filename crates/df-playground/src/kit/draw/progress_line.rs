@@ -48,7 +48,10 @@ pub fn draw(document: &Document, line: &ProgressLine) -> Result<Option<Element>,
             &capsule,
             &text_element(document, "span", "kit-progress-continue-word", word)?,
         )?;
-        append(&capsule, &page_glyph(document, HomeGlyph::Play, "kit-play-icon")?)?;
+        append(
+            &capsule,
+            &page_glyph(document, HomeGlyph::Play, "kit-play-icon")?,
+        )?;
         append(&root, &capsule)?;
     }
     Ok(Some(root))

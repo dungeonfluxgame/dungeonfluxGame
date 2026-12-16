@@ -421,9 +421,9 @@ impl SeatDesk {
         line: talk::Line,
         place_id: String,
     ) -> Result<Option<u64>, SeatError> {
-        let ask = self
-            .talk()
-            .say_with_travel_place(seat, line, Some(place_id), WallClock.now_ms())?;
+        let ask =
+            self.talk()
+                .say_with_travel_place(seat, line, Some(place_id), WallClock.now_ms())?;
         self.said.notify_waiters();
         Ok(ask)
     }

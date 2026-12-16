@@ -11,8 +11,7 @@ use crate::dev::{DevError, run_dev};
 use crate::test_support::{Running, STARTER_FILES, start};
 use crate::wire::{ControlsReply, EventsReply};
 
-const EMBER_ROADS: &str =
-    include_str!("../../../assets/playground/fixtures/scene_ember_roads.json");
+const EMBER_ROADS: &str = include_str!("../../df-playground/test_fixtures/scene_ember_roads.json");
 const TOUR: &str = include_str!("../../../development/playground-scripts/ember-roads-tour.txt");
 
 fn scene(line: &str) -> Result<SceneChange, CommandError> {

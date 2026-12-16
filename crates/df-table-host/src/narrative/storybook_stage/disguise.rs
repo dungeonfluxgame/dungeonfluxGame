@@ -68,7 +68,10 @@ pub(crate) fn clear_disguised_actors() {
 }
 
 /// Clears all tracked actor disguise overrides so session resets cleanly wipe process-level state.
-#[allow(dead_code, reason = "session reset helper for process-wide disguise registry")]
+#[allow(
+    dead_code,
+    reason = "session reset helper for process-wide disguise registry"
+)]
 pub(crate) fn clear_all_disguises() {
     clear_disguised_actors();
 }

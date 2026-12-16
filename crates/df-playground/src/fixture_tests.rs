@@ -172,10 +172,8 @@ fn the_keys_of_an_element_shape_and_the_live_marker_are_their_serde_names() {
 
 #[test]
 fn a_backdrop_layout_counts_only_on_a_room_plate_the_host_put_up_with_its_own_scan() {
-    let mut scene = Fixture::parse(include_str!(
-        "../../../assets/playground/fixtures/ui_roleplay_thought.json"
-    ))
-    .expect("the roleplay fixture reads");
+    let mut scene = Fixture::parse(include_str!("../test_fixtures/ui_roleplay_thought.json"))
+        .expect("the roleplay fixture reads");
     let backdrop = scene.tv.backdrop.as_mut().expect("a backdrop");
     let picture = df_scene_layout::PictureBinding {
         name: backdrop.media.clone(),
@@ -213,10 +211,8 @@ fn a_plate_kinds_key_is_its_serde_name_and_a_backdrop_is_a_room_plate_unless_tol
         let serde_name = serde_json::to_string(&plate).expect("a plate kind writes");
         assert_eq!(serde_name, format!("\"{}\"", plate.key()));
     }
-    let scene = Fixture::parse(include_str!(
-        "../../../assets/playground/fixtures/ui_roleplay_thought.json"
-    ))
-    .expect("the roleplay fixture reads");
+    let scene = Fixture::parse(include_str!("../test_fixtures/ui_roleplay_thought.json"))
+        .expect("the roleplay fixture reads");
     assert_eq!(
         scene.tv.backdrop.expect("a backdrop").plate,
         PlateKind::Room
@@ -225,10 +221,8 @@ fn a_plate_kinds_key_is_its_serde_name_and_a_backdrop_is_a_room_plate_unless_tol
 
 #[test]
 fn the_show_plate_keeps_its_own_scan_like_a_room_plate_and_reads_back_from_json() {
-    let mut scene = Fixture::parse(include_str!(
-        "../../../assets/playground/fixtures/ui_roleplay_thought.json"
-    ))
-    .expect("the roleplay fixture reads");
+    let mut scene = Fixture::parse(include_str!("../test_fixtures/ui_roleplay_thought.json"))
+        .expect("the roleplay fixture reads");
     let backdrop = scene.tv.backdrop.as_mut().expect("a backdrop");
     backdrop.layout = Some(df_scene_layout::SceneLayout::new(
         df_scene_layout::PictureBinding {

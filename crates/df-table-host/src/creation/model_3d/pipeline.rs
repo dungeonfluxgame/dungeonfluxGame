@@ -15,9 +15,7 @@ use df_table::ports::Clock;
 use df_types::saturating_millis;
 
 use crate::atomic_file::write_atomically;
-use crate::creation::rig_fit::{
-    DisabledRigFitAdvisor, RigFitAdvisor, RigFitLimits, fit_and_store,
-};
+use crate::creation::rig_fit::{DisabledRigFitAdvisor, RigFitAdvisor, RigFitLimits, fit_and_store};
 use crate::imagegen::ImageGenerator;
 use crate::media_library::media_directory;
 use crate::observe::WallClock;

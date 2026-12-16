@@ -57,7 +57,10 @@ pub fn creation_stepper(document: &Document, current_step: u8) -> Result<Element
         } else {
             step_num.to_string()
         };
-        append(&item, &text_element(document, "span", "ph-cr-stepper-num", &num)?)?;
+        append(
+            &item,
+            &text_element(document, "span", "ph-cr-stepper-num", &num)?,
+        )?;
         append(
             &item,
             &text_element(document, "span", "ph-cr-stepper-label", label)?,
@@ -336,7 +339,10 @@ fn hero_menu_sheet(
     close_action: &str,
 ) -> Result<Element, JsValue> {
     let wrap = element(document, "div", "ph-cr-sheet-wrap")?;
-    append(&wrap, &kit_scrim(document, "ph-cr-sheet-scrim", close_action)?)?;
+    append(
+        &wrap,
+        &kit_scrim(document, "ph-cr-sheet-scrim", close_action)?,
+    )?;
     let sheet = kit_dialog(document, "section", "ph-cr-sheet", Some("Hero menu"), false)?;
     append(
         &sheet,
@@ -793,13 +799,7 @@ fn backstory_studio(document: &Document, studio: &BackstoryStudioView) -> Result
             } else {
                 "ph-cr-mini-chip"
             };
-            let btn = kit_button(
-                document,
-                cls,
-                &spark.label,
-                spark.action.as_deref(),
-                false,
-            )?;
+            let btn = kit_button(document, cls, &spark.label, spark.action.as_deref(), false)?;
             append(&sparks_row, &btn)?;
         }
         append(&quick_card, &sparks_row)?;
@@ -815,7 +815,8 @@ fn backstory_studio(document: &Document, studio: &BackstoryStudioView) -> Result
     append(&wrap, &quick_card)?;
 
     // Layer 2: Full Backstory Notes with persistent Origin / Bond / Flaw / Goal cue chips.
-    let notes_card = kit_labeled_section(document, "ph-cr-bs-card", "ph-cr-sec-title", "Full notes")?;
+    let notes_card =
+        kit_labeled_section(document, "ph-cr-bs-card", "ph-cr-sec-title", "Full notes")?;
     let cues_row = element(document, "div", "ph-cr-cue-row")?;
     for cue in &studio.cues {
         let cls = if cue.active {

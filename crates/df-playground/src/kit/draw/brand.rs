@@ -18,7 +18,13 @@ pub fn draw(document: &Document, mark: &BrandMark) -> Result<Element, JsValue> {
         "div",
         &format!("kit-brand kit-brand-{}", mark.style().key()),
     )?;
-    let lockup = kit_role_box(document, "div", "kit-brand-lockup", "img", Some(mark.wordmark()))?;
+    let lockup = kit_role_box(
+        document,
+        "div",
+        "kit-brand-lockup",
+        "img",
+        Some(mark.wordmark()),
+    )?;
     if mark.style() == LogoStyle::Stacked {
         append(&lockup, &kit_hidden(document, "span", "kit-brand-ring")?)?;
     }

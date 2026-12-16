@@ -151,7 +151,11 @@ fn has_transparent_corners_cached(path: &Path, file_len: u64, modified_nanos: u1
     let mut guard = transparent_corners_cache()
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    insert_bounded_cache_entry(&mut guard, path.to_path_buf(), (file_len, modified_nanos, result));
+    insert_bounded_cache_entry(
+        &mut guard,
+        path.to_path_buf(),
+        (file_len, modified_nanos, result),
+    );
     result
 }
 
@@ -306,7 +310,9 @@ pub(super) fn resolve_storybook_stage_with_manifests(
     let mut figures = Vec::with_capacity(actors.len());
 
     for (order_idx, actor) in actors.iter().enumerate() {
-        let manifest = manifests.get(actor.actor_key.as_str()).and_then(Option::as_ref);
+        let manifest = manifests
+            .get(actor.actor_key.as_str())
+            .and_then(Option::as_ref);
         let picture = resolve_actor_pose_from_manifest(manifest, actor);
         let layer = effective_layers[order_idx];
 
@@ -538,7 +544,9 @@ pub(super) fn resolve_storybook_stage_with_lua_and_manifests(
     });
 
     for actor in actors {
-        let manifest = manifests.get(actor.actor_key.as_str()).and_then(Option::as_ref);
+        let manifest = manifests
+            .get(actor.actor_key.as_str())
+            .and_then(Option::as_ref);
         let (ready_emotions, has_talking_frames) = manifest.map_or_else(
             || (Vec::new(), false),
             |entry| {
@@ -600,7 +608,9 @@ pub(super) fn resolve_storybook_stage_with_lua_and_manifests(
         .figures
         .into_iter()
         .map(|figure| {
-            let manifest = manifests.get(figure.actor_key.as_str()).and_then(Option::as_ref);
+            let manifest = manifests
+                .get(figure.actor_key.as_str())
+                .and_then(Option::as_ref);
             let fallback = fallbacks.get(figure.actor_key.as_str()).copied().flatten();
             let (scale_pct, player_label) = actor_meta
                 .get(figure.actor_key.as_str())
@@ -696,6 +706,9 @@ mod tests {
 
         insert_bounded_cache_entry(&mut cache, PathBuf::from("overflow.png"), (2, 2, false));
         assert_eq!(cache.len(), 1);
-        assert_eq!(cache.get(&PathBuf::from("overflow.png")), Some(&(2, 2, false)));
+        assert_eq!(
+            cache.get(&PathBuf::from("overflow.png")),
+            Some(&(2, 2, false))
+        );
     }
 }

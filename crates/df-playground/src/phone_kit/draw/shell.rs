@@ -307,7 +307,10 @@ fn tab_button(
         dot.set_attribute("aria-label", "Waiting for you")?;
         append(&button, &dot)?;
     } else if let Some(count) = bar.badge(tab) {
-        append(&button, &kit_badge(document, "ph-badge", &count.to_string())?)?;
+        append(
+            &button,
+            &kit_badge(document, "ph-badge", &count.to_string())?,
+        )?;
     }
     Ok(button)
 }

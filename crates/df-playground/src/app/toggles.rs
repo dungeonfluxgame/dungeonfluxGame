@@ -475,7 +475,11 @@ fn build_drawer(document: &Document) -> Result<Element, JsValue> {
         &kit_button(
             document,
             "studio-action studio-toggles-refresh",
-            if loading { "Refreshing\u{2026}" } else { "Refresh" },
+            if loading {
+                "Refreshing\u{2026}"
+            } else {
+                "Refresh"
+            },
             Some("toggles:refresh"),
             loading,
         )?,
@@ -648,7 +652,11 @@ fn toggle_label(category: &str, key: &str) -> String {
 
 fn toggle_tooltip(toggle: &RuntimeToggle) -> String {
     let description = toggle.description.trim();
-    let origin = if toggle.built_in { "" } else { " \u{b7} custom" };
+    let origin = if toggle.built_in {
+        ""
+    } else {
+        " \u{b7} custom"
+    };
     if description.is_empty() {
         format!("{}{origin}", toggle.key)
     } else {

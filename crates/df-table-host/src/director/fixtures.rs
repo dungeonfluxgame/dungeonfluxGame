@@ -12,7 +12,7 @@ use crate::wire::{ControlsReply, EventsReply};
 
 const AVATAR_KIND: &str = include_str!("../../../../assets/canvas/kinds/avatar.json");
 pub(super) const CAMERA_DEMO: &str =
-    include_str!("../../../../assets/playground/fixtures/camera_demo.json");
+    include_str!("../../../df-playground/test_fixtures/camera_demo.json");
 
 pub(super) async fn run(running: &Running, line: &str) -> Result<String, DevError> {
     run_dev(running.port, &split_words(line).expect("the line splits")).await

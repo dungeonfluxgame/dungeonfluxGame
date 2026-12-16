@@ -183,7 +183,10 @@ impl CodexBackend {
 
     /// The one-shot setup for an attempt within `deadline`, after every precondition. It looks at
     /// files and may create the work folder: call it on the blocking pool.
-    pub(super) fn one_shot_config(&self, deadline: Duration) -> Result<OneShotConfig, BackendError> {
+    pub(super) fn one_shot_config(
+        &self,
+        deadline: Duration,
+    ) -> Result<OneShotConfig, BackendError> {
         let executable = self.executable()?;
         let work_root = self.work_root()?.to_path_buf();
         let codex_home = self.signed_in_home()?.to_path_buf();

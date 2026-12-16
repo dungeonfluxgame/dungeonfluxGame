@@ -5,10 +5,8 @@ use crate::lobby::model::{LogoStyle, TopBar};
 use crate::overlay::changes::{anchors_differ, panels_differ, pills_differ};
 
 fn roleplay_scene() -> Fixture {
-    Fixture::parse(include_str!(
-        "../../../../assets/playground/fixtures/ui_roleplay_thought.json"
-    ))
-    .expect("the roleplay fixture reads")
+    Fixture::parse(include_str!("../../test_fixtures/ui_roleplay_thought.json"))
+        .expect("the roleplay fixture reads")
 }
 
 fn home_scene() -> Fixture {

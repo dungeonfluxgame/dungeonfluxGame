@@ -31,10 +31,10 @@ mod rpc;
 mod state;
 mod taps;
 
+pub use events::start;
 pub(super) use events::{
     back, dispatch, reopen_look, submit_scanned_code, switch_hero, take_seat_hero,
 };
-pub use events::start;
 pub(super) use poll::host_restarted;
 pub(crate) use queries::{
     battle_active, clues_tab_view, host_seat_more_links, in_game, is_host, roll_initiative_card,

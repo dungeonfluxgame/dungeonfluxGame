@@ -261,9 +261,7 @@ pub fn timed_spell_duration_minutes(spell_id_or_name: &str) -> Option<(String, u
     if trimmed.is_empty() {
         return None;
     }
-    let normalized = trimmed
-        .to_ascii_lowercase()
-        .replace([' ', '_'], "-");
+    let normalized = trimmed.to_ascii_lowercase().replace([' ', '_'], "-");
     let facts = df_rules::spells::spell(trimmed)
         .or_else(|| df_rules::spells::spell(&normalized))
         .or_else(|| {

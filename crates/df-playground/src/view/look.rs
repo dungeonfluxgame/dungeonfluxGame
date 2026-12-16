@@ -39,7 +39,13 @@ fn control(
 /// The full-screen viewer over the page: the picture fitted whole, its label and place among the
 /// pictures, the steps, the close, and what can be done with the picture.
 pub fn viewer(document: &Document, viewer: &LookViewer) -> Result<Element, JsValue> {
-    let overlay = kit_dialog(document, "div", "ph-viewer", Some(&viewer.item.label), false)?;
+    let overlay = kit_dialog(
+        document,
+        "div",
+        "ph-viewer",
+        Some(&viewer.item.label),
+        false,
+    )?;
     let close = viewer.close.clone();
     append(&overlay, &kit_scrim(document, "ph-viewer-scrim", &close)?)?;
     let frame = element(document, "figure", VIEWER_FRAME_CLASS)?;
@@ -202,7 +208,11 @@ pub fn build(
         "ph-dock ph-look-dock"
     };
     let dock = element(document, "div", dock_class)?;
-    if let Some(notice) = screen.dock_notice.as_deref().filter(|t| !t.trim().is_empty()) {
+    if let Some(notice) = screen
+        .dock_notice
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+    {
         let banner = kit_text_notice(
             document,
             "div",

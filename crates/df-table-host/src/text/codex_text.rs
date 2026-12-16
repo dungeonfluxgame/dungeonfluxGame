@@ -1036,13 +1036,12 @@ pub(super) fn lean_arguments(instructions: &Path) -> Vec<String> {
 const PROMPT_FROM_STDIN: &str = "-";
 
 fn command(route: &CodexRoute, attempt: &PreparedAttempt) -> tokio::process::Command {
-    let executable = if !route.executable.is_file()
-        && is_windows_store_codex_path(&route.executable)
-    {
-        resolve_windows_store_codex().unwrap_or_else(|| route.executable.clone())
-    } else {
-        route.executable.clone()
-    };
+    let executable =
+        if !route.executable.is_file() && is_windows_store_codex_path(&route.executable) {
+            resolve_windows_store_codex().unwrap_or_else(|| route.executable.clone())
+        } else {
+            route.executable.clone()
+        };
     let mut command = tokio::process::Command::new(&executable);
     command
         .env_clear()

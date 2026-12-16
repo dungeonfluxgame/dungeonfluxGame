@@ -389,11 +389,7 @@ pub(super) fn seated(
             SeatTap::EditHero,
         ));
     }
-    body_buttons.push(button(
-        "Leave Table",
-        ButtonKind::Danger,
-        SeatTap::AskLeave,
-    ));
+    body_buttons.push(button("Leave Table", ButtonKind::Danger, SeatTap::AskLeave));
     if view.can_toggle_ready && !own_ready(view) {
         buttons.push(button(
             "I'm ready",

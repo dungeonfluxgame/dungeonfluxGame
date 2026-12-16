@@ -762,20 +762,14 @@ impl ToggleRegistry {
     }
 }
 
-fn initial_enabled_for(
-    spec: &BuiltinDefault,
-    controls: &Controls,
-    verbose_events: bool,
-) -> bool {
+fn initial_enabled_for(spec: &BuiltinDefault, controls: &Controls, verbose_events: bool) -> bool {
     if let Some(live) = live_value_for(spec.key, controls, verbose_events) {
         return live;
     }
     match spec.key {
         "roleplay.lua_director" => crate::creation::model_3d::parse_env_toggle(
-            crate::environment::text(
-                crate::narrative::lua_runtime::ROLEPLAY_LUA_ENABLED_VARIABLE,
-            )
-            .as_deref(),
+            crate::environment::text(crate::narrative::lua_runtime::ROLEPLAY_LUA_ENABLED_VARIABLE)
+                .as_deref(),
             spec.default_enabled,
         ),
         "visuals.composition_stage" => crate::narrative::scene_visual_strategy_from_str(
@@ -1395,13 +1389,7 @@ fn dispatch_tool_call(state: &AppState, id: Value, params: &Value) -> JsonRpcRes
     response
 }
 
-fn execute_tool_call(
-    state: &AppState,
-    id: Value,
-    name: &str,
-    arguments: Value,
-) -> JsonRpcResponse {
-
+fn execute_tool_call(state: &AppState, id: Value, name: &str, arguments: Value) -> JsonRpcResponse {
     match name {
         "toggle_list" => {
             let args: ToggleListArgs = match serde_json::from_value(arguments) {

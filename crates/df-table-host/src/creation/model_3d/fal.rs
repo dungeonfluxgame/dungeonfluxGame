@@ -321,7 +321,9 @@ impl FalBattleModelAdapter {
         }
         let origin_port = effective_port(origin_scheme, origin_authority.port_u16());
         let parsed_port = effective_port(scheme, authority.port_u16());
-        if !authority.host().eq_ignore_ascii_case(origin_authority.host())
+        if !authority
+            .host()
+            .eq_ignore_ascii_case(origin_authority.host())
             || parsed_port.is_none()
             || parsed_port != origin_port
         {
@@ -616,9 +618,8 @@ mod tests {
 
     #[test]
     fn validate_queue_url_enforces_origin_scheme_and_path_confinement() {
-        let live = FalBattleModelAdapter::new(
-            FalBattleModelConfig::live("test-fal-key", false).unwrap(),
-        );
+        let live =
+            FalBattleModelAdapter::new(FalBattleModelConfig::live("test-fal-key", false).unwrap());
         assert!(
             live.validate_queue_url("https://queue.fal.run/fal-ai/tripo3d/requests/abc/status")
                 .is_ok()

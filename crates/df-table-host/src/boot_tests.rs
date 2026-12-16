@@ -16,7 +16,7 @@ use crate::test_support::{Running, STARTER_FILES, start};
 use crate::wire::ControlsReply;
 
 const AVATAR_KIND: &str = include_str!("../../../assets/canvas/kinds/avatar.json");
-const CAMERA_DEMO: &str = include_str!("../../../assets/playground/fixtures/camera_demo.json");
+const CAMERA_DEMO: &str = include_str!("../../df-playground/test_fixtures/camera_demo.json");
 
 async fn run(running: &Running, line: &str) -> Result<String, DevError> {
     run_dev(running.port, &split_words(line).expect("the line splits")).await

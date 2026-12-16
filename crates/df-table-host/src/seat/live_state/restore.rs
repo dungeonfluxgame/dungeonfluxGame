@@ -12,9 +12,7 @@ use df_playground::scene::{ImageSlot, SceneChange, StoryboardInset};
 use df_playground::seat::wire::AskKind;
 use df_table::lobby::LobbyAction;
 
-use super::checkpoint::{
-    LiveSessionCheckpoint, load_checkpoint_wire_from_dir, load_plate_layout,
-};
+use super::checkpoint::{LiveSessionCheckpoint, load_checkpoint_wire_from_dir, load_plate_layout};
 use super::clues::{
     MAXIMUM_CLUE_DETAIL_CHARS, MAXIMUM_CLUE_TITLE_CHARS, lead_fallback_id, lead_headline,
     load_clues_state_from_dir, normalize_clue_key, truncate_clue_text,

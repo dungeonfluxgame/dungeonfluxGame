@@ -42,10 +42,7 @@ where
         .collect()
 }
 
-pub(super) fn is_non_dev_scenario_profile(
-    df_env: Option<&str>,
-    df_profile: Option<&str>,
-) -> bool {
+pub(super) fn is_non_dev_scenario_profile(df_env: Option<&str>, df_profile: Option<&str>) -> bool {
     let disallowed = |raw: Option<&str>| {
         raw.map(str::trim).is_some_and(|value| {
             !value.is_empty()

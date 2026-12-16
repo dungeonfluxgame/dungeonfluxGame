@@ -129,7 +129,9 @@ fn prune_expired_hits(hits: &mut VecDeque<Instant>, now: Instant) {
 fn check_phrase(test: &CheckTest) -> String {
     match (test.kind, test.skill, test.ability) {
         (CheckKind::AbilityCheck, Some(skill), _) => format!("{} check", skill_word(skill)),
-        (CheckKind::AbilityCheck, None, Some(ability)) => format!("{} check", ability_word(ability)),
+        (CheckKind::AbilityCheck, None, Some(ability)) => {
+            format!("{} check", ability_word(ability))
+        }
         (CheckKind::SavingThrow, _, Some(ability)) => {
             format!("{} saving throw", ability_word(ability))
         }

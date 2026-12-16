@@ -597,10 +597,16 @@ pub(in crate::narrative) struct StorytellerTurn {
 pub(in crate::narrative) enum TurnParseError {
     MalformedJson(String),
     EmptyField(&'static str),
-    InvalidRollSeat { seat: u64 },
+    InvalidRollSeat {
+        seat: u64,
+    },
     MissingSkillForSkillCheck,
-    ObstacleStallCapExceeded { obstacle: String },
-    CanonContradiction { speaker: String },
+    ObstacleStallCapExceeded {
+        obstacle: String,
+    },
+    CanonContradiction {
+        speaker: String,
+    },
     CanonGateViolation {
         kind: GateViolationKind,
         detail: String,

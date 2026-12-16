@@ -20,7 +20,12 @@ pub fn draw(document: &Document, ledger: &Ledger) -> Result<Option<Element>, JsV
         glass(document, Shape::Octagon, ledger.fill(), &class)?
     } else {
         let pane = element(document, "div", "kit-ledger-body")?;
-        let root = kit_wrap(document, "div", &format!("{class} kit-ledger-floating"), &pane)?;
+        let root = kit_wrap(
+            document,
+            "div",
+            &format!("{class} kit-ledger-floating"),
+            &pane,
+        )?;
         (root, pane)
     };
     if ledger.title().is_some() || ledger.icon.is_some() {

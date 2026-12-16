@@ -374,7 +374,9 @@ fn build_host_snapshot(
     let mut party = Vec::new();
     let mut npcs = Vec::new();
     for actor in actors {
-        let manifest = manifests.get(actor.actor_key.as_str()).and_then(Option::as_ref);
+        let manifest = manifests
+            .get(actor.actor_key.as_str())
+            .and_then(Option::as_ref);
         let view = build_actor_view(&media_dir, actor, manifest, location_id, spine);
         if actor.is_party_hero {
             party.push(view);

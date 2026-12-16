@@ -1,9 +1,7 @@
 //! Hero picker screens: browse saved heroes, manage a hero, and import a hero passport code.
 
 use super::host::{home_screen, host_chooser};
-use super::model::{
-    JoinCard, JoinScreen, build_line, button, card, loading, problem, seat_header,
-};
+use super::model::{JoinCard, JoinScreen, build_line, button, card, loading, problem, seat_header};
 use super::taps::SeatTap;
 use crate::phone_kit::glyph::PhoneGlyph;
 use crate::phone_kit::shell::{ButtonKind, EmptyState, Pill, PillTone};

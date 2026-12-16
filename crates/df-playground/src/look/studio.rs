@@ -863,26 +863,22 @@ impl LookPage {
         let failed =
             newest(studio).is_some_and(|fresh| matches!(fresh.state, VersionState::Failed { .. }));
         let (state, caption) = match (self.pending_action, phase) {
-            (Some(LookPendingAction::GeneratingPortrait), _) => (
-                StageState::Generating,
-                "Crafting your portrait… (~25–45s)",
-            ),
-            (Some(LookPendingAction::RefiningPortrait), _) => (
-                StageState::Generating,
-                "Refining your portrait… (~20–40s)",
-            ),
+            (Some(LookPendingAction::GeneratingPortrait), _) => {
+                (StageState::Generating, "Crafting your portrait… (~25–45s)")
+            }
+            (Some(LookPendingAction::RefiningPortrait), _) => {
+                (StageState::Generating, "Refining your portrait… (~20–40s)")
+            }
             (Some(LookPendingAction::LockingLook), _) => (
                 StageState::Generating,
                 "Building turnaround reference sheet… (~20–35s)",
             ),
-            (_, LookPhase::Refining(_)) if kept.is_none() => (
-                StageState::Generating,
-                "Crafting your portrait… (~25–45s)",
-            ),
-            (_, LookPhase::Refining(_)) => (
-                StageState::Generating,
-                "Refining your portrait… (~20–40s)",
-            ),
+            (_, LookPhase::Refining(_)) if kept.is_none() => {
+                (StageState::Generating, "Crafting your portrait… (~25–45s)")
+            }
+            (_, LookPhase::Refining(_)) => {
+                (StageState::Generating, "Refining your portrait… (~20–40s)")
+            }
             _ if failed => (
                 StageState::Failed,
                 "That picture could not be made; your look is as it was.",
@@ -1063,7 +1059,9 @@ impl LookPage {
                 vec![button("Finalizing look…", ButtonKind::Primary, None)],
                 Vec::new(),
             ),
-            (_, LookPhase::Comparing(fresh)) => (comparing_buttons(studio, fresh, free), Vec::new()),
+            (_, LookPhase::Comparing(fresh)) => {
+                (comparing_buttons(studio, fresh, free), Vec::new())
+            }
             (_, LookPhase::Refining(_)) => (
                 vec![button(
                     if studio.kept.is_none() {

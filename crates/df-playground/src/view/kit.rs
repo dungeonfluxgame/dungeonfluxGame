@@ -8,9 +8,7 @@
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
-use crate::dom::{
-    append, class_attribute, element, line_svg, set_action, set_style, text_element,
-};
+use crate::dom::{append, class_attribute, element, line_svg, set_action, set_style, text_element};
 use crate::home::glyph::{HomeGlyph, HomeIcon};
 use crate::media::{MediaKind, media_kind};
 use crate::overlay::Glyph;
@@ -174,7 +172,11 @@ pub fn kit_flanked_row(
     append(&row, center)?;
     append(
         &row,
-        &element(document, "span", &format!("{rule_class} {rule_class}-after"))?,
+        &element(
+            document,
+            "span",
+            &format!("{rule_class} {rule_class}-after"),
+        )?,
     )?;
     Ok(row)
 }
@@ -443,7 +445,10 @@ pub fn kit_recipient_chip(
     )?;
     chip.set_attribute("title", title)?;
     append(&chip, avatar)?;
-    append(&chip, &text_element(document, "span", "ph-cast-name", label)?)?;
+    append(
+        &chip,
+        &text_element(document, "span", "ph-cast-name", label)?,
+    )?;
     Ok(chip)
 }
 
@@ -464,11 +469,7 @@ pub fn kit_dialog(
 }
 
 /// A clickable backdrop scrim `<div class="class" data-action="close_action">`.
-pub fn kit_scrim(
-    document: &Document,
-    class: &str,
-    close_action: &str,
-) -> Result<Element, JsValue> {
+pub fn kit_scrim(document: &Document, class: &str, close_action: &str) -> Result<Element, JsValue> {
     kit_card(document, "div", class, Some(close_action))
 }
 

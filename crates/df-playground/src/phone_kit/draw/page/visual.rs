@@ -102,7 +102,9 @@ pub(super) fn compare(
             document,
             "div",
             &format!("ph-glass ph-compare-side {class}"),
-            actions.and_then(|actions| actions.get(index)).map(String::as_str),
+            actions
+                .and_then(|actions| actions.get(index))
+                .map(String::as_str),
         )?;
         append(
             &side,

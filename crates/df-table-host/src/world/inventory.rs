@@ -93,14 +93,14 @@ pub use self::deals::{
     is_shop, prices_in_coin, settle_change_cp, settle_deal, settle_refusal, speaks_of_settled,
     stock_total_cp, terms_facts, unsettled_accept, without_deal, worth_cp,
 };
+#[cfg(test)]
+pub(crate) use self::host::change_own_with_capacity;
 pub use self::host::{
     InventoryMiss, inventory_of, judged_miss, lying_here, lying_items_here, take_judged_changes,
 };
 pub(crate) use self::host::{
     change_own, drop_own, inventory_in, plan_gold, recorded_change, writing,
 };
-#[cfg(test)]
-pub(crate) use self::host::change_own_with_capacity;
 pub use self::judge::{
     FOUND_TRINKET_CP, GATHERED_UNIT_CP, GainContext, Judged, change_of, entries_token, judge_deltas,
 };

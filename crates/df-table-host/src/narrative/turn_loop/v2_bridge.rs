@@ -1031,12 +1031,7 @@ pub(super) fn commit_v2_turn_effects_inner(
                 }
 
                 let graph_snap = (!moved.is_empty()).then(|| graph.clone());
-                (
-                    moved,
-                    graph_snap,
-                    cues,
-                    runtime.world_clock.total_minutes(),
-                )
+                (moved, graph_snap, cues, runtime.world_clock.total_minutes())
             });
 
             let (moved, graph_snap, cues, synced_world_min) = match tick_result {

@@ -17,7 +17,7 @@ use crate::test_support::{Running, STARTER_FILES, start};
 use crate::wire::{ControlsReply, EventsReply};
 
 const AVATAR_KIND: &str = include_str!("../../../assets/canvas/kinds/avatar.json");
-const CAMERA_DEMO: &str = include_str!("../../../assets/playground/fixtures/camera_demo.json");
+const CAMERA_DEMO: &str = include_str!("../../df-playground/test_fixtures/camera_demo.json");
 const TOUR: &str = include_str!("../../../development/playground-scripts/camera-tour.txt");
 
 fn scene(line: &str) -> Result<SceneChange, CommandError> {

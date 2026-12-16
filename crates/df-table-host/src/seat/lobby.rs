@@ -232,11 +232,7 @@ pub(crate) fn lobby_screen(look: &LobbyLook, join: JoinCode, seats: &[SeatFacts]
     let capacity = usize::try_from(DEV_SEAT_COUNT).unwrap_or(usize::MAX);
     let mut ordered: Vec<&SeatFacts> = seats.iter().collect();
     ordered.sort_by_key(|facts| (facts.joined_ms, facts.seat));
-    let mut cards: Vec<LobbySeat> = ordered
-        .into_iter()
-        .take(capacity)
-        .map(seat_card)
-        .collect();
+    let mut cards: Vec<LobbySeat> = ordered.into_iter().take(capacity).map(seat_card).collect();
     while cards.len() < capacity {
         cards.push(open_seat());
     }

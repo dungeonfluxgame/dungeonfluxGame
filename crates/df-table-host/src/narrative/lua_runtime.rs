@@ -706,10 +706,9 @@ impl RoleplayLuaRuntime {
             .recv()
             .unwrap_or_else(|_| Err(self.disabled_crud_error()));
         match &result {
-            Ok(scripts) => record_lua_audit(
-                None,
-                format!("script_list ok=true count={}", scripts.len()),
-            ),
+            Ok(scripts) => {
+                record_lua_audit(None, format!("script_list ok=true count={}", scripts.len()))
+            }
             Err(err) => record_lua_audit(None, format!("script_list ok=false error={err}")),
         }
         result
@@ -720,7 +719,10 @@ impl RoleplayLuaRuntime {
     pub(crate) fn read_script(&self, name: &str) -> Result<LuaScriptDocument, RoleplayLuaError> {
         let Some(tx) = self.sender() else {
             let err = self.disabled_crud_error();
-            record_lua_audit(None, format!("script_read name={name} ok=false error={err}"));
+            record_lua_audit(
+                None,
+                format!("script_read name={name} ok=false error={err}"),
+            );
             return Err(err);
         };
         let (reply_tx, reply_rx) = mpsc::channel();
@@ -729,7 +731,10 @@ impl RoleplayLuaRuntime {
             .is_err()
         {
             let err = self.disabled_crud_error();
-            record_lua_audit(None, format!("script_read name={name} ok=false error={err}"));
+            record_lua_audit(
+                None,
+                format!("script_read name={name} ok=false error={err}"),
+            );
             return Err(err);
         }
         let result = reply_rx
@@ -741,7 +746,10 @@ impl RoleplayLuaRuntime {
                 format!("script_read name={} ok=true bytes={}", doc.name, doc.bytes),
             ),
             Err(err) => {
-                record_lua_audit(None, format!("script_read name={name} ok=false error={err}"));
+                record_lua_audit(
+                    None,
+                    format!("script_read name={name} ok=false error={err}"),
+                );
             }
         }
         result

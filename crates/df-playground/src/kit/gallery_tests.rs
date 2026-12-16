@@ -7,8 +7,7 @@ use crate::kit::party::{KitCard, PartyLayout};
 use crate::kit::{BLURRED_PANES_AT_MOST, FINE_PANES_AT_MOST, KitPanels, PanelTone};
 use crate::media::{MediaKind, media_kind};
 
-const GALLERY_FIXTURE: &str =
-    include_str!("../../../../assets/playground/fixtures/ui_kit_gallery.json");
+const GALLERY_FIXTURE: &str = include_str!("../../test_fixtures/ui_kit_gallery.json");
 
 fn gallery() -> KitGallery {
     KitGallery::read().expect("the gallery reads")

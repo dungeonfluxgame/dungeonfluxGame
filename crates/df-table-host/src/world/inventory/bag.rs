@@ -25,21 +25,19 @@ mod views;
 mod weight;
 
 pub use self::coins::standard_coin_of;
-pub(crate) use self::coins::{
-    coin_of, coins_in, counting_coin, exact_coins, goods_and_coins, purse_cp, purse_of,
-};
 pub(super) use self::coins::{
     DealPaid, coins_cp, deal_transfers, gaining_coins, standard_coin_id, with_till,
 };
+pub(crate) use self::coins::{
+    coin_of, coins_in, counting_coin, exact_coins, goods_and_coins, purse_cp, purse_of,
+};
 pub(crate) use self::narrative::apply_narrative_delta;
 pub use self::trade::Bought;
-pub(crate) use self::trade::{buy, gain_starting_coins, receive, recorded_buy};
 pub(super) use self::trade::{Paid, pay_coins, paying, purchase};
+pub(crate) use self::trade::{buy, gain_starting_coins, receive, recorded_buy};
 #[cfg(test)]
 pub(super) use self::trade::{receiving, why_id};
-pub use self::views::{
-    BagLine, BagView, CoinLine, ContainerLoad, ShareLoad, ShopView, StockLine,
-};
+pub use self::views::{BagLine, BagView, CoinLine, ContainerLoad, ShareLoad, ShopView, StockLine};
 pub(crate) use self::views::{bag_view, bag_view_in, shop_view, shop_view_in};
 #[cfg(test)]
 pub(super) use self::views::{view_of_bag, view_of_shop};

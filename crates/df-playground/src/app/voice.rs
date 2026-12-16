@@ -173,8 +173,8 @@ pub fn composer_inputs(app: &App) -> (ComposerView, String) {
     let chosen_missing = chosen
         .filter(|id| !id.is_empty())
         .is_some_and(|id| !targets.iter().any(|target| target.id == id));
-    let departed_note = chosen_missing
-        .then(|| Note::RecipientLeft(voice.chosen_name.clone().unwrap_or_default()));
+    let departed_note =
+        chosen_missing.then(|| Note::RecipientLeft(voice.chosen_name.clone().unwrap_or_default()));
     let effective_note = voice.note.as_ref().or(departed_note.as_ref());
     let view = ComposerView::of(&ComposerInputs {
         state: voice.state,

@@ -4,9 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::actions::PendingRoll;
 use super::hero::{PendingChronicleOffer, SeatHeroProfile, TableHero};
-use super::host::{
-    HostStep, SavedAdventureSummary, StoryDraft, StoryOffers, StoryState, TvScreen,
-};
+use super::host::{HostStep, SavedAdventureSummary, StoryDraft, StoryOffers, StoryState, TvScreen};
 use crate::scene::VisualDisplayMode;
 
 /// Where the seat's table stands, as the host reads it from the seat's view.

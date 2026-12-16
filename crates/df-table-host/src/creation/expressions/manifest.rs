@@ -269,10 +269,9 @@ pub(in crate::creation::expressions) async fn save_manifest_async(
     manifest: ExpressionManifest,
 ) {
     let actor_key = manifest.actor_key.clone();
-    let saved = tokio::task::spawn_blocking(move || {
-        save_expression_manifest(&players_dir, &manifest)
-    })
-    .await;
+    let saved =
+        tokio::task::spawn_blocking(move || save_expression_manifest(&players_dir, &manifest))
+            .await;
     match saved {
         Ok(Ok(())) => {}
         Ok(Err(error)) => {

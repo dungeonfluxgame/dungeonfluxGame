@@ -92,9 +92,7 @@ impl JudgedWorldContext {
                 };
             }
         };
-        let place = world_store::read_active_place(&home, &bible)
-            .ok()
-            .flatten();
+        let place = world_store::read_active_place(&home, &bible).ok().flatten();
         let place_id = place.as_ref().map(|place| place.id.clone());
         let mut place_thing_ids: Vec<String> = Vec::new();
         if let Some(place) = &place {

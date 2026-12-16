@@ -394,7 +394,8 @@ pub(crate) fn evaluate_world_experience_with_toggles(
         })
         .map_err(WorldExperienceError::Spotlight)?;
 
-        let (recommended_seat, accepted_activity) = match spotlight_outcome.recommendations.first() {
+        let (recommended_seat, accepted_activity) = match spotlight_outcome.recommendations.first()
+        {
             Some(rec) => (
                 member_to_seat.get(&rec.member).cloned(),
                 Some(rec.accepted_activity),

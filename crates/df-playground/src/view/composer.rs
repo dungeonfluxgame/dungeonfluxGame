@@ -245,9 +245,8 @@ fn apply(bar: &Element, view: &ComposerView) -> Result<(), JsValue> {
     let who = find(bar, "who")?;
     set_flag(&who, "hidden", view.targets.is_empty())?;
     let selected_id = view.selected.as_deref();
-    let selected_target = selected_id.and_then(|id| {
-        view.targets.iter().find(|target| target.id == id)
-    });
+    let selected_target =
+        selected_id.and_then(|id| view.targets.iter().find(|target| target.id == id));
     let selected_label = match selected_target {
         Some(target) if !target.id.is_empty() => format!("To: {}", target.name),
         Some(_) => "To: Everyone".to_owned(),

@@ -55,7 +55,11 @@ fn die(document: &Document, state: &RollState) -> Result<Element, JsValue> {
             };
             append(
                 &words,
-                &kit_badge(document, &format!("ph-pill ph-outcome ph-pill-{class}"), word)?,
+                &kit_badge(
+                    document,
+                    &format!("ph-pill ph-outcome ph-pill-{class}"),
+                    word,
+                )?,
             )?;
         }
         append(&wrap, &words)?;

@@ -89,7 +89,13 @@ pub fn nav(document: &Document, rail: &NavRail) -> Result<Element, JsValue> {
 
 /// The bell, as a round mark like the profile mark, with a count when there are unread notices.
 fn bell(document: &Document, top: &HomeTopBar) -> Result<Element, JsValue> {
-    let root = kit_role_box(document, "div", "hm-bell", "img", Some(&bell_label(top.unread)))?;
+    let root = kit_role_box(
+        document,
+        "div",
+        "hm-bell",
+        "img",
+        Some(&bell_label(top.unread)),
+    )?;
     append(
         &root,
         &page_glyph(document, HomeGlyph::Bell, "hm-bell-icon")?,

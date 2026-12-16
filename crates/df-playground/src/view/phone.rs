@@ -400,7 +400,13 @@ pub fn sync_header_back_button(
         }
         button.remove();
     }
-    let button = kit_button(document, "ph-head-back", "\u{2190} Back", Some(action), false)?;
+    let button = kit_button(
+        document,
+        "ph-head-back",
+        "\u{2190} Back",
+        Some(action),
+        false,
+    )?;
     button.set_attribute("aria-label", "Go back")?;
     head.prepend_with_node_1(&button)?;
     head.set_attribute("data-has-back", "")

@@ -29,7 +29,5 @@ pub(crate) use panels::{
     can_go_back, on_story_updated, pop_back, resolve_called_check_caller, resolve_live_portrait,
 };
 pub use panels::{live_panels, story_journal_panels};
-pub(super) use state::{
-    ROOM_TARGET, note_problem, refresh_talk, seat_stt, take_words, targets,
-};
+pub(super) use state::{ROOM_TARGET, note_problem, refresh_talk, seat_stt, take_words, targets};
 pub use state::{has_paintings, last_roll, shop_cards, table_waits};

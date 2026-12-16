@@ -36,9 +36,9 @@ pub use self::port::{
     RigRequest, battle_model_port_from_environment, battle_model_port_from_settings,
     parse_env_toggle,
 };
+pub(super) use self::status::write_status_async;
 pub use self::status::{
     HeroModelStatus, HeroModelStatusRecord, MODELS_DIRECTORY, TriggerOutcome, hero_glb_file_name,
     hero_glb_path, hero_model_status, hero_models_dir, hero_status_path, hero_tpose_back_name,
     hero_tpose_front_name, hero_tpose_paths, normalize_glb_facing, species_height_meters,
 };
-pub(super) use self::status::write_status_async;

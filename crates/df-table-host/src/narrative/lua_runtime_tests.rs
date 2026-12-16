@@ -578,8 +578,14 @@ fn batched_ui_crud_and_policy_methods_execute_cleanly() {
         },
     ]);
     let doc = runtime.compose_ui(None, &UiContextInput::default());
-    assert_eq!(doc.css_vars.get("--batch-a").map(String::as_str), Some("1px"));
-    assert_eq!(doc.css_vars.get("--batch-b").map(String::as_str), Some("2px"));
+    assert_eq!(
+        doc.css_vars.get("--batch-a").map(String::as_str),
+        Some("1px")
+    );
+    assert_eq!(
+        doc.css_vars.get("--batch-b").map(String::as_str),
+        Some("2px")
+    );
 
     assert!(
         runtime

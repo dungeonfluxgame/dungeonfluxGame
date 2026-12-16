@@ -93,10 +93,7 @@ async fn a_check_that_does_not_fit_the_scene_is_answered_with_actionable_intent_
         message.contains("Say what you're trying to learn or do in Act first"),
         "{message}"
     );
-    assert!(
-        message.contains("Constitution saving throw"),
-        "{message}"
-    );
+    assert!(message.contains("Constitution saving throw"), "{message}");
     assert_eq!(
         table.lines_starting_with("SEAT roll_skipped"),
         ["SEAT roll_skipped seat=3 check=save:con reason=intent_unsuitable"]

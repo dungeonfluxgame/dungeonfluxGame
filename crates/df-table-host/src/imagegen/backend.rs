@@ -29,15 +29,15 @@ use serde::{Deserialize, Serialize};
 use df_imagery::oneshot;
 use df_providers::OPENAI_IMAGE_BACKEND;
 
-#[cfg(test)]
-pub(super) use self::codex::{codex_prompt, codex_prompt_within};
 pub use self::codex::{CodexBackend, CodexSettings, default_work_root, extra_arguments};
 #[cfg(test)]
-pub(super) use self::forge::forge_image_job;
+pub(super) use self::codex::{codex_prompt, codex_prompt_within};
 pub use self::forge::ForgeImageBackend;
 #[cfg(test)]
-pub(super) use self::openai::openai_error;
+pub(super) use self::forge::forge_image_job;
 pub use self::openai::OpenAiImageBackend;
+#[cfg(test)]
+pub(super) use self::openai::openai_error;
 
 use super::limits::MAXIMUM_PICTURES;
 use super::model::{BackendRequest, GeneratedImage, InferenceSteps, PictureSize};

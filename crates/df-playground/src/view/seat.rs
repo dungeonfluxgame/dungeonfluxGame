@@ -526,16 +526,12 @@ fn is_lobby_overflow(tap: SeatTap, has_start_primary: bool) -> bool {
     matches!(
         tap,
         SeatTap::SwitchHero | SeatTap::AskContributePool | SeatTap::AskLeave
-    ) || (has_start_primary
-        && matches!(tap, SeatTap::Act(crate::seat::wire::LobbyStep::Unready)))
+    ) || (has_start_primary && matches!(tap, SeatTap::Act(crate::seat::wire::LobbyStep::Unready)))
 }
 
 /// Builds the 30% lobby overflow `<details>` menu (`Switch hero`, `Add credits`, and danger-red
 /// `Leave table` which opens the confirmation modal).
-fn lobby_overflow_menu(
-    document: &Document,
-    items: &[&JoinButton],
-) -> Result<Element, JsValue> {
+fn lobby_overflow_menu(document: &Document, items: &[&JoinButton]) -> Result<Element, JsValue> {
     let details = element(document, "details", "ph-dock-overflow")?;
     let summary = text_element(document, "summary", "ph-dock-overflow-trigger", "Options")?;
     summary.set_attribute("aria-label", "More lobby options")?;
@@ -585,9 +581,10 @@ pub fn build(document: &Document, screen: &JoinScreen) -> Result<Element, JsValu
     let has_start_primary = rest_buttons
         .iter()
         .any(|spec| matches!(spec.tap, SeatTap::Act(crate::seat::wire::LobbyStep::Start)));
-    let (overflow_buttons, dock_buttons): (Vec<&JoinButton>, Vec<&JoinButton>) = rest_buttons
-        .into_iter()
-        .partition(|spec| screen.showcase.is_some() && is_lobby_overflow(spec.tap, has_start_primary));
+    let (overflow_buttons, dock_buttons): (Vec<&JoinButton>, Vec<&JoinButton>) =
+        rest_buttons.into_iter().partition(|spec| {
+            screen.showcase.is_some() && is_lobby_overflow(spec.tap, has_start_primary)
+        });
     if !host_buttons.is_empty() {
         let drawer = element(document, "details", "ph-lobby-host-drawer")?;
         append(
@@ -639,7 +636,11 @@ pub fn build(document: &Document, screen: &JoinScreen) -> Result<Element, JsValu
     if let Some(confirm) = screen.confirm {
         append(
             &drawn,
-            &kit_scrim(document, "ph-confirm-scrim", &SeatTap::CancelConfirm.action())?,
+            &kit_scrim(
+                document,
+                "ph-confirm-scrim",
+                &SeatTap::CancelConfirm.action(),
+            )?,
         )?;
         append(
             &drawn,

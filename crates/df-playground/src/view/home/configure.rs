@@ -91,7 +91,13 @@ fn preset(document: &Document, presets: &PresetSelect) -> Result<Element, JsValu
 
 /// A choice drawn as `< value >`: the chosen value between two arrows, no control behind it.
 fn choice(document: &Document, label: &str, value: &str, class: &str) -> Result<Element, JsValue> {
-    let choice = kit_role_box(document, "div", class, "group", Some(&format!("{label} {value}")))?;
+    let choice = kit_role_box(
+        document,
+        "div",
+        class,
+        "group",
+        Some(&format!("{label} {value}")),
+    )?;
     append(&choice, &mark(document, ARROW_LEFT, "cfg-arrow")?)?;
     append(
         &choice,

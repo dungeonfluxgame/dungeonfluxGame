@@ -241,7 +241,10 @@ fn stage_group(document: &Document, app: &App) -> Result<Element, JsValue> {
         &zoom,
         &text_element(document, "span", "studio-sublabel", "Zoom")?,
     )?;
-    append(&zoom, &segment(document, Some("Camera zoom limit"), &zooms)?)?;
+    append(
+        &zoom,
+        &segment(document, Some("Camera zoom limit"), &zooms)?,
+    )?;
 
     let aspect = switch(document, Switch::Aspect16x9, &app.controls, None)?;
 
@@ -293,7 +296,11 @@ pub fn refresh_stage_controls() {
     for style in TransitionStyle::ALL {
         let selector = format!("[data-action=\"transition:{}\"]", style.key());
         if let Ok(Some(button)) = document.query_selector(&selector) {
-            let pressed = if transition_style == style { "true" } else { "false" };
+            let pressed = if transition_style == style {
+                "true"
+            } else {
+                "false"
+            };
             if button.get_attribute("aria-pressed").as_deref() != Some(pressed)
                 && let Err(error) = button.set_attribute("aria-pressed", pressed)
             {
@@ -314,7 +321,11 @@ pub fn refresh_stage_controls() {
     }
     let aspect_selector = format!("[data-action=\"toggle:{}\"]", Switch::Aspect16x9.key());
     if let Ok(Some(button)) = document.query_selector(&aspect_selector) {
-        let pressed = if maintain_aspect_16_9 { "true" } else { "false" };
+        let pressed = if maintain_aspect_16_9 {
+            "true"
+        } else {
+            "false"
+        };
         if button.get_attribute("aria-pressed").as_deref() != Some(pressed)
             && let Err(error) = button.set_attribute("aria-pressed", pressed)
         {
@@ -324,7 +335,11 @@ pub fn refresh_stage_controls() {
     for res in StageResolution::ALL {
         let selector = format!("[data-action=\"resolution:{}\"]", res.key());
         if let Ok(Some(button)) = document.query_selector(&selector) {
-            let pressed = if stage_resolution == res { "true" } else { "false" };
+            let pressed = if stage_resolution == res {
+                "true"
+            } else {
+                "false"
+            };
             if button.get_attribute("aria-pressed").as_deref() != Some(pressed)
                 && let Err(error) = button.set_attribute("aria-pressed", pressed)
             {

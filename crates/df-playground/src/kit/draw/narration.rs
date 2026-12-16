@@ -103,7 +103,10 @@ fn continue_hint(document: &Document, hint: ContinueHint<'_>) -> Result<Element,
     match hint.style {
         ContinueStyle::Chevron => append(&mark, &chevron)?,
         ContinueStyle::Ring => {
-            append(&mark, &kit_wrap(document, "span", "kit-ring-mark", &chevron)?)?;
+            append(
+                &mark,
+                &kit_wrap(document, "span", "kit-ring-mark", &chevron)?,
+            )?;
             append(
                 &mark,
                 &text_element(document, "span", "kit-continue-label", hint.label)?,

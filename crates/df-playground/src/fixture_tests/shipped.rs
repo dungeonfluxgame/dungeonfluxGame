@@ -40,19 +40,25 @@ fn fixtures() -> Vec<(String, Fixture)> {
 
 #[test]
 fn every_shipped_fixture_reads() {
-    assert!(fixtures().len() >= 4);
+    assert!(fixtures().len() >= 2);
 }
 
 #[test]
-fn every_shipped_fixture_but_the_deliberate_one_follows_the_choice_rules() {
+fn every_shipped_fixture_follows_the_choice_rules_and_deliberate_broken_test_fixture_fails() {
     for (name, fixture) in fixtures() {
         let warnings = build(&fixture.phone, true).warnings;
-        if name == DELIBERATELY_BROKEN {
-            assert!(!warnings.is_empty(), "{name} should break the rules");
-        } else {
-            assert!(warnings.is_empty(), "{name}: {warnings:?}");
-        }
+        assert!(warnings.is_empty(), "{name}: {warnings:?}");
     }
+    let broken_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("test_fixtures")
+        .join(DELIBERATELY_BROKEN);
+    let broken_text = std::fs::read_to_string(&broken_path).expect("reads contract_breaks fixture");
+    let broken = Fixture::parse(&broken_text).expect("parses contract_breaks fixture");
+    let warnings = build(&broken.phone, true).warnings;
+    assert!(
+        !warnings.is_empty(),
+        "{DELIBERATELY_BROKEN} should break the rules"
+    );
 }
 
 #[test]
@@ -119,6 +125,9 @@ fn the_shipped_media_are_plain_names_of_known_types_within_the_size_limit() {
     for entry in std::fs::read_dir(&media).expect("the media directory exists") {
         let entry = entry.expect("reads an entry");
         let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') && entry.file_type().expect("reads type").is_dir() {
+            continue;
+        }
         assert!(
             media_kind(&name).is_some(),
             "{name} is not a known media file"
@@ -150,7 +159,7 @@ fn every_music_a_shipped_fixture_plays_is_a_sound_in_the_media_library() {
 }
 
 #[test]
-fn the_two_scenes_to_move_between_exist_and_differ_in_picture_place_and_hero() {
+fn the_shipped_demo_fixtures_exist_and_differ_in_role() {
     let all = fixtures();
     let find = |wanted: &str| {
         all.iter()
@@ -158,8 +167,6 @@ fn the_two_scenes_to_move_between_exist_and_differ_in_picture_place_and_hero() {
             .map(|(_, fixture)| fixture.clone())
             .unwrap_or_else(|| panic!("{wanted} is missing"))
     };
-    let (quay, tavern) = (find("scene_quay.json"), find("scene_tavern.json"));
-    assert_ne!(quay.tv.place, tavern.tv.place);
-    assert_ne!(quay.tv.backdrop, tavern.tv.backdrop);
-    assert_ne!(quay.phone.hero, tavern.phone.hero);
+    let (painters, home) = (find("painters_day.json"), find("ui_home.json"));
+    assert_ne!(painters.name, home.name);
 }

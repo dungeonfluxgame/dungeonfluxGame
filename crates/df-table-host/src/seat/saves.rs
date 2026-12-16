@@ -24,14 +24,14 @@ mod types;
 pub(crate) use self::live::{capture_live, restore_live};
 #[cfg(test)]
 pub(crate) use self::storage::is_valid_save_id;
+pub(crate) use self::storage::{
+    delete_save, list_summaries, new_save_id, read_save, saves_directory, write_save,
+};
 #[cfg_attr(
     not(feature = "dev-surfaces"),
     allow(unused_imports, reason = "dev-only rewind")
 )]
 pub(crate) use self::storage::{list_rewind_points, rewind_save};
-pub(crate) use self::storage::{
-    delete_save, list_summaries, new_save_id, read_save, saves_directory, write_save,
-};
 pub use self::types::RewindTarget;
 pub(crate) use self::types::{
     MAXIMUM_REWIND_STEPS, MAXIMUM_SAVED_ADVENTURES, RewindPoint, RunnerResumeState,

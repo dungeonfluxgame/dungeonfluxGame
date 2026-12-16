@@ -138,9 +138,7 @@ pub(in crate::app) async fn poll() {
         state.seen = Some(newest_seq(&pages));
         state.showing = pages.show;
         if let Some(target_id) = state.ui.addressing.as_deref()
-            && let Some(person) = speakable_of(&pages)
-                .into_iter()
-                .find(|p| p.id == target_id)
+            && let Some(person) = speakable_of(&pages).into_iter().find(|p| p.id == target_id)
         {
             state.ui.addressing_name = Some(person.name.clone());
         }

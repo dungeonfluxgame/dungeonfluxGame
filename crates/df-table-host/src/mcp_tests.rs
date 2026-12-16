@@ -599,7 +599,12 @@ mod router_tests {
             serde_json::from_str(&set_lua_off.body).expect("toggle set reply is JSON");
         assert_eq!(set_lua_body["toggle"]["key"], "roleplay.lua_director");
         assert_eq!(set_lua_body["toggle"]["enabled"], false);
-        assert!(!running.state.toggles().is_enabled("roleplay.lua_director", true));
+        assert!(
+            !running
+                .state
+                .toggles()
+                .is_enabled("roleplay.lua_director", true)
+        );
         assert!(!running.state.narrative().lua_runtime().is_runtime_enabled());
         assert!(!running.state.narrative().lua_runtime().status().enabled);
 
@@ -612,7 +617,12 @@ mod router_tests {
         )
         .await;
         assert_eq!(lua_on["isError"], false);
-        assert!(running.state.toggles().is_enabled("roleplay.lua_director", false));
+        assert!(
+            running
+                .state
+                .toggles()
+                .is_enabled("roleplay.lua_director", false)
+        );
         assert!(running.state.narrative().lua_runtime().is_runtime_enabled());
 
         // 3. Toggle narration.auto_dwell off and verify scheduled clear is skipped.
@@ -624,7 +634,12 @@ mod router_tests {
         .await
         .expect("POST /dev/playground/toggles/set succeeds for narration.auto_dwell");
         assert_eq!(set_dwell_off.status, StatusCode::OK);
-        assert!(!running.state.toggles().is_enabled("narration.auto_dwell", true));
+        assert!(
+            !running
+                .state
+                .toggles()
+                .is_enabled("narration.auto_dwell", true)
+        );
 
         running
             .state
@@ -658,7 +673,10 @@ mod router_tests {
         assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
 
         // 5. Uniform TOGGLE audit lines exist in runtime_logs.
-        let toggle_logs = running.state.runtime_logs().query(Some("TOGGLE"), None, Some(20));
+        let toggle_logs = running
+            .state
+            .runtime_logs()
+            .query(Some("TOGGLE"), None, Some(20));
         assert!(
             toggle_logs.iter().any(|entry| {
                 entry.fields.get("key").map(String::as_str) == Some("roleplay.lua_director")

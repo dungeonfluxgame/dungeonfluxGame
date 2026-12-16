@@ -119,7 +119,12 @@ fn clue_card_element(document: &Document, card: &ClueCardView) -> Result<Element
 }
 
 fn clue_combine_bar(document: &Document, bar: &ClueCombineBar) -> Result<Element, JsValue> {
-    let panel = kit_card(document, "section", "ph-glass ph-lit ph-clue-combine-bar", None)?;
+    let panel = kit_card(
+        document,
+        "section",
+        "ph-glass ph-lit ph-clue-combine-bar",
+        None,
+    )?;
     append(
         &panel,
         &text_element(
@@ -255,10 +260,16 @@ pub fn draw_clues_tab(document: &Document, view: &CluesTabView) -> Result<Elemen
     }
 
     if let Some(msg) = &view.notice {
-        append(&root, &shell::notice(document, PillTone::Good, "", None, msg)?)?;
+        append(
+            &root,
+            &shell::notice(document, PillTone::Good, "", None, msg)?,
+        )?;
     }
     if let Some(err) = &view.problem {
-        append(&root, &shell::notice(document, PillTone::Warn, "", None, err)?)?;
+        append(
+            &root,
+            &shell::notice(document, PillTone::Warn, "", None, err)?,
+        )?;
     }
 
     if view.cards.is_empty() {

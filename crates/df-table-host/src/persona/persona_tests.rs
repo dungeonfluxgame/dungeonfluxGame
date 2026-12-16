@@ -955,47 +955,57 @@ async fn a_backfill_naming_no_gap_or_a_field_it_cannot_fill_is_refused_before_an
 
 #[test]
 fn the_seed_personas_and_their_backfill_records_are_valid() {
-    let seeds =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/playground/personas");
-    let mut personas = 0;
-    for entry in std::fs::read_dir(&seeds).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.is_ascii(), "{name} has a character other than ASCII");
-        if let Some(id) = name.strip_suffix(".persona.json") {
-            let persona: Persona =
-                serde_json::from_str(&text).unwrap_or_else(|error| panic!("{name}: {error}"));
-            assert_eq!(persona.id().as_str(), id, "{name}");
-            for trigger in persona.private_triggers() {
-                assert!(
-                    persona
-                        .private_behaviors()
-                        .iter()
-                        .any(|behavior| behavior.id == trigger.behavior),
-                    "{name}: trigger {} names a behavior the persona lacks",
-                    trigger.id
-                );
+    let validate_dir = |dir: &std::path::Path| -> usize {
+        let mut personas = 0;
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return 0;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            if name.starts_with('.') {
+                continue;
             }
-            personas += 1;
-        } else if name.ends_with(super::storage::GUIDANCE_SUFFIX) {
-            // The host keeps the story guidance a persona was given beside it.
-            let _: super::request::GivenGuidance =
-                serde_json::from_str(&text).unwrap_or_else(|error| panic!("{name}: {error}"));
-        } else if name.ends_with(".backfills.json") {
-            let records: Vec<super::request::BackfillRecord> =
-                serde_json::from_str(&text).unwrap_or_else(|error| panic!("{name}: {error}"));
-            let sequences: Vec<u64> = records.iter().map(|record| record.sequence).collect();
-            assert_eq!(
-                sequences,
-                (1..=records.len() as u64).collect::<Vec<_>>(),
-                "{name}"
-            );
-        } else {
-            panic!("{name} is not a persona file");
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.is_ascii(), "{name} has a character other than ASCII");
+            if let Some(id) = name.strip_suffix(".persona.json") {
+                let persona: Persona =
+                    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{name}: {error}"));
+                assert_eq!(persona.id().as_str(), id, "{name}");
+                for trigger in persona.private_triggers() {
+                    assert!(
+                        persona
+                            .private_behaviors()
+                            .iter()
+                            .any(|behavior| behavior.id == trigger.behavior),
+                        "{name}: trigger {} names a behavior the persona lacks",
+                        trigger.id
+                    );
+                }
+                personas += 1;
+            } else if name.ends_with(super::storage::GUIDANCE_SUFFIX) {
+                // The host keeps the story guidance a persona was given beside it.
+                let _: super::request::GivenGuidance =
+                    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{name}: {error}"));
+            } else if name.ends_with(".backfills.json") {
+                let records: Vec<super::request::BackfillRecord> =
+                    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{name}: {error}"));
+                let sequences: Vec<u64> = records.iter().map(|record| record.sequence).collect();
+                assert_eq!(
+                    sequences,
+                    (1..=records.len() as u64).collect::<Vec<_>>(),
+                    "{name}"
+                );
+            } else {
+                panic!("{name} is not a persona file");
+            }
         }
-    }
-    assert!(personas >= 5, "the seed personas are there");
+        personas
+    };
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture_personas = validate_dir(&manifest_dir.join("test_fixtures/personas"));
+    assert!(fixture_personas >= 5, "the test fixture personas are there");
+    let _ = validate_dir(&manifest_dir.join("../../assets/playground/personas"));
 }
 
 #[tokio::test]

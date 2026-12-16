@@ -40,13 +40,13 @@ mod types;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub use self::types::StoryMove;
 pub use self::types::{
     AuthorRequest, HeldSecret, Revealable, Story, StoryBeat, StoryCharacter, StoryError,
     StoryEvidence, StoryItem, StoryNarration, StoryReply, StoryRequest, StoryRouteError,
     StoryScene,
 };
-#[cfg(test)]
-pub use self::types::StoryMove;
 
 pub(crate) use self::parse::check_story_coherence;
 pub(crate) use self::routes::{install_story, plot_from_setup, router_with};

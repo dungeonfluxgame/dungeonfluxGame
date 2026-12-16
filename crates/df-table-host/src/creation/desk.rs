@@ -36,9 +36,9 @@ pub(super) use self::sheets::summary_of;
 pub use self::sheets::{HeroSheetSummary, hero_summaries, hero_summary};
 pub(crate) use self::sheets::{hero_sheet, sheet_file, table};
 #[cfg(all(test, feature = "dev-surfaces"))]
-pub(crate) use self::steps::{CLAIM_LEASE_MS, transition_line};
-#[cfg(all(test, feature = "dev-surfaces"))]
 pub(super) use self::steps::ensure;
 #[cfg(feature = "dev-surfaces")]
 pub(crate) use self::steps::seed_starter_build;
+#[cfg(all(test, feature = "dev-surfaces"))]
+pub(crate) use self::steps::{CLAIM_LEASE_MS, transition_line};
 pub(crate) use self::steps::{choose, picker, reconcile_lobby, seat_error, surprise, view};

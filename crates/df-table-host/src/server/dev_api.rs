@@ -423,7 +423,9 @@ async fn roleplay_lua_scripts_list(State(state): State<Arc<AppState>>) -> Respon
             .into_response()
         }
         Err(error) => {
-            state.record_line(format!("ROLEPLAY_LUA route_script_list ok=false error={error}"));
+            state.record_line(format!(
+                "ROLEPLAY_LUA route_script_list ok=false error={error}"
+            ));
             roleplay_lua_error_response(&error)
         }
     }

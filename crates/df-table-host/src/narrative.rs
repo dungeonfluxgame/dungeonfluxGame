@@ -47,28 +47,28 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 pub(crate) use self::clock_ticker::WorldClockPhase;
+pub(crate) use self::music_table::emit_tempo_signal;
 pub use self::music_table::{
     ADVENTURE_MUSIC_PREPARE_ENV, ADVENTURE_MUSIC_TABLE_ENV, ADVENTURE_MUSIC_TABLE_FILE, MusicMood,
     NarrativeSignal,
 };
-pub(crate) use self::music_table::emit_tempo_signal;
 #[cfg(test)]
 pub(crate) use self::music_table::{load_adventure_music_table, parse_adventure_music_prepare};
 pub use self::opening::STORY_STINGER_MEDIA;
 pub(crate) use self::opening::{OPENING_BACKDROP, clean_phrase, sanitize_atlas_id};
 #[cfg(test)]
 use self::opening::{atlas_from_story, fallback_opening_ask};
-#[cfg(test)]
-use self::scene_plate::CameraShot;
 pub(crate) use self::plotting::NPC_ID_RULE;
 pub use self::plotting::{
     NARRATIVE_PLOT_MODEL, NarrativePlotStatus, SessionZeroConstraints, StoryBrief,
 };
+#[cfg(test)]
+use self::scene_plate::CameraShot;
+pub(crate) use self::scene_plate::set_runtime_composition_stage;
 pub use self::scene_plate::{
     SCENE_VISUAL_STRATEGY_VARIABLE, SceneVisualStrategy, scene_visual_strategy_from_env,
     scene_visual_strategy_from_str,
 };
-pub(crate) use self::scene_plate::set_runtime_composition_stage;
 use self::story_spine::StorySpineState;
 pub(crate) use self::story_spine::{clear_story_spine, generate_location_town_dossier};
 pub(crate) use self::storyboard::sync_storyboard_to_tv;

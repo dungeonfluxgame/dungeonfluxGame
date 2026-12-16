@@ -77,11 +77,9 @@ pub(super) fn home_screen(machine: &SeatMachine, seat: &SeatCard, view: &SeatVie
                 SeatTap::EditHero,
             ));
         }
-        screen.body_buttons.push(button(
-            "Leave Table",
-            ButtonKind::Danger,
-            SeatTap::AskLeave,
-        ));
+        screen
+            .body_buttons
+            .push(button("Leave Table", ButtonKind::Danger, SeatTap::AskLeave));
         screen.buttons.push(button(
             "Switch hero",
             ButtonKind::Secondary,

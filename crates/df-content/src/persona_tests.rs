@@ -215,7 +215,7 @@ fn the_id_grammar_and_bound_are_the_scene_layout_labels_so_a_persona_links_by_eq
 
 #[test]
 fn the_seed_persona_file_reads() {
-    let text = include_str!("../../../assets/playground/personas/innkeeper.persona.json");
+    let text = include_str!("../test_fixtures/innkeeper.persona.json");
     let persona: Persona = serde_json::from_str(text).expect("the seed innkeeper reads");
     assert_eq!(persona.id().as_str(), "innkeeper");
 }

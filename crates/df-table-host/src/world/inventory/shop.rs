@@ -87,7 +87,10 @@ fn repriced(kept: Inventory, shop: &ShopStock) -> Kept {
 /// till's, an inventory made when it has none), so a keeper or a fare-taker who takes money gives
 /// change from their own purse (`planning/town-to-tomb.md` part C, Change). One `INVENTORY till
 /// owner= added_cp=` line, or `INVENTORY till_refused owner= reason=`. Blocking.
-pub(in crate::world) fn give_till(app: &AppState, owner: &str) -> Result<request::Changed, InventoryError> {
+pub(in crate::world) fn give_till(
+    app: &AppState,
+    owner: &str,
+) -> Result<request::Changed, InventoryError> {
     match operations::till(&store::inventory_book(app), owner) {
         Ok((changed, added_cp)) => {
             app.record_line(format!(

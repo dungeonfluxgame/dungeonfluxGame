@@ -574,7 +574,7 @@ mod tests {
 
     fn base_fixture(with_narration: bool) -> Fixture {
         let mut fixture = Fixture::parse(include_str!(
-            "../../../../assets/playground/fixtures/scene_ember_roads.json"
+            "../../../df-playground/test_fixtures/scene_ember_roads.json"
         ))
         .expect("fixture parses");
         fixture.tv.narration = with_narration.then(|| NarrationBox {

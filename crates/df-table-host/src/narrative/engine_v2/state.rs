@@ -198,9 +198,7 @@ impl NarrativeV2State {
         mutate: impl FnOnce(&mut StoryRuntimeState, &mut InMemoryFactGraph) -> R,
     ) -> Result<R, NarrativeV2Error> {
         let runtime = &mut self.runtime;
-        let output = self
-            .memory
-            .batch_mutate(|graph| mutate(runtime, graph))?;
+        let output = self.memory.batch_mutate(|graph| mutate(runtime, graph))?;
         self.save_runtime()?;
         Ok(output)
     }

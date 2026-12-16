@@ -71,7 +71,12 @@ fn room_code_pill(document: &Document, code: &str) -> Result<Element, JsValue> {
     pill.set_attribute("aria-label", &format!("Room code {code}"))?;
     append(
         &pill,
-        &text_element(document, "span", "tb-pill-text tb-room-code-label", "Room code:")?,
+        &text_element(
+            document,
+            "span",
+            "tb-pill-text tb-room-code-label",
+            "Room code:",
+        )?,
     )?;
     append(
         &pill,

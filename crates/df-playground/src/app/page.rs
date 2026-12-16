@@ -468,8 +468,8 @@ fn rebuild_devices(
     #[cfg(feature = "studio")]
     if let Chrome::Studio { live_phones, .. } = &page.chrome {
         live_phones.show(app.controls.device)?;
-        let hide_stage = !app.controls.device.shows_tv()
-            && view::live_phone::shows(app.controls.device);
+        let hide_stage =
+            !app.controls.device.shows_tv() && view::live_phone::shows(app.controls.device);
         if hide_stage {
             page.wrap.set_attribute("hidden", "")?;
         } else {
