@@ -45,6 +45,7 @@ use super::inventory_spells::{
 use super::npc_exchange::NpcExchangeSeed;
 use super::plates::{TurnPlateContext, trigger_turn_plate_render};
 use super::prompts::DEFAULT_SPEAKER;
+use super::roll_flow::{record_recent_roll, resolve_battle_launch_fallback_roll};
 use super::scene_npcs::{
     apply_visual_condition_updates, reconcile_npc_renames, remove_scene_npc,
     resolved_npc_voice_age, sync_and_refresh_scene_npcs,
@@ -60,7 +61,7 @@ use super::v2_bridge::{
     attach_v2_context_to_turn_facts, commit_npc_emotion_shift, commit_v2_turn_effects_inner,
     enrich_pass2_facts_from_v2,
 };
-use super::{DmLoopState, IncomingAction, record_recent_roll, resolve_battle_launch_fallback_roll};
+use super::{DmLoopState, IncomingAction};
 
 pub(super) struct PostRollContext<'a> {
     pub(super) seat_ids: &'a [u64],

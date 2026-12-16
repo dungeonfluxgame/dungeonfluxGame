@@ -64,6 +64,7 @@ __pycache__/
 
 # Build, test, and coverage output
 build/
+!crates/**/src/**/build/
 dist/
 target/
 coverage/

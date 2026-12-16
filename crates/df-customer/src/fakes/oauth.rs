@@ -1,9 +1,12 @@
 //! OAuth fake uses the same lock as account mutations, preserving transactional identity checks.
 
-use super::*;
+use df_types::{AccountId, WebSessionId};
+
+use super::state::{MemoryAccountStore, random_tenant};
 use crate::{
-    GoogleResolution, GoogleResolved, GoogleStore, GoogleStoreCall, OAuthAttempt, OAuthIntent,
-    OAuthRefusal,
+    AccountRecord, AccountStatus, DeviceLabel, EmailAddress, EventKind, GoogleResolution,
+    GoogleResolved, GoogleStore, GoogleStoreCall, OAuthAttempt, OAuthIntent, OAuthRefusal,
+    TokenDigest,
 };
 
 impl MemoryAccountStore {

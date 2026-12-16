@@ -1,0 +1,156 @@
+//! Explicit lifecycle state machine and guarded 6× real-time background ticker for the
+//! authoritative world clock (`1h game = 10m real`).
+
+use std::sync::Arc;
+
+use super::{NarrativeDirector, story_spine};
+use crate::state::AppState;
+
+/// Explicit lifecycle state machine for the real-time 6× world clock (`1h game = 10m real`).
+/// Prevents the clock or town dossier generation from ever firing on the Start screen or Lobby.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum WorldClockPhase {
+    /// Start screen, character creation, or Session Lobby — clock is frozen.
+    #[default]
+    Idle,
+    /// Active roleplay phase — clock ticks at 1 in-game hour per 10 real-time minutes.
+    Running { last_real_ms: u64 },
+    /// Explicitly paused — resuming re-anchors `last_real_ms` so paused time never jumps.
+    #[allow(dead_code)]
+    Paused,
+}
+
+impl WorldClockPhase {
+    #[must_use]
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Running { .. } => "running",
+            Self::Paused => "paused",
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn is_running(self) -> bool {
+        matches!(self, Self::Running { .. })
+    }
+}
+
+fn current_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+impl NarrativeDirector {
+    /// Transitions the world clock state machine into `Running` (only called on live roleplay
+    /// entry or resume). Re-anchors `last_real_ms` so Start/Lobby/Paused time never jumps forward.
+    pub(crate) fn start_world_clock(&self) {
+        let now_ms = current_epoch_ms();
+        let mut inner = self.lock();
+        if !inner.world_clock_phase.is_running() {
+            inner.world_clock_phase = WorldClockPhase::Running {
+                last_real_ms: now_ms,
+            };
+        }
+    }
+
+    /// Resets the world clock state machine to `Idle` (Start screen / Session Lobby).
+    #[allow(dead_code, reason = "state machine lifecycle transition")]
+    pub(crate) fn reset_world_clock(&self) {
+        self.lock().world_clock_phase = WorldClockPhase::Idle;
+    }
+
+    /// Returns the current [`WorldClockPhase`] of the world clock state machine.
+    #[must_use]
+    pub(crate) fn world_clock_phase(&self) -> WorldClockPhase {
+        self.lock().world_clock_phase
+    }
+
+    /// Advances `story_spine.world_clock` by real-time elapsed since the last tick at
+    /// **1 in-game hour per 10 real-time minutes** (10,000 real ms = 1 in-game minute).
+    /// Returns `(minutes_advanced, period_changed)`. Strictly no-ops unless [`WorldClockPhase::Running`].
+    pub(crate) fn tick_world_clock_realtime(&self) -> (u32, bool) {
+        const REAL_MS_PER_GAME_MINUTE: u64 = 10_000;
+        let now_ms = current_epoch_ms();
+        let mut inner = self.lock();
+        let WorldClockPhase::Running { last_real_ms } = inner.world_clock_phase else {
+            return (0, false);
+        };
+        let elapsed_ms = now_ms.saturating_sub(last_real_ms);
+        let game_minutes = elapsed_ms / REAL_MS_PER_GAME_MINUTE;
+        if game_minutes == 0 {
+            return (0, false);
+        }
+        let clamped = u16::try_from(game_minutes).unwrap_or(u16::MAX);
+        inner.world_clock_phase = WorldClockPhase::Running {
+            last_real_ms: last_real_ms
+                .saturating_add(game_minutes.saturating_mul(REAL_MS_PER_GAME_MINUTE)),
+        };
+        let period_changed = inner.story_spine.world_clock.advance(clamped, None);
+        (u32::from(clamped), period_changed)
+    }
+
+    /// Spawns (once) the background real-time world-clock ticker (10s real = 1m game, 6× dilation).
+    /// While [`WorldClockPhase::Running`], advances the clock automatically, refreshes the live TV
+    /// clock badge, and notifies the Lua director whenever a time-of-day period boundary crosses.
+    pub(crate) fn ensure_world_clock_ticker(&self, app: Arc<AppState>) {
+        let mut inner = self.lock();
+        if inner
+            .world_clock_ticker_task
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
+        {
+            return;
+        }
+        let handle = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                if !app.narrative().world_clock_phase().is_running() {
+                    continue;
+                }
+                let (advanced, period_changed) = app.narrative().tick_world_clock_realtime();
+                if advanced > 0 {
+                    let clock = app.narrative().spine_snapshot().world_clock;
+                    story_spine::set_world_clock_badge(&app, Some(&clock));
+                    app.record_line(format!(
+                        "NARRATIVE world_clock_tick day={} time={} period={}",
+                        clock.day.max(1),
+                        clock.clock_display(),
+                        clock.period.key(),
+                    ));
+                    if period_changed {
+                        let minute_of_day =
+                            u64::from(clock.hour % 24) * 60 + u64::from(clock.minute % 60);
+                        app.record_line(format!(
+                            "NARRATIVE world_clock_realtime_tick day={} time={} period={} advanced_mins={} period_changed=true",
+                            clock.day.max(1),
+                            clock.clock_display(),
+                            clock.period.key(),
+                            advanced,
+                        ));
+                        let _ = app.narrative().lua_runtime().run_director_hook(
+                            Some(app.as_ref()),
+                            df_roleplay_script::DirectorHookKind::ClockTick,
+                            &df_roleplay_script::DirectorHookInput {
+                                location_id: String::new(),
+                                pov_id: String::new(),
+                                turn_index: 0,
+                                world_minute: minute_of_day,
+                                payload: serde_json::json!({
+                                    "day": clock.day.max(1),
+                                    "clock": clock.clock_display(),
+                                    "period": clock.period.key(),
+                                    "weather": clock.weather,
+                                }),
+                            },
+                        );
+                    }
+                }
+            }
+        });
+        inner.world_clock_ticker_task = Some(handle);
+    }
+}

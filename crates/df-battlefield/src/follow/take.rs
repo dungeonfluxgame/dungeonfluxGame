@@ -1,5 +1,7 @@
 //! Lens, blocking and dolly on the stage clock. Check the arc against the same scenery
 //! and HUD as the settled frame before committing to a direction.
+use crate::view_cut::ViewCut;
+
 use super::*;
 
 #[derive(Debug, Clone, Copy)]
