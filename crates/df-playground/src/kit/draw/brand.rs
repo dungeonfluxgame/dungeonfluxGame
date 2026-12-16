@@ -10,6 +10,7 @@ use crate::dom::{append, element, text_element};
 use crate::kit::brand::BrandMark;
 use crate::kit::draw::compass_rose;
 use crate::lobby::model::LogoStyle;
+use crate::view::kit::{kit_hidden, kit_role_box};
 
 pub fn draw(document: &Document, mark: &BrandMark) -> Result<Element, JsValue> {
     let root = element(
@@ -17,13 +18,9 @@ pub fn draw(document: &Document, mark: &BrandMark) -> Result<Element, JsValue> {
         "div",
         &format!("kit-brand kit-brand-{}", mark.style().key()),
     )?;
-    let lockup = element(document, "div", "kit-brand-lockup")?;
-    lockup.set_attribute("role", "img")?;
-    lockup.set_attribute("aria-label", mark.wordmark())?;
+    let lockup = kit_role_box(document, "div", "kit-brand-lockup", "img", Some(mark.wordmark()))?;
     if mark.style() == LogoStyle::Stacked {
-        let ring = element(document, "span", "kit-brand-ring")?;
-        ring.set_attribute("aria-hidden", "true")?;
-        append(&lockup, &ring)?;
+        append(&lockup, &kit_hidden(document, "span", "kit-brand-ring")?)?;
     }
     append(&lockup, &compass_rose(document, "kit-brand-rose")?)?;
     let word = element(document, "div", "kit-brand-text")?;

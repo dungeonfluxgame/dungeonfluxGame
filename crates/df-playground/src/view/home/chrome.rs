@@ -13,9 +13,8 @@ use crate::fixture::TvScene;
 use crate::home::chrome::{BrandMark, BrandSize, HomeTopBar, TitleBlock, bell_label, unread_text};
 use crate::home::glyph::HomeGlyph;
 use crate::home::nav::NavRail;
-use crate::view::home::kit::{diamond_rule, icon, page_glyph};
 use crate::view::icons::{Icon, icon as compass_icon};
-use crate::view::kit::kit_badge;
+use crate::view::kit::{diamond_rule, icon, kit_badge, kit_pill, kit_role_box, page_glyph};
 
 /// The logo: the compass star over the wordmark, or the big wordmark alone.
 pub fn brand(document: &Document, brand: &BrandMark) -> Result<Element, JsValue> {
@@ -23,19 +22,20 @@ pub fn brand(document: &Document, brand: &BrandMark) -> Result<Element, JsValue>
         BrandSize::Compact => "hm-brand hm-brand-compact",
         BrandSize::Display => "hm-brand hm-brand-display",
     };
-    let root = element(document, "div", class)?;
+    let star = brand
+        .star
+        .then(|| compass_icon(document, Icon::Compass, "hm-brand-star"))
+        .transpose()?;
+    let root = kit_pill(
+        document,
+        "div",
+        class,
+        star.as_ref(),
+        "hm-wordmark",
+        &brand.wordmark,
+    )?;
     root.set_attribute("role", "img")?;
     root.set_attribute("aria-label", &brand.wordmark)?;
-    if brand.star {
-        append(
-            &root,
-            &compass_icon(document, Icon::Compass, "hm-brand-star")?,
-        )?;
-    }
-    append(
-        &root,
-        &text_element(document, "span", "hm-wordmark", &brand.wordmark)?,
-    )?;
     Ok(root)
 }
 
@@ -66,16 +66,18 @@ pub fn nav(document: &Document, rail: &NavRail) -> Result<Element, JsValue> {
         } else {
             "hm-nav-item"
         };
-        let row = element(document, "li", class)?;
+        let row = kit_pill(
+            document,
+            "li",
+            class,
+            Some(&icon(document, item.glyph, "hm-nav-icon")?),
+            "hm-nav-label",
+            &item.label,
+        )?;
         row.set_attribute("data-focus-id", &format!("nav:{}", index + 1))?;
         if item.active {
             row.set_attribute("aria-current", "page")?;
         }
-        append(&row, &icon(document, item.glyph, "hm-nav-icon")?)?;
-        append(
-            &row,
-            &text_element(document, "span", "hm-nav-label", &item.label)?,
-        )?;
         if let Some(badge) = &item.badge {
             append(&row, &kit_badge(document, "hm-nav-badge", badge)?)?;
         }
@@ -87,9 +89,7 @@ pub fn nav(document: &Document, rail: &NavRail) -> Result<Element, JsValue> {
 
 /// The bell, as a round mark like the profile mark, with a count when there are unread notices.
 fn bell(document: &Document, top: &HomeTopBar) -> Result<Element, JsValue> {
-    let root = element(document, "div", "hm-bell")?;
-    root.set_attribute("role", "img")?;
-    root.set_attribute("aria-label", &bell_label(top.unread))?;
+    let root = kit_role_box(document, "div", "hm-bell", "img", Some(&bell_label(top.unread)))?;
     append(
         &root,
         &page_glyph(document, HomeGlyph::Bell, "hm-bell-icon")?,

@@ -21,7 +21,9 @@ use crate::home::configure::{
     CardKind, ConfigureData, PanelLayout, PresetSelect, Row, SLIDER_SEGMENTS, SelectRow,
     SettingCard, SliderRow, StatRow,
 };
-use crate::view::kit::{kit_card, kit_labeled_section, kit_section_header, photo};
+use crate::view::kit::{
+    kit_card, kit_labeled_section, kit_role_box, kit_section_header, kit_wrap, photo,
+};
 
 /// The inside of the left and right arrows of a choice, in a 24 by 24 box.
 const ARROW_LEFT: &str = r#"<path d="M15 4.5l-7.5 7.5 7.5 7.5"/>"#;
@@ -89,9 +91,7 @@ fn preset(document: &Document, presets: &PresetSelect) -> Result<Element, JsValu
 
 /// A choice drawn as `< value >`: the chosen value between two arrows, no control behind it.
 fn choice(document: &Document, label: &str, value: &str, class: &str) -> Result<Element, JsValue> {
-    let choice = element(document, "div", class)?;
-    choice.set_attribute("role", "group")?;
-    choice.set_attribute("aria-label", &format!("{label} {value}"))?;
+    let choice = kit_role_box(document, "div", class, "group", Some(&format!("{label} {value}")))?;
     append(&choice, &mark(document, ARROW_LEFT, "cfg-arrow")?)?;
     append(
         &choice,
@@ -196,16 +196,12 @@ fn banner(document: &Document, card: &SettingCard) -> Result<Element, JsValue> {
 fn card_head(document: &Document, card: &SettingCard) -> Result<Element, JsValue> {
     let head = element(document, "header", "cfg-card-head")?;
     if let Some(icon) = card.icon {
-        let badge = element(document, "span", "cfg-badge")?;
-        append(
-            &badge,
-            &mark(
-                document,
-                icon.markup(),
-                &format!("cfg-icon cfg-icon-{}", icon.key()),
-            )?,
+        let drawing = mark(
+            document,
+            icon.markup(),
+            &format!("cfg-icon cfg-icon-{}", icon.key()),
         )?;
-        append(&head, &badge)?;
+        append(&head, &kit_wrap(document, "span", "cfg-badge", &drawing)?)?;
     }
     append(
         &head,
@@ -279,9 +275,7 @@ fn select_control(document: &Document, select: &SelectRow) -> Result<Element, Js
 /// A slider as a read-out: a bar of ten segments, the lit ones counted from the left, and the
 /// value.
 fn slider_control(document: &Document, slider: &SliderRow) -> Result<Element, JsValue> {
-    let control = element(document, "div", "cfg-slider")?;
-    control.set_attribute("role", "meter")?;
-    control.set_attribute("aria-label", &slider.label)?;
+    let control = kit_role_box(document, "div", "cfg-slider", "meter", Some(&slider.label))?;
     control.set_attribute("aria-valuemin", "0")?;
     control.set_attribute("aria-valuemax", "100")?;
     control.set_attribute("aria-valuenow", &slider.value.to_string())?;

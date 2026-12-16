@@ -4,10 +4,10 @@ use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
 use crate::dom::{append, element, set_style, text_element};
-use crate::kit::draw::{Shape, diamond_rule, glass, icon};
+use crate::kit::draw::{Shape, diamond_rule, glass};
 use crate::kit::ledger::{Ledger, LedgerKind, LedgerRow};
 use crate::overlay::Glyph;
-use crate::view::kit::{glyph, photo};
+use crate::view::kit::{glyph, icon, kit_wrap, photo};
 
 /// The list, or `None` when no row has a name.
 pub fn draw(document: &Document, ledger: &Ledger) -> Result<Option<Element>, JsValue> {
@@ -19,9 +19,8 @@ pub fn draw(document: &Document, ledger: &Ledger) -> Result<Option<Element>, JsV
     let (root, pane) = if ledger.framed {
         glass(document, Shape::Octagon, ledger.fill(), &class)?
     } else {
-        let root = element(document, "div", &format!("{class} kit-ledger-floating"))?;
         let pane = element(document, "div", "kit-ledger-body")?;
-        append(&root, &pane)?;
+        let root = kit_wrap(document, "div", &format!("{class} kit-ledger-floating"), &pane)?;
         (root, pane)
     };
     if ledger.title().is_some() || ledger.icon.is_some() {

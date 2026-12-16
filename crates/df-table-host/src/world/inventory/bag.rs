@@ -1551,8 +1551,12 @@ pub(crate) async fn apply_narrative_delta(
                         if count == 0 {
                             continue;
                         }
-                        let (next, applied, _) =
-                            gaining_coins(&current, (denom, count), "narrative", generous_capacity)?;
+                        let (next, applied, _) = gaining_coins(
+                            &current,
+                            (denom, count),
+                            "narrative",
+                            generous_capacity,
+                        )?;
                         current = next;
                         applied_all.extend(applied);
                     }

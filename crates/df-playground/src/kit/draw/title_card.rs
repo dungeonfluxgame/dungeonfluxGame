@@ -4,8 +4,9 @@ use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
 use crate::dom::{append, element, text_element};
-use crate::kit::draw::{compass_rose, diamond_rule, icon};
+use crate::kit::draw::{compass_rose, diamond_rule};
 use crate::kit::title_card::{CardAlign, CardScale, TitleCard};
+use crate::view::kit::{icon, kit_flanked_row};
 
 /// The card, or `None` when it has neither a title nor a line.
 pub fn draw(document: &Document, card: &TitleCard) -> Result<Option<Element>, JsValue> {
@@ -28,18 +29,15 @@ pub fn draw(document: &Document, card: &TitleCard) -> Result<Option<Element>, Js
         append(&body, &ornament(document, card)?)?;
     }
     if let Some(kicker) = card.kicker() {
-        let row = element(document, "div", "kit-tc-kicker")?;
-        append(&row, &element(document, "span", "kit-tc-kicker-rule")?)?;
-        append(&row, &text_element(document, "span", "", kicker)?)?;
         append(
-            &row,
-            &element(
+            &body,
+            &kit_flanked_row(
                 document,
-                "span",
-                "kit-tc-kicker-rule kit-tc-kicker-rule-after",
+                "kit-tc-kicker",
+                "kit-tc-kicker-rule",
+                &text_element(document, "span", "", kicker)?,
             )?,
         )?;
-        append(&body, &row)?;
     }
     if let Some(title) = card.title() {
         append(&body, &title_row(document, card, title)?)?;
@@ -79,29 +77,17 @@ fn title_row(document: &Document, card: &TitleCard, title: &str) -> Result<Eleme
     if card.scale == CardScale::Chapter || card.align == CardAlign::Right {
         return Ok(heading);
     }
-    let row = element(document, "div", "kit-tc-title-row")?;
-    append(&row, &element(document, "span", "kit-tc-flank")?)?;
-    append(&row, &heading)?;
-    append(
-        &row,
-        &element(document, "span", "kit-tc-flank kit-tc-flank-after")?,
-    )?;
-    Ok(row)
+    kit_flanked_row(document, "kit-tc-title-row", "kit-tc-flank", &heading)
 }
 
 /// The ornament row: the card's drawing, or the compass rose, between two short hairline rules
 /// that fade outward (renders 01 and 07).
 fn ornament(document: &Document, card: &TitleCard) -> Result<Element, JsValue> {
-    let mark = element(document, "div", "kit-tc-ornament")?;
+    let center = match card.ornament {
+        Some(which) => icon(document, which, "kit-tc-orn-icon")?,
+        None => compass_rose(document, "kit-tc-orn-rose")?,
+    };
+    let mark = kit_flanked_row(document, "kit-tc-ornament", "kit-tc-orn-rule", &center)?;
     mark.set_attribute("aria-hidden", "true")?;
-    append(&mark, &element(document, "span", "kit-tc-orn-rule")?)?;
-    match card.ornament {
-        Some(which) => append(&mark, &icon(document, which, "kit-tc-orn-icon")?)?,
-        None => append(&mark, &compass_rose(document, "kit-tc-orn-rose")?)?,
-    }
-    append(
-        &mark,
-        &element(document, "span", "kit-tc-orn-rule kit-tc-orn-rule-after")?,
-    )?;
     Ok(mark)
 }

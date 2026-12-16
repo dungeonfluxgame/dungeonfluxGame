@@ -4,9 +4,10 @@ use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
 use crate::dom::{append, element, text_element};
-use crate::home::glyph::{HomeGlyph, HomeIcon};
-use crate::kit::draw::{icon, track};
+use crate::home::glyph::HomeGlyph;
+use crate::kit::draw::track;
 use crate::kit::progress_line::ProgressLine;
+use crate::view::kit::{kit_badge, kit_wrap, page_glyph};
 
 /// The line, or `None` for a run of one scene.
 pub fn draw(document: &Document, line: &ProgressLine) -> Result<Option<Element>, JsValue> {
@@ -16,22 +17,15 @@ pub fn draw(document: &Document, line: &ProgressLine) -> Result<Option<Element>,
     let root = element(document, "div", "kit-progress")?;
     let label = element(document, "div", "kit-progress-label")?;
     if line.show_play {
-        let ring = element(document, "span", "kit-play")?;
-        append(
-            &ring,
-            &icon(document, HomeIcon::Page(HomeGlyph::Play), "kit-play-icon")?,
-        )?;
-        append(&label, &ring)?;
+        let play = page_glyph(document, HomeGlyph::Play, "kit-play-icon")?;
+        append(&label, &kit_wrap(document, "span", "kit-play", &play)?)?;
     }
     append(
         &label,
         &text_element(document, "span", "kit-progress-count", &line.count_text())?,
     )?;
     if let Some(title) = line.title() {
-        append(
-            &label,
-            &text_element(document, "span", "kit-sep", "\u{2022}")?,
-        )?;
+        append(&label, &kit_badge(document, "kit-sep", "\u{2022}")?)?;
         append(
             &label,
             &text_element(document, "span", "kit-progress-title", title)?,
@@ -54,10 +48,7 @@ pub fn draw(document: &Document, line: &ProgressLine) -> Result<Option<Element>,
             &capsule,
             &text_element(document, "span", "kit-progress-continue-word", word)?,
         )?;
-        append(
-            &capsule,
-            &icon(document, HomeIcon::Page(HomeGlyph::Play), "kit-play-icon")?,
-        )?;
+        append(&capsule, &page_glyph(document, HomeGlyph::Play, "kit-play-icon")?)?;
         append(&root, &capsule)?;
     }
     Ok(Some(root))

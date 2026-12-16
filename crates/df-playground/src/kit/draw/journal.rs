@@ -4,11 +4,11 @@ use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
 use crate::dom::{append, element, text_element};
-use crate::kit::draw::{diamond_rule, icon};
+use crate::kit::draw::diamond_rule;
 use crate::kit::journal::{Journal, QuestDetail, QuestEntry, QuestState};
 use crate::overlay::Glyph;
 use crate::view::icons::Icon;
-use crate::view::kit::{glyph, photo};
+use crate::view::kit::{glyph, icon, kit_hidden, kit_pill, kit_wrap, photo};
 
 /// The book, or `None` when it has neither entries nor a page of detail.
 pub fn draw(document: &Document, journal: &Journal) -> Result<Option<Element>, JsValue> {
@@ -52,42 +52,38 @@ pub fn draw(document: &Document, journal: &Journal) -> Result<Option<Element>, J
 /// The ink ornaments in a page's four corners.
 fn corners(document: &Document, page: &Element) -> Result<(), JsValue> {
     for corner in ["tl", "tr", "bl", "br"] {
-        let mark = element(
-            document,
-            "span",
-            &format!("kit-j-corner kit-j-corner-{corner}"),
+        append(
+            page,
+            &kit_hidden(
+                document,
+                "span",
+                &format!("kit-j-corner kit-j-corner-{corner}"),
+            )?,
         )?;
-        mark.set_attribute("aria-hidden", "true")?;
-        append(page, &mark)?;
     }
     Ok(())
 }
 
 fn entry_element(document: &Document, entry: &QuestEntry) -> Result<Element, JsValue> {
-    let item = element(
+    let drawing = match (entry.state, entry.marker) {
+        (QuestState::Done, _) => glyph(document, Glyph::Check, "kit-quest-icon")?,
+        (_, Some(which)) => icon(document, which, "kit-quest-icon")?,
+        (_, None) => {
+            crate::view::icons::icon(document, Icon::Compass, "kit-quest-icon kit-quest-star")?
+        }
+    };
+    let mark = kit_wrap(document, "span", "kit-quest-mark", &drawing)?;
+    let item = kit_pill(
         document,
         "li",
         &format!("kit-quest kit-quest-{}", entry.state.key()),
-    )?;
-    let mark = element(document, "span", "kit-quest-mark")?;
-    match (entry.state, entry.marker) {
-        (QuestState::Done, _) => append(&mark, &glyph(document, Glyph::Check, "kit-quest-icon")?)?,
-        (_, Some(which)) => append(&mark, &icon(document, which, "kit-quest-icon")?)?,
-        (_, None) => append(
-            &mark,
-            &crate::view::icons::icon(document, Icon::Compass, "kit-quest-icon kit-quest-star")?,
-        )?,
-    }
-    append(&item, &mark)?;
-    append(
-        &item,
-        &text_element(document, "span", "kit-quest-title", entry.title.trim())?,
+        Some(&mark),
+        "kit-quest-title",
+        entry.title.trim(),
     )?;
     // The current entry's sparkles on its bottom and right rims (render 36).
     if entry.state == QuestState::Current {
-        let sparks = element(document, "span", "kit-quest-sparks")?;
-        sparks.set_attribute("aria-hidden", "true")?;
-        append(&item, &sparks)?;
+        append(&item, &kit_hidden(document, "span", "kit-quest-sparks")?)?;
     }
     Ok(item)
 }

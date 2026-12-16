@@ -4,10 +4,11 @@ use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
 use crate::dom::{append, element, text_element};
-use crate::home::glyph::{HomeGlyph, HomeIcon};
+use crate::home::glyph::HomeGlyph;
 use crate::kit::Fill;
-use crate::kit::draw::{Shape, diamond_rule, glass, icon, voice_wave};
+use crate::kit::draw::{Shape, diamond_rule, glass, voice_wave};
 use crate::kit::narration::{ContinueHint, ContinueStyle, Narration, NarrationHeader};
+use crate::view::kit::{icon, kit_wrap, page_glyph};
 
 pub fn draw(document: &Document, narration: &Narration) -> Result<Element, JsValue> {
     let (root, pane) = glass(
@@ -21,9 +22,8 @@ pub fn draw(document: &Document, narration: &Narration) -> Result<Element, JsVal
         ),
     )?;
     if let Some(badge) = narration.badge {
-        let medal = element(document, "div", "kit-medal")?;
-        append(&medal, &icon(document, badge, "kit-medal-icon")?)?;
-        append(&pane, &medal)?;
+        let drawing = icon(document, badge, "kit-medal-icon")?;
+        append(&pane, &kit_wrap(document, "div", "kit-medal", &drawing)?)?;
     }
     let main = element(document, "div", "kit-nar-main")?;
     append(&main, &head(document, narration)?)?;
@@ -99,17 +99,11 @@ fn continue_hint(document: &Document, hint: ContinueHint<'_>) -> Result<Element,
         &format!("kit-continue kit-continue-{}", hint.style.key()),
     )?;
     mark.set_attribute("aria-label", hint.label)?;
-    let chevron = icon(
-        document,
-        HomeIcon::Page(HomeGlyph::ChevronDown),
-        "kit-continue-icon",
-    )?;
+    let chevron = page_glyph(document, HomeGlyph::ChevronDown, "kit-continue-icon")?;
     match hint.style {
         ContinueStyle::Chevron => append(&mark, &chevron)?,
         ContinueStyle::Ring => {
-            let ring = element(document, "span", "kit-ring-mark")?;
-            append(&ring, &chevron)?;
-            append(&mark, &ring)?;
+            append(&mark, &kit_wrap(document, "span", "kit-ring-mark", &chevron)?)?;
             append(
                 &mark,
                 &text_element(document, "span", "kit-continue-label", hint.label)?,

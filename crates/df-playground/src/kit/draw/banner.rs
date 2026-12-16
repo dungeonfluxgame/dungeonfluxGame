@@ -6,8 +6,9 @@ use web_sys::{Document, Element};
 use crate::dom::{append, element, set_style, text_element};
 use crate::kit::Fill;
 use crate::kit::banner::{Banner, BannerPlace, turn_delay_ms};
-use crate::kit::draw::{Shape, glass, icon};
+use crate::kit::draw::{Shape, glass};
 use crate::page_log::now_ms;
+use crate::view::kit::icon;
 
 /// The banner, or `None` when it has no title.
 pub fn draw(document: &Document, banner: &Banner) -> Result<Option<Element>, JsValue> {

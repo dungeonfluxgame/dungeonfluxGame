@@ -5,6 +5,7 @@ use web_sys::{Document, Element};
 
 use crate::dom::{append, element, text_element};
 use crate::kit::nameplate::Nameplate;
+use crate::view::kit::kit_flanked_row;
 
 /// The nameplate, or `None` when it has no line.
 pub fn draw(document: &Document, plate: &Nameplate) -> Result<Option<Element>, JsValue> {
@@ -13,17 +14,15 @@ pub fn draw(document: &Document, plate: &Nameplate) -> Result<Option<Element>, J
     };
     let root = element(document, "div", "kit-nameplate")?;
     if let Some(speaker) = plate.speaker() {
-        let head = element(document, "div", "kit-np-head")?;
-        append(&head, &element(document, "span", "kit-np-rule")?)?;
         append(
-            &head,
-            &text_element(document, "span", "kit-np-name", speaker)?,
+            &root,
+            &kit_flanked_row(
+                document,
+                "kit-np-head",
+                "kit-np-rule",
+                &text_element(document, "span", "kit-np-name", speaker)?,
+            )?,
         )?;
-        append(
-            &head,
-            &element(document, "span", "kit-np-rule kit-np-rule-after")?,
-        )?;
-        append(&root, &head)?;
     }
     append(&root, &text_element(document, "p", "kit-np-line", text)?)?;
     Ok(Some(root))

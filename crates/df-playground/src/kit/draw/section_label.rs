@@ -4,8 +4,8 @@ use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
 use crate::dom::{append, element, text_element};
-use crate::kit::draw::icon;
 use crate::kit::section_label::SectionLabel;
+use crate::view::kit::icon;
 
 /// The label, or `None` when it has no title.
 pub fn draw(document: &Document, label: &SectionLabel) -> Result<Option<Element>, JsValue> {

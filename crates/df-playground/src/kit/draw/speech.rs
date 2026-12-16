@@ -5,10 +5,10 @@
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
-use crate::dom::{append, element, set_style, text_element};
-use crate::kit::draw::{Shape, glass, icon, thinking_dots};
+use crate::dom::{append, set_style, text_element};
+use crate::kit::draw::{Shape, glass, thinking_dots};
 use crate::kit::speech::{NameStyle, SpeechBubble};
-use crate::view::kit::{accent_style, photo};
+use crate::view::kit::{accent_style, icon, kit_pill, photo};
 
 pub fn draw(document: &Document, bubble: &SpeechBubble) -> Result<Element, JsValue> {
     let thinking = bubble.is_thinking();
@@ -79,23 +79,24 @@ pub fn draw(document: &Document, bubble: &SpeechBubble) -> Result<Element, JsVal
 /// The speaker's face or glyph and name, as the head row inside the bubble or the tab on its top
 /// edge.
 fn head(document: &Document, bubble: &SpeechBubble, class: &str) -> Result<Element, JsValue> {
-    let head = element(document, "div", class)?;
-    match photo(
+    let mark = match photo(
         document,
         "kit-bubble-face",
         bubble.portrait.as_deref(),
         bubble.speaker(),
     )? {
-        Some(face) => append(&head, &face)?,
-        None => {
-            if let Some(which) = bubble.glyph {
-                append(&head, &icon(document, which, "kit-bubble-icon")?)?;
-            }
-        }
-    }
-    append(
-        &head,
-        &text_element(document, "span", "kit-bubble-name", bubble.speaker())?,
-    )?;
-    Ok(head)
+        Some(face) => Some(face),
+        None => bubble
+            .glyph
+            .map(|which| icon(document, which, "kit-bubble-icon"))
+            .transpose()?,
+    };
+    kit_pill(
+        document,
+        "div",
+        class,
+        mark.as_ref(),
+        "kit-bubble-name",
+        bubble.speaker(),
+    )
 }

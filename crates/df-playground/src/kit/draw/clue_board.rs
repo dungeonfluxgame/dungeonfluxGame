@@ -10,7 +10,7 @@ use crate::kit::Fill;
 use crate::kit::clue_board::{KitClues, note_marker};
 use crate::kit::draw::{Shape, glass};
 use crate::overlay::Glyph;
-use crate::view::kit::{glyph, photo};
+use crate::view::kit::{glyph, kit_badge, kit_pill, kit_role_box, photo};
 
 /// The board, or `None` when it has no notes.
 pub fn draw(document: &Document, clues: &KitClues) -> Result<Option<Element>, JsValue> {
@@ -28,24 +28,24 @@ pub fn draw(document: &Document, clues: &KitClues) -> Result<Option<Element>, Js
             "kit-clues kit-clues-shut"
         },
     )?;
-    let head = element(document, "div", "kit-clues-head")?;
-    append(&head, &glyph(document, Glyph::Book, "kit-clues-icon")?)?;
-    append(
-        &head,
-        &text_element(document, "span", "kit-clues-title", "Clues")?,
+    let head = kit_pill(
+        document,
+        "div",
+        "kit-clues-head",
+        Some(&glyph(document, Glyph::Book, "kit-clues-icon")?),
+        "kit-clues-title",
+        "Clues",
     )?;
     append(
         &head,
-        &text_element(
+        &kit_badge(
             document,
-            "span",
             "kit-clues-count",
             &clues.board.notes.len().to_string(),
         )?,
     )?;
     append(&pane, &head)?;
-    let list = element(document, "div", "kit-notes")?;
-    list.set_attribute("role", "list")?;
+    let list = kit_role_box(document, "div", "kit-notes", "list", None)?;
     for placed in &notes {
         append(&list, &note_element(document, placed)?)?;
     }
@@ -55,7 +55,7 @@ pub fn draw(document: &Document, clues: &KitClues) -> Result<Option<Element>, Js
 
 fn note_element(document: &Document, placed: &PlacedNote<'_>) -> Result<Element, JsValue> {
     let note = placed.note;
-    let item = element(
+    let item = kit_role_box(
         document,
         "div",
         &format!(
@@ -67,8 +67,9 @@ fn note_element(document: &Document, placed: &PlacedNote<'_>) -> Result<Element,
                 ""
             }
         ),
+        "listitem",
+        None,
     )?;
-    item.set_attribute("role", "listitem")?;
     if let Some(picture) = photo(
         document,
         "kit-note-picture",

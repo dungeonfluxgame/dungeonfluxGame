@@ -19,6 +19,7 @@ use crate::kit::roll_card::{
 };
 use crate::kit::roll_tray::{Tally, TrayLayout};
 use crate::roll::{DieTumble, TumblePlan};
+use crate::view::kit::{kit_badge, kit_hidden, kit_pill};
 
 /// The card, drawn for the roll `card`, its dice tumbling as `plan` says.
 pub fn draw(document: &Document, card: &RollCard, plan: &TumblePlan) -> Result<Element, JsValue> {
@@ -66,9 +67,7 @@ pub fn draw(document: &Document, card: &RollCard, plan: &TumblePlan) -> Result<E
 /// A stage's timer: an invisible element whose animation begins and ends with the stage, so the
 /// page logs the stage from the browser's own animation events and not from a second clock.
 fn clock(document: &Document, stage: &str) -> Result<Element, JsValue> {
-    let clock = element(document, "span", &format!("roll-clock roll-clock-{stage}"))?;
-    clock.set_attribute("aria-hidden", "true")?;
-    Ok(clock)
+    kit_hidden(document, "span", &format!("roll-clock roll-clock-{stage}"))
 }
 
 fn head(document: &Document, card: &RollCard) -> Result<Element, JsValue> {
@@ -76,10 +75,7 @@ fn head(document: &Document, card: &RollCard) -> Result<Element, JsValue> {
     let heading = element(document, "div", "kit-roll-heading")?;
     let marks = element(document, "div", "kit-roll-marks")?;
     if let Some(kicker) = card.kicker() {
-        append(
-            &marks,
-            &text_element(document, "span", "kit-roll-kicker", kicker)?,
-        )?;
+        append(&marks, &kit_badge(document, "kit-roll-kicker", kicker)?)?;
     }
     let chips = [
         card.mode_word().map(|word| {
@@ -105,7 +101,7 @@ fn head(document: &Document, card: &RollCard) -> Result<Element, JsValue> {
             .map(|word| ("kit-roll-mode kit-roll-mode-dice".to_owned(), word)),
     ];
     for (class, word) in chips.into_iter().flatten() {
-        append(&marks, &text_element(document, "span", &class, &word)?)?;
+        append(&marks, &kit_badge(document, &class, &word)?)?;
     }
     append(&heading, &marks)?;
     let title_class = if card.title_is_long() {
@@ -163,17 +159,19 @@ fn chips(document: &Document, tally: &Tally) -> Result<Element, JsValue> {
     set_style(&chips, &tally.vars())?;
     for chip in &tally.chips {
         let class = format!("kit-roll-chip kit-roll-chip-{}", chip.state.key());
-        let node = element(document, "span", &class)?;
-        append(
-            &node,
-            &text_element(document, "span", "kit-roll-chip-face", &chip.face)?,
+        let node = kit_pill(
+            document,
+            "span",
+            &class,
+            None,
+            "kit-roll-chip-face",
+            &chip.face,
         )?;
         if chip.count > 1 {
             append(
                 &node,
-                &text_element(
+                &kit_badge(
                     document,
-                    "span",
                     "kit-roll-chip-count",
                     &format!("{COUNT_SIGN}{}", chip.count),
                 )?,
@@ -330,14 +328,13 @@ fn seal(document: &Document, card: &RollCard) -> Result<Option<Element>, JsValue
     } else {
         ""
     };
-    let seal = element(
+    let seal = kit_pill(
         document,
         "span",
         &format!("kit-roll-verdict kit-roll-verdict-{}{long}", tone.key()),
-    )?;
-    append(
-        &seal,
-        &text_element(document, "span", "kit-roll-verdict-word", word)?,
+        None,
+        "kit-roll-verdict-word",
+        word,
     )?;
     Ok(Some(seal))
 }

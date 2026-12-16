@@ -17,7 +17,9 @@ use crate::kit::draw::{Shape, glass, put};
 use crate::kit::party::{HeroCard, KitCard, PartyLayout, PartyStrip};
 use crate::overlay::Glyph;
 use crate::overlay::rules::OPEN_SEAT_WORD;
-use crate::view::kit::{accent_style, glyph, portrait};
+use crate::view::kit::{
+    accent_style, add_class, glyph, kit_badge, kit_pill, kit_role_box, kit_wrap, portrait,
+};
 
 /// The strip, or `None` when it has no cards.
 pub fn draw(document: &Document, strip: &PartyStrip) -> Result<Option<Element>, JsValue> {
@@ -50,8 +52,7 @@ pub fn draw(document: &Document, strip: &PartyStrip) -> Result<Option<Element>, 
         append(&row, &holder)?;
     }
     if !strip.framed() {
-        let root = element(document, "div", &format!("{class} kit-party-loose"))?;
-        append(&root, &row)?;
+        let root = kit_wrap(document, "div", &format!("{class} kit-party-loose"), &row)?;
         return Ok(Some(root));
     }
     let (root, pane) = glass(document, Shape::Octagon, strip.fill(), &class)?;
@@ -69,19 +70,13 @@ fn hero_card(
     strip: &PartyStrip,
 ) -> Result<(), JsValue> {
     if hero.downed {
-        holder.set_attribute(
-            "class",
-            &format!("{} kit-card-downed", crate::dom::class_attribute(holder)),
-        )?;
+        add_class(holder, "kit-card-downed")?;
     }
     let style = accent_style("--kit-accent", hero.accent);
     if !style.is_empty() {
         set_style(holder, &style)?;
     }
-    face.set_attribute(
-        "class",
-        &format!("{} kit-card-face", crate::dom::class_attribute(face)),
-    )?;
+    add_class(face, "kit-card-face")?;
     let rises_over_rim =
         !strip.framed() && !strip.is_dense() && strip.layout() == PartyLayout::Compact;
     let portrait_parent = if rises_over_rim { holder } else { face };
@@ -90,15 +85,21 @@ fn hero_card(
         &portrait(document, "kit-card-portrait", hero.portrait, hero.name)?,
     )?;
     let body = element(document, "div", "kit-card-body")?;
-    let name_row = element(document, "div", "kit-card-name")?;
-    if let Some(which) = hero.glyph {
-        append(&name_row, &glyph(document, which, "kit-card-glyph")?)?;
-    }
+    let hero_glyph = hero
+        .glyph
+        .map(|which| glyph(document, which, "kit-card-glyph"))
+        .transpose()?;
     append(
-        &name_row,
-        &text_element(document, "span", "kit-card-name-text", hero.name)?,
+        &body,
+        &kit_pill(
+            document,
+            "div",
+            "kit-card-name",
+            hero_glyph.as_ref(),
+            "kit-card-name-text",
+            hero.name,
+        )?,
     )?;
-    append(&body, &name_row)?;
     if hero.class_name.is_some() || hero.level.is_some() {
         // The class and the level as one run of words that wraps as a phrase ("Fighter Lv. 3",
         // render 02); the hero's one glyph stands before the name.
@@ -138,13 +139,13 @@ fn hero_card(
     }
     append(face, &body)?;
     if let Some(health) = &hero.health {
-        let bar = element(
+        let bar = kit_role_box(
             document,
             "div",
             &format!("kit-bar kit-bar-{}", health.tier.dom_marker()),
+            "img",
+            Some(&health.text),
         )?;
-        bar.set_attribute("role", "img")?;
-        bar.set_attribute("aria-label", &health.text)?;
         let fill = element(document, "span", "kit-bar-fill")?;
         set_style(&fill, &format!("width:{:.1}%", health.bar_percent))?;
         append(&bar, &fill)?;
@@ -164,32 +165,29 @@ fn conditions(
     if chips.shown.is_empty() {
         return Ok(None);
     }
-    let badges = element(document, "div", "kit-card-conditions")?;
-    badges.set_attribute("role", "img")?;
-    badges.set_attribute("aria-label", &hero.conditions().join(", "))?;
+    let badges = kit_role_box(
+        document,
+        "div",
+        "kit-card-conditions",
+        "img",
+        Some(&hero.conditions().join(", ")),
+    )?;
     for condition in chips.shown {
-        append(
-            &badges,
-            &text_element(document, "span", "kit-condition", condition)?,
-        )?;
+        append(&badges, &kit_badge(document, "kit-condition", condition)?)?;
     }
     if let Some(more) = &chips.more {
         append(
             &badges,
-            &text_element(document, "span", "kit-condition kit-condition-more", more)?,
+            &kit_badge(document, "kit-condition kit-condition-more", more)?,
         )?;
     }
     Ok(Some(badges))
 }
 
 fn open_card(document: &Document, face: &Element) -> Result<(), JsValue> {
-    face.set_attribute(
-        "class",
-        &format!("{} kit-card-open", crate::dom::class_attribute(face)),
-    )?;
-    let ring = element(document, "span", "kit-open-ring")?;
-    append(&ring, &glyph(document, Glyph::Plus, "kit-open-icon")?)?;
-    append(face, &ring)?;
+    add_class(face, "kit-card-open")?;
+    let icon = glyph(document, Glyph::Plus, "kit-open-icon")?;
+    append(face, &kit_wrap(document, "span", "kit-open-ring", &icon)?)?;
     append(
         face,
         &text_element(document, "span", "kit-open-word", OPEN_SEAT_WORD)?,

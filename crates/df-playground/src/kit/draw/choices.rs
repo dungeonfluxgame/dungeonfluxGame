@@ -7,7 +7,8 @@ use web_sys::{Document, Element};
 
 use crate::dom::{append, element, set_style, text_element};
 use crate::kit::choices::{ChoicePanel, DrawnChoice};
-use crate::kit::draw::{Shape, glass, icon, put};
+use crate::kit::draw::{Shape, glass, put};
+use crate::view::kit::{icon, kit_hidden, kit_role_box};
 
 /// The panel, or `None` when no choice has a label.
 pub fn draw(document: &Document, panel: &ChoicePanel) -> Result<Option<Element>, JsValue> {
@@ -22,8 +23,7 @@ pub fn draw(document: &Document, panel: &ChoicePanel) -> Result<Option<Element>,
             &text_element(document, "p", "kit-choices-prompt", prompt)?,
         )?;
     }
-    let list = element(document, "div", "kit-choice-list")?;
-    list.set_attribute("role", "list")?;
+    let list = kit_role_box(document, "div", "kit-choice-list", "list", None)?;
     let icon_column = panel.reserves_icon_column();
     for choice in &choices {
         append(
@@ -64,11 +64,11 @@ fn choice_element(
     // The icon, or an empty slot of its width when another choice of the list has one.
     let mark = match drawn.choice.icon {
         Some(which) => Some(icon(document, which, "kit-choice-icon")?),
-        None if icon_column => {
-            let slot = element(document, "span", "kit-choice-icon kit-choice-icon-slot")?;
-            slot.set_attribute("aria-hidden", "true")?;
-            Some(slot)
-        }
+        None if icon_column => Some(kit_hidden(
+            document,
+            "span",
+            "kit-choice-icon kit-choice-icon-slot",
+        )?),
         None => None,
     };
     let label = text_element(document, "span", "kit-choice-label", drawn.label)?;

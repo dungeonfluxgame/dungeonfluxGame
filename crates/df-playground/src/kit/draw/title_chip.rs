@@ -5,8 +5,9 @@ use web_sys::{Document, Element};
 
 use crate::dom::{append, element, text_element};
 use crate::kit::Fill;
-use crate::kit::draw::{Shape, compass_rose, glass, icon, track};
+use crate::kit::draw::{Shape, compass_rose, glass, track};
 use crate::kit::title_chip::TitleChip;
+use crate::view::kit::{icon, kit_badge};
 
 /// The chip, or `None` when it has no title.
 pub fn draw(document: &Document, chip: &TitleChip) -> Result<Option<Element>, JsValue> {
@@ -32,10 +33,7 @@ pub fn draw(document: &Document, chip: &TitleChip) -> Result<Option<Element>, Js
         &text_element(document, "span", "kit-chip-title", title)?,
     )?;
     for part in chip.parts() {
-        append(
-            &line,
-            &text_element(document, "span", "kit-sep", "\u{2022}")?,
-        )?;
+        append(&line, &kit_badge(document, "kit-sep", "\u{2022}")?)?;
         append(
             &line,
             &text_element(document, "span", "kit-chip-part", part)?,

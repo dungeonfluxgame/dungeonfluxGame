@@ -15,17 +15,22 @@ pub mod adventure;
 pub mod campaigns;
 pub mod chrome;
 pub mod configure;
-pub mod kit;
+
+/// Compatibility re-exports of the shared icon and rule primitives now owned by `view::kit`.
+pub mod kit {
+    pub use crate::view::kit::{diamond_rule, icon};
+}
 
 use crate::dom::{append, element};
 use crate::fixture::TvScene;
-use crate::view::kit::mark_focus;
+use crate::view::kit::{kit_wrap, mark_focus};
 
 /// A slot named `name` holding `content`, put in `layer`.
 fn put(document: &Document, layer: &Element, name: &str, content: &Element) -> Result<(), JsValue> {
-    let slot = element(document, "div", &format!("hm-slot hm-slot-{name}"))?;
-    append(&slot, content)?;
-    append(layer, &slot)
+    append(
+        layer,
+        &kit_wrap(document, "div", &format!("hm-slot hm-slot-{name}"), content)?,
+    )
 }
 
 /// The landing page of `scene`, or `None` when it has none.

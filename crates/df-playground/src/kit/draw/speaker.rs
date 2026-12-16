@@ -3,12 +3,11 @@
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
-use crate::dom::{append, element, set_style, text_element};
+use crate::dom::{append, element, text_element};
 use crate::kit::Fill;
 use crate::kit::draw::{Shape, glass, thinking_dots};
 use crate::kit::speaker::SpeakerPanel;
-use crate::path::media_file;
-use crate::view::kit::portrait;
+use crate::view::kit::{cropped_photo, kit_wrap, portrait};
 
 pub fn draw(document: &Document, card: &SpeakerPanel) -> Result<Element, JsValue> {
     let (root, pane) = glass(
@@ -47,15 +46,10 @@ fn face(document: &Document, card: &SpeakerPanel) -> Result<Element, JsValue> {
     let (Some(media), Some(crop)) = (card.portrait.as_deref(), card.crop) else {
         return portrait(document, "kit-face", card.portrait.as_deref(), card.name());
     };
-    let frame = element(document, "div", "kit-face kit-face-cut")?;
-    let image = element(document, "img", "kit-face-cut-image")?;
-    image.set_attribute("src", &media_file(media))?;
-    image.set_attribute("alt", card.name())?;
-    let (width, height, left, top) = crop.frame();
-    set_style(
-        &image,
-        &format!("width:{width:.2}%;height:{height:.2}%;left:{left:.2}%;top:{top:.2}%;"),
-    )?;
-    append(&frame, &image)?;
-    Ok(frame)
+    kit_wrap(
+        document,
+        "div",
+        "kit-face kit-face-cut",
+        &cropped_photo(document, "kit-face-cut-image", media, crop, card.name())?,
+    )
 }

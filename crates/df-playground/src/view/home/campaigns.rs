@@ -17,14 +17,18 @@ use web_sys::{Document, Element};
 
 use crate::dom::{append, element, text_element};
 use crate::home::campaigns::{CampaignCard, CampaignsData, card_focus_id};
-use crate::view::kit::{kit_card, photo};
+use crate::view::kit::{kit_card, kit_hidden, kit_role_box, photo};
 
 /// The campaigns component, or an error when the page cannot be built.
 pub fn build(document: &Document, data: &CampaignsData) -> Result<Element, JsValue> {
-    let panel = kit_card(document, "div", "ui-lit-quiet hc-panel", None)?;
+    let panel = kit_role_box(
+        document,
+        "div",
+        "ui-lit-quiet hc-panel",
+        "region",
+        Some(&data.title),
+    )?;
     panel.set_attribute("data-component", "home-campaigns")?;
-    panel.set_attribute("role", "region")?;
-    panel.set_attribute("aria-label", &data.title)?;
     let cards = element(document, "ul", "hc-cards")?;
     for (index, card) in data.shown_cards().iter().enumerate() {
         append(&cards, &campaign(document, card, index + 1)?)?;
@@ -50,11 +54,7 @@ fn campaign(document: &Document, card: &CampaignCard, number: usize) -> Result<E
     }
     match photo(document, "hc-art", card.art.as_deref(), "")? {
         Some(image) => append(&item, &image)?,
-        None => {
-            let plate = element(document, "div", "hc-art hc-art-plate")?;
-            plate.set_attribute("aria-hidden", "true")?;
-            append(&item, &plate)?;
-        }
+        None => append(&item, &kit_hidden(document, "div", "hc-art hc-art-plate")?)?,
     }
     append(&item, &element(document, "div", "hc-shade")?)?;
     let words = element(document, "div", "hc-words")?;

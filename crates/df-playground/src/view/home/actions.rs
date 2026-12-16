@@ -9,7 +9,7 @@ use web_sys::{Document, Element};
 
 use crate::dom::{append, element, text_element};
 use crate::home::nav::{ActionBar, ActionButton, ActionVariant};
-use crate::view::home::kit::icon;
+use crate::view::kit::{icon, kit_role_box};
 
 fn button(document: &Document, number: usize, button: &ActionButton) -> Result<Element, JsValue> {
     let variant = match button.variant {
@@ -17,9 +17,6 @@ fn button(document: &Document, number: usize, button: &ActionButton) -> Result<E
         ActionVariant::Secondary => "hm-action-secondary",
     };
     let state = if button.enabled { "" } else { " hm-action-off" };
-    let root = element(document, "div", &format!("hm-action {variant}{state}"))?;
-    root.set_attribute("role", "img")?;
-    root.set_attribute("data-focus-id", &format!("actions:{number}"))?;
     let described = match &button.subtitle {
         Some(subtitle) => format!("{}, {subtitle}", button.label),
         None => button.label.clone(),
@@ -29,7 +26,14 @@ fn button(document: &Document, number: usize, button: &ActionButton) -> Result<E
     } else {
         format!("{described}, not available")
     };
-    root.set_attribute("aria-label", &described)?;
+    let root = kit_role_box(
+        document,
+        "div",
+        &format!("hm-action {variant}{state}"),
+        "img",
+        Some(&described),
+    )?;
+    root.set_attribute("data-focus-id", &format!("actions:{number}"))?;
     let material = match button.variant {
         ActionVariant::Primary => "ui-gold",
         ActionVariant::Secondary => "ui-lit-quiet",

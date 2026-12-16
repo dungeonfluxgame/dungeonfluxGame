@@ -8,7 +8,10 @@
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
-use crate::dom::{append, element, line_svg, set_action, set_style, text_element};
+use crate::dom::{
+    append, class_attribute, element, line_svg, set_action, set_style, text_element,
+};
+use crate::home::glyph::{HomeGlyph, HomeIcon};
 use crate::media::{MediaKind, media_kind};
 use crate::overlay::Glyph;
 use crate::path::media_file;
@@ -18,6 +21,28 @@ use crate::style::css_color;
 /// A glyph as an `svg` of class `class`, drawn in the current text colour.
 pub fn glyph(document: &Document, glyph: Glyph, class: &str) -> Result<Element, JsValue> {
     line_svg(document, glyph.markup(), "1.7", class)
+}
+
+/// A landing-page glyph as an `svg` of class `class`, drawn in the current text colour.
+pub fn page_glyph(document: &Document, which: HomeGlyph, class: &str) -> Result<Element, JsValue> {
+    line_svg(document, which.markup(), "1.7", class)
+}
+
+/// A drawing of either icon set (`HomeGlyph` or `Glyph`) as an `svg` of class `class`.
+pub fn icon(document: &Document, which: HomeIcon, class: &str) -> Result<Element, JsValue> {
+    match which {
+        HomeIcon::Page(page) => page_glyph(document, page, class),
+        HomeIcon::Overlay(overlay) => glyph(document, overlay, class),
+    }
+}
+
+/// The diamond rule: a line, a diamond and a line.
+pub fn diamond_rule(document: &Document, class: &str) -> Result<Element, JsValue> {
+    let row = element(document, "div", class)?;
+    for part in ["hm-rule", "hm-diamond", "hm-rule"] {
+        append(&row, &element(document, "span", part)?)?;
+    }
+    Ok(row)
 }
 
 /// A picture of the media library in an element of class `class`: the picture when `media` names
@@ -96,10 +121,68 @@ pub fn glass(
     wrapper_class: &str,
     panel_class: &str,
 ) -> Result<(Element, Element), JsValue> {
-    let wrapper = element(document, "div", &format!("ui-glow {wrapper_class}"))?;
     let panel = element(document, "div", &format!("ui-glass {panel_class}"))?;
-    append(&wrapper, &panel)?;
+    let wrapper = kit_wrap(document, "div", &format!("ui-glow {wrapper_class}"), &panel)?;
     Ok((wrapper, panel))
+}
+
+/// Wraps `child` inside a single `<tag class="class">` container.
+pub fn kit_wrap(
+    document: &Document,
+    tag: &str,
+    class: &str,
+    child: &Element,
+) -> Result<Element, JsValue> {
+    let wrap = element(document, tag, class)?;
+    append(&wrap, child)?;
+    Ok(wrap)
+}
+
+/// A decorative element (`<tag class="class" aria-hidden="true">`) hidden from assistive tech.
+pub fn kit_hidden(document: &Document, tag: &str, class: &str) -> Result<Element, JsValue> {
+    let node = element(document, tag, class)?;
+    node.set_attribute("aria-hidden", "true")?;
+    Ok(node)
+}
+
+/// A container `<tag class="class" role="role">` with an optional `aria-label`.
+pub fn kit_role_box(
+    document: &Document,
+    tag: &str,
+    class: &str,
+    role: &str,
+    aria_label: Option<&str>,
+) -> Result<Element, JsValue> {
+    let node = element(document, tag, class)?;
+    node.set_attribute("role", role)?;
+    if let Some(label) = aria_label {
+        node.set_attribute("aria-label", label)?;
+    }
+    Ok(node)
+}
+
+/// A centre element flanked by two hairline rules: `<div class="row_class">` holding
+/// `<span class="rule_class">`, `center`, and `<span class="rule_class rule_class-after">`.
+pub fn kit_flanked_row(
+    document: &Document,
+    row_class: &str,
+    rule_class: &str,
+    center: &Element,
+) -> Result<Element, JsValue> {
+    let row = element(document, "div", row_class)?;
+    append(&row, &element(document, "span", rule_class)?)?;
+    append(&row, center)?;
+    append(
+        &row,
+        &element(document, "span", &format!("{rule_class} {rule_class}-after"))?,
+    )?;
+    Ok(row)
+}
+
+/// Appends `extra` (space-separated) to `element`'s `class` attribute.
+pub fn add_class(element: &Element, extra: &str) -> Result<(), JsValue> {
+    let class = class_attribute(element);
+    element.set_attribute("class", &format!("{class} {extra}"))
 }
 
 /// A text `<button type="button">` of class `class`, carrying `data-action` when `action` is
@@ -373,11 +456,7 @@ pub fn kit_dialog(
     label: Option<&str>,
     modal: bool,
 ) -> Result<Element, JsValue> {
-    let dialog = element(document, tag, class)?;
-    dialog.set_attribute("role", "dialog")?;
-    if let Some(label) = label {
-        dialog.set_attribute("aria-label", label)?;
-    }
+    let dialog = kit_role_box(document, tag, class, "dialog", label)?;
     if modal {
         dialog.set_attribute("aria-modal", "true")?;
     }
@@ -401,8 +480,7 @@ pub fn mark_focus(layer: &Element, id: Option<&str>) -> Result<(), JsValue> {
         return Ok(());
     };
     if let Some(target) = layer.query_selector(&format!("[data-focus-id=\"{id}\"]"))? {
-        let class = target.get_attribute("class").unwrap_or_default();
-        target.set_attribute("class", &format!("{class} hm-focused"))?;
+        add_class(&target, "hm-focused")?;
     }
     Ok(())
 }

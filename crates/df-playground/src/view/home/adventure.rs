@@ -18,22 +18,19 @@ use web_sys::{Document, Element};
 use crate::dom::{append, element, text_element};
 use crate::home::adventure::{AdventureData, FactRow, LAUNCH_FOCUS_ID};
 use crate::home::glyph::HomeGlyph;
-use crate::view::home::kit::{icon, page_glyph};
-use crate::view::kit::{kit_button_box, kit_card, photo};
+use crate::view::kit::{icon, kit_button_box, kit_pill, kit_role_box, page_glyph, photo};
 
 /// The adventure component, or an error when the page cannot be built.
 pub fn build(document: &Document, data: &AdventureData) -> Result<Element, JsValue> {
     // The card is the lit glass itself: no wrapper with a filter, which would stop it blurring the
     // plate.
-    let panel = kit_card(document, "div", "ui-lit ha-panel", None)?;
-    panel.set_attribute("data-component", "home-adventure")?;
-    panel.set_attribute("role", "region")?;
     let name = if data.heading.is_empty() {
         data.title.as_str()
     } else {
         data.heading.as_str()
     };
-    panel.set_attribute("aria-label", name)?;
+    let panel = kit_role_box(document, "div", "ui-lit ha-panel", "region", Some(name))?;
+    panel.set_attribute("data-component", "home-adventure")?;
     append(&panel, &picture(document, data)?)?;
     if !data.blurb.is_empty() {
         append(
@@ -111,15 +108,16 @@ fn launch(document: &Document, data: &AdventureData) -> Result<Element, JsValue>
     if !data.enabled {
         button.set_attribute("aria-disabled", "true")?;
     }
-    let face = element(document, "span", "ui-gold ha-launch")?;
     append(
-        &face,
-        &page_glyph(document, HomeGlyph::Play, "ha-launch-icon")?,
+        &button,
+        &kit_pill(
+            document,
+            "span",
+            "ui-gold ha-launch",
+            Some(&page_glyph(document, HomeGlyph::Play, "ha-launch-icon")?),
+            "ha-launch-label",
+            &data.launch_label,
+        )?,
     )?;
-    append(
-        &face,
-        &text_element(document, "span", "ha-launch-label", &data.launch_label)?,
-    )?;
-    append(&button, &face)?;
     Ok(button)
 }
