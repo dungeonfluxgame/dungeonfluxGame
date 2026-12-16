@@ -547,9 +547,16 @@ mod studio_page {
             ..LookPage::default()
         };
         let start_buttons = start.screen().buttons;
-        assert!(start_buttons.iter().any(|button| {
-            button.label == "Back to hero list" && button.action == Some(LookTap::Done.action())
-        }));
+        assert!(
+            !start_buttons.iter().any(|button| {
+                button.action == Some(LookTap::Done.action()) || button.label.contains("Back")
+            }),
+            "Look Studio header owns ← Back; start screen must not render a lower Back button"
+        );
+        assert!(
+            LookPage::default().screen().buttons.is_empty(),
+            "Look Studio loading screen must not render a lower Back button"
+        );
 
         let editing = page(None, Vec::new());
         assert!(

@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 
 use df_roleplay_script::{
     PacingInput, RoleplayActorView, RoleplayClockView, RoleplayCommand, RoleplayEvent,
-    RoleplayHostSnapshot, RoleplayLocationView, StageActorInput, StageComposeInput,
-    VisualStrategyInput,
+    RoleplayHostSnapshot, RoleplayLocationView, StageActorInput, StageComposeInput, UiBlockKind,
+    UiContextInput, UiCustomBlock, UiMountSlot, UiSurface, VisualStrategyInput,
 };
 use tempfile::TempDir;
 
-use super::lua_runtime::RoleplayLuaRuntime;
+use super::lua_runtime::{RoleplayLuaRuntime, UiCrudRequest};
 use super::storybook_stage::{
     SPEAKER_STAGE_SCALE, StagedActorInput, resolve_storybook_stage_with_lua,
 };
@@ -381,4 +381,97 @@ fn dispatch_event_drives_real_director_handle_event_and_emits_stage_commands() {
         .iter()
         .any(|cmd| matches!(cmd, RoleplayCommand::CueTempo { .. }));
     assert!(has_cue_tempo, "expected CueTempo command");
+}
+
+#[test]
+fn compose_ui_and_runtime_crud_overlay_work_end_to_end() {
+    let runtime = RoleplayLuaRuntime::load(repo_roleplay_scripts_dir());
+    assert!(runtime.status().enabled);
+
+    let tv_doc = runtime.compose_ui(
+        None,
+        &UiContextInput {
+            surface: UiSurface::Tv,
+            screen: "stage".to_owned(),
+            ..Default::default()
+        },
+    );
+    assert!(tv_doc.revision >= 1);
+    assert_eq!(
+        tv_doc.css_vars.get("--df-ui-accent").map(String::as_str),
+        Some("#d4a657")
+    );
+    assert!(tv_doc.css_vars.contains_key("--df-tv-stage-vignette"));
+
+    // Create a custom block and override a CSS var via runtime CRUD.
+    let created = runtime.apply_ui_crud(UiCrudRequest::CreateBlock(UiCustomBlock {
+        id: "live_hint".to_owned(),
+        surface: UiSurface::Phone,
+        slot: UiMountSlot::MainTop,
+        kind: UiBlockKind::Card,
+        title: Some("Live Hint".to_owned()),
+        text: Some("Initial text".to_owned()),
+        ..Default::default()
+    }));
+    assert!(created.revision > tv_doc.revision);
+    assert_eq!(created.custom_blocks.len(), 1);
+    assert_eq!(created.custom_blocks[0].id, "live_hint");
+    assert_eq!(
+        created.custom_blocks[0].text.as_deref(),
+        Some("Initial text")
+    );
+
+    // Update the custom block in place.
+    let updated = runtime.apply_ui_crud(UiCrudRequest::UpdateBlock {
+        id: "live_hint".to_owned(),
+        block: UiCustomBlock {
+            id: "ignored_id".to_owned(),
+            surface: UiSurface::Phone,
+            slot: UiMountSlot::MainBottom,
+            kind: UiBlockKind::Banner,
+            title: Some("Updated Hint".to_owned()),
+            text: Some("Updated text".to_owned()),
+            ..Default::default()
+        },
+    });
+    assert!(updated.revision > created.revision);
+    assert_eq!(updated.custom_blocks.len(), 1);
+    assert_eq!(updated.custom_blocks[0].id, "live_hint");
+    assert_eq!(updated.custom_blocks[0].slot, UiMountSlot::MainBottom);
+    assert_eq!(
+        updated.custom_blocks[0].text.as_deref(),
+        Some("Updated text")
+    );
+
+    // Set and then delete CSS vars (including overriding a Lua-emitted CSS var).
+    let with_var = runtime.apply_ui_crud(UiCrudRequest::SetCssVar {
+        name: "df-ui-accent".to_owned(),
+        value: "#ff5500".to_owned(),
+    });
+    assert_eq!(
+        with_var.css_vars.get("--df-ui-accent").map(String::as_str),
+        Some("#ff5500")
+    );
+
+    let after_var_delete = runtime.apply_ui_crud(UiCrudRequest::DeleteCssVar {
+        name: "--df-ui-accent".to_owned(),
+    });
+    assert!(!after_var_delete.css_vars.contains_key("--df-ui-accent"));
+
+    // Delete the custom block and confirm compose_ui reflects the deletion.
+    let after_block_delete = runtime.apply_ui_crud(UiCrudRequest::DeleteBlock {
+        id: "live_hint".to_owned(),
+    });
+    assert!(after_block_delete.custom_blocks.is_empty());
+
+    let recomposed = runtime.compose_ui(None, &UiContextInput::default());
+    assert!(recomposed.custom_blocks.is_empty());
+    assert!(!recomposed.css_vars.contains_key("--df-ui-accent"));
+
+    // ClearAll restores the clean Lua-only defaults.
+    let cleared = runtime.apply_ui_crud(UiCrudRequest::ClearAll);
+    assert_eq!(
+        cleared.css_vars.get("--df-ui-accent").map(String::as_str),
+        Some("#d4a657")
+    );
 }

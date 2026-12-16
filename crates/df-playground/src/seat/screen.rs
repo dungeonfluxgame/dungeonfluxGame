@@ -560,10 +560,6 @@ fn button(label: &str, kind: ButtonKind, tap: SeatTap) -> JoinButton {
     }
 }
 
-fn back() -> JoinButton {
-    button("Back", ButtonKind::Secondary, SeatTap::Back)
-}
-
 fn loading(text: &str) -> Option<LoadingState> {
     Some(LoadingState {
         text: text.to_owned(),
@@ -694,7 +690,6 @@ fn friends_screen(machine: &SeatMachine) -> JoinScreen {
         cards,
         empty,
         notice: problem(machine),
-        buttons: vec![back()],
         ..JoinScreen::default()
     }
 }
@@ -817,11 +812,6 @@ fn host_chooser(machine: &SeatMachine, seat: &SeatCard, view: &SeatView) -> Opti
                     ButtonKind::Secondary,
                     SeatTap::Host(HostChoice::Story),
                 ),
-                button(
-                    HostChoice::Back.label(),
-                    ButtonKind::Secondary,
-                    SeatTap::Host(HostChoice::Back),
-                ),
             ];
         }
         HostStep::Continue => {
@@ -861,11 +851,6 @@ fn host_chooser(machine: &SeatMachine, seat: &SeatCard, view: &SeatView) -> Opti
                     ));
                 }
             }
-            screen.buttons.push(button(
-                HostChoice::Back.label(),
-                ButtonKind::Secondary,
-                SeatTap::Host(HostChoice::Back),
-            ));
         }
         HostStep::Review => match view.story_state {
             StoryState::Plotting => {
@@ -876,11 +861,6 @@ fn host_chooser(machine: &SeatMachine, seat: &SeatCard, view: &SeatView) -> Opti
                 {
                     screen.lead = Some(draft.prompt.clone());
                 }
-                screen.buttons.push(button(
-                    HostChoice::Back.label(),
-                    ButtonKind::Secondary,
-                    SeatTap::Host(HostChoice::Back),
-                ));
             }
             StoryState::Ready => {
                 if let Some(draft) = view.story_draft.as_deref() {
@@ -915,11 +895,6 @@ fn host_chooser(machine: &SeatMachine, seat: &SeatCard, view: &SeatView) -> Opti
                         ButtonKind::Secondary,
                         SeatTap::Host(HostChoice::RewriteStory),
                     ),
-                    button(
-                        HostChoice::Back.label(),
-                        ButtonKind::Secondary,
-                        SeatTap::Host(HostChoice::Back),
-                    ),
                 ];
             }
             StoryState::Failed | StoryState::Idle => {
@@ -930,18 +905,11 @@ fn host_chooser(machine: &SeatMachine, seat: &SeatCard, view: &SeatView) -> Opti
                     tone: PillTone::Warn,
                     glyph: Some(PhoneGlyph::Warning),
                 });
-                screen.buttons = vec![
-                    button(
-                        HostChoice::RewriteStory.label(),
-                        ButtonKind::Primary,
-                        SeatTap::Host(HostChoice::RewriteStory),
-                    ),
-                    button(
-                        HostChoice::Back.label(),
-                        ButtonKind::Secondary,
-                        SeatTap::Host(HostChoice::Back),
-                    ),
-                ];
+                screen.buttons = vec![button(
+                    HostChoice::RewriteStory.label(),
+                    ButtonKind::Primary,
+                    SeatTap::Host(HostChoice::RewriteStory),
+                )];
             }
         },
         HostStep::Story => {}
@@ -984,7 +952,7 @@ fn host_chooser(machine: &SeatMachine, seat: &SeatCard, view: &SeatView) -> Opti
             .buttons
             .push(button(line, ButtonKind::Secondary, SeatTap::Host(choice)));
     }
-    for choice in [HostChoice::Custom, HostChoice::Reroll, HostChoice::Back] {
+    for choice in [HostChoice::Custom, HostChoice::Reroll] {
         screen.buttons.push(button(
             choice.label(),
             ButtonKind::Secondary,
@@ -1059,13 +1027,9 @@ fn browse_heroes_screen(
         }
     }
     // Keep the sticky footer to at most 3 actions so hero cards stay prominent above it.
-    if seat.hero.is_some() && (seat.hero_locked || seat.plays.is_some()) {
-        screen.buttons.push(button(
-            "Back to lobby",
-            ButtonKind::Secondary,
-            SeatTap::Back,
-        ));
-    } else if machine.table().is_some_and(|view| view.is_host) {
+    // Seated players returning to browse heroes use the top-left header `← Back` button.
+    let can_return_to_lobby = seat.hero.is_some() && (seat.hero_locked || seat.plays.is_some());
+    if !can_return_to_lobby && machine.table().is_some_and(|view| view.is_host) {
         screen.buttons.push(button(
             HostChoice::Home.label(),
             ButtonKind::Secondary,
@@ -1114,11 +1078,6 @@ fn manage_hero_screen(machine: &SeatMachine, seat: &SeatCard, hero: &HeroCard) -
             ),
             button("Delete", ButtonKind::Danger, SeatTap::DeleteHero(hero.id)),
         ],
-        buttons: vec![button(
-            "Back to heroes",
-            ButtonKind::Secondary,
-            SeatTap::CloseHeroPanel,
-        )],
         ..JoinScreen::default()
     }
 }
@@ -1362,20 +1321,9 @@ fn inspect_hero_screen(
         None,
     ));
     blocks.push(Block::Rows { rows: detail_rows });
-    let back_top = button(
-        "Back to table",
-        ButtonKind::Secondary,
-        SeatTap::CloseHeroInspect,
-    );
-    let back_bottom = button(
-        "Back to table",
-        ButtonKind::Primary,
-        SeatTap::CloseHeroInspect,
-    );
     JoinScreen {
         header: Some(seat_header(machine, seat)),
         status: Some(status),
-        top_button: Some(back_top),
         showcase: Some(Showcase {
             action: picture
                 .clone()
@@ -1390,7 +1338,6 @@ fn inspect_hero_screen(
         blocks,
         table: table_cards(view, Some(profile.hero_id)),
         notice: problem(machine),
-        buttons: vec![back_bottom],
         ..JoinScreen::default()
     }
 }
@@ -1628,10 +1575,11 @@ pub fn screen_of(machine: &SeatMachine) -> Option<JoinScreen> {
             lead: Some("The name the table calls you by.".to_owned()),
             name_field: true,
             notice: problem(machine),
-            buttons: vec![
-                button("Join the table", ButtonKind::Primary, SeatTap::JoinGuest),
-                back(),
-            ],
+            buttons: vec![button(
+                "Join the table",
+                ButtonKind::Primary,
+                SeatTap::JoinGuest,
+            )],
             ..JoinScreen::default()
         },
         SeatState::Friend => friends_screen(machine),
@@ -1646,7 +1594,6 @@ pub fn screen_of(machine: &SeatMachine) -> Option<JoinScreen> {
                 tone: PillTone::Warn,
                 glyph: Some(PhoneGlyph::Warning),
             }),
-            buttons: vec![back()],
             ..JoinScreen::default()
         },
         SeatState::AwaitingApproval { request } => JoinScreen {
@@ -1665,11 +1612,6 @@ pub fn screen_of(machine: &SeatMachine) -> Option<JoinScreen> {
             lead: Some(
                 "Making a hero on the phone is the next part of the table to be built.".to_owned(),
             ),
-            buttons: vec![button(
-                "Back to my heroes",
-                ButtonKind::Secondary,
-                SeatTap::Back,
-            )],
             ..JoinScreen::default()
         },
         SeatState::Seated { seat, view } => return seated(machine, seat, view.as_deref()),

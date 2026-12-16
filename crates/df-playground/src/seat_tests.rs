@@ -940,10 +940,11 @@ mod screens {
                 SeatTap::DeleteHero(2),
             ]
         );
-        assert_eq!(
-            manage.buttons.iter().map(|b| b.tap).collect::<Vec<_>>(),
-            vec![SeatTap::CloseHeroPanel]
+        assert!(
+            manage.buttons.is_empty(),
+            "Manage hero relies on top-left header ← Back with no lower Back button"
         );
+        assert!(machine.can_go_back());
 
         // Closing management returns to the full hero list.
         assert!(machine.apply(SeatEvent::CloseHeroPanel));
@@ -1017,11 +1018,15 @@ mod screens {
 
         let picker = screen_of(&machine).expect("hero picker screen");
         assert!(
-            picker
+            !picker
                 .buttons
                 .iter()
-                .any(|button| button.label == "Back to lobby" && button.tap == SeatTap::Back),
-            "seated player browsing heroes can go back to lobby"
+                .any(|button| button.tap == SeatTap::Back),
+            "seated player browsing heroes uses top-left header ← Back with no lower Back button"
+        );
+        assert!(
+            machine.can_go_back(),
+            "seated player browsing heroes enables top-left header ← Back"
         );
 
         // Hero picker -> Make a new hero -> Back returns to hero picker without leaving table.
@@ -1148,14 +1153,15 @@ mod screens {
         assert!(machine.apply(SeatEvent::InspectHero(9)));
         assert_eq!(machine.inspecting_hero(), Some(9));
         let inspector = screen_of(&machine).expect("hero inspector screen");
-        assert_eq!(
-            inspector.top_button.as_ref().map(|b| b.tap),
-            Some(SeatTap::CloseHeroInspect)
+        assert!(
+            inspector.top_button.is_none(),
+            "hero inspector uses top-left header ← Back with no duplicate body back button"
         );
-        assert_eq!(
-            inspector.buttons.iter().map(|b| b.tap).collect::<Vec<_>>(),
-            vec![SeatTap::CloseHeroInspect]
+        assert!(
+            inspector.buttons.is_empty(),
+            "hero inspector has no lower Back button"
         );
+        assert!(machine.can_go_back());
         let showcase = inspector.showcase.as_ref().expect("inspected hero header");
         assert_eq!(showcase.name, "Lyra Quill");
         assert_eq!(showcase.picture.as_deref(), Some("lyra-ready.png"));
@@ -2131,6 +2137,14 @@ mod mobile_journal_and_navigation {
 
         assert!(machine.apply(SeatEvent::ChoseGuest));
         assert!(machine.can_go_back(), "Guest sub-view shows Back");
+        let guest_screen = crate::seat::screen::screen_of(&machine).expect("guest name screen");
+        assert!(
+            !guest_screen
+                .buttons
+                .iter()
+                .any(|button| button.tap == crate::seat::screen::SeatTap::Back),
+            "Guest screen uses top-left header ← Back with no lower Back button"
+        );
         assert!(machine.apply(SeatEvent::Back));
         assert!(!machine.can_go_back());
 

@@ -7,12 +7,13 @@ use df_roleplay_script::{
 };
 use tempfile::TempDir;
 
-const REAL_SCRIPT_FILES: [&str; 5] = [
+const REAL_SCRIPT_FILES: [&str; 6] = [
     "config.lua",
     "director.lua",
     "pacing.lua",
     "schedule.lua",
     "staging.lua",
+    "ui.lua",
 ];
 
 fn real_scripts_dir() -> PathBuf {

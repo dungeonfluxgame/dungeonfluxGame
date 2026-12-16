@@ -166,6 +166,8 @@ async fn host_status(State(state): State<Arc<AppState>>) -> Response {
 
 const ROLEPLAY_LUA_STATUS_PATH: &str = "/dev/roleplay/lua/status";
 const ROLEPLAY_LUA_RELOAD_PATH: &str = "/dev/roleplay/lua/reload";
+const ROLEPLAY_LUA_UI_PATH: &str = "/dev/roleplay/lua/ui";
+const ROLEPLAY_LUA_UI_CRUD_PATH: &str = "/dev/roleplay/lua/ui/crud";
 
 /// Live health and hot-reload status of the server-side roleplay Lua director runtime.
 async fn roleplay_lua_status(State(state): State<Arc<AppState>>) -> Response {
@@ -180,6 +182,20 @@ async fn roleplay_lua_reload(State(state): State<Arc<AppState>>) -> Response {
         .lua_runtime()
         .force_reload(Some(state.as_ref()));
     Json(status).into_response()
+}
+
+/// Applies a live runtime UI CRUD mutation on top of the Lua UI layer and returns the updated
+/// [`df_roleplay_script::UiPatchDocument`].
+async fn roleplay_lua_ui_crud(
+    State(state): State<Arc<AppState>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let op: crate::narrative::lua_runtime::UiCrudRequest = match dev_http::read_body(body) {
+        Ok(op) => op,
+        Err(error) => return dev_http::reply::<(), HostError>(Err(HostError::InvalidBody(error))),
+    };
+    let doc = state.narrative().lua_runtime().apply_ui_crud(op);
+    Json(doc).into_response()
 }
 
 async fn apply_effect(
@@ -362,6 +378,12 @@ pub fn router_with_playground(state: Arc<AppState>, dev_playground: bool) -> Rou
         .route(path::HOST_STATUS, get(host_status))
         .route(ROLEPLAY_LUA_STATUS_PATH, get(roleplay_lua_status))
         .route(ROLEPLAY_LUA_RELOAD_PATH, post(roleplay_lua_reload))
+        .route(ROLEPLAY_LUA_UI_PATH, get(crate::player::play_ui_lua))
+        .route(ROLEPLAY_LUA_UI_CRUD_PATH, post(roleplay_lua_ui_crud))
+        .route(
+            crate::player::PLAY_UI_LUA_PATH,
+            get(crate::player::play_ui_lua),
+        )
         .with_state(state.clone());
     // One music service, so the scene route and the tempo director share a composer and its turns.
     let music = crate::music::MusicService::from_environment();

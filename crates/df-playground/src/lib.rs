@@ -38,6 +38,7 @@ pub mod layout;
 pub mod limits;
 pub mod lobby;
 pub mod look;
+pub mod lua_ui_wire;
 pub mod media;
 pub mod motion_style;
 pub mod overlay;

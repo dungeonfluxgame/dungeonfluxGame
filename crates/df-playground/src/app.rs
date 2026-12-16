@@ -13,6 +13,7 @@ mod assets;
 mod events;
 mod frames;
 mod look;
+mod lua_ui;
 mod page;
 pub(crate) mod pages;
 mod qr_scan;
@@ -329,5 +330,6 @@ pub fn start() -> Result<(), JsValue> {
     }
     spawn_local(voice::refresh_host_state());
     spawn_local(frames::run());
+    lua_ui::start_polling();
     Ok(())
 }

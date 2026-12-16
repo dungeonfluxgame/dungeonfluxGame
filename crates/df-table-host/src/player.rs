@@ -255,6 +255,43 @@ pub fn router(state: Arc<AppState>, audience: Audience) -> Router {
     routes(state, audience, Arc::default())
 }
 
+/// Live Lua-composed UI patch route served on both player and dev listeners.
+pub(crate) const PLAY_UI_LUA_PATH: &str = "/play/ui/lua";
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct PlayUiQuery {
+    pub(crate) surface: Option<String>,
+    pub(crate) screen: Option<String>,
+}
+
+fn parse_ui_surface(raw: Option<&str>) -> df_roleplay_script::UiSurface {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("tv") => df_roleplay_script::UiSurface::Tv,
+        Some("phone") => df_roleplay_script::UiSurface::Phone,
+        _ => df_roleplay_script::UiSurface::Both,
+    }
+}
+
+/// Composes the live Lua UI patch document (plus any runtime CRUD overlay) for the requested
+/// surface (`?surface=tv|phone|both&screen=...`).
+pub(crate) async fn play_ui_lua(
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
+    query: Result<axum::extract::Query<PlayUiQuery>, axum::extract::rejection::QueryRejection>,
+) -> axum::Json<df_roleplay_script::UiPatchDocument> {
+    let query = query.map(|q| q.0).unwrap_or_default();
+    let input = df_roleplay_script::UiContextInput {
+        surface: parse_ui_surface(query.surface.as_deref()),
+        screen: query.screen.unwrap_or_default(),
+        ..df_roleplay_script::UiContextInput::default()
+    };
+    let doc = state
+        .narrative()
+        .lua_runtime()
+        .compose_ui(Some(state.as_ref()), &input);
+    axum::Json(doc)
+}
+
 /// Builds the per-table player routes for a single `AppState` (used both at the root and inside
 /// each isolated `/s/<session_id>/...` session router).
 pub(crate) fn session_routes(state: Arc<AppState>, traffic: Arc<PlayerTraffic>) -> Router {
@@ -280,6 +317,8 @@ pub(crate) fn session_routes(state: Arc<AppState>, traffic: Arc<PlayerTraffic>) 
             route::PLAYGROUND_MEDIA_FILE,
             get(crate::media_links::signed_media_file),
         )
+        // Live Lua-composed UI patch document (plus runtime CRUD overlay) for TV/Phone clients.
+        .route(PLAY_UI_LUA_PATH, get(play_ui_lua))
         .with_state(Arc::clone(&state));
     let grpc = Router::new()
         .route(crate::grpc::GRPC_PATH, get(crate::grpc::ws_upgrade))

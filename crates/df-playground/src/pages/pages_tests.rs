@@ -442,6 +442,13 @@ fn the_shop_page_buys_by_the_bundle_haggles_off_catalog_and_shows_the_load() {
     };
     assert_eq!(tab_of(&shop_page("garrick")), Some(TabKey::Act));
     let drawn = panels(&shop_page("garrick"), &input).expect("a shop is a live page");
+    assert!(
+        !drawn.blocks.iter().any(|block| matches!(
+            block,
+            Block::Buttons { buttons } if buttons.iter().any(|b| b.label.contains("Back"))
+        )),
+        "shop sub-page relies on top-left header ← Back with no lower Back button"
+    );
     let rows: Vec<_> = drawn
         .blocks
         .iter()
@@ -591,6 +598,13 @@ fn credits_page_contains_verbatim_srd_5_2_1_attribution_under_more() {
             Block::Paragraph { text } if text == crate::copy::SRD_5_2_1_ATTRIBUTION
         )
     }));
+    assert!(
+        !drawn.blocks.iter().any(|block| matches!(
+            block,
+            Block::Buttons { buttons } if buttons.iter().any(|b| b.label.contains("Back"))
+        )),
+        "credits sub-page relies on top-left header ← Back with no lower Back button"
+    );
 }
 
 #[test]

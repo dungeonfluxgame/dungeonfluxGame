@@ -180,6 +180,8 @@ pub const PLAY_SEAT_POOL: &str = "/play/seat/pool";
 /// Any seated player contributes funds from their account balance into the shared session pool
 /// (POST `seat::wire::PoolContributeRequest`, `seat::wire::SessionPoolView`).
 pub const PLAY_SEAT_POOL_CONTRIBUTE: &str = "/play/seat/pool/contribute";
+/// Live Lua-authored UI patch for the active surface (GET, `lua_ui_wire::UiPatchDocument`).
+pub const UI_LUA: &str = "/play/ui/lua";
 /// The header that carries a phone's seat key on the `PLAY_*` routes, and never anywhere else:
 /// not in an address, not in a log.
 pub const SEAT_KEY_HEADER: &str = "x-df-seat-key";

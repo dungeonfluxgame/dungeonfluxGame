@@ -6,7 +6,7 @@ use crate::{
     DirectorHookInput, DirectorHookKind, PacingInput, RoleplayActorView, RoleplayClockView,
     RoleplayCommand, RoleplayEvent, RoleplayHostSnapshot, RoleplayLocationView, RoleplayLuaEngine,
     RoleplayLuaError, ScheduleActorInput, ScheduleInput, ScheduleLocationInput, StageActorInput,
-    StageComposeInput, VisualStrategyInput,
+    StageComposeInput, UiBlockKind, UiContextInput, UiMountSlot, UiSurface, VisualStrategyInput,
 };
 
 fn write_script(dir: &TempDir, rel: &str, content: &str) {
@@ -107,7 +107,7 @@ fn infinite_loop_is_aborted_by_instruction_limit() {
     write_script(
         &dir,
         "director.lua",
-        r#"
+        r##"
 local M = {}
 
 function M.evaluate_pacing(_input)
@@ -116,7 +116,7 @@ function M.evaluate_pacing(_input)
 end
 
 return M
-"#,
+"##,
     );
 
     let mut engine = RoleplayLuaEngine::load(dir.path()).expect("load engine");
@@ -148,7 +148,7 @@ return { strategy_name = "storybook_v1" }
     write_script(
         &dir,
         "director.lua",
-        r#"
+        r##"
 local helper = require("helper")
 local M = {}
 
@@ -162,7 +162,7 @@ function M.decide_visual_strategy(input)
 end
 
 return M
-"#,
+"##,
     );
 
     let mut engine = RoleplayLuaEngine::load(dir.path()).expect("load engine");
@@ -226,7 +226,7 @@ fn fail_closed_rollback_keeps_last_good_vm_and_recovers_after_fix() {
     write_script(
         &dir,
         "director.lua",
-        r#"
+        r##"
 local M = {}
 
 function M.evaluate_pacing(input)
@@ -239,7 +239,7 @@ function M.evaluate_pacing(input)
 end
 
 return M
-"#,
+"##,
     );
 
     let mut engine = RoleplayLuaEngine::load(dir.path()).expect("load engine");
@@ -320,7 +320,7 @@ fn stage_and_schedule_entrypoints_roundtrip_typed_contracts() {
     write_script(
         &dir,
         "director.lua",
-        r#"
+        r##"
 local M = {}
 
 function M.compose_storybook_stage(input)
@@ -369,7 +369,7 @@ function M.evaluate_cast_schedule(input)
 end
 
 return M
-"#,
+"##,
     );
 
     let mut engine = RoleplayLuaEngine::load(dir.path()).expect("load engine");
@@ -527,7 +527,7 @@ fn dispatch_event_exposes_rp_queries_and_emits_all_commands() {
     write_script(
         &dir,
         "director.lua",
-        r#"
+        r##"
 local M = {}
 
 function M.handle_event(event)
@@ -609,7 +609,7 @@ function M.run_director_hook(_kind, _input)
 end
 
 return M
-"#,
+"##,
     );
 
     let mut engine = RoleplayLuaEngine::load(dir.path()).expect("load engine");
@@ -702,7 +702,7 @@ fn dispatch_event_hot_reloads_and_updates_emitted_commands() {
     write_script(
         &dir,
         "director.lua",
-        r#"
+        r##"
 local M = {}
 
 function M.handle_event(_event)
@@ -711,7 +711,7 @@ function M.handle_event(_event)
 end
 
 return M
-"#,
+"##,
     );
 
     let mut engine = RoleplayLuaEngine::load(dir.path()).expect("load engine");
@@ -782,7 +782,7 @@ fn dispatch_event_enforces_command_buffer_limit() {
     write_script(
         &dir,
         "director.lua",
-        r#"
+        r##"
 local M = {}
 
 function M.handle_event(_event)
@@ -792,7 +792,7 @@ function M.handle_event(_event)
 end
 
 return M
-"#,
+"##,
     );
 
     let mut engine = RoleplayLuaEngine::load(dir.path()).expect("load engine");
@@ -804,6 +804,322 @@ return M
             assert!(
                 msg.contains("command limit exceeded"),
                 "expected command limit error, got: {msg}"
+            );
+        }
+        other => panic!("expected Lua error, got {other:?}"),
+    }
+}
+
+#[test]
+fn compose_ui_supports_full_crud_lifecycle_and_cleans_up_global() {
+    let dir = TempDir::new().expect("tempdir");
+    write_script(
+        &dir,
+        "director.lua",
+        r##"
+local M = {}
+
+function M.compose_ui(ctx)
+    -- Create CSS vars and read back
+    rp_ui.set_css_var("--df-accent", "#d4a657")
+    rp_ui.set_css_var("df-gap", "12px")
+    assert(rp_ui.get_css_var("--df-accent") == "#d4a657")
+    assert(rp_ui.get_css_var("df-accent") == "#d4a657")
+    assert(rp_ui.get_css_var("--df-gap") == "12px")
+    assert(rp_ui.get_css_var("--missing") == nil)
+
+    -- Create blocks, read back, list, update, delete
+    local b1 = rp_ui.create_block({
+        id = "hero_card",
+        surface = ctx.surface,
+        slot = "main_top",
+        kind = "card",
+        title = "Initial Title",
+        text = "Turn " .. tostring(ctx.turn_index),
+        order = 1,
+        styles = { color = "#fff" },
+    })
+    local b2 = rp_ui.create_block({
+        id = "temp_banner",
+        surface = "tv",
+        slot = "tv_heading",
+        kind = "banner",
+        text = "Remove me",
+    })
+    assert(b1 == "hero_card" and b2 == "temp_banner")
+
+    local fetched = rp_ui.get_block("hero_card")
+    assert(fetched ~= nil and fetched.title == "Initial Title" and fetched.visible == true)
+    assert(rp_ui.get_block("nope") == nil)
+    assert(#rp_ui.list_blocks() == 2)
+
+    local updated = rp_ui.update_block("hero_card", {
+        title = "Updated Title",
+        kind = "badge",
+        order = 5,
+        styles = { background = "#111" },
+    })
+    assert(updated == true)
+    assert(rp_ui.update_block("missing_block", { title = "x" }) == false)
+
+    local deleted = rp_ui.delete_block("temp_banner")
+    assert(deleted == true)
+    assert(rp_ui.delete_block("temp_banner") == false)
+    assert(#rp_ui.list_blocks() == 1)
+
+    -- Create, read, list, update, delete overrides + selector helpers
+    local ov1 = rp_ui.create_override({
+        id = "title_ov",
+        selector = ".scene-title",
+        surface = "tv",
+        text = "Old",
+        add_classes = { "glow" },
+    })
+    local ov2 = rp_ui.create_override({
+        id = "drop_ov",
+        selector = ".unused",
+        visible = false,
+    })
+    assert(ov1 == "title_ov" and ov2 == "drop_ov")
+    assert(rp_ui.get_override("title_ov").text == "Old")
+    assert(#rp_ui.list_overrides() == 2)
+    assert(rp_ui.update_override("title_ov", { text = "New", order = 3 }) == true)
+    assert(rp_ui.delete_override("drop_ov") == true)
+
+    rp_ui.hide(".debug-bar", "phone")
+    rp_ui.show(".phone-cta", "phone")
+    rp_ui.set_text(".phone-cta", "Speak Now", "phone")
+
+    -- Create and delete style rules
+    local s1 = rp_ui.create_style({
+        id = "keep_style",
+        surface = "both",
+        selector = ".card",
+        declarations = { padding = "8px" },
+    })
+    local s2 = rp_ui.create_style({
+        id = "drop_style",
+        selector = ".old",
+        declarations = { opacity = "0" },
+    })
+    assert(s1 == "keep_style" and s2 == "drop_style")
+    assert(rp_ui.delete_style("drop_style") == true)
+    assert(rp_ui.delete_style("drop_style") == false)
+
+    -- Delete selector (deduplicated)
+    assert(rp_ui.delete_selector(".legacy-footer") == true)
+    assert(rp_ui.delete_selector(".legacy-footer") == false)
+end
+
+function M.run_director_hook(_kind, _input)
+    return {
+        notes = { rp_ui == nil and "rp_ui_cleared" or "rp_ui_leaked" },
+    }
+end
+
+return M
+"##,
+    );
+
+    let mut engine = RoleplayLuaEngine::load(dir.path()).expect("load engine");
+    let ctx = UiContextInput {
+        surface: UiSurface::Phone,
+        screen: "roleplay".to_owned(),
+        location_id: Some("tavern".to_owned()),
+        pov_id: Some("hearth".to_owned()),
+        active_speaker: Some("Aria".to_owned()),
+        hero_name: Some("Lyra".to_owned()),
+        turn_index: 4,
+    };
+
+    let patch = engine.compose_ui(&ctx).expect("compose_ui should succeed");
+    assert_eq!(patch.revision, 1);
+    assert_eq!(
+        patch.css_vars.get("--df-accent").map(String::as_str),
+        Some("#d4a657")
+    );
+    assert_eq!(
+        patch.css_vars.get("--df-gap").map(String::as_str),
+        Some("12px")
+    );
+
+    assert_eq!(patch.custom_blocks.len(), 1);
+    let block = &patch.custom_blocks[0];
+    assert_eq!(block.id, "hero_card");
+    assert_eq!(block.surface, UiSurface::Phone);
+    assert_eq!(block.slot, UiMountSlot::MainTop);
+    assert_eq!(block.kind, UiBlockKind::Badge);
+    assert_eq!(block.title.as_deref(), Some("Updated Title"));
+    assert_eq!(block.text.as_deref(), Some("Turn 4"));
+    assert_eq!(block.order, 5);
+    assert!(block.visible);
+    assert_eq!(block.styles.get("color").map(String::as_str), Some("#fff"));
+    assert_eq!(
+        block.styles.get("background").map(String::as_str),
+        Some("#111")
+    );
+
+    assert_eq!(patch.overrides.len(), 3);
+    assert_eq!(patch.overrides[0].id, "title_ov");
+    assert_eq!(patch.overrides[0].text.as_deref(), Some("New"));
+    assert_eq!(patch.overrides[0].order, Some(3));
+    assert_eq!(patch.overrides[1].selector, ".debug-bar");
+    assert_eq!(patch.overrides[1].visible, Some(false));
+    assert_eq!(patch.overrides[2].selector, ".phone-cta");
+    assert_eq!(patch.overrides[2].visible, Some(true));
+    assert_eq!(patch.overrides[2].text.as_deref(), Some("Speak Now"));
+
+    assert_eq!(patch.style_rules.len(), 1);
+    assert_eq!(patch.style_rules[0].id, "keep_style");
+    assert_eq!(
+        patch.style_rules[0]
+            .declarations
+            .get("padding")
+            .map(String::as_str),
+        Some("8px")
+    );
+    assert_eq!(patch.deleted_selectors, vec![".legacy-footer".to_owned()]);
+
+    // Verify transient `rp_ui` global was cleaned up.
+    let hook = engine
+        .run_director_hook(DirectorHookKind::SceneOpen, &DirectorHookInput::default())
+        .expect("hook should succeed");
+    assert_eq!(hook.notes, vec!["rp_ui_cleared"]);
+}
+
+#[test]
+fn compose_ui_hot_reloads_live_edits_to_ui_lua() {
+    let dir = TempDir::new().expect("tempdir");
+    write_script(
+        &dir,
+        "ui.lua",
+        r##"
+local M = {}
+
+function M.compose_ui(_ctx)
+    rp_ui.set_css_var("--df-accent", "#111111")
+    rp_ui.create_block({
+        id = "status",
+        surface = "tv",
+        slot = "tv_heading",
+        kind = "badge",
+        label = "v1",
+    })
+end
+
+return M
+"##,
+    );
+    write_script(
+        &dir,
+        "director.lua",
+        r#"
+local ui = require("ui")
+return { compose_ui = ui.compose_ui }
+"#,
+    );
+
+    let mut engine = RoleplayLuaEngine::load(dir.path()).expect("load engine");
+    let ctx = UiContextInput {
+        surface: UiSurface::Tv,
+        screen: "roleplay".to_owned(),
+        ..UiContextInput::default()
+    };
+
+    let first = engine.compose_ui(&ctx).expect("first compose_ui");
+    assert_eq!(first.revision, 1);
+    assert_eq!(
+        first.css_vars.get("--df-accent").map(String::as_str),
+        Some("#111111")
+    );
+    assert_eq!(first.custom_blocks[0].label.as_deref(), Some("v1"));
+
+    // Save a live edit to `ui.lua` (different byte length for immediate mtime+size detection).
+    write_script(
+        &dir,
+        "ui.lua",
+        r##"
+-- hot-reloaded ui.lua
+local M = {}
+
+function M.compose_ui(_ctx)
+    rp_ui.set_css_var("--df-accent", "#ffaa00")
+    rp_ui.create_block({
+        id = "status",
+        surface = "tv",
+        slot = "tv_heading",
+        kind = "badge",
+        label = "v2_live",
+    })
+    rp_ui.clear_all()
+    rp_ui.set_css_var("--df-accent", "#22cc88")
+    rp_ui.create_block({
+        id = "status_final",
+        surface = "tv",
+        slot = "tv_heading",
+        kind = "badge",
+        label = "v2_reloaded",
+    })
+end
+
+return M
+"##,
+    );
+
+    let second = engine.compose_ui(&ctx).expect("second compose_ui");
+    assert_eq!(engine.status().reload_count, 1);
+    assert_eq!(second.revision, 2);
+    assert_eq!(
+        second.css_vars.get("--df-accent").map(String::as_str),
+        Some("#22cc88")
+    );
+    assert_eq!(second.custom_blocks.len(), 1);
+    assert_eq!(second.custom_blocks[0].id, "status_final");
+    assert_eq!(
+        second.custom_blocks[0].label.as_deref(),
+        Some("v2_reloaded")
+    );
+}
+
+#[test]
+fn compose_ui_returns_empty_patch_when_entrypoint_is_absent_and_enforces_caps() {
+    let dir = TempDir::new().expect("tempdir");
+    write_script(&dir, "director.lua", "return {}");
+
+    let mut engine = RoleplayLuaEngine::load(dir.path()).expect("load engine");
+    let empty = engine
+        .compose_ui(&UiContextInput::default())
+        .expect("missing compose_ui must return empty patch");
+    assert_eq!(empty.revision, 1);
+    assert!(empty.css_vars.is_empty());
+    assert!(empty.custom_blocks.is_empty());
+    assert!(empty.overrides.is_empty());
+    assert!(empty.style_rules.is_empty());
+    assert!(empty.deleted_selectors.is_empty());
+
+    // Now write a script that exceeds MAX_CUSTOM_BLOCKS (128).
+    write_script(
+        &dir,
+        "director.lua",
+        r#"
+local M = {}
+function M.compose_ui(_ctx)
+    for i = 1, 130 do
+        rp_ui.create_block({ id = "b_" .. tostring(i), kind = "card" })
+    end
+end
+return M
+"#,
+    );
+
+    let err = engine
+        .compose_ui(&UiContextInput::default())
+        .expect_err("exceeding block cap must fail");
+    match err {
+        RoleplayLuaError::Lua(msg) => {
+            assert!(
+                msg.contains("block limit exceeded"),
+                "expected block limit error, got: {msg}"
             );
         }
         other => panic!("expected Lua error, got {other:?}"),

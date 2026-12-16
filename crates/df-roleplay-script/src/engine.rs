@@ -17,6 +17,8 @@ use crate::{
         RoleplayLuaError, RoleplayLuaStatus, ScheduleDecision, ScheduleInput, StageComposeInput,
         StageComposeOutput, VisualStrategyDecision, VisualStrategyInput,
     },
+    ui_api::{UiCrudState, install_ui_api, uninstall_ui_api},
+    ui_types::{UiContextInput, UiPatchDocument},
     watch::ScriptWatch,
 };
 
@@ -239,6 +241,62 @@ impl RoleplayLuaEngine {
             .collect();
 
         Ok(RoleplayDispatchResult { commands, logs })
+    }
+
+    /// Calls `director.compose_ui(context)` with the full CRUD `rp_ui` API installed for the
+    /// duration of the call, after checking for live script edits.
+    ///
+    /// If `director.compose_ui` is not defined (`nil`), returns an empty [`UiPatchDocument`]
+    /// stamped with the current revision.
+    pub fn compose_ui(
+        &mut self,
+        context: &UiContextInput,
+    ) -> Result<UiPatchDocument, RoleplayLuaError> {
+        let _ = self.reload_if_changed();
+        let revision = self.status.reload_count.saturating_add(1);
+
+        let func = match self.active.director.get::<Value>("compose_ui") {
+            Ok(Value::Function(func)) => func,
+            Ok(Value::Nil) => {
+                return Ok(UiPatchDocument {
+                    revision,
+                    ..UiPatchDocument::default()
+                });
+            }
+            Ok(other) => {
+                return Err(RoleplayLuaError::MissingEntrypoint(format!(
+                    "director.compose_ui must be a function, got {}",
+                    other.type_name()
+                )));
+            }
+            Err(err) => {
+                return Err(RoleplayLuaError::MissingEntrypoint(format!(
+                    "director.compose_ui lookup failed: {err}"
+                )));
+            }
+        };
+
+        self.active.vm.reset_budget();
+        let lua = self.active.vm.lua();
+        let state = Arc::new(Mutex::new(UiCrudState::default()));
+
+        install_ui_api(lua, Arc::clone(&state))?;
+
+        let call_result = (|| -> Result<(), RoleplayLuaError> {
+            let lua_ctx = lua
+                .to_value_with(context, LUA_SER_OPTIONS)
+                .map_err(|err| RoleplayLuaError::Lua(format!("failed to encode context: {err}")))?;
+            func.call::<Value>(lua_ctx).map_err(map_lua_error)?;
+            Ok(())
+        })();
+
+        uninstall_ui_api(lua);
+        call_result?;
+
+        let mut guard = state.lock().map_err(|_| {
+            RoleplayLuaError::Lua("roleplay ui crud state lock poisoned".to_owned())
+        })?;
+        Ok(std::mem::take(&mut *guard).into_patch_document(revision))
     }
 
     fn lookup_director_fn(&self, fn_name: &str) -> Result<Function, RoleplayLuaError> {

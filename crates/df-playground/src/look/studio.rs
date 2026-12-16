@@ -747,14 +747,7 @@ impl LookPage {
             viewer: None,
             heading: "A new hero".to_owned(),
             blocks,
-            buttons: vec![
-                start,
-                button(
-                    "Back to hero list",
-                    ButtonKind::Secondary,
-                    Some(&LookTap::Done),
-                ),
-            ],
+            buttons: vec![start],
             drawer_buttons: Vec::new(),
             drawer_open: false,
         }
@@ -952,10 +945,7 @@ impl LookPage {
         let (buttons, drawer_buttons) = match phase {
             LookPhase::Comparing(fresh) => (comparing_buttons(studio, fresh, free), Vec::new()),
             LookPhase::Refining(_) => (
-                vec![
-                    button("Making your look...", ButtonKind::Primary, None),
-                    button("Back", ButtonKind::Secondary, Some(&LookTap::Done)),
-                ],
+                vec![button("Making your look...", ButtonKind::Primary, None)],
                 Vec::new(),
             ),
             _ => {
@@ -1069,19 +1059,12 @@ impl LookPage {
             .chain(self.notice_block())
             .collect(),
             buttons: match studio.lock.as_ref() {
-                Some(lock) if ready => vec![
-                    button(
-                        "Take my seat",
-                        ButtonKind::Primary,
-                        Some(&LookTap::TakeSeat(lock.hero)),
-                    ),
-                    button(
-                        "Back to my heroes",
-                        ButtonKind::Secondary,
-                        Some(&LookTap::Done),
-                    ),
-                ],
-                _ => vec![button("Back to my heroes", ButtonKind::Primary, None)],
+                Some(lock) if ready => vec![button(
+                    "Take my seat",
+                    ButtonKind::Primary,
+                    Some(&LookTap::TakeSeat(lock.hero)),
+                )],
+                _ => Vec::new(),
             },
             drawer_buttons: Vec::new(),
             drawer_open: false,
@@ -1220,7 +1203,7 @@ impl LookPage {
                 .into_iter()
                 .chain(self.notice_block())
                 .collect(),
-                buttons: vec![button("Back", ButtonKind::Secondary, Some(&LookTap::Done))],
+                buttons: Vec::new(),
                 drawer_buttons: Vec::new(),
                 drawer_open: false,
             },

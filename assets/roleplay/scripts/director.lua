@@ -6,6 +6,7 @@ local config = require("config")
 local staging = require("staging")
 local pacing = require("pacing")
 local schedule = require("schedule")
+local ui = require("ui")
 
 local M = {}
 
@@ -175,6 +176,9 @@ end
 
 -- Alias for Rust callers invoking `director.run_director_hook`.
 M.run_director_hook = M.on_hook
+
+--- Runtime UI CRUD entrypoint for live TV and Phone UI adjustments (`assets/roleplay/scripts/ui.lua`).
+M.compose_ui = ui.compose_ui
 
 --------------------------------------------------------------------------------
 -- Host API (`rp.*` + `rp.cmd.*`) Event Director

@@ -10,6 +10,8 @@ mod engine;
 mod host_api;
 mod sandbox;
 mod types;
+mod ui_api;
+pub mod ui_types;
 mod watch;
 
 #[cfg(test)]
@@ -23,5 +25,9 @@ pub use types::{
     ScheduleActorInput, ScheduleDecision, ScheduleInput, ScheduleLocationInput, StageActorInput,
     StageComposeInput, StageComposeOutput, StageFigureOutput, VisualStrategyDecision,
     VisualStrategyInput,
+};
+pub use ui_types::{
+    UiBlockKind, UiContextInput, UiCustomBlock, UiMountSlot, UiNodeOverride, UiPatchDocument,
+    UiStyleRule, UiSurface,
 };
 pub use watch::ScriptWatch;

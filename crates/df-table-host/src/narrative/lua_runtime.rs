@@ -7,17 +7,21 @@
 //! Hot-reload is fail-closed: saved edits to `assets/roleplay/scripts/*.lua` atomically swap in a
 //! fresh VM on success and keep the last-good VM alive on error, logging every reload event.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender, SyncSender};
 use std::sync::{Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
+use serde::Deserialize;
+
 use df_roleplay_script::{
     DirectorHookInput, DirectorHookKind, DirectorHookOutput, PacingDecision, PacingInput,
     RoleplayCommand, RoleplayDispatchResult, RoleplayEvent, RoleplayHostSnapshot,
     RoleplayLuaEngine, RoleplayLuaError, RoleplayLuaStatus, ScheduleDecision, ScheduleInput,
-    StageComposeInput, StageComposeOutput, VisualStrategyDecision, VisualStrategyInput,
+    StageComposeInput, StageComposeOutput, UiContextInput, UiCustomBlock, UiNodeOverride,
+    UiPatchDocument, UiStyleRule, VisualStrategyDecision, VisualStrategyInput,
 };
 
 use crate::state::AppState;
@@ -33,6 +37,231 @@ pub(crate) const ROLEPLAY_SCRIPTS_DIR_VARIABLE: &str = "DF_ROLEPLAY_SCRIPTS_DIR"
 const DEFAULT_ROLEPLAY_SCRIPTS_DIR: &str = "assets/roleplay/scripts";
 const DEFAULT_RELOAD_FILE_LABEL: &str = "director.lua";
 const COMMAND_QUEUE_CAPACITY: usize = 32;
+#[allow(dead_code, reason = "UI CRUD overlay")]
+const MAX_OVERLAY_ITEMS: usize = 128;
+
+/// Runtime UI CRUD mutation accepted by `POST /dev/roleplay/lua/ui/crud`.
+#[allow(dead_code, reason = "UI CRUD overlay")]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub(crate) enum UiCrudRequest {
+    CreateBlock(UiCustomBlock),
+    UpdateBlock { id: String, block: UiCustomBlock },
+    DeleteBlock { id: String },
+    CreateOverride(UiNodeOverride),
+    DeleteOverride { id: String },
+    SetCssVar { name: String, value: String },
+    DeleteCssVar { name: String },
+    CreateStyle(UiStyleRule),
+    DeleteStyle { id: String },
+    DeleteSelector { selector: String },
+    ClearAll,
+}
+
+#[derive(Debug, Default)]
+struct UiRuntimeOverlay {
+    overlay_revision: u64,
+    next_auto_id: u64,
+    css_vars: BTreeMap<String, String>,
+    deleted_css_vars: BTreeSet<String>,
+    style_rules: Vec<UiStyleRule>,
+    deleted_style_ids: BTreeSet<String>,
+    overrides: Vec<UiNodeOverride>,
+    deleted_override_ids: BTreeSet<String>,
+    custom_blocks: Vec<UiCustomBlock>,
+    deleted_block_ids: BTreeSet<String>,
+    deleted_selectors: Vec<String>,
+}
+
+impl UiRuntimeOverlay {
+    #[allow(dead_code, reason = "UI CRUD overlay")]
+    fn next_id(&mut self, prefix: &str) -> String {
+        self.next_auto_id = self.next_auto_id.saturating_add(1);
+        format!("{prefix}_{}", self.next_auto_id)
+    }
+
+    #[allow(dead_code, reason = "UI CRUD overlay")]
+    fn apply(&mut self, op: UiCrudRequest) {
+        self.overlay_revision = self.overlay_revision.saturating_add(1);
+        match op {
+            UiCrudRequest::CreateBlock(mut block) => {
+                if block.id.trim().is_empty() {
+                    block.id = self.next_id("overlay_block");
+                }
+                self.deleted_block_ids.remove(&block.id);
+                if let Some(existing) = self.custom_blocks.iter_mut().find(|b| b.id == block.id) {
+                    *existing = block;
+                } else if self.custom_blocks.len() < MAX_OVERLAY_ITEMS {
+                    self.custom_blocks.push(block);
+                }
+            }
+            UiCrudRequest::UpdateBlock { id, mut block } => {
+                let id = id.trim().to_owned();
+                if id.is_empty() {
+                    return;
+                }
+                block.id.clone_from(&id);
+                self.deleted_block_ids.remove(&id);
+                if let Some(existing) = self.custom_blocks.iter_mut().find(|b| b.id == id) {
+                    *existing = block;
+                } else if self.custom_blocks.len() < MAX_OVERLAY_ITEMS {
+                    self.custom_blocks.push(block);
+                }
+            }
+            UiCrudRequest::DeleteBlock { id } => {
+                let id = id.trim().to_owned();
+                if id.is_empty() {
+                    return;
+                }
+                self.custom_blocks.retain(|b| b.id != id);
+                self.deleted_block_ids.insert(id);
+            }
+            UiCrudRequest::CreateOverride(mut node_override) => {
+                if node_override.id.trim().is_empty() {
+                    node_override.id = self.next_id("overlay_override");
+                }
+                self.deleted_override_ids.remove(&node_override.id);
+                if let Some(existing) = self.overrides.iter_mut().find(|o| o.id == node_override.id)
+                {
+                    *existing = node_override;
+                } else if self.overrides.len() < MAX_OVERLAY_ITEMS {
+                    self.overrides.push(node_override);
+                }
+            }
+            UiCrudRequest::DeleteOverride { id } => {
+                let id = id.trim().to_owned();
+                if id.is_empty() {
+                    return;
+                }
+                self.overrides.retain(|o| o.id != id);
+                self.deleted_override_ids.insert(id);
+            }
+            UiCrudRequest::SetCssVar { name, value } => {
+                let Some(key) = normalize_css_var_name(&name) else {
+                    return;
+                };
+                self.deleted_css_vars.remove(&key);
+                if self.css_vars.contains_key(&key) || self.css_vars.len() < MAX_OVERLAY_ITEMS {
+                    self.css_vars.insert(key, value.trim().to_owned());
+                }
+            }
+            UiCrudRequest::DeleteCssVar { name } => {
+                let Some(key) = normalize_css_var_name(&name) else {
+                    return;
+                };
+                self.css_vars.remove(&key);
+                self.deleted_css_vars.insert(key);
+            }
+            UiCrudRequest::CreateStyle(mut rule) => {
+                if rule.id.trim().is_empty() {
+                    rule.id = self.next_id("overlay_style");
+                }
+                self.deleted_style_ids.remove(&rule.id);
+                if let Some(existing) = self.style_rules.iter_mut().find(|r| r.id == rule.id) {
+                    *existing = rule;
+                } else if self.style_rules.len() < MAX_OVERLAY_ITEMS {
+                    self.style_rules.push(rule);
+                }
+            }
+            UiCrudRequest::DeleteStyle { id } => {
+                let id = id.trim().to_owned();
+                if id.is_empty() {
+                    return;
+                }
+                self.style_rules.retain(|r| r.id != id);
+                self.deleted_style_ids.insert(id);
+            }
+            UiCrudRequest::DeleteSelector { selector } => {
+                let cleaned = selector.trim();
+                if !cleaned.is_empty()
+                    && !self.deleted_selectors.iter().any(|s| s == cleaned)
+                    && self.deleted_selectors.len() < MAX_OVERLAY_ITEMS
+                {
+                    self.deleted_selectors.push(cleaned.to_owned());
+                }
+            }
+            UiCrudRequest::ClearAll => {
+                self.css_vars.clear();
+                self.deleted_css_vars.clear();
+                self.style_rules.clear();
+                self.deleted_style_ids.clear();
+                self.overrides.clear();
+                self.deleted_override_ids.clear();
+                self.custom_blocks.clear();
+                self.deleted_block_ids.clear();
+                self.deleted_selectors.clear();
+            }
+        }
+    }
+
+    fn merge_into(&self, mut doc: UiPatchDocument) -> UiPatchDocument {
+        doc.revision = doc.revision.saturating_add(self.overlay_revision);
+
+        for name in &self.deleted_css_vars {
+            doc.css_vars.remove(name);
+        }
+        for (name, value) in &self.css_vars {
+            doc.css_vars.insert(name.clone(), value.clone());
+        }
+
+        if !self.deleted_style_ids.is_empty() {
+            doc.style_rules
+                .retain(|rule| !self.deleted_style_ids.contains(&rule.id));
+        }
+        for rule in &self.style_rules {
+            if let Some(existing) = doc.style_rules.iter_mut().find(|r| r.id == rule.id) {
+                *existing = rule.clone();
+            } else {
+                doc.style_rules.push(rule.clone());
+            }
+        }
+
+        if !self.deleted_override_ids.is_empty() {
+            doc.overrides
+                .retain(|ov| !self.deleted_override_ids.contains(&ov.id));
+        }
+        for ov in &self.overrides {
+            if let Some(existing) = doc.overrides.iter_mut().find(|o| o.id == ov.id) {
+                *existing = ov.clone();
+            } else {
+                doc.overrides.push(ov.clone());
+            }
+        }
+
+        if !self.deleted_block_ids.is_empty() {
+            doc.custom_blocks
+                .retain(|block| !self.deleted_block_ids.contains(&block.id));
+        }
+        for block in &self.custom_blocks {
+            if let Some(existing) = doc.custom_blocks.iter_mut().find(|b| b.id == block.id) {
+                *existing = block.clone();
+            } else {
+                doc.custom_blocks.push(block.clone());
+            }
+        }
+
+        for selector in &self.deleted_selectors {
+            if !doc.deleted_selectors.iter().any(|s| s == selector) {
+                doc.deleted_selectors.push(selector.clone());
+            }
+        }
+
+        doc
+    }
+}
+
+#[allow(dead_code, reason = "UI CRUD overlay")]
+fn normalize_css_var_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("--") {
+        Some(trimmed.to_owned())
+    } else {
+        Some(format!("--{trimmed}"))
+    }
+}
 
 struct ReloadEvent {
     file: String,
@@ -66,6 +295,7 @@ enum Command {
         snapshot: RoleplayHostSnapshot,
         reply: Sender<CallOutcome<RoleplayDispatchResult>>,
     },
+    ComposeUi(UiContextInput, Sender<CallOutcome<UiPatchDocument>>),
 }
 
 struct RoleplayLuaWorker {
@@ -88,6 +318,7 @@ impl Drop for RoleplayLuaWorker {
 pub(crate) struct RoleplayLuaRuntime {
     worker: Mutex<Option<RoleplayLuaWorker>>,
     disabled_status: RoleplayLuaStatus,
+    ui_overlay: Mutex<UiRuntimeOverlay>,
 }
 
 impl fmt::Debug for RoleplayLuaRuntime {
@@ -165,6 +396,7 @@ impl RoleplayLuaRuntime {
                     last_error: Some("roleplay Lua worker stopped".to_owned()),
                     last_changed_file: None,
                 },
+                ui_overlay: Mutex::new(UiRuntimeOverlay::default()),
             },
             Ok(Err(err)) => {
                 let _ = handle.join();
@@ -338,6 +570,44 @@ impl RoleplayLuaRuntime {
         Some(dispatch)
     }
 
+    /// Calls `director.compose_ui(context)` (auto-reloading modified scripts first) and merges
+    /// any runtime CRUD overlay items on top. Falls back cleanly to the overlay-only document
+    /// when Lua is disabled or returns an error.
+    #[must_use]
+    pub(crate) fn compose_ui(
+        &self,
+        app: Option<&AppState>,
+        input: &UiContextInput,
+    ) -> UiPatchDocument {
+        let lua_doc = self.sender().and_then(|tx| {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            tx.send(Command::ComposeUi(input.clone(), reply_tx)).ok()?;
+            let outcome = reply_rx.recv().ok()?;
+            finish_call(app, "compose_ui", outcome)
+        });
+        let base = lua_doc.unwrap_or_default();
+        let overlay = self
+            .ui_overlay
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        overlay.merge_into(base)
+    }
+
+    /// Applies a live runtime UI CRUD mutation to the in-memory overlay and returns the updated
+    /// merged [`UiPatchDocument`].
+    #[allow(dead_code, reason = "UI CRUD overlay")]
+    #[must_use]
+    pub(crate) fn apply_ui_crud(&self, op: UiCrudRequest) -> UiPatchDocument {
+        {
+            let mut overlay = self
+                .ui_overlay
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            overlay.apply(op);
+        }
+        self.compose_ui(None, &UiContextInput::default())
+    }
+
     fn disabled(scripts_dir: String, last_error: Option<String>) -> Self {
         Self {
             worker: Mutex::new(None),
@@ -350,6 +620,7 @@ impl RoleplayLuaRuntime {
                 last_error,
                 last_changed_file: None,
             },
+            ui_overlay: Mutex::new(UiRuntimeOverlay::default()),
         }
     }
 
@@ -474,6 +745,14 @@ fn handle_command(engine: &mut RoleplayLuaEngine, command: Command) {
         } => {
             let reload_event = poll_reload_event(engine);
             let result = engine.dispatch_event(&event, snapshot);
+            let _ = reply.send(CallOutcome {
+                result,
+                reload_event,
+            });
+        }
+        Command::ComposeUi(input, reply) => {
+            let reload_event = poll_reload_event(engine);
+            let result = engine.compose_ui(&input);
             let _ = reply.send(CallOutcome {
                 result,
                 reload_event,

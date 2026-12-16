@@ -769,12 +769,6 @@ fn button(label: &str, kind: ButtonKind, action: String) -> ButtonSpec {
     }
 }
 
-fn back_button(label: &str, page: &str) -> Block {
-    Block::Buttons {
-        buttons: vec![button(label, ButtonKind::Secondary, page_action(page))],
-    }
-}
-
 fn problem(input: &PagesInput<'_>) -> Option<Block> {
     input
         .ui
@@ -1024,7 +1018,7 @@ fn bag(input: &PagesInput<'_>) -> PhonePanels {
 
 fn item(input: &PagesInput<'_>, id: &str) -> PhonePanels {
     let Some(item) = input.pages.items.iter().find(|item| item.id == id) else {
-        let mut panels = blocks(vec![back_button("Back to the bag", BAG_PAGE)]);
+        let mut panels = blocks(Vec::new());
         panels.empty = Some(empty("Not in your bag", "You no longer carry this."));
         return panels;
     };
@@ -1079,7 +1073,6 @@ fn item(input: &PagesInput<'_>, id: &str) -> PhonePanels {
         buttons: bag_buttons(input, &item.id),
     });
     page.extend(problem(input));
-    page.push(back_button("Back to the bag", BAG_PAGE));
     blocks(page)
 }
 
@@ -1152,7 +1145,7 @@ pub fn shop_cards(pages: &SeatPages) -> Vec<PickCard> {
 fn shop(input: &PagesInput<'_>, id: &str) -> PhonePanels {
     let pages = input.pages;
     let Some(shop) = pages.shops.iter().find(|shop| shop.id == id) else {
-        let mut panels = blocks(vec![back_button("Back to Act", "act")]);
+        let mut panels = blocks(Vec::new());
         panels.empty = Some(empty("No shop here", "This shop is not where you are now."));
         return panels;
     };
@@ -1211,7 +1204,6 @@ fn shop(input: &PagesInput<'_>, id: &str) -> PhonePanels {
     if !nothing {
         page.push(Block::Rows { rows });
     }
-    page.push(back_button("Back to Act", "act"));
     let mut panels = blocks(page);
     if nothing {
         panels.empty = Some(empty(
@@ -2404,7 +2396,13 @@ pub fn has_paintings(pages: &SeatPages) -> bool {
 
 fn painting(input: &PagesInput<'_>, id: &str) -> PhonePanels {
     let Some(kept) = paintings(input.pages).find(|kept| kept.id == id) else {
-        let mut panels = blocks(vec![back_button("All paintings", GALLERY_PAGE)]);
+        let mut panels = blocks(vec![Block::Buttons {
+            buttons: vec![button(
+                "All paintings",
+                ButtonKind::Secondary,
+                page_action(GALLERY_PAGE),
+            )],
+        }]);
         panels.empty = Some(empty("Not found", "This painting is not in your notebook."));
         return panels;
     };
@@ -2419,14 +2417,11 @@ fn painting(input: &PagesInput<'_>, id: &str) -> PhonePanels {
     };
     page.push(notice(PillTone::Good, "Kept in your notebook."));
     page.push(Block::Buttons {
-        buttons: vec![
-            button(
-                "All paintings",
-                ButtonKind::Secondary,
-                page_action(GALLERY_PAGE),
-            ),
-            button("Back", ButtonKind::Secondary, PageTap::NavBack.action()),
-        ],
+        buttons: vec![button(
+            "All paintings",
+            ButtonKind::Secondary,
+            page_action(GALLERY_PAGE),
+        )],
     });
     blocks(page)
 }
@@ -2675,13 +2670,6 @@ pub fn credits_page() -> PhonePanels {
         },
         Block::Paragraph {
             text: crate::copy::SRD_5_2_1_ATTRIBUTION.to_owned(),
-        },
-        Block::Buttons {
-            buttons: vec![button(
-                "Back",
-                ButtonKind::Secondary,
-                PageTap::NavBack.action(),
-            )],
         },
     ])
 }
