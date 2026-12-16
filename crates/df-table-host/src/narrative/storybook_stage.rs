@@ -20,6 +20,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use df_knowledge::memory::EmotionalTone;
+use df_roleplay_script::{
+    DirectorHookInput, DirectorHookKind, RoleplayActorView, RoleplayClockView, RoleplayCommand,
+    RoleplayEvent, RoleplayHostSnapshot, RoleplayLocationView, StageActorInput, StageComposeInput,
+    StageFigureOutput,
+};
 use df_table::canvas::CanvasEffect;
 use df_table::element::{
     CANVAS_HEIGHT_UNITS, CANVAS_WIDTH_UNITS, ElementId, FieldName, FieldValue, KindName, Position,
@@ -28,7 +33,13 @@ use df_table::field_type::FieldType;
 use df_table::kind::{FieldDefinition, KindDefinition, KindRegistry};
 use serde_json::Value;
 
-use crate::creation::expressions::{ExpressionManifest, hero_actor_key, load_expression_manifest};
+use super::lua_runtime::RoleplayLuaRuntime;
+use super::prewarm::{PrewarmPlateKey, lighting_band_for_location, lookahead_lighting_bands};
+use super::story_spine::{LocationLightingMode, StorySpineState};
+use crate::creation::expressions::{
+    EXPRESSION_TALKING_KEY, ExpressionManifest, ExpressionSetStatus, hero_actor_key,
+    load_expression_manifest,
+};
 use crate::media_library::media_directory;
 use crate::state::AppState;
 
@@ -213,6 +224,178 @@ pub(crate) fn resolve_storybook_stage(
     StorybookStagePlan {
         location_id: location_id.to_owned(),
         pov_id: pov_id.to_owned(),
+        figures,
+    }
+}
+
+fn resolve_lua_figure_picture(
+    manifest: Option<&ExpressionManifest>,
+    mood_key: &str,
+    use_talking: bool,
+    frame_index: usize,
+    fallback_picture: Option<&str>,
+) -> Option<String> {
+    if let Some(entry) = manifest {
+        if use_talking
+            && let Some(talking_set) = entry.sets.get(EXPRESSION_TALKING_KEY)
+            && talking_set.status == ExpressionSetStatus::Ready
+            && !talking_set.frames.is_empty()
+        {
+            return Some(talking_set.frames[frame_index % talking_set.frames.len()].clone());
+        }
+        let normalized = mood_key.trim().to_ascii_lowercase();
+        if !normalized.is_empty()
+            && let Some(mood_set) = entry.sets.get(&normalized)
+            && mood_set.status == ExpressionSetStatus::Ready
+            && !mood_set.frames.is_empty()
+        {
+            return Some(mood_set.frames[frame_index % mood_set.frames.len()].clone());
+        }
+        if let Some(frame) = entry.resolve_pose(&normalized, use_talking, frame_index) {
+            return Some(frame.to_owned());
+        }
+    }
+    fallback_picture
+        .map(str::trim)
+        .filter(|picture| !picture.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn map_lua_figure_to_placement(
+    figure: StageFigureOutput,
+    manifest: Option<&ExpressionManifest>,
+    fallback_picture: Option<&str>,
+) -> StagedFigurePlacement {
+    let picture = resolve_lua_figure_picture(
+        manifest,
+        &figure.mood_key,
+        figure.use_talking,
+        figure.frame_index,
+        fallback_picture,
+    );
+    let facing = if figure.facing.trim().eq_ignore_ascii_case("left") {
+        "left"
+    } else {
+        "right"
+    };
+    let x_percent = if figure.x_percent.is_finite() {
+        figure.x_percent.clamp(0.0, 100.0)
+    } else {
+        SINGLE_ACTOR_CENTER_X
+    };
+    let y_percent = if figure.y_percent.is_finite() {
+        figure.y_percent.clamp(0.0, 100.0)
+    } else {
+        LISTENER_STAGE_Y
+    };
+    let scale = if figure.scale.is_finite() && figure.scale > 0.0 {
+        figure.scale
+    } else if figure.speaking {
+        SPEAKER_STAGE_SCALE
+    } else {
+        LISTENER_STAGE_SCALE
+    };
+    StagedFigurePlacement {
+        actor_key: figure.actor_key,
+        display_name: figure.display_name,
+        picture,
+        mood: figure.mood_key.trim().to_ascii_lowercase(),
+        speaking: figure.speaking,
+        facing,
+        x_percent,
+        y_percent,
+        scale,
+        z_index: figure.z_index,
+    }
+}
+
+/// Resolves the storybook stage using [`RoleplayLuaRuntime::compose_storybook_stage`] when Lua is
+/// active, cleanly falling back to [`resolve_storybook_stage`] if Lua is disabled or errors.
+#[must_use]
+pub(crate) fn resolve_storybook_stage_with_lua(
+    players_dir: &Path,
+    location_id: &str,
+    pov_id: &str,
+    actors: &[StagedActorInput],
+    lua_runtime: &RoleplayLuaRuntime,
+    app: Option<&AppState>,
+) -> StorybookStagePlan {
+    let mut manifests: BTreeMap<&str, Option<ExpressionManifest>> = BTreeMap::new();
+    let mut fallbacks: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+    let mut lua_actors = Vec::with_capacity(actors.len());
+
+    for actor in actors {
+        let manifest = load_expression_manifest(players_dir, &actor.actor_key);
+        let (ready_emotions, has_talking_frames) = manifest.as_ref().map_or_else(
+            || (Vec::new(), false),
+            |entry| {
+                let ready = entry
+                    .sets
+                    .iter()
+                    .filter(|(key, set)| {
+                        key.as_str() != EXPRESSION_TALKING_KEY
+                            && set.status == ExpressionSetStatus::Ready
+                            && !set.frames.is_empty()
+                    })
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                let talking = entry.sets.get(EXPRESSION_TALKING_KEY).is_some_and(|set| {
+                    set.status == ExpressionSetStatus::Ready && !set.frames.is_empty()
+                });
+                (ready, talking)
+            },
+        );
+        lua_actors.push(StageActorInput {
+            actor_key: actor.actor_key.clone(),
+            display_name: actor.display_name.clone(),
+            dominant_emotion: actor.dominant_emotion.clone(),
+            speaking: actor.speaking,
+            speech_beat: actor.speech_beat,
+            is_party_hero: actor.is_party_hero,
+            ready_emotions,
+            has_talking_frames,
+            fallback_picture: actor.fallback_picture.clone(),
+        });
+        manifests.insert(actor.actor_key.as_str(), manifest);
+        fallbacks.insert(actor.actor_key.as_str(), actor.fallback_picture.as_deref());
+    }
+
+    let stage_input = StageComposeInput {
+        location_id: location_id.to_owned(),
+        pov_id: pov_id.to_owned(),
+        actors: lua_actors,
+    };
+
+    let Some(output) = lua_runtime.compose_storybook_stage(app, &stage_input) else {
+        return resolve_storybook_stage(players_dir, location_id, pov_id, actors);
+    };
+
+    let figures = output
+        .figures
+        .into_iter()
+        .map(|figure| {
+            let manifest = manifests
+                .get(figure.actor_key.as_str())
+                .and_then(Option::as_ref);
+            let fallback = fallbacks.get(figure.actor_key.as_str()).copied().flatten();
+            map_lua_figure_to_placement(figure, manifest, fallback)
+        })
+        .collect();
+
+    let resolved_location = if output.location_id.trim().is_empty() {
+        location_id.to_owned()
+    } else {
+        output.location_id
+    };
+    let resolved_pov = if output.pov_id.trim().is_empty() {
+        pov_id.to_owned()
+    } else {
+        output.pov_id
+    };
+
+    StorybookStagePlan {
+        location_id: resolved_location,
+        pov_id: resolved_pov,
         figures,
     }
 }
@@ -516,6 +699,336 @@ pub(crate) async fn sync_storybook_stage_to_canvas(app: &Arc<AppState>, plan: &S
     ));
 }
 
+/// Executes typed [`RoleplayCommand`] directives emitted by Lua's `director.handle_event`.
+///
+/// Collects all [`RoleplayCommand::StageFigure`] commands into a [`StorybookStagePlan`] and
+/// projects them onto the live canvas via [`sync_storybook_stage_to_canvas`], while recording
+/// concise `ROLEPLAY cmd ...` trace lines for backdrop, prewarm, clock, emotion, pacing, and
+/// tempo directives.
+pub(crate) async fn execute_roleplay_commands(
+    app: &Arc<AppState>,
+    location_id: &str,
+    pov_id: &str,
+    commands: &[RoleplayCommand],
+) {
+    let mut figures = Vec::new();
+    let mut effective_location = location_id.to_owned();
+    let mut effective_pov = pov_id.to_owned();
+    let mut clear_stale_empty = false;
+
+    for command in commands {
+        match command {
+            RoleplayCommand::StageFigure {
+                actor_key,
+                display_name,
+                picture,
+                mood,
+                speaking,
+                facing,
+                x_percent,
+                y_percent,
+                scale,
+                z_index,
+            } => {
+                let normalized_picture = picture
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|path| !path.is_empty())
+                    .map(ToOwned::to_owned);
+                let normalized_facing = if facing.trim().eq_ignore_ascii_case("left") {
+                    "left"
+                } else {
+                    "right"
+                };
+                let clamped_x = if x_percent.is_finite() {
+                    x_percent.clamp(0.0, 100.0)
+                } else {
+                    SINGLE_ACTOR_CENTER_X
+                };
+                let clamped_y = if y_percent.is_finite() {
+                    y_percent.clamp(0.0, 100.0)
+                } else {
+                    LISTENER_STAGE_Y
+                };
+                let clamped_scale = if scale.is_finite() && *scale > 0.0 {
+                    *scale
+                } else if *speaking {
+                    SPEAKER_STAGE_SCALE
+                } else {
+                    LISTENER_STAGE_SCALE
+                };
+                figures.push(StagedFigurePlacement {
+                    actor_key: actor_key.clone(),
+                    display_name: display_name.clone(),
+                    picture: normalized_picture,
+                    mood: mood.trim().to_ascii_lowercase(),
+                    speaking: *speaking,
+                    facing: normalized_facing,
+                    x_percent: clamped_x,
+                    y_percent: clamped_y,
+                    scale: clamped_scale,
+                    z_index: *z_index,
+                });
+            }
+            RoleplayCommand::ClearStaleFigures { keep_actor_keys } => {
+                if keep_actor_keys.is_empty() {
+                    clear_stale_empty = true;
+                }
+            }
+            RoleplayCommand::SetBackdrop {
+                location_id: cmd_loc,
+                pov_id: cmd_pov,
+                lighting_band,
+                render_if_missing,
+                strategy,
+            } => {
+                if !cmd_loc.trim().is_empty() {
+                    effective_location.clone_from(cmd_loc);
+                }
+                if !cmd_pov.trim().is_empty() {
+                    effective_pov.clone_from(cmd_pov);
+                }
+                app.record_line(format!(
+                    "ROLEPLAY cmd set_backdrop location={cmd_loc} pov={cmd_pov} \
+                     lighting={lighting_band} render_if_missing={render_if_missing} \
+                     strategy={strategy}"
+                ));
+            }
+            RoleplayCommand::Prewarm {
+                locations,
+                actors,
+                bosses,
+            } => {
+                app.record_line(format!(
+                    "ROLEPLAY cmd prewarm locations={} actors={} bosses={}",
+                    locations.len(),
+                    actors.len(),
+                    bosses.len()
+                ));
+            }
+            RoleplayCommand::AdvanceClock { minutes } => {
+                app.record_line(format!("ROLEPLAY cmd advance_clock minutes={minutes}"));
+            }
+            RoleplayCommand::SetEmotion {
+                actor_key,
+                emotion,
+                reason,
+            } => {
+                app.record_line(format!(
+                    "ROLEPLAY cmd set_emotion actor={actor_key} emotion={emotion} reason={reason}"
+                ));
+            }
+            RoleplayCommand::EmitPacing {
+                force_obstacle_resolution,
+                inject_world_move,
+                settle_emotions,
+            } => {
+                app.record_line(format!(
+                    "ROLEPLAY cmd emit_pacing force_obstacle={force_obstacle_resolution} \
+                     world_move={inject_world_move} settle_emotions={settle_emotions}"
+                ));
+            }
+            RoleplayCommand::CueTempo {
+                intensity_hint,
+                lighting_hint,
+                note,
+            } => {
+                app.record_line(format!(
+                    "ROLEPLAY cmd cue_tempo intensity={} lighting={} note={}",
+                    intensity_hint.as_deref().unwrap_or("none"),
+                    lighting_hint.as_deref().unwrap_or("none"),
+                    note.as_deref().unwrap_or("none"),
+                ));
+            }
+            RoleplayCommand::Log { .. } => {}
+        }
+    }
+
+    if !figures.is_empty() || clear_stale_empty {
+        let plan = StorybookStagePlan {
+            location_id: effective_location,
+            pov_id: effective_pov,
+            figures,
+        };
+        sync_storybook_stage_to_canvas(app, &plan).await;
+    }
+}
+
+fn build_actor_view(
+    players_dir: &Path,
+    actor: &StagedActorInput,
+    location_id: &str,
+    spine: &StorySpineState,
+) -> RoleplayActorView {
+    let manifest = load_expression_manifest(players_dir, &actor.actor_key);
+    let mut ready_emotions = Vec::new();
+    let mut has_talking_frames = false;
+    let mut pose_map = BTreeMap::new();
+
+    if let Some(entry) = manifest {
+        for (key, set) in entry.sets {
+            if set.status != ExpressionSetStatus::Ready || set.frames.is_empty() {
+                continue;
+            }
+            if key == EXPRESSION_TALKING_KEY {
+                has_talking_frames = true;
+            } else {
+                ready_emotions.push(key.clone());
+            }
+            pose_map.insert(key, set.frames);
+        }
+    }
+
+    let role = if actor.is_party_hero {
+        "hero".to_owned()
+    } else {
+        spine
+            .cast_schedule
+            .iter()
+            .find(|entry| {
+                entry.actor_id.eq_ignore_ascii_case(&actor.actor_key)
+                    || entry.display_name.eq_ignore_ascii_case(&actor.display_name)
+            })
+            .map_or_else(|| "neutral".to_owned(), |entry| entry.role.key().to_owned())
+    };
+
+    RoleplayActorView {
+        actor_key: actor.actor_key.clone(),
+        display_name: actor.display_name.clone(),
+        is_party_hero: actor.is_party_hero,
+        location_id: location_id.to_owned(),
+        role,
+        dominant_emotion: actor.dominant_emotion.clone(),
+        speaking: actor.speaking,
+        speech_beat: actor.speech_beat,
+        from_minute: None,
+        until_minute: None,
+        next_location_id: None,
+        ready_emotions,
+        has_talking_frames,
+        fallback_picture: actor.fallback_picture.clone(),
+        pose_map,
+    }
+}
+
+fn build_host_snapshot(
+    app: &Arc<AppState>,
+    spine: &StorySpineState,
+    location_id: &str,
+    pov_id: &str,
+    actors: &[StagedActorInput],
+) -> RoleplayHostSnapshot {
+    let clock = &spine.world_clock;
+    let timestamp = clock.timestamp();
+    let total_minutes = u64::from(clock.day.saturating_sub(1))
+        .saturating_mul(1_440)
+        .saturating_add(u64::from(clock.hour % 24) * 60)
+        .saturating_add(u64::from(clock.minute % 60));
+    let clock_view = RoleplayClockView {
+        day: clock.day.max(1),
+        hour: clock.hour % 24,
+        minute: clock.minute % 60,
+        total_minutes,
+        period: clock.period.key().to_owned(),
+    };
+
+    let locations: Vec<RoleplayLocationView> = spine
+        .location_plans
+        .iter()
+        .map(|plan| {
+            let first_pov = plan
+                .povs
+                .first()
+                .map_or_else(|| pov_id.to_owned(), |pov| pov.pov_id.clone());
+            RoleplayLocationView {
+                location_id: plan.location_id.clone(),
+                name: plan.name.clone(),
+                pov_id: first_pov,
+                lighting_mode: plan.lighting_mode.key().to_owned(),
+                style_anchor: plan.style_anchor.clone(),
+                adjacent_locations: plan.adjacent_locations.clone(),
+                povs: plan.povs.iter().map(|pov| pov.pov_id.clone()).collect(),
+            }
+        })
+        .collect();
+
+    let current_location = locations
+        .iter()
+        .find(|loc| loc.location_id.eq_ignore_ascii_case(location_id))
+        .cloned()
+        .map_or_else(
+            || RoleplayLocationView {
+                location_id: location_id.to_owned(),
+                name: location_id.to_owned(),
+                pov_id: pov_id.to_owned(),
+                lighting_mode: LocationLightingMode::OutdoorWindowed.key().to_owned(),
+                style_anchor: String::new(),
+                adjacent_locations: Vec::new(),
+                povs: vec![pov_id.to_owned()],
+            },
+            |mut loc| {
+                loc.location_id = location_id.to_owned();
+                loc.pov_id = pov_id.to_owned();
+                loc
+            },
+        );
+
+    let mut party = Vec::new();
+    let mut npcs = Vec::new();
+    for actor in actors {
+        let view = build_actor_view(app.players_dir(), actor, location_id, spine);
+        if actor.is_party_hero {
+            party.push(view);
+        } else {
+            npcs.push(view);
+        }
+    }
+
+    let registry = app.narrative().prewarm_scheduler(app).registry_snapshot();
+    let mut cached_povs_set = BTreeSet::new();
+    for plan in &spine.location_plans {
+        let bands = lookahead_lighting_bands(plan.lighting_mode, timestamp);
+        for pov in &plan.povs {
+            for band in &bands {
+                let key = PrewarmPlateKey::with_band(&plan.location_id, &pov.pov_id, band);
+                if registry.contains(&key) {
+                    cached_povs_set.insert(format!("{}:{}:{band}", plan.location_id, pov.pov_id));
+                }
+            }
+        }
+    }
+    let current_mode = spine
+        .location_plan(location_id)
+        .map_or(LocationLightingMode::OutdoorWindowed, |p| p.lighting_mode);
+    let current_band = lighting_band_for_location(current_mode, timestamp);
+    if registry.contains(&PrewarmPlateKey::with_band(
+        location_id,
+        pov_id,
+        current_band,
+    )) {
+        cached_povs_set.insert(format!("{location_id}:{pov_id}:{current_band}"));
+    }
+
+    RoleplayHostSnapshot {
+        clock: clock_view,
+        current_location,
+        locations,
+        party,
+        npcs,
+        cached_povs: cached_povs_set.into_iter().collect(),
+        configured_strategy: Some(
+            super::scene_plate::scene_visual_strategy_from_env()
+                .key()
+                .to_owned(),
+        ),
+        turns_in_room: spine.pacing.turns_in_current_place,
+        obstacle_checks: spine.pacing.checks_on_current_obstacle,
+        obstacle_turns: spine.pacing.turns_on_current_obstacle,
+        turns_since_world_move: 0,
+        turns_since_emotion_shift: 0,
+    }
+}
+
 #[must_use]
 const fn emotional_tone_to_expression_key(tone: EmotionalTone) -> &'static str {
     match tone {
@@ -690,8 +1203,85 @@ pub(super) async fn sync_live_storybook_stage(
         .and_then(|plan| plan.povs.first())
         .map_or(fallback_pov_id, |pov| pov.pov_id.as_str());
 
-    let plan = resolve_storybook_stage(app.players_dir(), location_id, pov_id, &actors);
-    sync_storybook_stage_to_canvas(app, &plan).await;
+    let lua_runtime = app.narrative().lua_runtime();
+    let snapshot = build_host_snapshot(app, &spine, location_id, pov_id, &actors);
+    let active_speaker = actors
+        .iter()
+        .find(|actor| actor.speaking)
+        .map(|actor| actor.actor_key.clone());
+    let event_kind = if spine.pacing.turns_in_current_place == 0 && speaking_npc_name.is_none() {
+        "scene_open"
+    } else {
+        "turn"
+    };
+    let event = RoleplayEvent {
+        kind: event_kind.to_owned(),
+        turn_index: u64::from(spine.pacing.turns_in_current_place),
+        location_id: location_id.to_owned(),
+        pov_id: pov_id.to_owned(),
+        room_changed: spine.pacing.turns_in_current_place == 0,
+        pov_changed: false,
+        lighting_changed: false,
+        room_dirty: false,
+        turn_render_requested: false,
+        requested_time_advance_min: 0,
+        active_speaker,
+        payload: serde_json::json!({
+            "actor_count": actors.len(),
+            "speaking_npc": speaking_npc_name,
+            "speech_beat": speech_beat,
+        }),
+    };
+
+    let dispatched_stage = lua_runtime
+        .dispatch_event(Some(app.as_ref()), &event, snapshot)
+        .filter(|dispatch| {
+            dispatch
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, RoleplayCommand::StageFigure { .. }))
+        });
+
+    if let Some(dispatch) = dispatched_stage {
+        execute_roleplay_commands(app, location_id, pov_id, &dispatch.commands).await;
+    } else {
+        let world_minute = u64::from(spine.world_clock.day.saturating_sub(1))
+            .saturating_mul(1_440)
+            .saturating_add(u64::from(spine.world_clock.hour % 24) * 60)
+            .saturating_add(u64::from(spine.world_clock.minute % 60));
+        let hook_input = DirectorHookInput {
+            location_id: location_id.to_owned(),
+            pov_id: pov_id.to_owned(),
+            turn_index: 0,
+            world_minute,
+            payload: serde_json::json!({
+                "actor_count": actors.len(),
+                "speaking_npc": speaking_npc_name,
+                "speech_beat": speech_beat,
+            }),
+        };
+        let hook_output = lua_runtime.run_director_hook(
+            Some(app.as_ref()),
+            DirectorHookKind::PostTurn,
+            &hook_input,
+        );
+        let effective_pov = hook_output
+            .as_ref()
+            .and_then(|output| output.pov_override.as_deref())
+            .map(str::trim)
+            .filter(|pov| !pov.is_empty())
+            .unwrap_or(pov_id);
+
+        let plan = resolve_storybook_stage_with_lua(
+            app.players_dir(),
+            location_id,
+            effective_pov,
+            &actors,
+            lua_runtime.as_ref(),
+            Some(app.as_ref()),
+        );
+        sync_storybook_stage_to_canvas(app, &plan).await;
+    }
 
     if !spine.location_plans.is_empty() {
         let scheduler = app.narrative().prewarm_scheduler(app);

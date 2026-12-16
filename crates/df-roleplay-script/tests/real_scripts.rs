@@ -1,0 +1,429 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use df_roleplay_script::{
+    DirectorHookInput, DirectorHookKind, PacingInput, RoleplayLuaEngine, ScheduleActorInput,
+    ScheduleInput, ScheduleLocationInput, StageActorInput, StageComposeInput, VisualStrategyInput,
+};
+use tempfile::TempDir;
+
+const REAL_SCRIPT_FILES: [&str; 5] = [
+    "config.lua",
+    "director.lua",
+    "pacing.lua",
+    "schedule.lua",
+    "staging.lua",
+];
+
+fn real_scripts_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/roleplay/scripts")
+}
+
+fn sample_stage_input(hero_beat: usize) -> StageComposeInput {
+    StageComposeInput {
+        location_id: "tavern".to_owned(),
+        pov_id: "hearth".to_owned(),
+        actors: vec![
+            StageActorInput {
+                actor_key: "hero_aria".to_owned(),
+                display_name: "Aria".to_owned(),
+                dominant_emotion: "joy".to_owned(),
+                speaking: true,
+                speech_beat: hero_beat,
+                is_party_hero: true,
+                ready_emotions: vec!["joy".to_owned()],
+                has_talking_frames: true,
+                fallback_picture: None,
+            },
+            StageActorInput {
+                actor_key: "npc_brom".to_owned(),
+                display_name: "Brom".to_owned(),
+                dominant_emotion: "amusement".to_owned(),
+                speaking: false,
+                speech_beat: 0,
+                is_party_hero: false,
+                ready_emotions: vec!["joy".to_owned()],
+                has_talking_frames: true,
+                fallback_picture: None,
+            },
+        ],
+    }
+}
+
+#[test]
+fn real_assets_roleplay_scripts_load_and_run_all_five_entrypoints() {
+    let scripts_dir = real_scripts_dir();
+    let mut engine = RoleplayLuaEngine::load(&scripts_dir).expect("load real roleplay scripts");
+
+    let status = engine.status();
+    assert!(status.enabled);
+    assert!(status.last_reload_ok);
+    assert!(status.last_error.is_none());
+    assert_eq!(status.reload_count, 0);
+    for expected in REAL_SCRIPT_FILES {
+        assert!(
+            status.loaded_files.iter().any(|file| file == expected),
+            "expected {expected} in loaded_files: {:?}",
+            status.loaded_files
+        );
+    }
+
+    // 1. Visual strategy: composition dialogue skip vs room change vs full-screen override.
+    let dialogue_skip = engine
+        .decide_visual_strategy(&VisualStrategyInput {
+            configured_override: None,
+            location_id: "tavern".to_owned(),
+            pov_id: None,
+            lighting_band: String::new(),
+            room_changed: false,
+            pov_changed: false,
+            lighting_changed: false,
+            room_dirty: false,
+            turn_render_requested: true,
+        })
+        .expect("decide_visual_strategy dialogue skip");
+    assert_eq!(dialogue_skip.strategy, "composition");
+    assert!(!dialogue_skip.should_render_plate);
+    assert_eq!(dialogue_skip.selected_pov, "establishing");
+    assert_eq!(dialogue_skip.lighting_band, "day");
+
+    let room_change = engine
+        .decide_visual_strategy(&VisualStrategyInput {
+            configured_override: None,
+            location_id: "market".to_owned(),
+            pov_id: Some("alley".to_owned()),
+            lighting_band: "dusk".to_owned(),
+            room_changed: true,
+            pov_changed: false,
+            lighting_changed: false,
+            room_dirty: false,
+            turn_render_requested: false,
+        })
+        .expect("decide_visual_strategy room change");
+    assert_eq!(room_change.strategy, "composition");
+    assert!(room_change.should_render_plate);
+    assert_eq!(room_change.selected_pov, "alley");
+    assert_eq!(room_change.lighting_band, "dusk");
+
+    let full_screen = engine
+        .decide_visual_strategy(&VisualStrategyInput {
+            configured_override: Some("full_screen_reference".to_owned()),
+            location_id: "market".to_owned(),
+            pov_id: Some("wide".to_owned()),
+            lighting_band: "night".to_owned(),
+            room_changed: false,
+            pov_changed: false,
+            lighting_changed: false,
+            room_dirty: false,
+            turn_render_requested: true,
+        })
+        .expect("decide_visual_strategy full_screen_reference");
+    assert_eq!(full_screen.strategy, "full_screen_reference");
+    assert!(full_screen.should_render_plate);
+    assert_eq!(full_screen.selected_pov, "wide");
+    assert_eq!(full_screen.lighting_band, "night");
+
+    // 2. Storybook stage composition: sides, facing, active speaker scale/z, beats, Tier-2 mood.
+    let stage = engine
+        .compose_storybook_stage(&sample_stage_input(0))
+        .expect("compose_storybook_stage");
+    assert_eq!(stage.location_id, "tavern");
+    assert_eq!(stage.pov_id, "hearth");
+    assert_eq!(stage.figures.len(), 2);
+
+    let hero = &stage.figures[0];
+    assert_eq!(hero.actor_key, "hero_aria");
+    assert_eq!(hero.facing, "right");
+    assert!(hero.x_percent < 50.0, "hero should stand on left stage");
+    assert!((hero.scale - 1.06).abs() < 1e-5);
+    assert!(hero.z_index >= 50);
+    assert!(hero.speaking);
+    assert!(hero.use_talking);
+    assert_eq!(hero.mood_key, "talking");
+    assert_eq!(hero.frame_index, 0);
+
+    let npc = &stage.figures[1];
+    assert_eq!(npc.actor_key, "npc_brom");
+    assert_eq!(npc.facing, "left");
+    assert!(npc.x_percent > 50.0, "npc should stand on right stage");
+    assert!((npc.scale - 0.96).abs() < 1e-5);
+    assert!(npc.z_index < hero.z_index);
+    assert!(!npc.speaking);
+    assert!(!npc.use_talking);
+    assert_eq!(npc.mood_key, "joy");
+
+    for beat in 0..=3 {
+        let cycled = engine
+            .compose_storybook_stage(&sample_stage_input(beat))
+            .expect("compose_storybook_stage talking beat");
+        assert!(cycled.figures[0].use_talking);
+        assert_eq!(cycled.figures[0].frame_index, beat % 3);
+    }
+
+    // 3. Pacing guardrails: stall world move, obstacle cap, 480-min clamp, emotion settle.
+    let pacing = engine
+        .evaluate_pacing(&PacingInput {
+            turns_in_room: 4,
+            obstacle_checks: 2,
+            obstacle_turns: 1,
+            turns_since_world_move: 3,
+            requested_time_advance_min: 720,
+            turns_since_emotion_shift: 4,
+        })
+        .expect("evaluate_pacing triggered");
+    assert!(pacing.force_obstacle_resolution);
+    assert!(pacing.inject_world_move);
+    assert_eq!(pacing.clamped_time_advance_min, 480);
+    assert!(pacing.settle_emotions);
+
+    let calm_pacing = engine
+        .evaluate_pacing(&PacingInput {
+            turns_in_room: 2,
+            obstacle_checks: 1,
+            obstacle_turns: 2,
+            turns_since_world_move: 1,
+            requested_time_advance_min: 45,
+            turns_since_emotion_shift: 2,
+        })
+        .expect("evaluate_pacing calm");
+    assert!(!calm_pacing.force_obstacle_resolution);
+    assert!(!calm_pacing.inject_world_move);
+    assert_eq!(calm_pacing.clamped_time_advance_min, 45);
+    assert!(!calm_pacing.settle_emotions);
+
+    // 4. Cast schedule: active/departed, 1-hop prewarm, 2-hour lookahead, 2-hop boss detection.
+    let schedule = engine
+        .evaluate_cast_schedule(&ScheduleInput {
+            current_location_id: "tavern".to_owned(),
+            now_minute: 600,
+            locations: vec![
+                ScheduleLocationInput {
+                    location_id: "tavern".to_owned(),
+                    adjacent_locations: vec!["market".to_owned()],
+                    lighting_mode: "interior".to_owned(),
+                },
+                ScheduleLocationInput {
+                    location_id: "market".to_owned(),
+                    adjacent_locations: vec!["tavern".to_owned(), "citadel".to_owned()],
+                    lighting_mode: "day".to_owned(),
+                },
+                ScheduleLocationInput {
+                    location_id: "citadel".to_owned(),
+                    adjacent_locations: vec!["market".to_owned(), "abyss".to_owned()],
+                    lighting_mode: "night".to_owned(),
+                },
+                ScheduleLocationInput {
+                    location_id: "abyss".to_owned(),
+                    adjacent_locations: vec!["citadel".to_owned()],
+                    lighting_mode: "night".to_owned(),
+                },
+            ],
+            cast: vec![
+                ScheduleActorInput {
+                    actor_key: "barkeep".to_owned(),
+                    location_id: "tavern".to_owned(),
+                    role: "npc".to_owned(),
+                    from_minute: Some(480),
+                    until_minute: Some(1200),
+                    next_location_id: None,
+                },
+                ScheduleActorInput {
+                    actor_key: "courier".to_owned(),
+                    location_id: "tavern".to_owned(),
+                    role: "npc".to_owned(),
+                    from_minute: Some(480),
+                    until_minute: Some(580),
+                    next_location_id: Some("market".to_owned()),
+                },
+                ScheduleActorInput {
+                    actor_key: "merchant".to_owned(),
+                    location_id: "market".to_owned(),
+                    role: "npc".to_owned(),
+                    from_minute: Some(700),
+                    until_minute: None,
+                    next_location_id: None,
+                },
+                ScheduleActorInput {
+                    actor_key: "night_watch".to_owned(),
+                    location_id: "market".to_owned(),
+                    role: "npc".to_owned(),
+                    from_minute: Some(900),
+                    until_minute: None,
+                    next_location_id: None,
+                },
+                ScheduleActorInput {
+                    actor_key: "iron_warden".to_owned(),
+                    location_id: "citadel".to_owned(),
+                    role: "boss".to_owned(),
+                    from_minute: None,
+                    until_minute: None,
+                    next_location_id: None,
+                },
+                ScheduleActorInput {
+                    actor_key: "far_tyrant".to_owned(),
+                    location_id: "abyss".to_owned(),
+                    role: "antagonist".to_owned(),
+                    from_minute: None,
+                    until_minute: None,
+                    next_location_id: None,
+                },
+            ],
+        })
+        .expect("evaluate_cast_schedule");
+    assert_eq!(schedule.active_actors, vec!["barkeep"]);
+    assert_eq!(schedule.departed_actors, vec!["courier"]);
+    assert_eq!(schedule.prewarm_locations, vec!["tavern", "market"]);
+    assert_eq!(schedule.prewarm_actors, vec!["barkeep", "merchant"]);
+    assert_eq!(schedule.upcoming_bosses, vec!["iron_warden"]);
+
+    // 5. Director lifecycle hooks for all five DirectorHookKind variants.
+    let scene_open = engine
+        .run_director_hook(
+            DirectorHookKind::SceneOpen,
+            &DirectorHookInput {
+                location_id: "tavern".to_owned(),
+                pov_id: String::new(),
+                turn_index: 0,
+                world_minute: 540,
+                payload: serde_json::json!({}),
+            },
+        )
+        .expect("SceneOpen hook");
+    assert_eq!(scene_open.pov_override.as_deref(), Some("establishing"));
+    assert_eq!(scene_open.lighting_hint.as_deref(), Some("day"));
+    assert!(!scene_open.notes.is_empty());
+
+    let pre_turn = engine
+        .run_director_hook(
+            DirectorHookKind::PreTurn,
+            &DirectorHookInput {
+                location_id: "tavern".to_owned(),
+                pov_id: "hearth".to_owned(),
+                turn_index: 1,
+                world_minute: 545,
+                payload: serde_json::json!({ "urgent": true }),
+            },
+        )
+        .expect("PreTurn hook");
+    assert_eq!(pre_turn.tempo_hint.as_deref(), Some("brisk"));
+    assert!(!pre_turn.notes.is_empty());
+
+    let post_turn = engine
+        .run_director_hook(
+            DirectorHookKind::PostTurn,
+            &DirectorHookInput {
+                location_id: "tavern".to_owned(),
+                pov_id: "hearth".to_owned(),
+                turn_index: 4,
+                world_minute: 560,
+                payload: serde_json::json!({ "room_stalled": true }),
+            },
+        )
+        .expect("PostTurn hook");
+    assert_eq!(post_turn.tempo_hint.as_deref(), Some("escalate"));
+    assert!(!post_turn.notes.is_empty());
+
+    let clock_tick = engine
+        .run_director_hook(
+            DirectorHookKind::ClockTick,
+            &DirectorHookInput {
+                location_id: "tavern".to_owned(),
+                pov_id: "hearth".to_owned(),
+                turn_index: 5,
+                world_minute: 1320,
+                payload: serde_json::json!({}),
+            },
+        )
+        .expect("ClockTick hook");
+    assert_eq!(clock_tick.lighting_hint.as_deref(), Some("night"));
+    assert_eq!(clock_tick.tempo_hint.as_deref(), Some("tense"));
+    assert!(!clock_tick.notes.is_empty());
+
+    let cast_change = engine
+        .run_director_hook(
+            DirectorHookKind::CastChange,
+            &DirectorHookInput {
+                location_id: "citadel".to_owned(),
+                pov_id: "hall".to_owned(),
+                turn_index: 6,
+                world_minute: 1330,
+                payload: serde_json::json!({ "role": "boss" }),
+            },
+        )
+        .expect("CastChange hook");
+    assert_eq!(cast_change.pov_override.as_deref(), Some("dramatic"));
+    assert_eq!(cast_change.tempo_hint.as_deref(), Some("tense"));
+    assert!(!cast_change.notes.is_empty());
+}
+
+#[test]
+fn real_scripts_copy_hot_reloads_live_and_rolls_back_on_syntax_error() {
+    let src_dir = real_scripts_dir();
+    let temp_dir = TempDir::new().expect("create tempdir");
+
+    for file in REAL_SCRIPT_FILES {
+        fs::copy(src_dir.join(file), temp_dir.path().join(file))
+            .expect("copy real roleplay script");
+    }
+
+    let mut engine = RoleplayLuaEngine::load(temp_dir.path()).expect("load copied scripts");
+    let stage_input = sample_stage_input(0);
+
+    let initial = engine
+        .compose_storybook_stage(&stage_input)
+        .expect("initial stage compose");
+    assert!((initial.figures[0].scale - 1.06).abs() < 1e-5);
+    assert_eq!(engine.status().reload_count, 0);
+    assert!(engine.status().last_reload_ok);
+
+    // Edit config.lua (with a comment line so file length changes immediately for ScriptWatch).
+    let config_path = temp_dir.path().join("config.lua");
+    let config_src = fs::read_to_string(&config_path).expect("read config.lua");
+    let updated_config = config_src.replacen(
+        "M.speaker_scale = 1.06",
+        "-- hot reload override\nM.speaker_scale = 1.25",
+        1,
+    );
+    assert_ne!(updated_config, config_src, "speaker_scale line must exist");
+    fs::write(&config_path, updated_config).expect("write updated config.lua");
+
+    let reloaded = engine
+        .compose_storybook_stage(&stage_input)
+        .expect("hot-reloaded stage compose");
+    assert_eq!(engine.status().reload_count, 1);
+    assert!(engine.status().last_reload_ok);
+    assert!((reloaded.figures[0].scale - 1.25).abs() < 1e-5);
+
+    // Break staging.lua with invalid Lua syntax and verify fail-closed rollback.
+    let staging_path = temp_dir.path().join("staging.lua");
+    let original_staging = fs::read_to_string(&staging_path).expect("read staging.lua");
+    fs::write(
+        &staging_path,
+        "local M = {\nfunction M.compose_storybook_stage( BROKEN SYNTAX !!!\n",
+    )
+    .expect("write broken staging.lua");
+
+    let broken_reload = engine.reload_if_changed();
+    assert!(
+        matches!(broken_reload, Some(Err(_))),
+        "expected reload error on broken staging.lua, got {broken_reload:?}"
+    );
+    assert!(!engine.status().last_reload_ok);
+    assert!(engine.status().last_error.is_some());
+    assert_eq!(engine.status().reload_count, 1);
+
+    let during_error = engine
+        .compose_storybook_stage(&stage_input)
+        .expect("last-good VM must remain active");
+    assert!((during_error.figures[0].scale - 1.25).abs() < 1e-5);
+
+    // Restore valid staging.lua and verify clean recovery.
+    fs::write(&staging_path, original_staging).expect("restore valid staging.lua");
+    let recovered = engine
+        .compose_storybook_stage(&stage_input)
+        .expect("recovered stage compose");
+    assert!(engine.status().last_reload_ok);
+    assert!(engine.status().last_error.is_none());
+    assert_eq!(engine.status().reload_count, 2);
+    assert!((recovered.figures[0].scale - 1.25).abs() < 1e-5);
+}

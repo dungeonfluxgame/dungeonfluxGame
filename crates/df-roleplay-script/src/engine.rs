@@ -1,0 +1,273 @@
+//! Hot-reloading roleplay Lua director engine with atomic VM swap and fail-closed rollback.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use mlua::{Function, LuaSerdeExt, SerializeOptions, Table, Value};
+use serde::{Serialize, de::DeserializeOwned};
+
+use crate::{
+    host_api::{install_rp_api, uninstall_rp_api},
+    sandbox::{SandboxedVm, map_lua_error},
+    types::{
+        DirectorHookInput, DirectorHookKind, DirectorHookOutput, PacingDecision, PacingInput,
+        RoleplayCommand, RoleplayDispatchResult, RoleplayEvent, RoleplayHostSnapshot,
+        RoleplayLuaError, RoleplayLuaStatus, ScheduleDecision, ScheduleInput, StageComposeInput,
+        StageComposeOutput, VisualStrategyDecision, VisualStrategyInput,
+    },
+    watch::ScriptWatch,
+};
+
+const DIRECTOR_ENTRYPOINT: &str = "director";
+
+/// Serialize Rust `Option::None` as Lua `nil` rather than `mlua.null` lightuserdata so Lua
+/// scripts can branch naturally with `if input.field then`.
+const LUA_SER_OPTIONS: SerializeOptions = SerializeOptions::new().serialize_none_to_null(false);
+
+struct LoadedVm {
+    vm: SandboxedVm,
+    director: Table,
+}
+
+impl LoadedVm {
+    fn load(scripts_dir: &Path) -> Result<Self, RoleplayLuaError> {
+        let vm = SandboxedVm::new(scripts_dir)?;
+        let value = vm.require_module(DIRECTOR_ENTRYPOINT)?;
+        let director = match value {
+            Value::Table(table) => table,
+            other => {
+                return Err(RoleplayLuaError::InvalidOutput(format!(
+                    "director entrypoint must return a table, got {}",
+                    other.type_name()
+                )));
+            }
+        };
+        Ok(Self { vm, director })
+    }
+}
+
+/// Owns a sandboxed Lua 5.4 VM loaded from `director.lua`, watches `scripts_dir` for edits, and
+/// atomically swaps in a fresh VM on reload while keeping the last-good VM alive on error.
+pub struct RoleplayLuaEngine {
+    scripts_dir: PathBuf,
+    watch: ScriptWatch,
+    active: LoadedVm,
+    status: RoleplayLuaStatus,
+}
+
+impl RoleplayLuaEngine {
+    /// Creates a new sandboxed engine and loads `director.lua` from `scripts_dir`.
+    pub fn load(scripts_dir: impl Into<PathBuf>) -> Result<Self, RoleplayLuaError> {
+        let scripts_dir = scripts_dir.into();
+        let watch = ScriptWatch::new(&scripts_dir);
+        let active = LoadedVm::load(&scripts_dir)?;
+        let status = RoleplayLuaStatus {
+            enabled: true,
+            scripts_dir: scripts_dir.display().to_string(),
+            loaded_files: active.vm.loaded_files(),
+            reload_count: 0,
+            last_reload_ok: true,
+            last_error: None,
+            last_changed_file: None,
+        };
+        Ok(Self {
+            scripts_dir,
+            watch,
+            active,
+            status,
+        })
+    }
+
+    /// Returns the current health and hot-reload status of the engine.
+    pub fn status(&self) -> &RoleplayLuaStatus {
+        &self.status
+    }
+
+    /// Returns the configured scripts root directory.
+    pub fn scripts_dir(&self) -> &Path {
+        &self.scripts_dir
+    }
+
+    /// Polls `ScriptWatch` for any `.lua` changes under `scripts_dir`.
+    ///
+    /// When a change is detected, builds a brand-new sandboxed VM and loads `director.lua`.
+    /// On success, atomically swaps the new VM into place. On failure, keeps the last-good VM
+    /// untouched, records `last_reload_ok = false` and `last_error`, and returns `Some(Err(...))`.
+    pub fn reload_if_changed(&mut self) -> Option<Result<String, String>> {
+        let changed = self.watch.poll_changed()?;
+        self.status.last_changed_file = Some(changed.clone());
+        match LoadedVm::load(&self.scripts_dir) {
+            Ok(new_vm) => {
+                self.active = new_vm;
+                self.status.loaded_files = self.active.vm.loaded_files();
+                self.status.reload_count = self.status.reload_count.saturating_add(1);
+                self.status.last_reload_ok = true;
+                self.status.last_error = None;
+                Some(Ok(changed))
+            }
+            Err(err) => {
+                let message = err.to_string();
+                self.status.last_reload_ok = false;
+                self.status.last_error = Some(message.clone());
+                Some(Err(message))
+            }
+        }
+    }
+
+    /// Unconditionally builds a fresh sandboxed VM from `scripts_dir` using the same atomic swap
+    /// and fail-closed rollback semantics as [`Self::reload_if_changed`].
+    pub fn force_reload(&mut self) -> Result<(), RoleplayLuaError> {
+        if let Some(changed) = self.watch.poll_changed() {
+            self.status.last_changed_file = Some(changed);
+        }
+        match LoadedVm::load(&self.scripts_dir) {
+            Ok(new_vm) => {
+                self.active = new_vm;
+                self.status.loaded_files = self.active.vm.loaded_files();
+                self.status.reload_count = self.status.reload_count.saturating_add(1);
+                self.status.last_reload_ok = true;
+                self.status.last_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                self.status.last_reload_ok = false;
+                self.status.last_error = Some(err.to_string());
+                Err(err)
+            }
+        }
+    }
+
+    /// Calls `director.decide_visual_strategy(input)` after checking for live script edits.
+    pub fn decide_visual_strategy(
+        &mut self,
+        input: &VisualStrategyInput,
+    ) -> Result<VisualStrategyDecision, RoleplayLuaError> {
+        let _ = self.reload_if_changed();
+        self.call_unary("decide_visual_strategy", input)
+    }
+
+    /// Calls `director.compose_storybook_stage(input)` after checking for live script edits.
+    pub fn compose_storybook_stage(
+        &mut self,
+        input: &StageComposeInput,
+    ) -> Result<StageComposeOutput, RoleplayLuaError> {
+        let _ = self.reload_if_changed();
+        self.call_unary("compose_storybook_stage", input)
+    }
+
+    /// Calls `director.evaluate_pacing(input)` after checking for live script edits.
+    pub fn evaluate_pacing(
+        &mut self,
+        input: &PacingInput,
+    ) -> Result<PacingDecision, RoleplayLuaError> {
+        let _ = self.reload_if_changed();
+        self.call_unary("evaluate_pacing", input)
+    }
+
+    /// Calls `director.evaluate_cast_schedule(input)` after checking for live script edits.
+    pub fn evaluate_cast_schedule(
+        &mut self,
+        input: &ScheduleInput,
+    ) -> Result<ScheduleDecision, RoleplayLuaError> {
+        let _ = self.reload_if_changed();
+        self.call_unary("evaluate_cast_schedule", input)
+    }
+
+    /// Calls `director.run_director_hook(hook_name, input)` after checking for live script edits.
+    pub fn run_director_hook(
+        &mut self,
+        hook: DirectorHookKind,
+        input: &DirectorHookInput,
+    ) -> Result<DirectorHookOutput, RoleplayLuaError> {
+        let _ = self.reload_if_changed();
+        self.active.vm.reset_budget();
+        let func = self.lookup_director_fn("run_director_hook")?;
+        let lua = self.active.vm.lua();
+        let lua_input = lua
+            .to_value_with(input, LUA_SER_OPTIONS)
+            .map_err(|err| RoleplayLuaError::Lua(format!("failed to encode input: {err}")))?;
+        let result = func
+            .call::<Value>((hook.as_str(), lua_input))
+            .map_err(map_lua_error)?;
+        lua.from_value::<DirectorHookOutput>(result).map_err(|err| {
+            RoleplayLuaError::InvalidOutput(format!(
+                "director.run_director_hook returned invalid output: {err}"
+            ))
+        })
+    }
+
+    /// Dispatches a roleplay event to `director.handle_event(event)` with the read-only `rp.*`
+    /// host query API and `rp.cmd.*` command buffer installed for the duration of the call.
+    pub fn dispatch_event(
+        &mut self,
+        event: &RoleplayEvent,
+        snapshot: RoleplayHostSnapshot,
+    ) -> Result<RoleplayDispatchResult, RoleplayLuaError> {
+        let _ = self.reload_if_changed();
+        self.active.vm.reset_budget();
+        let func = self.lookup_director_fn("handle_event")?;
+        let lua = self.active.vm.lua();
+        let snapshot = Arc::new(snapshot);
+        let commands = Arc::new(Mutex::new(Vec::new()));
+
+        install_rp_api(lua, Arc::clone(&snapshot), Arc::clone(&commands))?;
+
+        let call_result = (|| -> Result<(), RoleplayLuaError> {
+            let lua_event = lua
+                .to_value_with(event, LUA_SER_OPTIONS)
+                .map_err(|err| RoleplayLuaError::Lua(format!("failed to encode event: {err}")))?;
+            func.call::<Value>(lua_event).map_err(map_lua_error)?;
+            Ok(())
+        })();
+
+        uninstall_rp_api(lua);
+        call_result?;
+
+        let commands = commands
+            .lock()
+            .map_err(|_| RoleplayLuaError::Lua("roleplay command buffer lock poisoned".to_owned()))?
+            .drain(..)
+            .collect::<Vec<_>>();
+        let logs = commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                RoleplayCommand::Log { level, message } => Some((level.clone(), message.clone())),
+                _ => None,
+            })
+            .collect();
+
+        Ok(RoleplayDispatchResult { commands, logs })
+    }
+
+    fn lookup_director_fn(&self, fn_name: &str) -> Result<Function, RoleplayLuaError> {
+        self.active
+            .director
+            .get::<Function>(fn_name)
+            .map_err(|err| {
+                RoleplayLuaError::MissingEntrypoint(format!(
+                    "director.{fn_name} missing or not a function: {err}"
+                ))
+            })
+    }
+
+    fn call_unary<In, Out>(&self, fn_name: &str, input: &In) -> Result<Out, RoleplayLuaError>
+    where
+        In: Serialize,
+        Out: DeserializeOwned,
+    {
+        self.active.vm.reset_budget();
+        let func = self.lookup_director_fn(fn_name)?;
+        let lua = self.active.vm.lua();
+        let lua_input = lua
+            .to_value_with(input, LUA_SER_OPTIONS)
+            .map_err(|err| RoleplayLuaError::Lua(format!("failed to encode input: {err}")))?;
+        let result = func.call::<Value>(lua_input).map_err(map_lua_error)?;
+        lua.from_value::<Out>(result).map_err(|err| {
+            RoleplayLuaError::InvalidOutput(format!(
+                "director.{fn_name} returned invalid output: {err}"
+            ))
+        })
+    }
+}

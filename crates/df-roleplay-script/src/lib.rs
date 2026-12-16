@@ -1,0 +1,27 @@
+//! Server-only sandboxed Lua 5.4 director engine for DungeonFlux roleplay scenes.
+//!
+//! Runs strictly on the server with memory and instruction-count limits, a root-jailed `require`
+//! loader, and fail-closed hot-reload that keeps the last-good VM alive when a saved edit fails
+//! to compile or load.
+
+#![forbid(unsafe_code)]
+
+mod engine;
+mod host_api;
+mod sandbox;
+mod types;
+mod watch;
+
+#[cfg(test)]
+mod tests;
+
+pub use engine::RoleplayLuaEngine;
+pub use types::{
+    DirectorHookInput, DirectorHookKind, DirectorHookOutput, PacingDecision, PacingInput,
+    RoleplayActorView, RoleplayClockView, RoleplayCommand, RoleplayDispatchResult, RoleplayEvent,
+    RoleplayHostSnapshot, RoleplayLocationView, RoleplayLuaError, RoleplayLuaStatus,
+    ScheduleActorInput, ScheduleDecision, ScheduleInput, ScheduleLocationInput, StageActorInput,
+    StageComposeInput, StageComposeOutput, StageFigureOutput, VisualStrategyDecision,
+    VisualStrategyInput,
+};
+pub use watch::ScriptWatch;

@@ -1203,6 +1203,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "df-roleplay-script"
+version = "0.10.1"
+dependencies = [
+ "mlua",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "df-rpc-bridge"
 version = "0.10.1"
 dependencies = [
@@ -1331,6 +1341,7 @@ dependencies = [
  "df-providers",
  "df-qr",
  "df-rig",
+ "df-roleplay-script",
  "df-rpc-bridge",
  "df-rules",
  "df-scene-layout",

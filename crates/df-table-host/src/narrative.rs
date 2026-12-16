@@ -8,6 +8,9 @@
 pub mod engine_v2;
 #[cfg(test)]
 mod engine_v2_tests;
+pub(crate) mod lua_runtime;
+#[cfg(test)]
+mod lua_runtime_tests;
 pub(crate) mod prewarm;
 #[cfg(test)]
 mod prewarm_tests;
@@ -564,6 +567,7 @@ struct DirectorState {
     world_atlas: Option<crate::world::atlas::WorldAtlas>,
     story_spine: StorySpineState,
     prewarm_scheduler: Option<Arc<prewarm::LocationPrewarmScheduler>>,
+    lua_runtime: Option<Arc<lua_runtime::RoleplayLuaRuntime>>,
     v2: Option<engine_v2::NarrativeV2State>,
     due_world_cues: Vec<String>,
     visual_mode: VisualDisplayMode,
@@ -636,6 +640,16 @@ impl NarrativeDirector {
         Arc::clone(guard.prewarm_scheduler.get_or_insert_with(|| {
             prewarm::LocationPrewarmScheduler::load_or_new(app.players_dir())
         }))
+    }
+
+    /// Returns this session's server-side [`lua_runtime::RoleplayLuaRuntime`], lazily
+    /// initializing it from the environment once per session.
+    pub(crate) fn lua_runtime(&self) -> Arc<lua_runtime::RoleplayLuaRuntime> {
+        let mut guard = self.lock();
+        let runtime = guard
+            .lua_runtime
+            .get_or_insert_with(|| Arc::new(lua_runtime::RoleplayLuaRuntime::from_environment()));
+        Arc::clone(runtime)
     }
 
     /// Returns the active [`df_narrative::engine::NarrativeEngineConfig`] (loaded from env).

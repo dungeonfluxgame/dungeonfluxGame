@@ -164,6 +164,24 @@ async fn host_status(State(state): State<Arc<AppState>>) -> Response {
     dev_http::reply::<_, HostError>(Ok(state.host_status()))
 }
 
+const ROLEPLAY_LUA_STATUS_PATH: &str = "/dev/roleplay/lua/status";
+const ROLEPLAY_LUA_RELOAD_PATH: &str = "/dev/roleplay/lua/reload";
+
+/// Live health and hot-reload status of the server-side roleplay Lua director runtime.
+async fn roleplay_lua_status(State(state): State<Arc<AppState>>) -> Response {
+    let status = state.narrative().lua_runtime().status();
+    Json(status).into_response()
+}
+
+/// Forces an immediate hot-reload of the roleplay Lua director scripts and returns its status.
+async fn roleplay_lua_reload(State(state): State<Arc<AppState>>) -> Response {
+    let status = state
+        .narrative()
+        .lua_runtime()
+        .force_reload(Some(state.as_ref()));
+    Json(status).into_response()
+}
+
 async fn apply_effect(
     State(state): State<Arc<AppState>>,
     body: Result<Bytes, BytesRejection>,
@@ -342,6 +360,8 @@ pub fn router_with_playground(state: Arc<AppState>, dev_playground: bool) -> Rou
         .route(route::EFFECT, post(apply_effect))
         .route(route::RELOAD, post(reload))
         .route(path::HOST_STATUS, get(host_status))
+        .route(ROLEPLAY_LUA_STATUS_PATH, get(roleplay_lua_status))
+        .route(ROLEPLAY_LUA_RELOAD_PATH, post(roleplay_lua_reload))
         .with_state(state.clone());
     // One music service, so the scene route and the tempo director share a composer and its turns.
     let music = crate::music::MusicService::from_environment();
