@@ -491,19 +491,30 @@ pub(crate) fn button_named(
     control.into()
 }
 
-/// A filter chip: pressed when it is the one in force, and it says so to assistive technology.
-pub(crate) fn toggle_button(label: &str, intent: Intent, is_pressed: bool) -> Node {
+/// A stateful `<button type="button">` element with custom `class` and `aria-pressed`, returned as
+/// an [`Element`] so callers can append extra child nodes (such as a selected-state badge).
+pub(crate) fn toggle_button_el(
+    class: &str,
+    label: impl Into<String>,
+    intent: Intent,
+    is_pressed: bool,
+) -> Element {
     el("button")
-        .class(if is_pressed {
-            "btn btn-outline btn-small is-pressed"
-        } else {
-            "btn btn-outline btn-small"
-        })
+        .class(class)
         .attr("type", "button")
         .attr("aria-pressed", if is_pressed { "true" } else { "false" })
         .on_click(intent)
         .text(label)
-        .into()
+}
+
+/// A filter chip: pressed when it is the one in force, and it says so to assistive technology.
+pub(crate) fn toggle_button(label: &str, intent: Intent, is_pressed: bool) -> Node {
+    let class = if is_pressed {
+        "btn btn-outline btn-small is-pressed"
+    } else {
+        "btn btn-outline btn-small"
+    };
+    toggle_button_el(class, label, intent, is_pressed).into()
 }
 
 /// The submit button: while sending it says so and cannot be pressed twice (the server still

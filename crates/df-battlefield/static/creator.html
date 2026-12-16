@@ -38,7 +38,7 @@
 
   /* Top-left brand & stage bar */
   .cc-header {
-    position: fixed; top: var(--cc-edge); left: var(--cc-edge); z-index: 4;
+    position: fixed; top: var(--cc-edge); left: var(--cc-edge); z-index: var(--z-bf-overlay);
     padding: 10px 14px; display: flex; flex-direction: column; gap: 3px; max-width: 340px;
   }
   .cc-title {
@@ -53,7 +53,7 @@
 
   /* Top-right live FPS & NeDO telemetry pill */
   .cc-perf {
-    position: fixed; top: var(--cc-edge); right: var(--cc-edge); z-index: 5;
+    position: fixed; top: var(--cc-edge); right: var(--cc-edge); z-index: var(--z-bf-chrome);
     padding: 8px 12px; display: flex; align-items: center; gap: 10px;
     font-variant-numeric: tabular-nums;
   }
@@ -108,7 +108,7 @@
 
   /* Bottom camera presets */
   .cc-cam-bar {
-    position: fixed; bottom: var(--cc-edge); left: 50%; transform: translateX(-50%); z-index: 4;
+    position: fixed; bottom: var(--cc-edge); left: 50%; transform: translateX(-50%); z-index: var(--z-bf-overlay);
     padding: 6px 8px; display: flex; align-items: center; gap: 6px;
   }
   .cc-pill {
@@ -127,7 +127,7 @@
 
   /* Right collapsible Studio Drawer */
   .cc-drawer {
-    position: fixed; top: 68px; right: var(--cc-edge); bottom: var(--cc-edge); z-index: 4;
+    position: fixed; top: 68px; right: var(--cc-edge); bottom: var(--cc-edge); z-index: var(--z-bf-overlay);
     width: var(--cc-panel-w); overflow-y: auto; padding: 12px 13px 16px;
     display: flex; flex-direction: column; gap: 10px;
     scrollbar-width: thin; scrollbar-color: rgba(198, 163, 107, 0.45) transparent;
@@ -230,7 +230,7 @@
 
   /* Full-screen error notice */
   .cc-error-box {
-    position: fixed; inset: 0; z-index: 20; display: grid; place-items: center;
+    position: fixed; inset: 0; z-index: var(--z-bf-modal); display: grid; place-items: center;
     background: rgba(7, 11, 22, 0.9); padding: 24px; text-align: center;
   }
   .cc-error-box[hidden] { display: none; }

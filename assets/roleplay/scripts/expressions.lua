@@ -20,18 +20,8 @@ M.backdrop = {
 
 --- Deterministic Tier-2 -> Tier-1 mood fallback map used while Tier 2 strips are still
 --- generating or when an unrecognized mood key is requested.
-M.fallbacks = {
-    amusement = "joy",
-    affection = "joy",
-    trust = "joy",
-    pride = "joy",
-    attraction = "joy",
-    curious = "surprise",
-    pensive = "sadness",
-    disgust = "irritation",
-    jealousy = "irritation",
-    embarrassment = "fear",
-}
+--- Single source of truth lives in `config.emotion_fallbacks`.
+M.fallbacks = config.emotion_fallbacks
 
 --- Canonical 14-slot character expression & talking strip schedule.
 --- Tier 1 (6 strips = 18 poses): generated immediately after lock-in with high priority.

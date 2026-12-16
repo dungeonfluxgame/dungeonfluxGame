@@ -153,7 +153,7 @@ end
 --- @return table `{ location_id, pov_id, figures = { ... } }`
 function M.compose_storybook_stage(input)
     input = input or {}
-    local actors = type(input.actors) == "table" and input.actors or {}
+    local actors = util.as_table(input.actors)
     local total = #actors
 
     local location_id = type(input.location_id) == "string" and input.location_id or ""

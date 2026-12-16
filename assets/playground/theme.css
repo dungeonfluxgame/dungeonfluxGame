@@ -148,6 +148,7 @@
   /* Local stacking-context sub-layers (inside `isolation: isolate` components) */
   --z-behind-deep: -2;
   --z-behind: -1;
+  --z-local-zero: 0;
   --z-local-base: 1;
   --z-local-mid: 2;
   --z-local-raised: 3;
@@ -161,6 +162,8 @@
   --z-figure-bg: 1;          /* Background depth layer NPCs */
   --z-stage-vignette: 4;     /* Atmospheric stage edge vignette (between bg and fg figures) */
   --z-figure-fg: 5;          /* Foreground layer heroes & NPCs */
+  --z-figure-label: 6;       /* Stage figure nameplates & placeholder labels */
+  --z-figure-badge: 7;       /* Stage figure arcane disguise badges */
   --z-tv-hud: 8;             /* Lower-third captions, party strip, story mark, inventory, storyboard */
   --z-tv-heading: 10;        /* DungeonFlux wordmark, status banners, clues */
   --z-tv-roll: 15;           /* Resolved & waiting dice roll panel */
@@ -186,6 +189,7 @@
   /* Full-viewport system overlays (TV & Phone) */
   --z-fullscreen-battle: 950; /* Full-viewport 3D tactical battle overlay */
   --z-system-banner: 980;     /* TV autoplay unlock pill */
+  --z-gallery-stage: 2147483000; /* Dev-only kit gallery fullscreen stage */
 
   /* --- Multi-layer depth staging tokens (Storybook full-body sb_* figures) --- */
   --stage-camera-origin: 50% 78%;

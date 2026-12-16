@@ -87,19 +87,6 @@ pub fn text_element(
     Ok(element)
 }
 
-/// A button of class `class` with `label`, whose click asks for `action` (see `set_action`).
-pub fn button(
-    document: &Document,
-    class: &str,
-    label: &str,
-    action: &str,
-) -> Result<Element, JsValue> {
-    let button = text_element(document, "button", class, label)?;
-    button.set_attribute("type", "button")?;
-    set_action(&button, action)?;
-    Ok(button)
-}
-
 /// A menu whose change asks for `action`, named `label` for a screen reader.
 pub fn select(document: &Document, label: &str, action: &str) -> Result<Element, JsValue> {
     let select = element(document, "select", "")?;

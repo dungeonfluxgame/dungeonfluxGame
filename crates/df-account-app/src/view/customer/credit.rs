@@ -3,7 +3,7 @@
 use super::submit_control;
 use crate::view::{
     ButtonKind, InputKind, TextField, button, credit_tabs, error_summary, failed, form, link,
-    remote, tabbed_page, text_field,
+    remote, tabbed_page, text_field, toggle_button_el,
 };
 use crate::{
     copy, money,
@@ -173,15 +173,12 @@ fn locked_form(screen: &CreditForm, cents: u32, body: Element, lang: copy::Lang)
                 copy::credit::OPENING_PAYMENT_PAGE.get(lang),
                 screen.submit.is_sending(),
             ))
-            .child(
-                el("p").class("actions").child(
-                    el("button")
-                        .class("btn btn-outline")
-                        .attr("type", "button")
-                        .on_click(Intent::StartOver)
-                        .text(copy::credit::CHOOSE_DIFFERENT_AMOUNT.get(lang)),
-                ),
-            ),
+            .child(el("p").class("actions").child(button(
+                copy::credit::CHOOSE_DIFFERENT_AMOUNT.get(lang),
+                Some(Intent::StartOver),
+                ButtonKind::Secondary,
+                false,
+            ))),
     )
     .into()
 }
@@ -220,41 +217,34 @@ fn payment_methods(screen: &CreditForm, offers: &CreditOffers, lang: copy::Lang)
                 .child(el("legend").text(copy::credit::PAY_WITH.get(lang)));
             for method in methods {
                 let is_selected = screen.method.as_deref() == Some(method.id.as_str());
-                let mut control = el("button")
-                    .class(if is_selected {
-                        "btn btn-outline method is-selected"
-                    } else {
-                        "btn btn-outline method"
-                    })
-                    .attr("type", "button")
-                    .attr("aria-pressed", if is_selected { "true" } else { "false" })
-                    .on_click(Intent::ChooseMethod(method.id.clone()))
-                    .text(method.label.clone());
-                if is_selected {
-                    control = control.child(
-                        el("span")
-                            .class("amount-state")
-                            .text(copy::credit::SELECTED.get(lang)),
-                    );
-                }
-                group = group.child(control);
+                let class = if is_selected {
+                    "btn btn-outline method is-selected"
+                } else {
+                    "btn btn-outline method"
+                };
+                group = group.child(selectable_card_button(
+                    class,
+                    method.label.clone(),
+                    Intent::ChooseMethod(method.id.clone()),
+                    is_selected,
+                    lang,
+                ));
             }
             group.into()
         }
     }
 }
 
-fn amount_button(cents: u32, is_selected: bool, lang: copy::Lang) -> Node {
-    let mut control = el("button")
-        .class(if is_selected {
-            "btn btn-outline amount is-selected"
-        } else {
-            "btn btn-outline amount"
-        })
-        .attr("type", "button")
-        .attr("aria-pressed", if is_selected { "true" } else { "false" })
-        .on_click(Intent::ChooseAmount(cents))
-        .text(money::price(cents));
+/// A selectable option card (payment method or preset credit amount) showing a "Selected" badge
+/// when active.
+fn selectable_card_button(
+    class: &str,
+    label: impl Into<String>,
+    intent: Intent,
+    is_selected: bool,
+    lang: copy::Lang,
+) -> Node {
+    let mut control = toggle_button_el(class, label, intent, is_selected);
     if is_selected {
         control = control.child(
             el("span")
@@ -263,6 +253,21 @@ fn amount_button(cents: u32, is_selected: bool, lang: copy::Lang) -> Node {
         );
     }
     control.into()
+}
+
+fn amount_button(cents: u32, is_selected: bool, lang: copy::Lang) -> Node {
+    let class = if is_selected {
+        "btn btn-outline amount is-selected"
+    } else {
+        "btn btn-outline amount"
+    };
+    selectable_card_button(
+        class,
+        money::price(cents),
+        Intent::ChooseAmount(cents),
+        is_selected,
+        lang,
+    )
 }
 
 // payment return

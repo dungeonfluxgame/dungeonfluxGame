@@ -216,12 +216,12 @@ fn sign_in_methods(settings: &SettingsView, model: &Model, lang: crate::copy::La
                             .attr("aria-label", words::UNLINK_GOOGLE.get(lang))
                             .child(google::hidden("csrf", model.csrf()))
                             .child(google::password("google-unlink-password", lang))
-                            .child(
-                                el("button")
-                                    .class("btn btn-danger")
-                                    .attr("type", "submit")
-                                    .text(words::UNLINK_GOOGLE.get(lang)),
-                            ),
+                            .child(button(
+                                words::UNLINK_GOOGLE.get(lang),
+                                None,
+                                ButtonKind::Destructive,
+                                false,
+                            )),
                     ),
             );
         } else {

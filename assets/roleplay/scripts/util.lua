@@ -48,6 +48,11 @@ function M.as_table(value)
     return {}
 end
 
+--- Coerce `value` to an integer (truncating toward negative infinity), defaulting to `0`.
+function M.to_int(value)
+    return math.floor(tonumber(value) or 0)
+end
+
 --- Coerce `value` to a non-negative integer (`>= 0`), defaulting to `0`.
 function M.to_non_negative_int(value)
     local n = tonumber(value)
@@ -113,7 +118,7 @@ function M.lighting_band_for_minute(world_minute, thresholds)
     if mod == nil then
         return nil
     end
-    local cfg = type(thresholds) == "table" and thresholds or {}
+    local cfg = M.as_table(thresholds)
     local dawn_start = cfg.dawn_start_minute or 300
     local day_start = cfg.day_start_minute or 480
     local dusk_start = cfg.dusk_start_minute or 1080

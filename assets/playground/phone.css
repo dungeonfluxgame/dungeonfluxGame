@@ -1544,6 +1544,14 @@
   background: #090b10;
 }
 
+.phone-battle-finish-btn {
+  position: fixed;
+  top: 8px;
+  right: 8px;
+  z-index: var(--z-tv-battle-btn, 970);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+}
+
 /* One-tap "Roll Initiative" battle CTA card in the Phone Roll tab (ALPHA-129). */
 .ph-initiative-card {
   display: flex;

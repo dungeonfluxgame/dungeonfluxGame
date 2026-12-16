@@ -47,7 +47,7 @@
     content: "";
     position: absolute;
     inset: 1.5px;
-    z-index: -1;
+    z-index: var(--z-bf-behind);
     clip-path: var(--battle-bevel);
     background: var(--panel-inlay, var(--battle-glass));
     box-shadow: var(--ui-hilite);
@@ -59,12 +59,12 @@
     color: var(--ui-text); font: var(--bt-t-tool)/1.4 var(--bt-text);
   }
   #battlefield { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; }
-  .hud, .feed, .perf, .controls, .banner { z-index: 3; }
+  .hud, .feed, .perf, .controls, .banner { z-index: var(--z-bf-hud); }
 
   /* The DM's spoken line under the banner, clear of the dice tray in the lower third: it fades
      in, stays for its clip and a beat (--caption-ms, hud.rs set_narration), and fades out. */
   .narration-caption {
-    position: fixed; z-index: 3; top: calc(var(--bf-edge) + 7.5vw); left: 0; right: 0; margin: 0 auto;
+    position: fixed; z-index: var(--z-bf-hud); top: calc(var(--bf-edge) + 7.5vw); left: 0; right: 0; margin: 0 auto;
     width: fit-content; max-width: min(60vw, 1180px); box-sizing: border-box; padding: .55vw 2vw .7vw;
     text-align: center; pointer-events: none; opacity: 0;
     font: italic 500 clamp(24px, 2.2vw, 46px)/1.3 var(--bt-text); color: var(--ui-text-strong);
@@ -277,7 +277,7 @@
   .token-label {
     --plate-gap: 8px; --plate-rim: color-mix(in srgb, var(--bt-hero) 70%, transparent);
     --plate-tail: #0f1a34; --plate-tail-edge: 1px 1px 0 var(--plate-rim);
-    position: fixed; z-index: 1; min-width: 7.5em; max-width: 17em;
+    position: fixed; z-index: var(--z-bf-plate); min-width: 7.5em; max-width: 17em;
     transform: translate(calc(-50% + var(--dx)), calc(-100% - var(--plate-gap) + var(--dy)));
     transition: --dx .28s ease-out, --dy .28s ease-out, opacity .2s;
     padding: .32em .65em .42em; box-sizing: border-box; pointer-events: none; white-space: nowrap;
@@ -287,7 +287,7 @@
   }
   .token-label::after {
     content: ""; position: absolute; left: 50%; bottom: -6px; width: 10px; height: 10px; transform: translateX(-50%) rotate(45deg);
-    background: var(--plate-tail); box-shadow: var(--plate-tail-edge); z-index: -1;
+    background: var(--plate-tail); box-shadow: var(--plate-tail-edge); z-index: var(--z-bf-behind);
   }
   .token-label::before {
     content: ""; position: absolute; left: 50%; top: 100%; width: 2px; margin-left: -1px; border-radius: 1px;
@@ -300,7 +300,7 @@
   /* A moved plate's pointer becomes a dot on its token, at the leader's end. */
   .token-label[data-moved]::after {
     left: calc(50% - var(--dx)); top: calc(100% + var(--plate-gap) - var(--dy)); bottom: auto; width: 7px; height: 7px;
-    border-radius: 50%; transform: translate(-50%, -50%); background: var(--plate-rim); box-shadow: 0 0 0 2px #000a; z-index: 0;
+    border-radius: 50%; transform: translate(-50%, -50%); background: var(--plate-rim); box-shadow: 0 0 0 2px #000a; z-index: var(--z-bf-ground);
   }
   .token-label[data-crowded] { opacity: 0; }
   .token-label.enemies {
@@ -310,16 +310,16 @@
   }
   .token-label.active {
     --plate-rim: var(--ui-focus-ring); --plate-tail-edge: 2px 2px 0 var(--ui-focus-ring);
-    z-index: 2; font-size: clamp(13px, .92vw, 20px);
+    z-index: var(--z-bf-active); font-size: clamp(13px, .92vw, 20px);
     box-shadow: inset 0 0 0 2px var(--ui-focus-ring), 0 0 18px rgba(255, 216, 119, .55), 0 4px 14px #000a;
   }
-  .token-label.down { z-index: 0; min-width: 0; padding: .2em .55em; font-size: clamp(11px, .7vw, 15px); filter: saturate(.35); }
+  .token-label.down { z-index: var(--z-bf-ground); min-width: 0; padding: .2em .55em; font-size: clamp(11px, .7vw, 15px); filter: saturate(.35); }
   .token-label.down:not([data-crowded]) { opacity: .7; }
   /* A figure standing in the camera's way fades, and its plate with it. */
   .token-label[data-in-the-way]:not([data-crowded]) { opacity: .25; }
   /* The effect gallery's caption (a tool, shown with the tool panels): what plays now. */
   .gallery-caption {
-    position: fixed; left: 50%; bottom: var(--tv-safe-y, 5vh); transform: translateX(-50%); z-index: 2;
+    position: fixed; left: 50%; bottom: var(--tv-safe-y, 5vh); transform: translateX(-50%); z-index: var(--z-bf-active);
     max-width: 70vw; padding: .45em 1em; border-radius: 6px; pointer-events: none;
     font: 600 clamp(14px, 1vw, 20px)/1.3 var(--bt-text); color: var(--ui-text-strong);
     background: #0b1226e0; box-shadow: inset 0 0 0 1px #c6a36b66, 0 6px 18px #000b;
@@ -373,7 +373,7 @@
   /* Floating numbers (floaters.rs): each blow's damage, each heal and each miss rises from its
      token as the blow lands, readable from a sofa; the code places them, these styles pop and
      fade them over 1.5 s. Damage glows in its blow's colour (--bf-float-glow). */
-  .bf-floaters { position: fixed; inset: 0; z-index: 2; pointer-events: none; overflow: hidden; }
+  .bf-floaters { position: fixed; inset: 0; z-index: var(--z-bf-active); pointer-events: none; overflow: hidden; }
   .bf-float {
     position: absolute; left: 0; top: 0; translate: -50% -50%; display: flex; flex-direction: column;
     align-items: center; white-space: nowrap; --bf-float-glow: #ff5a3c;
@@ -437,7 +437,7 @@
      row's states show as small glyph badges, tinted by kind. */
   .ladder {
     position: fixed;
-    z-index: 3;
+    z-index: var(--z-bf-hud);
     right: var(--bf-edge);
     top: 10vh;
     width: var(--rail-width);
@@ -504,7 +504,7 @@
     row-gap: 1px;
     font-size: var(--battle-body);
     container-type: size;
-    z-index: 1;
+    z-index: var(--z-bf-plate);
     transition: opacity .08s ease-out;
   }
   .ladder-row.enemies {
@@ -515,7 +515,7 @@
   .ladder-row[data-health="wounded"] { --meter: var(--ui-warn); }
   .ladder-row[data-health="critical"] { --meter: var(--ui-danger); }
   .ladder-row.active {
-    z-index: 2;
+    z-index: var(--z-bf-active);
     --row-rim: var(--ph-rim-lit);
     --row-fill: var(--battle-warm);
   }
@@ -524,12 +524,12 @@
     content: "";
     position: absolute;
     inset: 1px 0;
-    z-index: -2;
+    z-index: var(--z-bf-behind-deep);
     clip-path: var(--battle-bevel);
     background: var(--row-rim);
   }
   .ladder-row::after {
-    z-index: -1;
+    z-index: var(--z-bf-behind);
     inset: 2px 1px;
     background: var(--row-fill);
     box-shadow: var(--ui-hilite);
@@ -715,7 +715,7 @@
 
   /* The turn sweep: a new turn's name crosses under the banner once, in its side's colour. */
   .turn-sweep {
-    position: fixed; z-index: 2; top: var(--bf-edge); left: 50%; translate: -50% 0; pointer-events: none;
+    position: fixed; z-index: var(--z-bf-active); top: var(--bf-edge); left: 50%; translate: -50% 0; pointer-events: none;
     width: min(46vw, 820px); height: 6.2vw; opacity: 0; --sweep-tone: var(--bt-hero);
     background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--sweep-tone) 55%, transparent) 46%, #fff6 50%, color-mix(in srgb, var(--sweep-tone) 55%, transparent) 54%, transparent 70%) no-repeat;
     background-size: 60% 100%; mask-image: radial-gradient(closest-side, #000 55%, transparent);
@@ -733,7 +733,7 @@
      on screen at a time, each arriving with a single move. */
   body[data-intro] .banner, body[data-intro] .feed { opacity: 0; transition: opacity .4s; }
   .banner, .feed { transition: opacity .4s; }
-  .intro { position: fixed; inset: 0; z-index: 3; pointer-events: none; }
+  .intro { position: fixed; inset: 0; z-index: var(--z-bf-hud); pointer-events: none; }
   .intro:empty { display: none; }
   .intro-kicker { font: italic 400 clamp(16px, 1.3vw, 28px)/1.3 var(--bt-text); color: var(--ui-brass-hi); text-shadow: 0 1px 4px #000c; }
   .intro-title, .intro-announce {
@@ -931,7 +931,7 @@
      the safe margin outside the fight, only while sound is locked, and
      never again once it plays. Any key or tap starts it. */
   .sound-gate {
-    position: fixed; left: 50%; translate: -50% 0; bottom: var(--tv-safe-y); z-index: 4;
+    position: fixed; left: 50%; translate: -50% 0; bottom: var(--tv-safe-y); z-index: var(--z-bf-overlay);
     min-height: 0; padding: .45em 1em; border-radius: 999px; opacity: .78;
     font: italic 400 clamp(13px, .8vw, 17px)/1.2 var(--bt-text); letter-spacing: 0; color: var(--ui-muted-warm);
     background: #070d1acc; box-shadow: inset 0 0 0 1px #c6a36b44;
@@ -956,7 +956,7 @@
   .mix-balance, .mix-status { margin-top: 5px; color: var(--ui-text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .mix-status:empty { display: none; }
   /* A full-page message (no WebGPU, a failed load). */
-  .message { position: fixed; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; padding: 24px; }
+  .message { position: fixed; inset: 0; z-index: var(--z-bf-overlay); display: flex; align-items: center; justify-content: center; padding: 24px; }
   .message-card { max-width: 640px; padding: 28px 36px 26px; text-align: center; }
   .message-title { font: 600 clamp(20px, 1.6vw, 32px)/1.2 var(--ui-display); color: var(--ui-brass-hi); }
   .message-title::after { content: ""; display: block; height: 1px; margin: 14px auto 0; width: 70%; background: var(--bt-hairline); }
@@ -967,7 +967,7 @@
      medallions, the keys as key caps. --pause-level (0 to 1) fades it; while a dice moment shows
      the screen rises and leaves the tray clear, under the tray's own words (z-index 4). */
   .pause-screen {
-    position: fixed; inset: 0; z-index: 3; pointer-events: none;
+    position: fixed; inset: 0; z-index: var(--z-bf-hud); pointer-events: none;
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.2vh;
     padding: 6vh 6vw; box-sizing: border-box; opacity: var(--pause-level, 0);
     background: radial-gradient(ellipse 70% 62% at 50% 46%, #09131d8c, #09131de0 100%);
@@ -977,7 +977,7 @@
   /* Paused, the screen dims everything but the dice tray: the panels sink under it (still
      usable, the screen takes no clicks), and what floats over the table (the plates, banner,
      caption, floating numbers and turn sweep) hides until the battle resumes. */
-  body.battle-paused :is(.hud, .feed, .perf, .controls, .ladder, .intro) { z-index: 2; }
+  body.battle-paused :is(.hud, .feed, .perf, .controls, .ladder, .intro) { z-index: var(--z-bf-active); }
   body.battle-paused :is(.token-label, .banner, .narration-caption, .bf-floaters, .turn-sweep) { visibility: hidden; }
   body.battle-paused *:not(.pause-screen, .pause-screen *) { animation-play-state: paused; }
   .pause-head { display: flex; flex-direction: column; align-items: center; text-align: center; gap: .6vh; }
@@ -1028,7 +1028,7 @@
   .pause-hero.down .pause-portrait { filter: saturate(.25) brightness(.75); }
   .pause-hero.dead .pause-portrait { filter: grayscale(1) brightness(.5); }
   .pause-hero.dead .pause-portrait::before {
-    content: "\2620"; position: absolute; inset: 0; z-index: 1; display: grid; place-items: center;
+    content: "\2620"; position: absolute; inset: 0; z-index: var(--z-bf-plate); display: grid; place-items: center;
     font-size: 3vw; color: var(--ui-ivory, #f2e8d5); background: #0008;
   }
   .pause-name { font: 700 clamp(18px, 1.25vw, 28px)/1.1 var(--ui-display); color: var(--ui-text-strong); }
@@ -1083,7 +1083,7 @@
     content: attr(data-mark); position: absolute; inset: 0; display: grid; place-items: center;
     font: 700 clamp(15px, 1.2vw, 26px)/1 var(--ui-display); color: #e8c987; text-shadow: 0 0 .5em #000, 0 0 .3em var(--stand-tone);
   }
-  .pause-portrait[data-silhouette]::after { z-index: 1; text-shadow: 0 0 .5em #000, 0 0 .3em var(--stand-tone); }
+  .pause-portrait[data-silhouette]::after { z-index: var(--z-bf-plate); text-shadow: 0 0 .5em #000, 0 0 .3em var(--stand-tone); }
   .pause-foe-text { display: flex; flex-direction: column; min-width: 7vw; }
   .pause-foe-name { font: 600 clamp(17px, 1.1vw, 24px)/1.15 var(--ui-display); color: var(--ui-text-strong); text-shadow: 0 2px 6px #000c; }
   .pause-foe .pause-health { margin-top: .2vw; }
@@ -1368,14 +1368,14 @@
       inset-inline: 0;
       height: var(--hit-bar);
       background: #020204;
-      z-index: 2;
+      z-index: var(--z-bf-active);
       pointer-events: none;
       transform: scaleY(0);
       transition: transform .42s cubic-bezier(.32,0,.2,1);
     }
     body::before { top: 0; transform-origin: top; }
     /* Cover the heading even during a reversal of the rail fade. */
-    body:not(.dev-panels):not(.battle-paused)::before { z-index: 4; }
+    body:not(.dev-panels):not(.battle-paused)::before { z-index: var(--z-bf-overlay); }
     body::after { bottom: 0; transform-origin: bottom; }
     body.hero-impact:not(.dev-panels)::before, body.hero-impact:not(.dev-panels)::after {
       transform: scaleY(1);
@@ -1405,15 +1405,9 @@
     body.hero-impact:not(.dev-panels) .dice-stage {
       transform: translateY(min(0px, calc(var(--tv-safe-y) - var(--hit-bar) - 1.5vh)));
     }
-    @media (prefers-reduced-motion: reduce) {
-      body:not(.dev-panels)::before, body:not(.dev-panels)::after,
-      body:not(.dev-panels) :is(.ladder, .banner, .turn-sweep, .dice-stage, .sound-gate) {
-        transition: none !important;
-      }
-    }
   }
   .battle-preparing {
-    position: fixed; inset: 0; z-index: 150; pointer-events: none;
+    position: fixed; inset: 0; z-index: var(--z-bf-preparing); pointer-events: none;
     display: grid; place-content: center; justify-items: center; gap: 2.4vh;
     background: radial-gradient(ellipse at 50% 44%, #1b293a, #0a121f 57%, #05080e);
     color: #f8e4bf; font: 500 clamp(23px, 2.15vw, 48px)/1.25 var(--ui-display);
@@ -1434,10 +1428,6 @@
     animation: bf-prepare 1.3s ease-in-out infinite alternate;
   }
   @keyframes bf-prepare { from { opacity: .42; transform: scaleX(.55); } to { opacity: 1; } }
-  @media (prefers-reduced-motion: reduce) {
-    .battle-preparing { transition: none; }
-    .battle-preparing::after { animation: none; }
-  }
   /* A paused cast inspection uses one fixed caption. Keep the rail's
      layout box so the portrait camera still reserves its negative space. */
   #cast-caption { display: none; }
@@ -1445,7 +1435,7 @@
     visibility: hidden !important;
   }
   #battlefield[data-cast]:not([data-cast=""]) + #cast-caption {
-    position: fixed; display: grid; z-index: 4; gap: 1.32vh;
+    position: fixed; display: grid; z-index: var(--z-bf-overlay); gap: 1.32vh;
     right: 0; bottom: 0; text-align: right; pointer-events: none;
     box-sizing: border-box; width: 46vw;
     padding: 14vh var(--tv-safe-x) 8vh 0;

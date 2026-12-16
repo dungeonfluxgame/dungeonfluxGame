@@ -63,7 +63,7 @@ const NAMEPLATE_CLEARANCE_STYLE: StaticTvStyleSpec = StaticTvStyleSpec {
     declarations: &[
         ("top", "auto !important"),
         ("bottom", "-2.6cqw !important"),
-        ("z-index", "6 !important"),
+        ("z-index", "var(--z-figure-label, 6) !important"),
         ("pointer-events", "none"),
     ],
 };
@@ -168,7 +168,7 @@ const PLACEHOLDER_LABEL_STYLE: StaticTvStyleSpec = StaticTvStyleSpec {
             "600 1.05cqw/1.2 var(--pl-text, Georgia, serif) !important",
         ),
         ("white-space", "nowrap !important"),
-        ("z-index", "6 !important"),
+        ("z-index", "var(--z-figure-label, 6) !important"),
     ],
 };
 
@@ -202,7 +202,7 @@ const DISGUISE_BADGE_DECLARATIONS: &[(&str, &str)] = &[
         "box-shadow",
         "0 0.3cqw 1.0cqw rgba(0, 0, 0, 0.6), 0 0 0.9cqw rgba(146, 118, 255, 0.55) !important",
     ),
-    ("z-index", "7 !important"),
+    ("z-index", "var(--z-figure-badge, 7) !important"),
     ("pointer-events", "none !important"),
 ];
 

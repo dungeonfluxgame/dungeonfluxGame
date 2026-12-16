@@ -40,8 +40,7 @@ pub use self::host::{
 
 pub(crate) use self::assets::{CachePolicy, send_file_cached};
 pub(crate) use self::helpers::sanitize_log_token;
-pub(crate) use self::host::GrpcTunnelPermit;
-pub(crate) use self::views::{BattleViewLogSummary, WatchJsonError};
+pub(crate) use self::views::WatchJsonError;
 
 #[cfg(test)]
 pub(crate) use self::assets::{SendError, read_bounded_within};

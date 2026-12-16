@@ -98,8 +98,8 @@ function M.evaluate_cast_schedule(input)
     input = input or {}
 
     local current_loc = type(input.current_location_id) == "string" and input.current_location_id or ""
-    local now_minute = math.floor(tonumber(input.now_minute) or 0)
-    local cast = type(input.cast) == "table" and input.cast or {}
+    local now_minute = util.to_int(input.now_minute)
+    local cast = util.as_table(input.cast)
     local adjacency = build_adjacency(input.locations)
 
     local prewarm_hops = config.prewarm_location_hops or 1

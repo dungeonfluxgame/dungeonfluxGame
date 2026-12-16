@@ -86,7 +86,7 @@ end
 --- @return table `{ pov_override, lighting_hint, tempo_hint, notes }`
 function M.on_hook(kind, input)
     input = input or {}
-    local payload = type(input.payload) == "table" and input.payload or {}
+    local payload = util.as_table(input.payload)
     local pov_override = nil
     local lighting_hint = nil
     local tempo_hint = nil
@@ -130,8 +130,7 @@ function M.on_hook(kind, input)
             end
         end
     elseif kind == "cast_change" then
-        local role = payload.role
-        local is_boss = (type(role) == "string" and config.boss_roles[role] == true)
+        local is_boss = schedule.is_boss_role(payload.role)
             or payload.boss_entered == true
             or payload.upcoming_boss == true
         if is_boss then
@@ -339,37 +338,46 @@ local function emit_stage_cast(loc_id, pov_id, party, npcs, active_set, active_s
     return keep_keys
 end
 
---- Handle `"scene_open"`: schedule cast, pick POV & backdrop, stage figures, prewarm, cue tempo.
-local function handle_scene_open(event)
+--- Snapshot the current host scene state shared by event handlers.
+local function snapshot_scene(event)
     local clock = read_clock()
     local loc = read_location()
-    local loc_id = resolve_location_id(loc, event)
-    local locations = rp.locations() or {}
-    local party = rp.party() or {}
-    local npcs = rp.npcs() or {}
-    local now_min = math.floor(tonumber(clock.total_minutes) or 0)
+    return {
+        clock = clock,
+        loc = loc,
+        loc_id = resolve_location_id(loc, event),
+        locations = rp.locations() or {},
+        party = rp.party() or {},
+        npcs = rp.npcs() or {},
+        now_min = util.to_int(clock.total_minutes),
+    }
+end
+
+--- Handle `"scene_open"`: schedule cast, pick POV & backdrop, stage figures, prewarm, cue tempo.
+local function handle_scene_open(event)
+    local scene = snapshot_scene(event)
 
     local sched = schedule.evaluate_cast_schedule({
-        current_location_id = loc_id,
-        now_minute = now_min,
-        locations = locations,
-        cast = npcs,
+        current_location_id = scene.loc_id,
+        now_minute = scene.now_min,
+        locations = scene.locations,
+        cast = scene.npcs,
     })
     local active_set = schedule.to_actor_set(sched.active_actors)
-    local boss_active = schedule.has_active_boss(npcs, active_set)
+    local boss_active = schedule.has_active_boss(scene.npcs, active_set)
 
     -- Pick POV: boss presence forces dramatic framing; otherwise event override or establishing.
     local pov_id = boss_active
         and config.boss_entry_pov
         or util.non_empty_or(event.pov_id, config.default_pov)
 
-    local lighting_band = resolve_lighting_band(loc, clock)
+    local lighting_band = resolve_lighting_band(scene.loc, scene.clock)
     local strategy = resolve_strategy_name(rp.strategy_override())
-    local cached = is_pov_cached(loc_id, pov_id, lighting_band)
+    local cached = is_pov_cached(scene.loc_id, pov_id, lighting_band)
 
-    if loc_id ~= "" then
+    if scene.loc_id ~= "" then
         rp.cmd.set_backdrop({
-            location_id = loc_id,
+            location_id = scene.loc_id,
             pov_id = pov_id,
             lighting_band = lighting_band,
             render_if_missing = not cached,
@@ -378,10 +386,10 @@ local function handle_scene_open(event)
     end
 
     emit_stage_cast(
-        loc_id,
+        scene.loc_id,
         pov_id,
-        party,
-        npcs,
+        scene.party,
+        scene.npcs,
         active_set,
         event.active_speaker,
         event_field(event, "speech_beat"),
@@ -404,7 +412,7 @@ local function handle_scene_open(event)
         note = "scene_open: upcoming boss within warning horizon"
     else
         intensity_hint = config.tempo_by_lighting_band[lighting_band] or "steady"
-        note = "scene_open: establishing " .. tostring(loc_id)
+        note = "scene_open: establishing " .. tostring(scene.loc_id)
     end
 
     rp.cmd.cue_tempo({
@@ -413,19 +421,13 @@ local function handle_scene_open(event)
         note = note,
     })
 
-    log_host("info", "scene_open handled for " .. tostring(loc_id) .. " pov=" .. tostring(pov_id))
+    log_host("info", "scene_open handled for " .. tostring(scene.loc_id) .. " pov=" .. tostring(pov_id))
 end
 
 --- Handle `"turn"`: pacing, clock advance, cast diffs, visual strategy, staging, prewarm, emotion decay.
 local function handle_turn(event)
-    local clock = read_clock()
-    local loc = read_location()
-    local loc_id = resolve_location_id(loc, event)
-    local locations = rp.locations() or {}
-    local party = rp.party() or {}
-    local npcs = rp.npcs() or {}
+    local scene = snapshot_scene(event)
     local pstate = rp.pacing_state() or {}
-    local now_min = math.floor(tonumber(clock.total_minutes) or 0)
 
     -- 1. Evaluate pacing guardrails and clamp any requested time advance.
     local pace = pacing.evaluate_pacing({
@@ -450,28 +452,28 @@ local function handle_turn(event)
 
     -- 2. Re-evaluate cast schedule at updated clock minute and detect arrivals/departures.
     local before_sched = schedule.evaluate_cast_schedule({
-        current_location_id = loc_id,
-        now_minute = now_min,
-        locations = locations,
-        cast = npcs,
+        current_location_id = scene.loc_id,
+        now_minute = scene.now_min,
+        locations = scene.locations,
+        cast = scene.npcs,
     })
-    local after_min = now_min + clamped
+    local after_min = scene.now_min + clamped
     local after_sched = schedule.evaluate_cast_schedule({
-        current_location_id = loc_id,
+        current_location_id = scene.loc_id,
         now_minute = after_min,
-        locations = locations,
-        cast = npcs,
+        locations = scene.locations,
+        cast = scene.npcs,
     })
 
     local arrived, departed = schedule.diff_active_cast(before_sched.active_actors, after_sched.active_actors)
     local arrived_set = schedule.to_actor_set(arrived)
     local after_active_set = schedule.to_actor_set(after_sched.active_actors)
     local boss_arrived = (event_field(event, "boss_entered") == true)
-        or schedule.has_active_boss(npcs, arrived_set)
+        or schedule.has_active_boss(scene.npcs, arrived_set)
     local intimate_dialogue = event_field(event, "intimate_dialogue") == true
 
     -- 3. Decide POV, lighting, and visual strategy.
-    local current_pov = util.non_empty_or(loc.pov_id, config.default_pov)
+    local current_pov = util.non_empty_or(scene.loc.pov_id, config.default_pov)
     local target_pov = util.non_empty_or(event.pov_id, current_pov)
     local pov_changed = event.pov_changed == true
 
@@ -487,14 +489,14 @@ local function handle_turn(event)
         end
     end
 
-    local before_lighting = resolve_lighting_band(loc, clock)
-    local after_lighting = clamped > 0 and resolve_lighting_band(loc, clock, after_min) or before_lighting
+    local before_lighting = resolve_lighting_band(scene.loc, scene.clock)
+    local after_lighting = clamped > 0 and resolve_lighting_band(scene.loc, scene.clock, after_min) or before_lighting
     local lighting_changed = (event.lighting_changed == true) or (after_lighting ~= before_lighting)
     local room_changed = event.room_changed == true
 
     local vis = M.decide_visual_strategy({
         configured_override = rp.strategy_override(),
-        location_id = loc_id,
+        location_id = scene.loc_id,
         pov_id = target_pov,
         lighting_band = after_lighting,
         room_changed = room_changed,
@@ -504,10 +506,10 @@ local function handle_turn(event)
         turn_render_requested = event.turn_render_requested == true,
     })
 
-    if loc_id ~= "" and (vis.should_render_plate or pov_changed or lighting_changed) then
-        local cached = is_pov_cached(loc_id, vis.selected_pov, vis.lighting_band)
+    if scene.loc_id ~= "" and (vis.should_render_plate or pov_changed or lighting_changed) then
+        local cached = is_pov_cached(scene.loc_id, vis.selected_pov, vis.lighting_band)
         rp.cmd.set_backdrop({
-            location_id = loc_id,
+            location_id = scene.loc_id,
             pov_id = vis.selected_pov,
             lighting_band = vis.lighting_band,
             render_if_missing = vis.should_render_plate or (not cached),
@@ -517,10 +519,10 @@ local function handle_turn(event)
 
     -- 4. Re-stage all visible party + active NPC figures and clear stale/departed ones.
     emit_stage_cast(
-        loc_id,
+        scene.loc_id,
         vis.selected_pov,
-        party,
-        npcs,
+        scene.party,
+        scene.npcs,
         after_active_set,
         event.active_speaker,
         event_field(event, "speech_beat"),
@@ -538,7 +540,7 @@ local function handle_turn(event)
 
     -- 6. Gently settle calm NPCs toward `"trust"` when emotion decay triggers.
     if pace.settle_emotions then
-        local settle_updates = pacing.select_emotions_to_settle(npcs, after_active_set)
+        local settle_updates = pacing.select_emotions_to_settle(scene.npcs, after_active_set)
         for i = 1, #settle_updates do
             rp.cmd.set_emotion(settle_updates[i])
         end
@@ -578,22 +580,16 @@ end
 
 --- Handle `"dialogue_beat"`: ultra-fast zero-backdrop-cost speaker/listener pose update.
 local function handle_dialogue_beat(event)
-    local clock = read_clock()
-    local loc = read_location()
-    local loc_id = resolve_location_id(loc, event)
-    local locations = rp.locations() or {}
-    local party = rp.party() or {}
-    local npcs = rp.npcs() or {}
-    local now_min = math.floor(tonumber(clock.total_minutes) or 0)
+    local scene = snapshot_scene(event)
 
     local sched = schedule.evaluate_cast_schedule({
-        current_location_id = loc_id,
-        now_minute = now_min,
-        locations = locations,
-        cast = npcs,
+        current_location_id = scene.loc_id,
+        now_minute = scene.now_min,
+        locations = scene.locations,
+        cast = scene.npcs,
     })
     local active_set = schedule.to_actor_set(sched.active_actors)
-    local pov_id = util.non_empty_or(loc.pov_id, config.default_pov)
+    local pov_id = util.non_empty_or(scene.loc.pov_id, config.default_pov)
     local speaker = event.active_speaker or event_field(event, "speaker")
     local beat = event_field(event, "speech_beat")
     if beat == nil then
@@ -601,34 +597,28 @@ local function handle_dialogue_beat(event)
     end
 
     -- Pure sprite/pose swap: zero backdrop, zero prewarm, zero clock mutation.
-    emit_stage_cast(loc_id, pov_id, party, npcs, active_set, speaker, beat, false)
+    emit_stage_cast(scene.loc_id, pov_id, scene.party, scene.npcs, active_set, speaker, beat, false)
 end
 
 --- Handle `"clock_tick"`: check schedule departures, update outdoor backdrop on band shift, cue tempo.
 local function handle_clock_tick(event)
-    local clock = read_clock()
-    local loc = read_location()
-    local loc_id = resolve_location_id(loc, event)
-    local locations = rp.locations() or {}
-    local party = rp.party() or {}
-    local npcs = rp.npcs() or {}
-    local now_min = math.floor(tonumber(clock.total_minutes) or 0)
+    local scene = snapshot_scene(event)
 
     local sched = schedule.evaluate_cast_schedule({
-        current_location_id = loc_id,
-        now_minute = now_min,
-        locations = locations,
-        cast = npcs,
+        current_location_id = scene.loc_id,
+        now_minute = scene.now_min,
+        locations = scene.locations,
+        cast = scene.npcs,
     })
 
-    local pov_id = util.non_empty_or(loc.pov_id, config.default_pov)
+    local pov_id = util.non_empty_or(scene.loc.pov_id, config.default_pov)
 
     if #sched.departed_actors > 0 then
         local active_set = schedule.to_actor_set(sched.active_actors)
-        emit_stage_cast(loc_id, pov_id, party, npcs, active_set, nil, nil, true)
+        emit_stage_cast(scene.loc_id, pov_id, scene.party, scene.npcs, active_set, nil, nil, true)
     end
 
-    local lighting_band = resolve_lighting_band(loc, clock)
+    local lighting_band = resolve_lighting_band(scene.loc, scene.clock)
     local prev_band = event_field(event, "previous_lighting_band")
     if not util.non_empty(prev_band) and event_field(event, "previous_minute") ~= nil then
         prev_band = lighting_band_for_minute(event_field(event, "previous_minute"))
@@ -636,11 +626,11 @@ local function handle_clock_tick(event)
     local lighting_changed = (event.lighting_changed == true)
         or (util.non_empty(prev_band) and prev_band ~= lighting_band)
 
-    if loc_id ~= "" and loc.lighting_mode == config.outdoor_lighting_mode and lighting_changed then
+    if scene.loc_id ~= "" and scene.loc.lighting_mode == config.outdoor_lighting_mode and lighting_changed then
         local strategy = resolve_strategy_name(rp.strategy_override())
-        local cached = is_pov_cached(loc_id, pov_id, lighting_band)
+        local cached = is_pov_cached(scene.loc_id, pov_id, lighting_band)
         rp.cmd.set_backdrop({
-            location_id = loc_id,
+            location_id = scene.loc_id,
             pov_id = pov_id,
             lighting_band = lighting_band,
             render_if_missing = not cached,
@@ -657,37 +647,31 @@ end
 
 --- Handle `"cast_change"`: re-stage active cast and elevate POV/tempo when a boss enters.
 local function handle_cast_change(event)
-    local clock = read_clock()
-    local loc = read_location()
-    local loc_id = resolve_location_id(loc, event)
-    local locations = rp.locations() or {}
-    local party = rp.party() or {}
-    local npcs = rp.npcs() or {}
-    local now_min = math.floor(tonumber(clock.total_minutes) or 0)
+    local scene = snapshot_scene(event)
 
     local sched = schedule.evaluate_cast_schedule({
-        current_location_id = loc_id,
-        now_minute = now_min,
-        locations = locations,
-        cast = npcs,
+        current_location_id = scene.loc_id,
+        now_minute = scene.now_min,
+        locations = scene.locations,
+        cast = scene.npcs,
     })
     local active_set = schedule.to_actor_set(sched.active_actors)
 
     local boss_present = (event_field(event, "boss_entered") == true)
         or schedule.is_boss_role(event_field(event, "role"))
-        or schedule.has_active_boss(npcs, active_set)
+        or schedule.has_active_boss(scene.npcs, active_set)
 
-    local lighting_band = resolve_lighting_band(loc, clock)
+    local lighting_band = resolve_lighting_band(scene.loc, scene.clock)
     local pov_id = boss_present
         and config.boss_entry_pov
-        or util.non_empty_or(event.pov_id, util.non_empty_or(loc.pov_id, config.default_pov))
+        or util.non_empty_or(event.pov_id, util.non_empty_or(scene.loc.pov_id, config.default_pov))
 
     if boss_present then
-        if loc_id ~= "" then
+        if scene.loc_id ~= "" then
             local strategy = resolve_strategy_name(rp.strategy_override())
-            local cached = is_pov_cached(loc_id, pov_id, lighting_band)
+            local cached = is_pov_cached(scene.loc_id, pov_id, lighting_band)
             rp.cmd.set_backdrop({
-                location_id = loc_id,
+                location_id = scene.loc_id,
                 pov_id = pov_id,
                 lighting_band = lighting_band,
                 render_if_missing = not cached,
@@ -702,10 +686,10 @@ local function handle_cast_change(event)
     end
 
     emit_stage_cast(
-        loc_id,
+        scene.loc_id,
         pov_id,
-        party,
-        npcs,
+        scene.party,
+        scene.npcs,
         active_set,
         event.active_speaker,
         event_field(event, "speech_beat"),
@@ -721,7 +705,7 @@ end
 ---
 --- @param event table `{ kind = "scene_open"|"turn"|"dialogue_beat"|"clock_tick"|"cast_change", ... }`
 function M.handle_event(event)
-    event = type(event) == "table" and event or {}
+    event = util.as_table(event)
     local kind = event.kind
 
     if kind == "scene_open" then
@@ -743,7 +727,7 @@ end
 --- Decides whether an incoming player line should use the fast direct-NPC path,
 --- ambiguous multi-NPC group direction, or full Storyteller narration.
 function M.decide_dialogue_routing(input)
-    input = type(input) == "table" and input or {}
+    input = util.as_table(input)
     local policy = config.dialogue_direction or {}
     local is_admin = input.is_admin_override == true
     local target = type(input.target_npc) == "string" and input.target_npc or ""

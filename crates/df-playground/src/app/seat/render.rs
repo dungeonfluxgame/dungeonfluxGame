@@ -25,6 +25,7 @@ use crate::seat::screen::{
 use crate::seat::wire::HostChoice;
 use crate::seat::{SeatEvent, SeatState};
 use crate::timeline::ErrorSource;
+use crate::view::kit::kit_button;
 use crate::view::seat::{NAME_FIELD_ID, build};
 
 /// Pushes a single non-URL-changing `history.pushState` guard entry whenever the phone enters a
@@ -531,16 +532,19 @@ fn sync_phone_battle_overlay() {
     let _ = frame.set_attribute("title", &battle.title);
     let _ = frame.set_attribute("allow", "autoplay");
     let _ = overlay.append_child(&frame);
-    if is_host && let Ok(exit_btn) = document.create_element("button") {
-        let _ = exit_btn.set_attribute("type", "button");
+    let finish_action = SeatTap::HostBattleFinish.action();
+    if is_host
+        && let Ok(exit_btn) = kit_button(
+            &document,
+            "phone-host-btn phone-host-btn-danger phone-battle-finish-btn",
+            "Return to tabletop",
+            Some(&finish_action),
+            false,
+        )
+    {
         let _ = exit_btn.set_attribute("id", "phone-battle-host-exit");
-        let _ = exit_btn.set_attribute("class", "phone-host-btn phone-host-btn-danger");
-        let _ = exit_btn.set_attribute(
-            "style",
-            "position:fixed;top:8px;right:8px;z-index:970;box-shadow:0 4px 16px rgba(0,0,0,0.55);",
-        );
-        let _ = exit_btn.set_attribute("data-action", &SeatTap::HostBattleFinish.action());
-        exit_btn.set_text_content(Some("Return to tabletop"));
+        // `#phone-battle-overlay` is appended to `<body>` outside `#root`, so root click
+        // delegation does not receive clicks here; keep the direct click handler attached.
         let handler = Closure::<dyn Fn(web_sys::Event)>::new(|event: web_sys::Event| {
             event.prevent_default();
             let _ = on_action(&SeatTap::HostBattleFinish.action());

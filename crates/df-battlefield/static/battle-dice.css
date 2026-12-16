@@ -2,7 +2,7 @@
    keeps the centre clear and the arithmetic together throughout the throw. */
 .dice-stage {
   position: fixed;
-  z-index: 4;
+  z-index: var(--z-bf-overlay);
   pointer-events: none;
   left: max(var(--tv-safe-x), env(safe-area-inset-left));
   bottom: max(var(--tv-safe-y), env(safe-area-inset-bottom));
@@ -26,7 +26,7 @@
 .dice-stage::before {
   content: "";
   position: absolute;
-  z-index: -1;
+  z-index: var(--z-bf-behind);
   inset: 1.5px;
   background: var(--battle-glass);
   clip-path: var(--battle-bevel);
@@ -161,12 +161,10 @@
   border-bottom: 2px solid currentColor;
   padding: .32em 0;
 }
-@media (prefers-reduced-motion: no-preference) {
-  .dice-stage.kind-damage.rolling:not(.compact) .dice-value:empty::before {
-    animation: damage-rolling .48s ease-in-out infinite alternate;
-  }
-  @keyframes damage-rolling { from { opacity: .72; } to { opacity: 1; } }
+.dice-stage.kind-damage.rolling:not(.compact) .dice-value:empty::before {
+  animation: damage-rolling .48s ease-in-out infinite alternate;
 }
+@keyframes damage-rolling { from { opacity: .72; } to { opacity: 1; } }
 .dice-stage.revealed .dice-value { animation: dice-count .22s ease-out; }
 .dice-stage.bad .dice-value {
   background: var(--ui-slate);
@@ -276,7 +274,7 @@
 }
 
 /* A compact moment (initiative, a group save): a tag under each die. */
-.dice-tags { position: fixed; inset: 0; z-index: 4; pointer-events: none; display: none; }
+.dice-tags { position: fixed; inset: 0; z-index: var(--z-bf-overlay); pointer-events: none; display: none; }
 .dice-tags.shown { display: block; }
 /* During the opening the board already lists every roll and modifier.
    Keep the ground dice clear, while retaining tags for other group rolls. */

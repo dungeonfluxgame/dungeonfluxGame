@@ -17,10 +17,11 @@ use super::state::{App, try_with_app};
 use crate::audio;
 use crate::controls::{Controls, Device, FIXTURE_STATUS_KEY, Switch};
 use crate::copy::{ReadingPace, STATUS_KEYS};
-use crate::dom::{append, button, element, now_ms, option, select, text_element};
+use crate::dom::{append, element, now_ms, option, select, text_element};
 use crate::media::AudioState;
 use crate::page_log;
 use crate::timeline::ErrorSource;
+use crate::view::kit::{kit_button, kit_toggle_button};
 
 /// A labelled control inside a group: the small label, then the control.
 fn field(document: &Document, label: &str, control: &Element) -> Result<Element, JsValue> {
@@ -74,9 +75,14 @@ fn segment_option(
     label: &str,
     chosen: bool,
 ) -> Result<Element, JsValue> {
-    let button = button(document, "studio-option", label, action)?;
-    button.set_attribute("aria-pressed", if chosen { "true" } else { "false" })?;
-    Ok(button)
+    kit_toggle_button(
+        document,
+        "studio-option",
+        "studio-option",
+        label,
+        chosen,
+        Some(action),
+    )
 }
 
 /// The switches that stand for the speech provider: when the host says it is not set up they show
@@ -95,9 +101,15 @@ fn switch(
     unavailable: Option<&str>,
 ) -> Result<Element, JsValue> {
     let action = format!("toggle:{}", which.key());
-    let button = button(document, "studio-switch", which.words(), &action)?;
     let on = which.is_on(controls);
-    button.set_attribute("aria-pressed", if on { "true" } else { "false" })?;
+    let button = kit_toggle_button(
+        document,
+        "studio-switch",
+        "studio-switch",
+        which.words(),
+        on,
+        Some(&action),
+    )?;
     mark_unavailable(&button, unavailable)?;
     Ok(button)
 }
@@ -146,7 +158,7 @@ fn speech_switch(document: &Document, which: Switch, app: &App) -> Result<Elemen
 }
 
 fn action_button(document: &Document, action: &str, label: &str) -> Result<Element, JsValue> {
-    button(document, "studio-action", label, action)
+    kit_button(document, "studio-action", label, Some(action), false)
 }
 
 /// The scenario menu: each option shows the scenario's title, or its file name when the file is

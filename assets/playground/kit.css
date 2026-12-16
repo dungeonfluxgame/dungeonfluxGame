@@ -114,7 +114,7 @@
 .tv-stage:has(.kit-gallery) {
   position: fixed;
   inset: 0;
-  z-index: 2147483000;
+  z-index: var(--z-gallery-stage);
   width: 100vw;
   height: 100vh;
   max-width: none;
@@ -363,14 +363,14 @@
 }
 .kit-pane > * {
   position: relative;
-  z-index: 1;
+  z-index: var(--z-local-base);
 }
 /* The light sweep: a soft band that crosses the pane once, above the glass, below the words. */
 .kit-pane::before {
   content: "";
   position: absolute;
   inset: 0;
-  z-index: 0;
+  z-index: var(--z-local-zero);
   pointer-events: none;
   background: linear-gradient(105deg, #fff0 38%, #fff3cf26 47%, #ffffff40 50%, #fff3cf26 53%, #fff0 62%);
   transform: translateX(-130%);
@@ -381,7 +381,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  z-index: 2;
+  z-index: var(--z-local-mid);
   pointer-events: none;
   background: var(--kit-rim);
   clip-path: polygon(evenodd, var(--kit-o), var(--kit-i));
@@ -1198,7 +1198,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  z-index: -1;
+  z-index: var(--z-behind);
   clip-path: polygon(1.4cqw 0, calc(100% - 1.4cqw) 0, 100% 50%, calc(100% - 1.4cqw) 100%, 1.4cqw 100%, 0 50%);
 }
 .kit-progress-continue::before {
@@ -1265,7 +1265,7 @@
   position: absolute;
   left: 50%;
   bottom: 0;
-  z-index: 3;
+  z-index: var(--z-local-raised);
   width: 22cqw;
   max-width: 80%;
   height: 1.6cqw;
@@ -1584,7 +1584,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  z-index: 3;
+  z-index: var(--z-local-raised);
   pointer-events: none;
   background: linear-gradient(180deg, #f1d9a0cc, #c6a36b88 45%, color-mix(in srgb, var(--kit-accent, #c6a36b) 55%, #c6a36b));
   clip-path: polygon(evenodd, var(--kit-o), var(--kit-i));
@@ -1703,7 +1703,7 @@
    leftward; they never cross the rim. */
 .kit-card-conditions {
   position: absolute;
-  z-index: 4;
+  z-index: var(--z-local-frame);
   top: .45cqw;
   right: .8cqw;
   left: .8cqw;
@@ -1794,7 +1794,7 @@
 }
 .kit-party-tall .kit-bar {
   position: absolute;
-  z-index: 2;
+  z-index: var(--z-local-mid);
   left: .9cqw;
   right: .9cqw;
   bottom: .6cqw;
@@ -1850,7 +1850,7 @@
 }
 .kit-party-compact.kit-party-loose:not(.kit-party-dense) .kit-card-glass > .kit-card-portrait {
   position: absolute;
-  z-index: 3;
+  z-index: var(--z-local-raised);
   top: -1cqw;
   left: 0;
   width: 6cqw;
@@ -2094,7 +2094,7 @@
 }
 .kit-bubble-tab {
   position: relative;
-  z-index: 3;
+  z-index: var(--z-local-raised);
   grid-area: 1 / 1;
   justify-self: start;
   align-self: start;
@@ -2319,7 +2319,7 @@
 .kit-pane > .kit-inlay {
   position: absolute;
   inset: .4cqw .58cqw;
-  z-index: 2;
+  z-index: var(--z-local-mid);
   pointer-events: none;
   --op-p: 0px;
   --op-k: calc(var(--kit-cut) * .8);
@@ -2414,7 +2414,7 @@
 .kit-choices-prompt::before {
   content: "";
   position: absolute;
-  z-index: -1;
+  z-index: var(--z-behind);
   inset: -1.8cqw -6cqw;
   pointer-events: none;
   background: radial-gradient(closest-side, #080d14eb, #080d14c0 50%, #080d1400);
@@ -2722,7 +2722,7 @@
 .kit-journal-column > .kit-section::before {
   content: "";
   position: absolute;
-  z-index: -1;
+  z-index: var(--z-behind);
   left: -2.4cqw;
   top: -2.6cqw;
   bottom: -2.1cqw;
@@ -2799,7 +2799,7 @@
 .kit-book::after {
   content: "";
   position: absolute;
-  z-index: 1;
+  z-index: var(--z-local-base);
   top: .8cqw;
   bottom: 1cqw;
   left: calc(50% - .5cqw);
@@ -2864,7 +2864,7 @@
    it). */
 .kit-ribbon {
   position: absolute;
-  z-index: 2;
+  z-index: var(--z-local-mid);
   top: 0;
   bottom: -1.8cqw;
   left: calc(50% + 1.2cqw);
@@ -2972,7 +2972,7 @@
   content: "";
   position: absolute;
   inset: -.16cqw;
-  z-index: -1;
+  z-index: var(--z-behind);
   pointer-events: none;
 }
 .kit-quest-current::before {
@@ -4116,13 +4116,13 @@
   width: 100%;
   height: 100%;
   display: block;
-  z-index: 2;
+  z-index: var(--z-local-mid);
   pointer-events: none;
 }
 .kit-roll-dice {
   position: absolute;
   inset: 1cqw 1cqw calc(1cqw + var(--caption-room, 0cqw));
-  z-index: 1;
+  z-index: var(--z-local-base);
   display: grid;
   grid-template-columns: repeat(var(--cols, 1), var(--cell, 9cqw));
   grid-auto-rows: var(--cell, 9cqw);
@@ -4161,7 +4161,7 @@
 .kit-roll-hop {
   position: absolute;
   inset: 0;
-  z-index: 1;
+  z-index: var(--z-local-base);
   translate: 0 var(--ry, 0%);
   will-change: translate;
   animation: roll-hop calc(var(--roll-tumble) - var(--throw)) linear calc(var(--roll-tumble-at) + var(--throw) - var(--roll-age)) 1 both;
@@ -4212,7 +4212,7 @@
    It appears when the die lies still. */
 .kit-roll-face {
   position: absolute;
-  z-index: 1;
+  z-index: var(--z-local-base);
   left: var(--face-x);
   top: var(--face-y);
   translate: -50% -50%;
@@ -4231,7 +4231,7 @@
    that keeps the numeral's upright and runs up to the right whatever way the die lies. */
 .kit-roll-strike {
   position: absolute;
-  z-index: 2;
+  z-index: var(--z-local-mid);
   left: var(--face-x);
   top: var(--face-y);
   width: calc(var(--numeral) * 1.7);
@@ -4279,7 +4279,7 @@
   left: 0;
   right: 0;
   bottom: 2%;
-  z-index: 2;
+  z-index: var(--z-local-mid);
   text-align: center;
   rotate: calc(var(--r3, 0deg) * -1);
   font: 700 1.3cqw/1 var(--kit-body);
@@ -4299,7 +4299,7 @@
 }
 .kit-roll-cluster {
   position: relative;
-  z-index: 1;
+  z-index: var(--z-local-base);
   flex: none;
   width: var(--cluster);
   display: flex;
@@ -4319,7 +4319,7 @@
 }
 .kit-roll-tally {
   position: relative;
-  z-index: 1;
+  z-index: var(--z-local-base);
   flex: 1 1 auto;
   min-width: 0;
   display: grid;
@@ -4425,7 +4425,7 @@
 }
 .kit-pane > .kit-roll-wash {
   position: absolute;
-  z-index: 0;
+  z-index: var(--z-local-zero);
 }
 .kit-roll-tone-positive .kit-roll-aura {
   background: radial-gradient(ellipse 75% 95% at 30% 50%, #5eead426, #5eead400 78%);
@@ -4510,7 +4510,7 @@
    with a subtle tone glow. */
 .kit-roll-verdict {
   position: absolute;
-  z-index: 3;
+  z-index: var(--z-local-raised);
   left: 50%;
   bottom: -2.4cqw;
   translate: -50% 0;
@@ -4566,7 +4566,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  z-index: 2;
+  z-index: var(--z-local-mid);
   pointer-events: none;
   background: #5b709840;
   animation: roll-fade var(--roll-faces) ease calc(var(--roll-faces-at) - var(--roll-age)) 1 both;
@@ -4706,7 +4706,7 @@
 .tv-battle-overlay {
   position: fixed;
   inset: 0;
-  z-index: 950;
+  z-index: var(--z-fullscreen-battle);
   background: #090b10;
   display: flex;
 }

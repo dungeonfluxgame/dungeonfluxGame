@@ -21,6 +21,7 @@ use crate::lua_ui_wire::{
 };
 use crate::net::fetch_text;
 use crate::path::UI_LUA;
+use crate::view::kit::kit_button;
 
 /// Poll interval for Lua UI patch updates (milliseconds).
 const POLL_INTERVAL_MS: u32 = 1_500;
@@ -253,13 +254,6 @@ fn resolve_mount_target(dom_doc: &Document, slot: UiMountSlot) -> Option<Element
 }
 
 fn build_custom_block(dom_doc: &Document, block: &UiCustomBlock) -> Result<Element, JsValue> {
-    let tag = match block.kind {
-        UiBlockKind::Banner | UiBlockKind::Card | UiBlockKind::Badge => "div",
-        UiBlockKind::Paragraph => "p",
-        UiBlockKind::Button => "button",
-        UiBlockKind::Divider => "hr",
-    };
-
     let mut classes = format!("df-lua-block df-lua-block-{}", block.kind.as_str());
     if let Some(tone) = block.tone.as_deref().map(str::trim)
         && is_safe_class_token(tone)
@@ -268,26 +262,28 @@ fn build_custom_block(dom_doc: &Document, block: &UiCustomBlock) -> Result<Eleme
         classes.push_str(tone);
     }
 
-    let root = element(dom_doc, tag, &classes)?;
-    root.set_attribute(BLOCK_ID_ATTR, &block.id)?;
-    root.set_attribute("data-lua-ui-slot", block.slot.as_str())?;
-    root.set_attribute("data-lua-ui-kind", block.kind.as_str())?;
-
-    match block.kind {
-        UiBlockKind::Divider => {}
+    let root = match block.kind {
         UiBlockKind::Button => {
-            root.set_attribute("type", "button")?;
             let caption = block
                 .label
                 .as_deref()
                 .or(block.text.as_deref())
                 .or(block.title.as_deref())
                 .unwrap_or("");
-            root.set_text_content(Some(caption));
-            if let Some(action) = &block.action {
-                root.set_attribute("data-action", action)?;
-            }
+            kit_button(dom_doc, &classes, caption, block.action.as_deref(), false)?
         }
+        UiBlockKind::Banner | UiBlockKind::Card | UiBlockKind::Badge => {
+            element(dom_doc, "div", &classes)?
+        }
+        UiBlockKind::Paragraph => element(dom_doc, "p", &classes)?,
+        UiBlockKind::Divider => element(dom_doc, "hr", &classes)?,
+    };
+    root.set_attribute(BLOCK_ID_ATTR, &block.id)?;
+    root.set_attribute("data-lua-ui-slot", block.slot.as_str())?;
+    root.set_attribute("data-lua-ui-kind", block.kind.as_str())?;
+
+    match block.kind {
+        UiBlockKind::Divider | UiBlockKind::Button => {}
         UiBlockKind::Paragraph | UiBlockKind::Badge => {
             let body = block
                 .text
@@ -307,11 +303,13 @@ fn build_custom_block(dom_doc: &Document, block: &UiCustomBlock) -> Result<Eleme
                 append(&root, &copy)?;
             }
             if let Some(label) = &block.label {
-                let btn = text_element(dom_doc, "button", "df-lua-block-action", label)?;
-                btn.set_attribute("type", "button")?;
-                if let Some(action) = &block.action {
-                    btn.set_attribute("data-action", action)?;
-                }
+                let btn = kit_button(
+                    dom_doc,
+                    "df-lua-block-action",
+                    label,
+                    block.action.as_deref(),
+                    false,
+                )?;
                 append(&root, &btn)?;
             }
         }

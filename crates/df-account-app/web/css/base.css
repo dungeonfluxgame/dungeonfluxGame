@@ -72,6 +72,12 @@
   --google-surface: #fff;
   --google-ink: #1f1f1f;
   --google-border: #747775;
+
+  /* Z-index layering scale (strictly ordered). */
+  --z-hero: 2;
+  --z-menu: 10;
+  --z-bar: 20;
+  --z-skip: 50;
 }
 
 .google-form {
@@ -228,7 +234,7 @@ li::marker {
   position: absolute;
   left: 12px;
   top: -60px;
-  z-index: 50;
+  z-index: var(--z-skip);
   background: var(--lantern);
   color: #1a1107;
   padding: 10px 16px;
@@ -247,7 +253,7 @@ li::marker {
 .bar {
   position: sticky;
   top: 0;
-  z-index: 20;
+  z-index: var(--z-bar);
   background: rgba(0, 0, 0, 0.94);
   border-bottom: 1px solid var(--ash);
   -webkit-backdrop-filter: blur(14px);
@@ -401,7 +407,7 @@ li::marker {
 
 .account-menu-panel {
   position: absolute;
-  z-index: 10;
+  z-index: var(--z-menu);
   top: calc(100% + var(--sp-2));
   right: 0;
   display: grid;
@@ -484,7 +490,7 @@ li::marker {
   /* The sheet hangs from the sticky bar (its nearest positioned box), edge to edge. */
   .bar-menu > .bar-menu-panel {
     position: absolute;
-    z-index: 10;
+    z-index: var(--z-menu);
     top: 100%;
     left: 0;
     right: 0;
@@ -1725,7 +1731,7 @@ input[type="radio"] {
 
 .hero-inner {
   position: relative;
-  z-index: 2;
+  z-index: var(--z-hero);
   width: 100%;
   max-width: calc(var(--content) + 2 * var(--gutter));
   margin: 0 auto;

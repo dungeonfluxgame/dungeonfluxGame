@@ -14,9 +14,10 @@ use web_sys::{
 };
 
 use super::frames::wait_ms;
-use crate::dom::{append, element, set_action, text_element};
+use crate::dom::{append, element, text_element};
 use crate::qr_scan::{ScannedQr, parse_qr_payload};
 use crate::seat::screen::SeatTap;
+use crate::view::kit::kit_button;
 
 /// DOM id of the inline QR scanner panel inserted into `.ph-join-body`.
 const PANEL_ID: &str = "ph-qr-scanner";
@@ -113,9 +114,13 @@ fn build_panel(document: &Document) -> Result<Element, JsValue> {
     status.set_attribute("id", STATUS_ID)?;
     status.set_attribute("role", "status")?;
     append(&panel, &status)?;
-    let cancel = text_element(document, "button", "ph-btn ph-btn-secondary", "Cancel")?;
-    cancel.set_attribute("type", "button")?;
-    set_action(&cancel, &SeatTap::CancelScanQr.action())?;
+    let cancel = kit_button(
+        document,
+        "ph-btn ph-btn-secondary",
+        "Cancel",
+        Some(&SeatTap::CancelScanQr.action()),
+        false,
+    )?;
     append(&panel, &cancel)?;
     Ok(panel)
 }

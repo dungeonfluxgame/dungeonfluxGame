@@ -2,7 +2,7 @@
 
 use super::{
     ButtonKind, InputKind, TextField, button, button_named, checkbox, failed, page, remote,
-    text_field,
+    text_field, toggle_button,
 };
 use crate::{
     node::{Node, el},
@@ -160,16 +160,11 @@ fn token_controls(s: &TokensScreen) -> Node {
         "play_sessions:read",
         "funding:read",
     ] {
-        controls = controls.child(
-            el("button")
-                .attr("type", "button")
-                .attr(
-                    "aria-pressed",
-                    s.scopes.iter().any(|v| v == scope).to_string(),
-                )
-                .text(scope)
-                .on_click(Intent::Integration(I::ToggleScope(scope.to_owned()))),
-        );
+        controls = controls.child(toggle_button(
+            scope,
+            Intent::Integration(I::ToggleScope(scope.to_owned())),
+            s.scopes.iter().any(|v| v == scope),
+        ));
     }
     controls
         .child(action(
