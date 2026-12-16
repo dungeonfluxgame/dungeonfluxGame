@@ -58,9 +58,7 @@
     {
       "id": "gnome",
       "cantrips": [],
-      "not_in_play": [
-        "Gnomish Cunning: mental saving throw advantage"
-      ],
+      "not_in_play": [],
       "lineages": [
         {
           "group": "gnomish-lineage",

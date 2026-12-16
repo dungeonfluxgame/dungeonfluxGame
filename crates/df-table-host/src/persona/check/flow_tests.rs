@@ -799,6 +799,7 @@ fn dm_called_never_overrides_impossible_or_socially_unwilling_verdicts() {
             CheckReason::SociallyUnwilling,
             Feasibility::SociallyUnwilling,
         ),
+        (CheckReason::AlreadyChecked, Feasibility::Trivial),
     ] {
         let mut judged = no_roll();
         judged.verdict.reason = reason;

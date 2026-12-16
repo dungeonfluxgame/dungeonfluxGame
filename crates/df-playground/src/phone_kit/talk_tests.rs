@@ -66,7 +66,7 @@ fn cast_selection_tracks_room_and_explicitly_selected_members() {
         cast: vec![mara.clone(), dain.clone()],
         addressing: Some("Mara Voss".to_owned()),
         room_action: Some("pages:to-room".to_owned()),
-        thread: Vec::new(),
+        ..TalkPanel::default()
     };
     assert!(!panel.is_room_addressed());
     assert!(panel.is_member_addressed(&mara));
@@ -76,7 +76,7 @@ fn cast_selection_tracks_room_and_explicitly_selected_members() {
         cast: vec![dain],
         addressing: None,
         room_action: Some("pages:to-room".to_owned()),
-        thread: Vec::new(),
+        ..TalkPanel::default()
     };
     assert!(room.is_room_addressed());
     assert_eq!(room.addressing_text(), "Speaking to the room");
@@ -99,6 +99,7 @@ fn speaker_turns_carry_line_portrait_or_fall_back_to_cast_portrait() {
         addressing: None,
         room_action: None,
         thread: vec![hero_line, line("Mara Voss", BubbleTone::Npc, "Two barges.")],
+        ..TalkPanel::default()
     };
     let turns = panel.turns();
     assert_eq!(turns[0].portrait, Some("rylan.webp"));

@@ -83,7 +83,13 @@ pub struct Voice {
     speech: SpeechAvailability,
     personas: Vec<PersonaSummary>,
     chosen: Option<String>,
+    /// Display name of the last explicitly chosen recipient, kept so if they leave the scene
+    /// the composer can show `"<Name> has left — choose who to address."`.
+    chosen_name: Option<String>,
     note: Option<Note>,
+    /// True when `note` must stay visible until the player explicitly picks a new recipient
+    /// (for example after a departed-recipient rejection), rather than auto-expiring.
+    note_sticky: bool,
     /// Counts the notes shown, so a note is taken away only by the timer that was set for it.
     note_serial: u64,
     capture: Option<Capture>,
@@ -164,6 +170,12 @@ pub fn composer_inputs(app: &App) -> (ComposerView, String) {
             voice.chosen.as_deref(),
         )
     };
+    let chosen_missing = chosen
+        .filter(|id| !id.is_empty())
+        .is_some_and(|id| !targets.iter().any(|target| target.id == id));
+    let departed_note = chosen_missing
+        .then(|| Note::RecipientLeft(voice.chosen_name.clone().unwrap_or_default()));
+    let effective_note = voice.note.as_ref().or(departed_note.as_ref());
     let view = ComposerView::of(&ComposerInputs {
         state: voice.state,
         has_text: voice.has_text(),
@@ -173,7 +185,7 @@ pub fn composer_inputs(app: &App) -> (ComposerView, String) {
         chosen,
         elapsed_ms: voice.elapsed_ms,
         level_permille: voice.level_permille,
-        note: voice.note.as_ref(),
+        note: effective_note,
     });
     (view, voice.draft.clone())
 }
@@ -217,6 +229,16 @@ pub(super) fn talk_mic_pressed() {
 
 /// Brings the composer up to date with whom it may speak to: the scene's people changed.
 pub(super) fn refresh() {
+    if with_app(|app| app.seat_play.is_some()) {
+        let targets = super::pages::targets();
+        with_voice(|voice| {
+            if let Some(id) = voice.chosen.as_deref().filter(|id| !id.is_empty())
+                && let Some(target) = targets.iter().find(|target| target.id == id)
+            {
+                voice.chosen_name = Some(target.name.clone());
+            }
+        });
+    }
     sync();
 }
 
@@ -286,16 +308,26 @@ fn show_mic_note(note: Note) {
 
 /// Shows `note` under the box for a while.
 fn show_note(note: Note) {
+    show_note_with_persistence(note, false);
+}
+
+/// Shows `note` under the box; when `sticky` is true, it stays visible until the player picks a
+/// new recipient or clears/sends the draft.
+fn show_note_with_persistence(note: Note, sticky: bool) {
     let serial = with_voice(|voice| {
         voice.note_serial += 1;
         voice.note = Some(note);
+        voice.note_sticky = sticky;
         voice.note_serial
     });
     sync();
+    if sticky {
+        return;
+    }
     spawn_local(async move {
         TimeoutFuture::new(u32::try_from(COMPOSER_NOTE_MS).unwrap_or(u32::MAX)).await;
         let expired = with_voice(|voice| {
-            let expired = voice.note_serial == serial;
+            let expired = voice.note_serial == serial && !voice.note_sticky;
             if expired {
                 voice.note = None;
             }
@@ -343,9 +375,40 @@ pub fn on_action(action: &str) -> bool {
 }
 
 /// The person chose someone else to talk to with the composer's line (the Talk page keeps its own
-/// choice).
+/// choice). Picking a new recipient clears any sticky departed-recipient warning.
 pub fn select(id: String) {
-    with_voice(|voice| voice.chosen = Some(id));
+    let display_name = if id.is_empty() {
+        None
+    } else if with_app(|app| app.seat_play.is_some()) {
+        super::pages::targets()
+            .into_iter()
+            .find(|target| target.id == id)
+            .map(|target| target.name)
+    } else {
+        with_app(|app| {
+            let cast_names = match app.shown.as_deref() {
+                Some(Ok(fixture)) => fixture
+                    .tv
+                    .cast_layout()
+                    .map(|layout| cast(layout).into_iter().map(|member| member.name).collect())
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            targets_for(&cast_names, &app.voice.personas)
+                .into_iter()
+                .find(|target| target.id == id)
+                .map(|target| target.name)
+        })
+    };
+    with_voice(|voice| {
+        voice.chosen = Some(id);
+        voice.chosen_name = display_name;
+        if voice.note_sticky {
+            voice.note = None;
+            voice.note_sticky = false;
+            voice.note_serial += 1;
+        }
+    });
     sync();
 }
 
@@ -629,7 +692,9 @@ fn abandon(event: ComposerEvent) {
         voice.generation.bump();
         voice.elapsed_ms = 0;
         voice.level_permille = 0;
-        voice.note = None;
+        if !voice.note_sticky {
+            voice.note = None;
+        }
         Some((voice.capture_record.take(), voice.transcribe_record.take()))
     });
     if let Some((capture_record, transcribe_record)) = records {
@@ -650,6 +715,8 @@ fn clear_draft() {
         voice.draft.clear();
         voice.state = step(before, ComposerEvent::Edited, false);
         voice.note = None;
+        voice.note_sticky = false;
+        voice.note_serial += 1;
         if before.holds_microphone() && !voice.state.holds_microphone() {
             voice.capture = None;
             voice.generation.bump();
@@ -683,6 +750,8 @@ fn send() {
             return false;
         }
         voice.note = None;
+        voice.note_sticky = false;
+        voice.note_serial += 1;
         let asked = if character.is_empty() {
             "room"
         } else {
@@ -712,28 +781,30 @@ async fn say_as_seat(line: String, to: Option<String>) {
     match super::seat::say(&line, to, SayKind::Answer, None).await {
         Ok(()) => asked(),
         Err(error) => {
-            let why = match &error {
-                CallError::Refused(rejection) => {
-                    rejection.kind.map_or("refused", SeatErrorKind::key)
-                }
-                other => failure_key(other),
+            let (why, sticky) = match &error {
+                CallError::Refused(rejection) => (
+                    rejection.kind.map_or("refused", SeatErrorKind::key),
+                    rejection.kind == Some(SeatErrorKind::UnknownListener),
+                ),
+                other => (failure_key(other), false),
             };
-            ask_failed(why, Note::AskRefused(super::seat::player_words(&error)));
+            ask_failed(
+                why,
+                Note::AskRefused(super::seat::player_words(&error)),
+                sticky,
+            );
         }
     }
 }
 
 /// The draft was taken: the box empties and the composer is ready again.
 fn asked() {
-    let seated = with_app(|app| app.seat_play.is_some());
     let record = with_voice(|voice| {
         voice.draft.clear();
         voice.state = step(voice.state, ComposerEvent::Answered, false);
-        // A seat's Act line is put to someone only when they are picked with it: the next one
-        // starts at the room again.
-        if seated {
-            voice.chosen = None;
-        }
+        // Keep `voice.chosen` sticky across consecutive turns so 1-on-1 player <-> NPC dialogue
+        // stays locked onto that NPC until the player switches recipients or the NPC leaves
+        // (`composer.rs` already falls back cleanly if the chosen NPC leaves the room).
         voice.ask_record.take()
     });
     close_record(record, EndReason::Ended);
@@ -757,11 +828,12 @@ async fn ask(character: String, question: String) {
             ask_failed(
                 rejection.kind.map_or("refused", SpeechErrorKind::key),
                 Note::AskRefused(message),
+                false,
             );
         }
         Err(error) => {
             log_error(ErrorSource::Net, &error.to_string());
-            ask_failed(failure_key(&error), Note::AskUnreachable);
+            ask_failed(failure_key(&error), Note::AskUnreachable, false);
         }
     }
 }
@@ -776,14 +848,14 @@ fn failure_key<K>(error: &CallError<K>) -> &'static str {
 }
 
 /// The question was not taken (`why`, a closed word): the composer is ready again and shows `note`.
-fn ask_failed(why: &'static str, note: Note) {
+fn ask_failed(why: &'static str, note: Note, sticky: bool) {
     let record = with_voice(|voice| {
         voice.state = step(voice.state, ComposerEvent::AskFailed, voice.has_text());
         voice.ask_record.take()
     });
     close_record(record, EndReason::Failed);
     note_failure(ErrorSource::Net, "question", why);
-    show_note(note);
+    show_note_with_persistence(note, sticky);
 }
 
 /// Whether `event` happened in the composer's box.

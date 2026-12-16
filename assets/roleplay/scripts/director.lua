@@ -8,6 +8,9 @@ local pacing = require("pacing")
 local schedule = require("schedule")
 local ui = require("ui")
 local expressions = require("expressions")
+local prompts = require("prompts")
+local turn_policy = require("turn_policy")
+local journal_policy = require("journal_policy")
 
 local M = {}
 
@@ -184,6 +187,11 @@ M.compose_ui = ui.compose_ui
 --- Character expression & talking strip schedule (`assets/roleplay/scripts/expressions.lua`).
 M.plan_expressions = expressions.plan_expressions
 
+--- Hot-reloadable narrative craft, turn-loop, and journal policies.
+M.prompts = prompts
+M.evaluate_turn_policy = turn_policy.evaluate_turn_policy
+M.clue_policy = journal_policy.clue_policy
+
 --------------------------------------------------------------------------------
 -- Host API (`rp.*` + `rp.cmd.*`) Event Director
 --------------------------------------------------------------------------------
@@ -350,6 +358,7 @@ local function emit_stage_cast(loc_id, pov_id, party, npcs, active_set, active_s
             y_percent = fig.y_percent,
             scale = fig.scale,
             z_index = fig.z_index,
+            layer = fig.layer or "foreground",
         })
         keep_keys[#keep_keys + 1] = fig.actor_key
     end
@@ -770,6 +779,38 @@ function M.handle_event(event)
     else
         log_host("warn", "handle_event: unhandled event kind=" .. tostring(kind))
     end
+end
+
+--- 7. Dialogue routing & DM direction policy (hot-reloadable in Lua).
+--- Decides whether an incoming player line should use the fast direct-NPC path,
+--- ambiguous multi-NPC group direction, or full Storyteller narration.
+function M.decide_dialogue_routing(input)
+    input = type(input) == "table" and input or {}
+    local policy = config.dialogue_direction or {}
+    local is_admin = input.is_admin_override == true
+    local target = type(input.target_npc) == "string" and input.target_npc or ""
+    local npc_count = tonumber(input.present_npc_count) or 0
+
+    if is_admin then
+        return { mode = "admin_storyteller", suppress_dm = false, max_exchange_beats = 1 }
+    end
+    if target ~= "" and policy.direct_npc_fast_path ~= false then
+        return {
+            mode = "direct_npc_fast_path",
+            suppress_dm = policy.suppress_dm_narration_on_direct_npc ~= false,
+            clock_advance_minutes = policy.direct_npc_clock_advance_minutes or 1,
+            max_exchange_beats = 1,
+        }
+    end
+    local min_group = policy.ambiguous_group_min_npcs or 2
+    if target == "" and npc_count >= min_group then
+        return {
+            mode = "ambiguous_group_direction",
+            suppress_dm = false,
+            max_exchange_beats = policy.ambiguous_group_max_exchange_beats or 2,
+        }
+    end
+    return { mode = "storyteller_turn", suppress_dm = false, max_exchange_beats = 1 }
 end
 
 return M

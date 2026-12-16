@@ -619,15 +619,26 @@ impl CodexBackend {
 
     fn executable(&self) -> Result<PathBuf, BackendError> {
         if let Some(explicit) = &self.settings.executable {
-            return if explicit.is_absolute() && explicit.is_file() {
-                Ok(explicit.clone())
-            } else {
-                Err(BackendError::ExecutableNotAFile {
-                    path: explicit.clone(),
-                })
-            };
+            if explicit.is_absolute() && explicit.is_file() {
+                return Ok(explicit.clone());
+            }
+            if crate::text::codex_text::is_windows_store_codex_path(explicit)
+                && let Some(resolved) = crate::text::codex_text::resolve_windows_store_codex()
+                    .or_else(|| first_existing(&self.settings.path_directories))
+            {
+                return Ok(resolved);
+            }
+            return Err(BackendError::ExecutableNotAFile {
+                path: explicit.clone(),
+            });
         }
-        first_existing(&self.settings.path_directories).ok_or(BackendError::ExecutableNotOnPath)
+        first_existing(&self.settings.path_directories)
+            .or_else(|| {
+                (!self.settings.path_directories.is_empty())
+                    .then(crate::text::codex_text::resolve_windows_store_codex)
+                    .flatten()
+            })
+            .ok_or(BackendError::ExecutableNotOnPath)
     }
 
     fn signed_in_home(&self) -> Result<&Path, BackendError> {

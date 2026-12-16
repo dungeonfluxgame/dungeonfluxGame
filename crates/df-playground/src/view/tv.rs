@@ -861,6 +861,7 @@ pub fn build_part(
     part: Part,
     scene: &TvScene,
     controls: &Controls,
+    room_code: Option<&str>,
 ) -> Result<Option<Element>, JsValue> {
     sync_stage_frame_in_document(document);
     match part {
@@ -895,9 +896,9 @@ pub fn build_part(
             .map(|image| picture(document, "tv-card", image))
             .transpose(),
         Part::TvStoryboard => storyboard_layer(document, scene.storyboard.as_ref()),
-        Part::TvPanels => crate::view::overlays::panels(document, scene),
+        Part::TvPanels => crate::view::overlays::panels(document, scene, room_code),
         Part::TvStatus => status_banner(document, controls.status_for(&scene.status)),
-        Part::TvPills => crate::view::pills::build(document, scene),
+        Part::TvPills => crate::view::pills::build(document, scene, room_code),
         Part::TvCaption => caption(document, scene),
         Part::TvParty => party(document, scene),
         Part::TvClues => crate::view::clues::board(document, scene),

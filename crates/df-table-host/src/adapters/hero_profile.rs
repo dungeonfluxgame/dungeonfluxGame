@@ -66,6 +66,9 @@ pub struct HeroProfile {
     proficient_skills: BTreeSet<Skill>,
     /// The flat part of a skill's total beyond its ability modifier and proficiency bonus.
     adjustments: BTreeMap<Skill, i8>,
+    /// SRD 5.2.1 p. 85 (Gnomish Cunning): Advantage on Intelligence, Wisdom, and Charisma saving
+    /// throws.
+    mental_save_advantage: bool,
 }
 
 impl HeroProfile {
@@ -85,7 +88,25 @@ impl HeroProfile {
             proficiency_bonus,
             proficient_skills: proficient_skills.into_iter().collect(),
             adjustments: BTreeMap::new(),
+            mental_save_advantage: false,
         })
+    }
+
+    /// Marks whether this hero has Advantage on Intelligence, Wisdom, and Charisma saving throws
+    /// (Gnomish Cunning, SRD 5.2.1 p. 85).
+    #[must_use]
+    pub fn with_mental_save_advantage(mut self, enabled: bool) -> Self {
+        self.mental_save_advantage = enabled;
+        self
+    }
+
+    /// Whether this hero has species-granted Advantage on a saving throw of `ability`.
+    pub fn saving_throw_advantage(&self, ability: Ability) -> bool {
+        self.mental_save_advantage
+            && matches!(
+                ability,
+                Ability::Intelligence | Ability::Wisdom | Ability::Charisma
+            )
     }
 
     /// The profile checking each skill to the total `totals` gives it (a hero sheet's skill

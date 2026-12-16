@@ -511,6 +511,62 @@ fn is_lobby_host_management(tap: SeatTap) -> bool {
     )
 }
 
+/// Whether a lobby button belongs in the 30% dock overflow menu (`Switch hero`, `Add credits`,
+/// `Leave table`, and `Not ready` when a primary `Start the game` CTA occupies the 70% slot).
+fn is_lobby_overflow(tap: SeatTap, has_start_primary: bool) -> bool {
+    matches!(
+        tap,
+        SeatTap::SwitchHero | SeatTap::AskContributePool | SeatTap::AskLeave
+    ) || (has_start_primary
+        && matches!(tap, SeatTap::Act(crate::seat::wire::LobbyStep::Unready)))
+}
+
+/// Builds the 30% lobby overflow `<details>` menu (`Switch hero`, `Add credits`, and danger-red
+/// `Leave table` which opens the confirmation modal).
+fn lobby_overflow_menu(
+    document: &Document,
+    items: &[&JoinButton],
+) -> Result<Element, JsValue> {
+    let details = element(document, "details", "ph-dock-overflow")?;
+    let summary = text_element(document, "summary", "ph-dock-overflow-trigger", "Options")?;
+    summary.set_attribute("aria-label", "More lobby options")?;
+    append(&details, &summary)?;
+    let menu = element(document, "div", "ph-dock-overflow-menu")?;
+    menu.set_attribute("role", "menu")?;
+    let (danger, normal): (Vec<&JoinButton>, Vec<&JoinButton>) = items
+        .iter()
+        .copied()
+        .partition(|spec| matches!(spec.tap, SeatTap::AskLeave));
+    for spec in &normal {
+        let label = match spec.tap {
+            SeatTap::AskContributePool => "Add credits",
+            _ => spec.label.as_str(),
+        };
+        let item = text_element(document, "button", "ph-dock-menu-item", label)?;
+        item.set_attribute("type", "button")?;
+        item.set_attribute("role", "menuitem")?;
+        set_action(&item, &spec.tap.action())?;
+        append(&menu, &item)?;
+    }
+    if !normal.is_empty() && !danger.is_empty() {
+        append(&menu, &element(document, "div", "ph-dock-menu-sep")?)?;
+    }
+    for spec in &danger {
+        let item = text_element(
+            document,
+            "button",
+            "ph-dock-menu-item ph-dock-menu-danger",
+            "Leave table",
+        )?;
+        item.set_attribute("type", "button")?;
+        item.set_attribute("role", "menuitem")?;
+        set_action(&item, &spec.tap.action())?;
+        append(&menu, &item)?;
+    }
+    append(&details, &menu)?;
+    Ok(details)
+}
+
 /// One join screen, in the kit's regions (`phone_kit::draw::regions`).
 pub fn build(document: &Document, screen: &JoinScreen) -> Result<Element, JsValue> {
     let body_el = body(document, screen)?;
@@ -518,11 +574,12 @@ pub fn build(document: &Document, screen: &JoinScreen) -> Result<Element, JsValu
         .buttons
         .iter()
         .partition(|spec| screen.showcase.is_some() && is_lobby_host_management(spec.tap));
-    // Never place destructive "Leave the table" as a full-width primary-sized button 8px above
-    // "I'm ready" in the lobby dock: render it as a subtle danger link inside the scrollable body.
-    let (leave_buttons, dock_buttons): (Vec<&JoinButton>, Vec<&JoinButton>) = rest_buttons
+    let has_start_primary = rest_buttons
+        .iter()
+        .any(|spec| matches!(spec.tap, SeatTap::Act(crate::seat::wire::LobbyStep::Start)));
+    let (overflow_buttons, dock_buttons): (Vec<&JoinButton>, Vec<&JoinButton>) = rest_buttons
         .into_iter()
-        .partition(|spec| screen.showcase.is_some() && matches!(spec.tap, SeatTap::AskLeave));
+        .partition(|spec| screen.showcase.is_some() && is_lobby_overflow(spec.tap, has_start_primary));
     if !host_buttons.is_empty() {
         let drawer = element(document, "details", "ph-lobby-host-drawer")?;
         append(
@@ -541,15 +598,17 @@ pub fn build(document: &Document, screen: &JoinScreen) -> Result<Element, JsValu
         append(&drawer, &grid)?;
         append(&body_el, &drawer)?;
     }
-    for spec in leave_buttons {
-        let link = text_element(document, "button", "ph-lobby-leave-link", &spec.label)?;
-        link.set_attribute("type", "button")?;
-        set_action(&link, &spec.tap.action())?;
-        append(&body_el, &link)?;
-    }
-    let dock = element(document, "div", "ph-dock ph-join-dock")?;
+    let dock_class = if screen.showcase.is_some() && !overflow_buttons.is_empty() {
+        "ph-dock ph-join-dock ph-dock-lobby-split"
+    } else {
+        "ph-dock ph-join-dock"
+    };
+    let dock = element(document, "div", dock_class)?;
     for spec in dock_buttons {
         append(&dock, &button(document, spec)?)?;
+    }
+    if !overflow_buttons.is_empty() {
+        append(&dock, &lobby_overflow_menu(document, &overflow_buttons)?)?;
     }
     // When the hero showcase card is shown, it already displays the Ready / Not ready pill.
     let top_status = if screen.showcase.is_some() {

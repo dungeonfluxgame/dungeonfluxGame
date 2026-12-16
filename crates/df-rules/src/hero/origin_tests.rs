@@ -281,7 +281,7 @@ fn each_species_sheet_words_its_level_one_traits_as_the_srd_does_or_says_it_is_n
     assert!(not_in_play(&human, "Resourceful"));
     let rock = of("gnome", &["rock-gnome"]);
     assert!(said(&rock, "gnomish_cunning").contains("Intelligence, Wisdom and Charisma"));
-    assert!(not_in_play(&rock, "Gnomish Cunning"));
+    assert!(!not_in_play(&rock, "Gnomish Cunning"));
     // A Forest Gnome has Speak with Animals always prepared and cast it a Proficiency Bonus number
     // of times a Long Rest with no slot (p. 85).
     let forest = of("gnome", &["forest-gnome"]);

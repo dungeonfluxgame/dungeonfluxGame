@@ -320,6 +320,13 @@ impl CombatantSpec {
             .map(|species| self.species_options.combat_traits(species))
     }
 
+    /// Whether this combatant has species-granted Advantage on a saving throw of `ability`
+    /// (SRD 5.2.1 p. 85: Gnomish Cunning grants Advantage on INT, WIS, and CHA saving throws).
+    pub fn has_saving_throw_advantage(&self, ability: crate::roll::Ability) -> bool {
+        self.species_traits()
+            .is_some_and(|traits| traits.has_saving_throw_advantage(ability))
+    }
+
     pub fn darkvision_ft(&self) -> Option<u16> {
         if self.kind == CreatureKind::Hero {
             self.species_traits()?.darkvision_ft
@@ -981,6 +988,48 @@ impl Battle {
     }
     pub fn initiative_order(&self) -> &[u32] {
         &self.order
+    }
+
+    /// Whether `actor_id` can perform the Alert feat's Initiative Swap (SRD 5.2.1 p. 83/87) with
+    /// willing ally `ally_id`: immediately after rolling initiative (round 1, before turns
+    /// advance), both combatants on the same side, distinct, and neither Incapacitated.
+    pub fn can_swap_initiative(&self, actor_id: u32, ally_id: u32) -> bool {
+        if actor_id == ally_id || self.round != 1 || self.active != 0 {
+            return false;
+        }
+        let (Ok(actor), Ok(ally)) = (self.actor(actor_id), self.actor(ally_id)) else {
+            return false;
+        };
+        actor.side() == ally.side()
+            && !actor.health.incapacitated()
+            && !ally.health.incapacitated()
+    }
+
+    /// Swaps the initiative order positions (and committed initiative totals, if recorded) of
+    /// `actor_id` and willing ally `ally_id` under the Alert feat (SRD 5.2.1 p. 83/87).
+    pub fn swap_initiative(&mut self, actor_id: u32, ally_id: u32) -> Result<(), RuleError> {
+        if !self.can_swap_initiative(actor_id, ally_id) {
+            return Err(RuleError::InvalidTarget);
+        }
+        let pos_a = self
+            .order
+            .iter()
+            .position(|&id| id == actor_id)
+            .ok_or(RuleError::UnknownActor)?;
+        let pos_b = self
+            .order
+            .iter()
+            .position(|&id| id == ally_id)
+            .ok_or(RuleError::UnknownActor)?;
+        self.order.swap(pos_a, pos_b);
+        if let (Some(init_a), Some(init_b)) = (
+            self.initiatives.get(&actor_id).copied(),
+            self.initiatives.get(&ally_id).copied(),
+        ) {
+            self.initiatives.insert(actor_id, init_b);
+            self.initiatives.insert(ally_id, init_a);
+        }
+        Ok(())
     }
     /// The kept Initiative d20 face and the modifier added to it, whose sum ordered the turns
     /// (SRD 5.2.1 p. 13); none when this snapshot revision carries no committed totals.

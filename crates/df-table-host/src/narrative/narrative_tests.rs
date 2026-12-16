@@ -1588,6 +1588,7 @@ async fn anchored_npc_speech_uses_sam3_bubble_and_clears_narration_box() {
         emotion_shift: None,
         npc_knows: Vec::new(),
         addressed_npc: None,
+        private_to_acting_hero: false,
     };
     let region_match = slot.find_speaker_region(&npc.speaker);
     assert!(region_match.is_some());
@@ -1635,6 +1636,7 @@ fn arrival_beat_instructions_and_unrequested_arrival_npc_deferral() {
         emotion_shift: None,
         npc_knows: Vec::new(),
         addressed_npc: None,
+        private_to_acting_hero: false,
     };
 
     // Unrequested NPC speech on voluntary location transition while new plate renders -> deferred.
@@ -2339,6 +2341,7 @@ fn npc_epistemic_facts_strictly_exclude_other_places_and_private_hero_details() 
         emotion_shift: None,
         npc_knows: Vec::new(),
         addressed_npc: None,
+        private_to_acting_hero: false,
     };
 
     let (facts, witnessed_count) = build_npc_epistemic_facts(&NpcEpistemicContext {
@@ -3780,6 +3783,7 @@ fn npc_epistemic_facts_include_legitimate_knowledge_and_leads_while_blocking_sec
                 .to_owned(),
         ],
         addressed_npc: None,
+        private_to_acting_hero: false,
     };
 
     let (facts, _count) = build_npc_epistemic_facts(&NpcEpistemicContext {
@@ -3984,6 +3988,7 @@ fn npc_dialogue_schema_and_exchange_target_validation_for_alpha_114() {
         emotion_shift: None,
         npc_knows: Vec::new(),
         addressed_npc: Some("Darren".to_owned()),
+        private_to_acting_hero: false,
     };
     let (facts, _) = build_npc_epistemic_facts(&NpcEpistemicContext {
         npc: &corin_speech,
@@ -5071,6 +5076,7 @@ async fn alpha_127_plate_swap_and_speaker_switch_clear_orphaned_hero3_bubble() {
         emotion_shift: None,
         npc_knows: Vec::new(),
         addressed_npc: None,
+        private_to_acting_hero: false,
     };
     let npc_match = slot.find_speaker_region(&npc.speaker);
     assert!(npc_match.is_some());
@@ -5302,6 +5308,7 @@ async fn alpha_133_female_hero_emits_she_her_in_turn_and_npc_epistemic_facts() {
         hero_visual_conditions: std::collections::BTreeMap::new(),
         npc_visual_conditions: std::collections::BTreeMap::new(),
         npc_voice_aliases: std::collections::BTreeMap::new(),
+        active_timed_spells: Vec::new(),
     };
     let constraints = SessionZeroConstraints::default();
     let action = IncomingAction {
@@ -5309,6 +5316,7 @@ async fn alpha_133_female_hero_emits_she_her_in_turn_and_npc_epistemic_facts() {
         kind: "talk",
         text: "Good evening, innkeeper.".to_owned(),
         target: Some("Bram".to_owned()),
+        travel_place_id: None,
     };
     let turn_facts = build_turn_facts(
         &loop_state,
@@ -5338,6 +5346,7 @@ async fn alpha_133_female_hero_emits_she_her_in_turn_and_npc_epistemic_facts() {
         emotion_shift: None,
         npc_knows: Vec::new(),
         addressed_npc: None,
+        private_to_acting_hero: false,
     };
     let (npc_facts, _) = build_npc_epistemic_facts(&NpcEpistemicContext {
         npc: &npc,
@@ -6244,6 +6253,7 @@ async fn alpha_144_and_145_npc_rename_reconciles_state_atlas_voice_alias_and_sam
         hero_visual_conditions: std::collections::BTreeMap::new(),
         npc_visual_conditions: std::collections::BTreeMap::new(),
         npc_voice_aliases: std::collections::BTreeMap::new(),
+        active_timed_spells: Vec::new(),
     };
 
     turn_loop::reconcile_npc_renames(&app, &mut state, &slot, &parsed.scene_npcs);
@@ -6371,6 +6381,7 @@ fn alpha_141_persistent_visual_conditions_update_clear_and_inject_into_plate_pro
         hero_visual_conditions: std::collections::BTreeMap::new(),
         npc_visual_conditions: std::collections::BTreeMap::new(),
         npc_voice_aliases: std::collections::BTreeMap::new(),
+        active_timed_spells: Vec::new(),
     };
 
     turn_loop::apply_visual_condition_updates(
@@ -6762,6 +6773,7 @@ async fn alpha_163_active_battle_suppresses_turn_and_clock_scene_plate_renders()
         hero_visual_conditions: std::collections::BTreeMap::new(),
         npc_visual_conditions: std::collections::BTreeMap::new(),
         npc_voice_aliases: std::collections::BTreeMap::new(),
+        active_timed_spells: Vec::new(),
     };
     let turn_json = json!({
         "narration": "Steel clashes beneath the nave arches.",
@@ -6821,6 +6833,10 @@ async fn alpha_163_active_battle_suppresses_turn_and_clock_scene_plate_renders()
             player_speaking_region: None,
             plate_slot: &slot,
             npc_followup: &npc_followup,
+            speculative_npc_reply: Vec::new(),
+            turn_started: std::time::Instant::now(),
+            fast_path: false,
+            gm_escalation: turn_loop::GmAdjudicationNeeded::None,
             cancel_rx: &mut cancel_rx,
         },
     )
@@ -6896,6 +6912,7 @@ async fn alpha_166_plate_swap_preserves_active_speaking_npc_and_clears_stale() {
         emotion_shift: None,
         npc_knows: Vec::new(),
         addressed_npc: None,
+        private_to_acting_hero: false,
     };
     let npc_match = slot.find_speaker_region(&npc.speaker);
     present_npc_speech(&app, &npc, None, None, npc_match).await;
@@ -7103,6 +7120,7 @@ fn alpha_158_turn_schema_has_magic_action_and_facts_surface_hero_magic() {
         hero_visual_conditions: std::collections::BTreeMap::new(),
         npc_visual_conditions: std::collections::BTreeMap::new(),
         npc_voice_aliases: std::collections::BTreeMap::new(),
+        active_timed_spells: Vec::new(),
     };
     let constraints = SessionZeroConstraints::default();
     let action = IncomingAction {
@@ -7110,6 +7128,7 @@ fn alpha_158_turn_schema_has_magic_action_and_facts_surface_hero_magic() {
         kind: "answer",
         text: "I cast Cure Wounds on myself.".to_owned(),
         target: None,
+        travel_place_id: None,
     };
     let facts = build_turn_facts(
         &state,
@@ -7644,6 +7663,7 @@ async fn env_var_max_exchange_beats_above_three_and_stall_turns_world_move_on_ze
         hero_visual_conditions: BTreeMap::new(),
         npc_visual_conditions: BTreeMap::new(),
         npc_voice_aliases: BTreeMap::new(),
+        active_timed_spells: Vec::new(),
     };
     let zero_min_turn = parse_turn_response(
         &json!({

@@ -1709,9 +1709,19 @@ pub(super) fn check_audio(pcm: &[u8]) -> Result<u64, SpeechError> {
     Ok(audio_ms)
 }
 
-/// That `text` is a line a voice takes.
+/// That `text` is a line a voice takes (rejects blank or tag-only strings before calling TTS).
 pub(super) fn check_text(text: &str) -> Result<(), SpeechError> {
-    if text.trim().is_empty() {
+    let mut stripped = String::with_capacity(text.len());
+    let mut depth = 0usize;
+    for ch in text.chars() {
+        match ch {
+            '[' => depth += 1,
+            ']' if depth > 0 => depth -= 1,
+            _ if depth == 0 => stripped.push(ch),
+            _ => {}
+        }
+    }
+    if stripped.trim().is_empty() {
         return Err(SpeechError::TextBlank);
     }
     let characters = text.chars().count();

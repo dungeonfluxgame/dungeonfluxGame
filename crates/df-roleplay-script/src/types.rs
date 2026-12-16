@@ -88,6 +88,12 @@ pub struct StageActorInput {
     pub ready_emotions: Vec<String>,
     pub has_talking_frames: bool,
     pub fallback_picture: Option<String>,
+    /// Depth layer (`"foreground"` | `"background"`).
+    #[serde(default)]
+    pub layer: String,
+    /// Physical damage state (`"none"` | `"light"` | `"heavy"`).
+    #[serde(default)]
+    pub damage_state: String,
 }
 
 /// Inputs passed to `director.compose_storybook_stage`.
@@ -114,6 +120,9 @@ pub struct StageFigureOutput {
     pub y_percent: f32,
     pub scale: f32,
     pub z_index: u16,
+    /// Depth layer (`"foreground"` | `"background"`).
+    #[serde(default)]
+    pub layer: String,
 }
 
 /// Composed stage output returned by `director.compose_storybook_stage`.
@@ -277,6 +286,12 @@ pub struct RoleplayActorView {
     pub ready_emotions: Vec<String>,
     pub has_talking_frames: bool,
     pub fallback_picture: Option<String>,
+    /// Depth layer (`"foreground"` | `"background"`).
+    #[serde(default)]
+    pub layer: String,
+    /// Physical damage state (`"none"` | `"light"` | `"heavy"`).
+    #[serde(default)]
+    pub damage_state: String,
     /// Maps pose/mood keys (for example `"talking"` or `"joy"`) to ordered frame media paths so
     /// `rp.pose(actor_key, mood, speaking, beat)` resolves deterministically with zero disk I/O.
     pub pose_map: BTreeMap<String, Vec<String>>,
@@ -334,6 +349,9 @@ pub enum RoleplayCommand {
         y_percent: f32,
         scale: f32,
         z_index: u16,
+        /// Depth layer (`"foreground"` | `"background"`).
+        #[serde(default)]
+        layer: String,
     },
     ClearStaleFigures {
         keep_actor_keys: Vec<String>,
@@ -399,4 +417,106 @@ pub struct ExpressionSlotPlan {
 #[serde(default)]
 pub struct ExpressionSchedulePlan {
     pub slots: Vec<ExpressionSlotPlan>,
+}
+
+/// Context passed to `assets/roleplay/scripts/prompts.lua` policy builders.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PromptPolicyInput {
+    pub location_id: String,
+    pub location_name: String,
+    pub lighting_band: String,
+    pub weather: String,
+    pub is_indoor: bool,
+    pub is_admin: bool,
+    pub music_mood: String,
+    pub active_speaker: Option<String>,
+    pub departed_npcs: Vec<String>,
+    pub is_continuing_beat: bool,
+}
+
+/// Aggregated prompt craft, scene-plate, and escalation directives returned by
+/// `assets/roleplay/scripts/prompts.lua`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PromptPolicyOutput {
+    pub storyteller_addendum: String,
+    pub npc_dialogue_addendum: String,
+    pub scene_plate_direction: String,
+    pub scene_plate_avoid_terms: Vec<String>,
+    pub exchange_escalation_directive: String,
+}
+
+/// Context passed to `turn_policy.evaluate_turn_policy` in `assets/roleplay/scripts/turn_policy.lua`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TurnPolicyInput {
+    pub has_roll: bool,
+    pub music_mood: String,
+    pub speech_playing: bool,
+    pub is_admin: bool,
+    pub is_escalated: bool,
+    pub has_world_move: bool,
+    pub has_fact_deltas: bool,
+    pub has_lead_update: bool,
+    pub has_room_changes: bool,
+    pub location_changed: bool,
+    pub is_composition: bool,
+    pub speaker_was_in_departure_scene: bool,
+    pub has_substantive_beat: bool,
+    pub card_history_window: Option<usize>,
+}
+
+/// Turn-loop, exchange pacing, settle-delay, and roll-UX decisions returned by
+/// `turn_policy.evaluate_turn_policy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TurnPolicyOutput {
+    pub max_exchange_beats: usize,
+    pub pre_unlock_exchange_beats: bool,
+    pub post_roll_settle_delay_ms: u64,
+    pub allow_suppress_dm_narration: bool,
+    pub preserve_travel_speech: bool,
+    pub card_history_window: usize,
+    pub turn_watchdog_timeout_secs: u64,
+    pub roll_needs_intent_template: String,
+}
+
+impl Default for TurnPolicyOutput {
+    fn default() -> Self {
+        Self {
+            max_exchange_beats: 3,
+            pre_unlock_exchange_beats: true,
+            post_roll_settle_delay_ms: 1_200,
+            allow_suppress_dm_narration: true,
+            preserve_travel_speech: false,
+            card_history_window: 15,
+            turn_watchdog_timeout_secs: 120,
+            roll_needs_intent_template: "Say what you're trying to learn or do in Act first (or include what you're checking), and the Storyteller will call for the {check}.".to_owned(),
+        }
+    }
+}
+
+/// Clue normalization, deduplication, and lead-bridging policy returned by
+/// `journal_policy.clue_policy`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JournalPolicyOutput {
+    pub max_clue_chars: usize,
+    pub dedup_token_overlap_ratio: f64,
+    pub keep_distinct_documents_separate: bool,
+    pub bridge_open_clues_to_leads: bool,
+    pub multi_hop_via_prefix: String,
+}
+
+impl Default for JournalPolicyOutput {
+    fn default() -> Self {
+        Self {
+            max_clue_chars: 480,
+            dedup_token_overlap_ratio: 0.75,
+            keep_distinct_documents_separate: true,
+            bridge_open_clues_to_leads: true,
+            multi_hop_via_prefix: "Via ".to_owned(),
+        }
+    }
 }

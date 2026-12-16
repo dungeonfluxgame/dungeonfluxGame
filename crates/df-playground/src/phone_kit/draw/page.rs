@@ -19,7 +19,7 @@ use crate::phone_kit::page::{
 use crate::phone_kit::shell::{ButtonSpec, EmptyState, Pill, PillTone};
 use crate::speaker_card::PortraitCrop;
 use crate::style::css_color;
-use crate::view::icons::{Icon, icon};
+use crate::view::icons::{Icon, icon, species_portrait};
 use crate::view::kit::{glyph as overlay_glyph, photo};
 
 const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
@@ -41,6 +41,10 @@ fn art(
     let frame = element(document, "span", class)?;
     if let Some(image) = photo(document, "ph-art-image", media, name)? {
         append(&frame, &image)?;
+    } else if class == "ph-pcard-art"
+        && let Some(portrait) = species_portrait(document, name, "ph-art-portrait")?
+    {
+        append(&frame, &portrait)?;
     } else if let Some(drawing) = drawing {
         append(&frame, &overlay_glyph(document, drawing, "ph-art-glyph")?)?;
     } else {

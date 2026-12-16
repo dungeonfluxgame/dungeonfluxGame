@@ -168,6 +168,80 @@ const ROLEPLAY_LUA_STATUS_PATH: &str = "/dev/roleplay/lua/status";
 const ROLEPLAY_LUA_RELOAD_PATH: &str = "/dev/roleplay/lua/reload";
 const ROLEPLAY_LUA_UI_PATH: &str = "/dev/roleplay/lua/ui";
 const ROLEPLAY_LUA_UI_CRUD_PATH: &str = "/dev/roleplay/lua/ui/crud";
+const NARRATIVE_TOWN_PATH: &str = "/dev/narrative/town";
+const NARRATIVE_TOWN_GENERATE_PATH: &str = "/dev/narrative/town/generate";
+
+/// Returns the live DM-only town roster (locations, NPCs, activities, stay windows, and ticking
+/// 1h-per-10m world clock). The clock only ticks when `world_clock_phase == "running"`.
+async fn narrative_town_roster(State(state): State<Arc<AppState>>) -> Response {
+    let _ = state.narrative().tick_world_clock_realtime();
+    let phase = state.narrative().world_clock_phase().key();
+    let mut roster = state
+        .narrative()
+        .spine_snapshot()
+        .build_town_roster_dm_only_json();
+    if let Some(obj) = roster.as_object_mut() {
+        obj.insert(
+            "world_clock_phase".to_owned(),
+            serde_json::Value::String(phase.to_owned()),
+        );
+    }
+    Json(roster).into_response()
+}
+
+/// Generates (or refreshes) the living town dossier (sub-locations + temporal NPC schedules with
+/// activities and dwell durations) for the active location — strictly gated to active roleplay
+/// (`world_clock_phase == Running`), never on the Start screen or Session Lobby.
+async fn narrative_town_generate(State(state): State<Arc<AppState>>) -> Response {
+    if !state.narrative().world_clock_phase().is_running() {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "adventure_not_started",
+                "world_clock_phase": state.narrative().world_clock_phase().key(),
+            })),
+        )
+            .into_response();
+    }
+    let _ = state.narrative().tick_world_clock_realtime();
+    let (place_id, place_name) = state
+        .narrative()
+        .atlas_snapshot()
+        .and_then(|atlas| {
+            atlas
+                .current_node()
+                .map(|node| (node.id.clone(), node.name.clone()))
+        })
+        .unwrap_or_else(|| {
+            let spine = state.narrative().spine_snapshot();
+            let fallback_name = spine
+                .action_chronicle
+                .last()
+                .map(|a| a.place_name.clone())
+                .filter(|n| !n.trim().is_empty())
+                .or_else(|| {
+                    spine
+                        .characters
+                        .npcs
+                        .first()
+                        .map(|n| n.last_seen_place_name.clone())
+                        .filter(|n| !n.trim().is_empty())
+                })
+                .unwrap_or_else(|| "Current Town".to_owned());
+            let fallback_id = fallback_name
+                .to_ascii_lowercase()
+                .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+            (fallback_id, fallback_name)
+        });
+    match crate::narrative::generate_location_town_dossier(&state, &place_id, &place_name).await {
+        Ok(roster) => Json(roster).into_response(),
+        Err(error) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
+    }
+}
 
 /// Live health and hot-reload status of the server-side roleplay Lua director runtime.
 async fn roleplay_lua_status(State(state): State<Arc<AppState>>) -> Response {
@@ -380,6 +454,8 @@ pub fn router_with_playground(state: Arc<AppState>, dev_playground: bool) -> Rou
         .route(ROLEPLAY_LUA_RELOAD_PATH, post(roleplay_lua_reload))
         .route(ROLEPLAY_LUA_UI_PATH, get(crate::player::play_ui_lua))
         .route(ROLEPLAY_LUA_UI_CRUD_PATH, post(roleplay_lua_ui_crud))
+        .route(NARRATIVE_TOWN_PATH, get(narrative_town_roster))
+        .route(NARRATIVE_TOWN_GENERATE_PATH, post(narrative_town_generate))
         .route(
             crate::player::PLAY_UI_LUA_PATH,
             get(crate::player::play_ui_lua),

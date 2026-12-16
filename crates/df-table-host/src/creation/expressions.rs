@@ -13,7 +13,8 @@
 //! [`df_content::persona::emotion::DEFAULT_EMOTIONS`] plus `"talking"`. Every image generation
 //! call flows through the shared metered [`ImageGenerator`] (`SessionSpendLedger` + dev safety).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -58,6 +59,12 @@ const MAX_ACTOR_KEY_LEN: usize = 64;
 
 /// Dedicated speaking-variation strip key (3 talking poses).
 pub const EXPRESSION_TALKING_KEY: &str = "talking";
+
+/// On-demand light-damage strip key (3 bruised/scuffed full-body poses, generated lazily).
+pub const EXPRESSION_DAMAGE_LIGHT_KEY: &str = "damage_light";
+
+/// On-demand heavy-damage strip key (3 heavily battered full-body poses, generated lazily).
+pub const EXPRESSION_DAMAGE_HEAVY_KEY: &str = "damage_heavy";
 
 /// Tier 1 expression keys generated immediately post-lock (high priority).
 pub const TIER_1_KEYS: [&str; 6] = [
@@ -280,6 +287,40 @@ pub fn variation_cues_for(key: &str) -> [&'static str; STRIP_VARIATIONS] {
             concat!(
                 "begrudging tense expression with watchful sidelong stare, ",
                 "weight shifted back on one heel, rigid shoulders"
+            ),
+        ],
+        "damage_light" => [
+            concat!(
+                "visibly bruised cheek and split lip, scuffed ruffled clothing, ",
+                "nursing jaw with one hand in a wary wincing stance, ",
+                "keeping the exact same locked face and outfit from the reference sheet"
+            ),
+            concat!(
+                "fresh facial bruise and disheveled collar, scuffed dusty sleeves, ",
+                "one hand clutching sore ribs while leaning slightly back in guarded discomfort, ",
+                "keeping the exact same locked face and outfit from the reference sheet"
+            ),
+            concat!(
+                "wincing grimace with bruised cheekbone and grazed brow, rumpled scuffed attire, ",
+                "braced wary posture with shoulders hunched defensively, ",
+                "keeping the exact same locked face and outfit from the reference sheet"
+            ),
+        ],
+        "damage_heavy" => [
+            concat!(
+                "heavily battered with bruised swollen face, torn and blood-smudged clothing, ",
+                "staggering off-balance stance clutching a painful side wound with one arm, ",
+                "keeping the exact same locked face and outfit from the reference sheet"
+            ),
+            concat!(
+                "severely roughed-up with darkened eye, split lip, ripped scuffed garments, ",
+                "hunched defensive stance shielding battered ribs with one hand raised weakly, ",
+                "keeping the exact same locked face and outfit from the reference sheet"
+            ),
+            concat!(
+                "exhausted badly bruised expression with disheveled hair and torn blood-smudged attire, ",
+                "knees bent in a staggering wounded crouch bracing against pain, ",
+                "keeping the exact same locked face and outfit from the reference sheet"
             ),
         ],
         _ => [
@@ -747,6 +788,422 @@ impl HeroExpressionPipeline {
         .await
     }
 
+    /// Non-blocking conjuration pipeline for an NPC newly spawned into a live roleplay scene.
+    ///
+    /// Timing contract:
+    /// 1. Only runs while `world_clock_phase().is_running()` (never on Start screen or Lobby).
+    /// 2. Deduplicated per `actor_key` so rapid turn updates never double-spawn image jobs.
+    /// 3. Generates a full-body reference sheet (`ref-<actor_key>.png`) first if missing.
+    /// 4. Immediately generates the **scene-matched `priority_mood`** strip first, slices it with
+    ///    `#00FF00` chroma-key despill, and hot-swaps `sb_<actor_key>` on the live canvas so the
+    ///    bouncing fire-spirit wisp transforms directly into the NPC's scene-appropriate pose.
+    /// 5. Continues generating the remaining Tier-1 core moods in the background.
+    pub async fn trigger_for_npc_in_scene(
+        self: &Arc<Self>,
+        app: &Arc<AppState>,
+        actor_key: String,
+        display_name: String,
+        visual_brief: String,
+        priority_mood: String,
+    ) -> ExpressionTriggerOutcome {
+        if !is_valid_actor_key(&actor_key) {
+            return ExpressionTriggerOutcome::InvalidActorKey;
+        }
+        if !self.is_enabled() || !app.narrative().world_clock_phase().is_running() {
+            return ExpressionTriggerOutcome::Disabled;
+        }
+
+        let revision = format!("npc-v1:{}", actor_key);
+        let players_dir = app.players_dir().to_path_buf();
+        let mood_static = canonical_mood_key(&priority_mood);
+        let check_key = actor_key.clone();
+        let already_ready = tokio::task::spawn_blocking(move || {
+            load_expression_manifest(&players_dir, &check_key)
+                .is_some_and(|m| m.is_set_ready(mood_static) && m.tier1_complete)
+        })
+        .await
+        .unwrap_or(false);
+        if already_ready {
+            return ExpressionTriggerOutcome::AlreadyReady;
+        }
+
+        let mut guard = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(existing) = guard.get(&actor_key)
+            && !existing.task.is_finished()
+        {
+            return ExpressionTriggerOutcome::AlreadyInFlight;
+        }
+
+        let pipeline = Arc::clone(self);
+        let task_app = Arc::clone(app);
+        let task_key = actor_key.clone();
+        let task_rev = revision.clone();
+        let task = tokio::spawn(async move {
+            pipeline
+                .execute_npc_in_scene(
+                    &task_app,
+                    task_key,
+                    display_name,
+                    visual_brief,
+                    mood_static,
+                    task_rev,
+                )
+                .await;
+        });
+        guard.insert(
+            actor_key,
+            InFlightExpressionJob {
+                portrait_revision: revision,
+                tier1_only: true,
+                task,
+            },
+        );
+        ExpressionTriggerOutcome::Spawned
+    }
+
+    async fn execute_npc_in_scene(
+        &self,
+        app: &Arc<AppState>,
+        actor_key: String,
+        display_name: String,
+        visual_brief: String,
+        priority_mood: &'static str,
+        portrait_revision: String,
+    ) {
+        let started = Instant::now();
+        let players_dir = app.players_dir().to_path_buf();
+        let media_dir = media_directory(app.playground().files());
+        let character_summary = if visual_brief.trim().is_empty() {
+            format!("{display_name}, grounded tabletop fantasy townsfolk character")
+        } else {
+            format!("{display_name}: {}", visual_brief.trim())
+        };
+
+        let mut manifest = load_or_init_manifest(
+            players_dir.clone(),
+            actor_key.clone(),
+            portrait_revision,
+        )
+        .await;
+        save_manifest_async(players_dir.clone(), manifest.clone()).await;
+
+        app.record_line_and_echo(format!(
+            "NPC_CONJURE started actor={actor_key} mood={priority_mood} name={display_name:?}"
+        ));
+        set_npc_building_badge(app, true, Some(&display_name));
+
+        // Step 1: Ensure full-body NPC reference sheet exists.
+        let ref_base = format!("ref-{actor_key}");
+        let ref_file = format!("{ref_base}.png");
+        let ref_path = media_dir.join(&ref_file);
+        let ref_names = if ref_path.is_file() {
+            vec![ref_file]
+        } else {
+            let ref_prompt = format!(
+                "Full-body front-facing tabletop fantasy character reference portrait of \
+                 {character_summary}. Standing upright head-to-toe with both boots fully visible, \
+                 neutral poised expression, cohesive painterly dark-fantasy realism illustration \
+                 style with natural realistic anatomical proportions (never chibi, cartoon, or \
+                 bobblehead head exaggeration, even for gnomes, halflings, or small folk), \
+                 isolated on a pure flat solid bright chroma-key green screen (#00FF00) background, \
+                 no scenery, no props, no text."
+            );
+            let ref_req = ImageRequest::new(
+                &ref_prompt,
+                &ref_base,
+                Some(Purpose::Figure),
+                None,
+            );
+            match ref_req {
+                Ok(request) => match self.generator.start(app, request).await {
+                    Ok(started_job) => {
+                        let mut guard = CancelImageJobOnDrop {
+                            generator: Arc::clone(&self.generator),
+                            job_id: Some(started_job.view.job),
+                        };
+                        let finished = started_job.finished.await;
+                        guard.job_id = None;
+                        match finished {
+                            Ok(Ok(view)) => match view.state {
+                                JobState::Stored { provenance, .. } => vec![provenance.media_file],
+                                _ => Vec::new(),
+                            },
+                            _ => Vec::new(),
+                        }
+                    }
+                    Err(_) => Vec::new(),
+                },
+                Err(_) => Vec::new(),
+            }
+        };
+
+        // Step 2: Generate the scene-matched priority mood FIRST and hot-swap onto the live canvas.
+        if !manifest.is_set_ready(priority_mood) {
+            mark_set_status(
+                &mut manifest,
+                priority_mood,
+                1,
+                ExpressionSetStatus::Generating,
+                Vec::new(),
+            );
+            save_manifest_async(players_dir.clone(), manifest.clone()).await;
+            match generate_and_slice_strip(
+                &self.generator,
+                app,
+                &players_dir,
+                &media_dir,
+                &actor_key,
+                &character_summary,
+                &ref_names,
+                priority_mood,
+                self.strip_options,
+            )
+            .await
+            {
+                Ok(frames) => {
+                    if let Some(first_frame) = frames.first() {
+                        hot_swap_canvas_npc_portrait(app, &actor_key, first_frame);
+                    }
+                    mark_set_status(
+                        &mut manifest,
+                        priority_mood,
+                        1,
+                        ExpressionSetStatus::Ready,
+                        frames,
+                    );
+                    save_manifest_async(players_dir.clone(), manifest.clone()).await;
+                }
+                Err(reason) => {
+                    app.record_line_and_echo(format!(
+                        "NPC_CONJURE priority_failed actor={actor_key} mood={priority_mood} \
+                         reason={reason}"
+                    ));
+                    mark_set_status(
+                        &mut manifest,
+                        priority_mood,
+                        1,
+                        ExpressionSetStatus::Failed,
+                        Vec::new(),
+                    );
+                    save_manifest_async(players_dir.clone(), manifest.clone()).await;
+                }
+            }
+        } else if let Some(first_frame) = manifest
+            .sets
+            .get(priority_mood)
+            .and_then(|s| s.frames.first())
+        {
+            hot_swap_canvas_npc_portrait(app, &actor_key, first_frame);
+        }
+
+        // Clear the TV "Building character" banner as soon as the character's pose is live on stage.
+        set_npc_building_badge(app, false, None);
+
+        // Step 3: Finish remaining Tier-1 moods in the background so dialogue swaps are instant.
+        self.run_tier(
+            app,
+            &players_dir,
+            &media_dir,
+            &actor_key,
+            &character_summary,
+            &ref_names,
+            1,
+            &TIER_1_KEYS,
+            &mut manifest,
+        )
+        .await;
+
+        manifest.recompute_completion();
+        save_manifest_async(players_dir, manifest.clone()).await;
+        let ms = saturating_millis(started.elapsed());
+        app.record_line_and_echo(format!(
+            "NPC_CONJURE finished actor={actor_key} mood={priority_mood} tier1_complete={} ms={ms}",
+            manifest.tier1_complete
+        ));
+    }
+
+    /// On-demand lazy trigger for a character's `"damage_light"` or `"damage_heavy"` strip.
+    ///
+    /// Never runs automatically on spawn; invoked only when gameplay transitions an actor into a
+    /// damaged state. Deduplicated per `(actor_key, pose_key)` and anchored to the actor's
+    /// existing `ref-<actor_key>.png` reference sheet.
+    pub async fn trigger_damage_pose(
+        self: &Arc<Self>,
+        app: &Arc<AppState>,
+        actor_key: String,
+        display_name: String,
+        look: String,
+        damage_state: &str,
+    ) -> ExpressionTriggerOutcome {
+        let pose_key = match damage_state.trim().to_ascii_lowercase().as_str() {
+            "light" | EXPRESSION_DAMAGE_LIGHT_KEY => EXPRESSION_DAMAGE_LIGHT_KEY,
+            "heavy" | EXPRESSION_DAMAGE_HEAVY_KEY => EXPRESSION_DAMAGE_HEAVY_KEY,
+            _ => return ExpressionTriggerOutcome::Disabled,
+        };
+        if !is_valid_actor_key(&actor_key) {
+            return ExpressionTriggerOutcome::InvalidActorKey;
+        }
+        if !self.is_enabled() || !app.narrative().world_clock_phase().is_running() {
+            return ExpressionTriggerOutcome::Disabled;
+        }
+
+        let players_dir = app.players_dir().to_path_buf();
+        let check_key = actor_key.clone();
+        let already_ready = tokio::task::spawn_blocking(move || {
+            load_expression_manifest(&players_dir, &check_key)
+                .is_some_and(|manifest| manifest.is_set_ready(pose_key))
+        })
+        .await
+        .unwrap_or(false);
+        if already_ready {
+            return ExpressionTriggerOutcome::AlreadyReady;
+        }
+
+        let job_key = format!("{actor_key}:{pose_key}");
+        let mut guard = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.retain(|_, job| !job.task.is_finished());
+        if let Some(existing) = guard.get(&job_key)
+            && !existing.task.is_finished()
+        {
+            return ExpressionTriggerOutcome::AlreadyInFlight;
+        }
+        if guard.len() >= MAXIMUM_TRACKED_JOBS {
+            return ExpressionTriggerOutcome::Disabled;
+        }
+
+        let pipeline = Arc::clone(self);
+        let task_app = Arc::clone(app);
+        let task_actor_key = actor_key.clone();
+        let task = tokio::spawn(async move {
+            pipeline
+                .execute_damage_pose(&task_app, task_actor_key, display_name, look, pose_key)
+                .await;
+        });
+        guard.insert(
+            job_key,
+            InFlightExpressionJob {
+                portrait_revision: format!("damage:{pose_key}"),
+                tier1_only: true,
+                task,
+            },
+        );
+        ExpressionTriggerOutcome::Spawned
+    }
+
+    async fn execute_damage_pose(
+        &self,
+        app: &Arc<AppState>,
+        actor_key: String,
+        display_name: String,
+        look: String,
+        pose_key: &'static str,
+    ) {
+        const DAMAGE_POSE_TIER: u8 = 3;
+
+        let started = Instant::now();
+        let players_dir = app.players_dir().to_path_buf();
+        let media_dir = media_directory(app.playground().files());
+        let character_summary = if look.trim().is_empty() {
+            format!("{display_name}, grounded tabletop fantasy townsfolk character")
+        } else {
+            format!("{display_name}: {}", look.trim())
+        };
+
+        let ref_file = format!("ref-{actor_key}.png");
+        let ref_names = if media_dir.join(&ref_file).is_file() {
+            vec![ref_file]
+        } else {
+            let players_dir_ref = players_dir.clone();
+            let actor_key_ref = actor_key.clone();
+            let media_dir_ref = media_dir.clone();
+            tokio::task::spawn_blocking(move || {
+                load_expression_manifest(&players_dir_ref, &actor_key_ref)
+                    .and_then(|manifest| {
+                        manifest
+                            .sets
+                            .values()
+                            .find_map(|entry| entry.frames.first().cloned())
+                    })
+                    .filter(|file| media_dir_ref.join(file).is_file())
+                    .into_iter()
+                    .collect()
+            })
+            .await
+            .unwrap_or_default()
+        };
+
+        app.record_line_and_echo(format!(
+            "NPC_DAMAGE_POSE started actor={actor_key} pose={pose_key} refs={}",
+            ref_names.len()
+        ));
+
+        let mut manifest = load_existing_or_npc_manifest(players_dir.clone(), actor_key.clone()).await;
+        mark_set_status(
+            &mut manifest,
+            pose_key,
+            DAMAGE_POSE_TIER,
+            ExpressionSetStatus::Generating,
+            Vec::new(),
+        );
+        save_manifest_async(players_dir.clone(), manifest).await;
+
+        match generate_and_slice_strip(
+            &self.generator,
+            app,
+            &players_dir,
+            &media_dir,
+            &actor_key,
+            &character_summary,
+            &ref_names,
+            pose_key,
+            self.strip_options,
+        )
+        .await
+        {
+            Ok(frames) => {
+                let first_frame = frames.first().cloned();
+                let mut latest =
+                    load_existing_or_npc_manifest(players_dir.clone(), actor_key.clone()).await;
+                mark_set_status(
+                    &mut latest,
+                    pose_key,
+                    DAMAGE_POSE_TIER,
+                    ExpressionSetStatus::Ready,
+                    frames,
+                );
+                save_manifest_async(players_dir, latest).await;
+                if let Some(frame) = first_frame.as_deref() {
+                    hot_swap_canvas_npc_portrait(app, &actor_key, frame);
+                }
+                let ms = saturating_millis(started.elapsed());
+                app.record_line_and_echo(format!(
+                    "NPC_DAMAGE_POSE ready actor={actor_key} pose={pose_key} ms={ms}"
+                ));
+            }
+            Err(reason) => {
+                let mut latest =
+                    load_existing_or_npc_manifest(players_dir.clone(), actor_key.clone()).await;
+                mark_set_status(
+                    &mut latest,
+                    pose_key,
+                    DAMAGE_POSE_TIER,
+                    ExpressionSetStatus::Failed,
+                    Vec::new(),
+                );
+                save_manifest_async(players_dir, latest).await;
+                app.record_line_and_echo(format!(
+                    "NPC_DAMAGE_POSE failed actor={actor_key} pose={pose_key} reason={reason}"
+                ));
+            }
+        }
+    }
+
     /// Runs the expression pipeline inline for `actor_key` and returns the final persisted
     /// [`ExpressionManifest`]. Intended for deterministic tests and operator tools.
     pub async fn run_actor_now(
@@ -1009,7 +1466,15 @@ async fn generate_and_slice_strip(
 ) -> Result<Vec<String>, String> {
     let cues = resolve_variation_cues(app.as_ref(), mood_key);
     let cue_refs = [cues[0].as_str(), cues[1].as_str(), cues[2].as_str()];
-    let prompt = build_expression_strip_prompt(character_summary, mood_key, cue_refs);
+    let mut prompt = build_expression_strip_prompt(character_summary, mood_key, cue_refs);
+    prompt.push_str(
+        " Art direction: cohesive painterly dark-fantasy realism matching a unified tabletop \
+         storybook palette; natural, grounded anatomical proportions with realistic head-to-body \
+         ratios (never chibi, caricature, or bobblehead head exaggeration, even for gnomes, \
+         halflings, or small folk); keep all limbs and hands strictly inside each panel's own \
+         1/3 vertical column with generous green-screen margin between panels so neighboring \
+         poses never bleed across boundaries.",
+    );
     let strip_name = strip_media_name(actor_key, mood_key);
 
     let mut request = ImageRequest::new(
@@ -1062,11 +1527,13 @@ async fn generate_and_slice_strip(
         let mut frame_paths = Vec::with_capacity(STRIP_VARIATIONS);
         for (idx, frame) in sliced.into_iter().enumerate() {
             let number = idx + 1;
+            let cleaned_png =
+                filter_detached_edge_islands_png(&frame.png_bytes).unwrap_or(frame.png_bytes);
             let file_name = expression_frame_file_name(&mood, number);
-            write_atomically(&out_dir, &file_name, &frame.png_bytes)
+            write_atomically(&out_dir, &file_name, &cleaned_png)
                 .map_err(|_| "frame_write_failed".to_owned())?;
             let flat_media_name = format!("expr-{actor_key}-{mood}-{number}.png");
-            write_atomically(&media_dir, &flat_media_name, &frame.png_bytes)
+            write_atomically(&media_dir, &flat_media_name, &cleaned_png)
                 .map_err(|_| "media_frame_write_failed".to_owned())?;
             frame_paths.push(flat_media_name);
         }
@@ -1192,6 +1659,43 @@ async fn load_hero_expression_plan(app: &AppState, hero_id: u64) -> Option<HeroE
     .flatten()
 }
 
+/// On-demand helper that lazily conjures an actor's `"damage_light"` or `"damage_heavy"`
+/// expression strip from their existing `ref-<actor_key>.png` reference sheet, updates their
+/// persisted [`ExpressionManifest`], and hot-swaps the live stage figure when ready.
+pub async fn ensure_actor_damage_pose(
+    app: &Arc<AppState>,
+    actor_key: String,
+    display_name: String,
+    look: String,
+    damage_state: &str,
+) -> ExpressionTriggerOutcome {
+    let Some(look_service) = app.look() else {
+        return ExpressionTriggerOutcome::Disabled;
+    };
+    look_service
+        .expressions_pipeline()
+        .trigger_damage_pose(app, actor_key, display_name, look, damage_state)
+        .await
+}
+
+async fn load_existing_or_npc_manifest(
+    players_dir: PathBuf,
+    actor_key: String,
+) -> ExpressionManifest {
+    let fallback_key = actor_key.clone();
+    tokio::task::spawn_blocking(move || {
+        load_expression_manifest(&players_dir, &actor_key).unwrap_or_else(|| {
+            let revision = format!("npc-v1:{actor_key}");
+            ExpressionManifest::pending(actor_key, revision)
+        })
+    })
+    .await
+    .unwrap_or_else(|_| {
+        let revision = format!("npc-v1:{fallback_key}");
+        ExpressionManifest::pending(fallback_key, revision)
+    })
+}
+
 async fn load_or_init_manifest(
     players_dir: PathBuf,
     actor_key: String,
@@ -1250,4 +1754,380 @@ fn hex_lower(bytes: &[u8]) -> String {
         out.push(DIGITS[usize::from(byte & 0x0f)] as char);
     }
     out
+}
+
+fn canonical_mood_key(raw: &str) -> &'static str {
+    let lower = raw.trim().to_ascii_lowercase();
+    for key in TIER_1_KEYS.iter().chain(TIER_2_KEYS.iter()) {
+        if *key == lower {
+            return key;
+        }
+    }
+    match lower.as_str() {
+        "curious" | "alert" | "startled" => "surprise",
+        "pensive" | "solemn" | "worried" => "sadness",
+        "angry" | "annoyed" | "hostile" => "irritation",
+        "nervous" | "afraid" | "wary" => "fear",
+        _ => "trust",
+    }
+}
+
+/// Toggles a live TV status badge right under the DungeonFlux logo while an NPC character's
+/// reference sheet & scene-matched emotional pose are being built.
+fn set_npc_building_badge(app: &AppState, active: bool, character_name: Option<&str>) {
+    use crate::narrative::lua_runtime::UiCrudRequest;
+    use df_roleplay_script::{UiBlockKind, UiCustomBlock, UiMountSlot, UiSurface};
+    if active {
+        let label = match character_name {
+            Some(name) if !name.trim().is_empty() => format!("Building character — {name}…"),
+            _ => "Building character…".to_owned(),
+        };
+        let _ = app
+            .narrative()
+            .lua_runtime()
+            .apply_ui_crud(UiCrudRequest::CreateBlock(UiCustomBlock {
+                id: "npc_building_badge".to_owned(),
+                surface: UiSurface::Tv,
+                slot: UiMountSlot::TvHeading,
+                kind: UiBlockKind::Badge,
+                label: Some(label.clone()),
+                tone: Some("gold".to_owned()),
+                order: 6,
+                visible: true,
+                ..UiCustomBlock::default()
+            }));
+        app.record_line(format!(
+            "NARRATIVE badge_state id=npc_building_badge visible=true label={label:?}"
+        ));
+    } else {
+        let _ = app
+            .narrative()
+            .lua_runtime()
+            .apply_ui_crud(UiCrudRequest::DeleteBlock {
+                id: "npc_building_badge".to_owned(),
+            });
+        app.record_line(
+            "NARRATIVE badge_state id=npc_building_badge visible=false label=\"\"".to_owned(),
+        );
+    }
+}
+
+/// Immediately swaps a staged NPC's `portrait` field on the live Canvas so its bouncing
+/// fire-spirit placeholder transforms directly into its scene-matched full-body cutout.
+fn hot_swap_canvas_npc_portrait(app: &AppState, actor_key: &str, frame_relative_path: &str) {
+    let Ok(element_id) = df_table::element::ElementId::new(&format!("sb_{actor_key}")) else {
+        return;
+    };
+    let Ok(portrait_field) = df_table::element::FieldName::new("portrait") else {
+        return;
+    };
+    let file_name = Path::new(frame_relative_path)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(frame_relative_path)
+        .to_owned();
+    let changed = {
+        let mut canvas = app.canvas();
+        canvas
+            .apply(
+                df_table::canvas::CanvasEffect::Set {
+                    id: element_id,
+                    field: portrait_field,
+                    value: df_table::element::FieldValue::Text(file_name.clone()),
+                },
+                app.sink(),
+            )
+            .is_ok()
+    };
+    if changed {
+        app.announce_change();
+        app.record_line_and_echo(format!(
+            "NPC_CONJURE swapped actor={actor_key} portrait={file_name}"
+        ));
+    }
+}
+
+/// Minimum alpha value treated as an opaque foreground pixel for connected-component island
+/// filtering.
+const ISLAND_ALPHA_THRESHOLD: u8 = 16;
+
+/// Maximum decoded PNG buffer size admitted by [`filter_detached_edge_islands_png`] (64 MiB).
+const MAX_ISLAND_FILTER_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy)]
+struct IslandComponent {
+    pixel_count: usize,
+    min_x: usize,
+    max_x: usize,
+    min_y: usize,
+    max_y: usize,
+}
+
+/// Removes small detached floating islands (such as an outstretched hand from a neighboring panel
+/// bleeding across a 1/3 expression-strip slice boundary) from a post-chroma-key RGBA buffer.
+///
+/// Finds all 8-connected opaque regions (`alpha >= 16`), keeps the largest primary silhouette plus
+/// any secondary component that is either large enough (`>= 1/6` of primary pixel count) or close
+/// to the primary bounding box away from the left/right edges, and zeroes out (`[0, 0, 0, 0]`)
+/// detached edge islands and distant specks. Returns the number of pixels cleared.
+pub fn remove_detached_edge_islands_rgba(rgba: &mut [u8], width: usize, height: usize) -> usize {
+    let total = match width.checked_mul(height) {
+        Some(n) if n > 0 && rgba.len() >= n.saturating_mul(4) => n,
+        _ => return 0,
+    };
+
+    let mut labels = vec![0u32; total];
+    let mut components: Vec<IslandComponent> = Vec::new();
+    let mut queue: VecDeque<(usize, usize)> = VecDeque::new();
+
+    for start_y in 0..height {
+        for start_x in 0..width {
+            let start_idx = start_y * width + start_x;
+            if labels[start_idx] != 0 || rgba[start_idx * 4 + 3] < ISLAND_ALPHA_THRESHOLD {
+                continue;
+            }
+            let comp_id = (components.len() + 1) as u32;
+            labels[start_idx] = comp_id;
+            queue.push_back((start_x, start_y));
+
+            let mut comp = IslandComponent {
+                pixel_count: 0,
+                min_x: start_x,
+                max_x: start_x,
+                min_y: start_y,
+                max_y: start_y,
+            };
+
+            while let Some((x, y)) = queue.pop_front() {
+                comp.pixel_count += 1;
+                comp.min_x = comp.min_x.min(x);
+                comp.max_x = comp.max_x.max(x);
+                comp.min_y = comp.min_y.min(y);
+                comp.max_y = comp.max_y.max(y);
+
+                let y_lo = y.saturating_sub(1);
+                let y_hi = (y + 1).min(height - 1);
+                let x_lo = x.saturating_sub(1);
+                let x_hi = (x + 1).min(width - 1);
+                for ny in y_lo..=y_hi {
+                    let row = ny * width;
+                    for nx in x_lo..=x_hi {
+                        if nx == x && ny == y {
+                            continue;
+                        }
+                        let nidx = row + nx;
+                        if labels[nidx] == 0 && rgba[nidx * 4 + 3] >= ISLAND_ALPHA_THRESHOLD {
+                            labels[nidx] = comp_id;
+                            queue.push_back((nx, ny));
+                        }
+                    }
+                }
+            }
+
+            components.push(comp);
+        }
+    }
+
+    if components.len() <= 1 {
+        return 0;
+    }
+
+    let (primary_idx, primary) = components
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, comp)| comp.pixel_count)
+        .map_or((0, components[0]), |(idx, comp)| (idx, *comp));
+    let primary_id = (primary_idx + 1) as u32;
+
+    let edge_margin = ((width as f32) * 0.14).ceil() as usize;
+    let close_px = (width.max(height) / 25).max(8);
+
+    let mut keep = vec![false; components.len() + 1];
+    keep[primary_id as usize] = true;
+
+    for (idx, comp) in components.iter().enumerate() {
+        let comp_id = idx + 1;
+        if comp_id == primary_id as usize {
+            continue;
+        }
+        let large_enough = comp.pixel_count.saturating_mul(6) >= primary.pixel_count;
+        if large_enough {
+            keep[comp_id] = true;
+            continue;
+        }
+
+        let near_left = comp.min_x <= edge_margin;
+        let near_right = comp.max_x.saturating_add(edge_margin) >= width.saturating_sub(1);
+        let gap_x = if comp.max_x < primary.min_x {
+            primary.min_x - comp.max_x
+        } else if comp.min_x > primary.max_x {
+            comp.min_x - primary.max_x
+        } else {
+            0
+        };
+        let gap_y = if comp.max_y < primary.min_y {
+            primary.min_y - comp.max_y
+        } else if comp.min_y > primary.max_y {
+            comp.min_y - primary.max_y
+        } else {
+            0
+        };
+
+        if !near_left && !near_right && gap_x <= close_px && gap_y <= close_px {
+            keep[comp_id] = true;
+        }
+    }
+
+    let mut cleared = 0usize;
+    for (idx, &comp_id) in labels.iter().enumerate() {
+        if comp_id != 0 && !keep[comp_id as usize] {
+            let px = idx * 4;
+            rgba[px] = 0;
+            rgba[px + 1] = 0;
+            rgba[px + 2] = 0;
+            rgba[px + 3] = 0;
+            cleared += 1;
+        }
+    }
+    cleared
+}
+
+/// Decodes a sliced RGBA PNG frame, applies [`remove_detached_edge_islands_rgba`], and re-encodes
+/// as RGBA PNG bytes when any detached island pixels were cleared (returning the original bytes
+/// untouched if nothing needed removal).
+pub fn filter_detached_edge_islands_png(png_bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut decoder = png::Decoder::new(Cursor::new(png_bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder
+        .read_info()
+        .map_err(|_| "island_filter_decode_info_failed".to_owned())?;
+    let buf_size = reader
+        .output_buffer_size()
+        .ok_or_else(|| "island_filter_buffer_size_failed".to_owned())?;
+    if buf_size == 0 || buf_size > MAX_ISLAND_FILTER_BYTES {
+        return Err("island_filter_buffer_out_of_bounds".to_owned());
+    }
+    let mut raw = vec![0u8; buf_size];
+    let info = reader
+        .next_frame(&mut raw)
+        .map_err(|_| "island_filter_decode_frame_failed".to_owned())?;
+    if info.color_type != png::ColorType::Rgba {
+        return Ok(png_bytes.to_vec());
+    }
+    let width = info.width as usize;
+    let height = info.height as usize;
+    let byte_len = width
+        .checked_mul(height)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| "island_filter_dim_overflow".to_owned())?;
+    let rgba = &mut raw[..byte_len];
+
+    let cleared = remove_detached_edge_islands_rgba(rgba, width, height);
+    if cleared == 0 {
+        return Ok(png_bytes.to_vec());
+    }
+
+    let mut out = Vec::with_capacity(png_bytes.len());
+    {
+        let mut encoder = png::Encoder::new(&mut out, info.width, info.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|_| "island_filter_encode_header_failed".to_owned())?;
+        writer
+            .write_image_data(rgba)
+            .map_err(|_| "island_filter_encode_data_failed".to_owned())?;
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod island_filter_tests {
+    use super::*;
+
+    fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("write PNG header");
+        writer.write_image_data(rgba).expect("write PNG data");
+        drop(writer);
+        out
+    }
+
+    fn decode_rgba_png(bytes: &[u8]) -> (Vec<u8>, u32, u32) {
+        let mut decoder = png::Decoder::new(Cursor::new(bytes));
+        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+        let mut reader = decoder.read_info().expect("read PNG info");
+        let mut buf = vec![0u8; reader.output_buffer_size().expect("buf size")];
+        let info = reader.next_frame(&mut buf).expect("decode PNG frame");
+        buf.truncate((info.width * info.height * 4) as usize);
+        (buf, info.width, info.height)
+    }
+
+    fn fill_rect(
+        rgba: &mut [u8],
+        width: usize,
+        x0: usize,
+        y0: usize,
+        x1: usize,
+        y1: usize,
+        color: [u8; 4],
+    ) {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let idx = (y * width + x) * 4;
+                rgba[idx..idx + 4].copy_from_slice(&color);
+            }
+        }
+    }
+
+    #[test]
+    fn detached_edge_hand_island_is_removed_while_body_and_close_detail_remain() {
+        let width = 120usize;
+        let height = 180usize;
+        let mut rgba = vec![0u8; width * height * 4];
+
+        // Primary character body centered in frame (50x140 = 7000 px).
+        fill_rect(&mut rgba, width, 35, 25, 85, 165, [180, 120, 90, 255]);
+        // Detached floating hand bleeding across the left 1/3 boundary (14x22 = 308 px).
+        fill_rect(&mut rgba, width, 0, 78, 14, 100, [210, 165, 130, 255]);
+        // Detached floating fingertip island on the right 1/3 boundary (12x18 = 216 px).
+        fill_rect(&mut rgba, width, 108, 82, 120, 100, [210, 165, 130, 255]);
+        // Small non-edge floating accessory close to the character's head (6x6 = 36 px).
+        fill_rect(&mut rgba, width, 57, 16, 63, 22, [240, 200, 90, 255]);
+
+        let input_png = encode_rgba_png(&rgba, width as u32, height as u32);
+        let output_png =
+            filter_detached_edge_islands_png(&input_png).expect("island filter succeeds");
+        let (cleaned, out_w, out_h) = decode_rgba_png(&output_png);
+        assert_eq!((out_w as usize, out_h as usize), (width, height));
+
+        // Left & right detached edge hand islands must be completely cleared.
+        for y in 78..100 {
+            for x in 0..14 {
+                assert_eq!(
+                    cleaned[(y * width + x) * 4 + 3],
+                    0,
+                    "left detached edge island pixel ({x},{y}) should be cleared"
+                );
+            }
+        }
+        for y in 82..100 {
+            for x in 108..120 {
+                assert_eq!(
+                    cleaned[(y * width + x) * 4 + 3],
+                    0,
+                    "right detached edge island pixel ({x},{y}) should be cleared"
+                );
+            }
+        }
+
+        // Main body must remain completely intact.
+        assert_eq!(cleaned[(90 * width + 60) * 4 + 3], 255);
+        // Close non-edge accessory above the head must remain intact.
+        assert_eq!(cleaned[(18 * width + 60) * 4 + 3], 255);
+    }
 }

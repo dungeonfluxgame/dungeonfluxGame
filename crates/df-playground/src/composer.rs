@@ -228,6 +228,9 @@ pub enum Note {
     AskRefused(String),
     /// The question did not reach the host.
     AskUnreachable,
+    /// The explicitly chosen recipient is no longer in the scene; the player must pick another
+    /// recipient or Everyone before sending.
+    RecipientLeft(String),
 }
 
 impl Note {
@@ -276,6 +279,13 @@ impl Note {
             }
             Self::AskRefused(message) => message.clone(),
             Self::AskUnreachable => "The host could not be reached. Try sending again.".to_owned(),
+            Self::RecipientLeft(name) => {
+                if name.is_empty() {
+                    "That character has left — choose who to address.".to_owned()
+                } else {
+                    format!("{name} has left — choose who to address.")
+                }
+            }
         }
     }
 }
@@ -461,7 +471,15 @@ fn unavailable_reason(inputs: &ComposerInputs<'_>, has_target: bool) -> Option<S
 
 impl ComposerView {
     pub fn of(inputs: &ComposerInputs<'_>) -> Self {
-        let target = resolve_target(inputs.targets, inputs.chosen);
+        let chosen_missing = inputs
+            .chosen
+            .filter(|id| !id.is_empty())
+            .is_some_and(|id| !inputs.targets.iter().any(|target| target.id == id));
+        let target = if chosen_missing {
+            None
+        } else {
+            resolve_target(inputs.targets, inputs.chosen)
+        };
         let state = inputs.state;
         let recording = state == ComposerState::Recording;
         let mic = match state {
@@ -469,7 +487,7 @@ impl ComposerView {
             ComposerState::Recording => MicLook::Recording,
             ComposerState::Transcribing | ComposerState::Sending => MicLook::Busy,
             ComposerState::Idle | ComposerState::Draft => {
-                match unavailable_reason(inputs, target.is_some()) {
+                match unavailable_reason(inputs, target.is_some() || !inputs.targets.is_empty()) {
                     Some(reason) => MicLook::Unavailable { reason },
                     None => MicLook::Ready,
                 }
@@ -495,6 +513,8 @@ impl ComposerView {
             "Waiting for the table — you can keep drafting"
         } else if inputs.gate == ComposerGate::Disabled {
             "Not available right now"
+        } else if chosen_missing {
+            "Choose who to address"
         } else {
             "Send"
         };

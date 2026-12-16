@@ -37,6 +37,25 @@ struct Driver {
 
 thread_local! {
     static DRIVER: RefCell<Driver> = RefCell::new(Driver::default());
+    /// Clue id opened locally on the TV by clicking/tapping a collapsed clue chip/icon.
+    static LOCAL_OPEN_CLUE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Opens (or toggles closed if already open) the local clue detail popover for `clue_id`.
+pub fn toggle_local_clue(clue_id: &str) {
+    LOCAL_OPEN_CLUE.with(|cell| {
+        let mut open = cell.borrow_mut();
+        if open.as_deref() == Some(clue_id) {
+            *open = None;
+        } else {
+            *open = Some(clue_id.to_owned());
+        }
+    });
+}
+
+/// Closes any locally opened TV clue detail popover.
+pub fn close_local_clue() {
+    LOCAL_OPEN_CLUE.with(|cell| *cell.borrow_mut() = None);
 }
 
 fn with_driver<R>(change: impl FnOnce(&mut Driver) -> R) -> R {
@@ -130,6 +149,10 @@ pub fn board(document: &Document, scene: &TvScene) -> Result<Option<Element>, Js
             .and_then(|node| node.dyn_into::<Element>().ok())
         {
             note.set_attribute("data-clue-id", &placed.note.id)?;
+            note.set_attribute("data-action", &format!("tv-clue:open:{}", placed.note.id))?;
+            note.set_attribute("role", "button")?;
+            note.set_attribute("tabindex", "0")?;
+            note.set_attribute("aria-label", &format!("Inspect clue: {}", placed.note.name))?;
         }
     }
     Ok(Some(layer))
@@ -143,13 +166,20 @@ pub fn shown(
     clues: Option<&ClueBoard>,
     shown: Option<&str>,
 ) -> Result<Option<Element>, JsValue> {
-    let Some(note) = clues.zip(shown).and_then(|(board, id)| board.note(id)) else {
+    let local = LOCAL_OPEN_CLUE.with(|cell| cell.borrow().clone());
+    let is_local = shown.is_none() && local.is_some();
+    let effective = shown.or(local.as_deref());
+    let Some(note) = clues.zip(effective).and_then(|(board, id)| board.note(id)) else {
         return Ok(None);
     };
     let layer = element(document, "div", "tv-shown-clue")?;
     layer.set_attribute("role", "dialog")?;
     layer.set_attribute("aria-label", &note.name)?;
     layer.set_attribute("data-clue-id", &note.id)?;
+    if is_local {
+        layer.set_attribute("data-action", "tv-clue:close")?;
+        layer.set_attribute("data-local-clue", "true")?;
+    }
     let pictures = note.all_pictures();
     if pictures.len() > 1 {
         let gallery = element(document, "div", "tv-shown-clue-gallery")?;
@@ -192,6 +222,13 @@ pub fn shown(
             &words,
             &text_element(document, "p", "tv-shown-clue-detail", &note.detail)?,
         )?;
+    }
+    if is_local {
+        let close = text_element(document, "button", "tv-shown-clue-close", "Close")?;
+        close.set_attribute("type", "button")?;
+        close.set_attribute("data-action", "tv-clue:close")?;
+        close.set_attribute("aria-label", "Close clue details")?;
+        append(&words, &close)?;
     }
     append(&layer, &words)?;
     Ok(Some(layer))

@@ -106,12 +106,17 @@ fn bell(document: &Document, top: &HomeTopBar) -> Result<Element, JsValue> {
 }
 
 /// The top bar's right side: the scene's pills (balance, rate, profile) with the bell between.
-pub fn top(document: &Document, top: &HomeTopBar, scene: &TvScene) -> Result<Element, JsValue> {
+pub fn top(
+    document: &Document,
+    top: &HomeTopBar,
+    scene: &TvScene,
+    room_code: Option<&str>,
+) -> Result<Element, JsValue> {
     let bar = scene.pills.clone().unwrap_or_default();
     let bell = if top.bell {
         Some(bell(document, top)?)
     } else {
         None
     };
-    crate::view::pills::pills(document, &bar, bell)
+    crate::view::pills::pills(document, &bar, bell, room_code)
 }

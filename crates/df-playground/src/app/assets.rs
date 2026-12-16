@@ -115,6 +115,51 @@ pub async fn refresh_assets() {
         },
         Err(error) => set_problem(error),
     }
+    #[cfg(feature = "studio")]
+    refresh_room_code().await;
+}
+
+#[cfg(feature = "studio")]
+#[derive(serde::Deserialize)]
+struct DevPlayersRoomCode {
+    room_code: String,
+}
+
+#[cfg(feature = "studio")]
+pub async fn prefill_dev_room_code() -> Option<String> {
+    let text = fetch_text(path::DEV_PLAYERS).await.ok()?;
+    let crate::dev_reply::DevReply::Done { value } =
+        serde_json::from_str::<crate::dev_reply::DevReply<DevPlayersRoomCode, String>>(&text)
+            .ok()?
+    else {
+        return None;
+    };
+    crate::lobby::model::room_code(&value.room_code)
+}
+
+/// Fetches the table's active room code from `/dev/players` on dev hosts so the shared TV
+/// displays it prominently whenever a phone is unjoined or on Home/Lobby in Both/Table mode.
+#[cfg(feature = "studio")]
+pub async fn refresh_room_code() {
+    let is_phone = with_app(|app| app.role == crate::role::PageRole::Phone);
+    if is_phone || !dev_routes_available().await {
+        return;
+    }
+    let next = prefill_dev_room_code().await;
+    if next.is_none() {
+        return;
+    }
+    let changed = with_app_mut(|app| {
+        if app.room_code == next {
+            false
+        } else {
+            app.room_code = next;
+            true
+        }
+    });
+    if changed {
+        super::page::redraw_tv_room_code();
+    }
 }
 
 /// Reads the fixture the controls name, draws nothing, and sets the transition for the next draw

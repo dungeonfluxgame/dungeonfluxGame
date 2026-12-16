@@ -352,6 +352,23 @@ pub struct BuildUi {
     pub swap_note: Option<String>,
     /// Currently expanded secondary drawer on the review screen, if any.
     pub open_drawer: Option<CreatorDrawer>,
+    /// Build sections the player has explicitly opened or modified (distinguished from
+    /// auto-populated defaults).
+    pub reviewed_parts: Vec<BuildPart>,
+}
+
+impl BuildUi {
+    /// Whether the player has actively opened or confirmed `part`.
+    pub fn is_reviewed(&self, part: BuildPart) -> bool {
+        self.reviewed_parts.contains(&part)
+    }
+
+    /// Marks `part` as actively reviewed by the player.
+    pub fn mark_reviewed(&mut self, part: BuildPart) {
+        if !self.reviewed_parts.contains(&part) {
+            self.reviewed_parts.push(part);
+        }
+    }
 }
 
 /// Everything the build screens are drawn from.
@@ -527,6 +544,9 @@ pub struct BackstoryDiffView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "creator_kind", rename_all = "snake_case")]
 pub enum CreatorBlock {
+    Stepper {
+        step: u8,
+    },
     VitalsBar {
         items: Vec<VitalCell>,
     },
@@ -753,10 +773,8 @@ pub fn build_panels(input: &BuildInput<'_>) -> PhonePanels {
         portrait: hero.portrait.clone(),
         hp: None,
     });
-    let mut blocks = Vec::new();
-    if let Some(problem) = &input.ui.problem {
-        blocks.push(banner(PillTone::Warn, problem));
-    } else if let Some(info) = &input.ui.notice {
+    let mut blocks = vec![Block::Creator(CreatorBlock::Stepper { step: 3 })];
+    if let Some(info) = &input.ui.notice {
         blocks.push(banner(PillTone::Good, info));
     }
     let buttons = match input.ui.part {
@@ -825,7 +843,20 @@ fn groups_line(view: &CreationView, part: BuildPart) -> String {
             if picks.is_empty() {
                 None
             } else if part == BuildPart::Equipment {
-                Some(picks.join(", "))
+                let joined = picks.join(", ");
+                let is_gold_only = joined.ends_with("GP") && !joined.contains(',');
+                let prefix = if group.id == "class-equipment" {
+                    "Class"
+                } else if group.id == "background-equipment" {
+                    "Background"
+                } else {
+                    group.label.as_str()
+                };
+                if is_gold_only {
+                    Some(format!("{prefix}: {joined} starting gold"))
+                } else {
+                    Some(format!("{prefix}: {joined}"))
+                }
             } else {
                 Some(format!("{}: {}", group.label, picks.join(", ")))
             }
@@ -833,6 +864,12 @@ fn groups_line(view: &CreationView, part: BuildPart) -> String {
         .collect();
     if chosen.is_empty() {
         line_value(chosen)
+    } else if part == BuildPart::Equipment {
+        let mut out = chosen;
+        if let Some(coins) = view.sheet.as_ref().map(|s| s.coins_gp).filter(|&c| c > 0) {
+            out.push(format!("{coins} GP remaining"));
+        }
+        out.join(" · ")
     } else {
         chosen.join(" · ")
     }
@@ -901,16 +938,21 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
-fn completion_badge(missing: usize) -> Mark {
-    if missing == 0 {
+fn completion_badge(missing: usize, reviewed: bool) -> Mark {
+    if missing > 0 {
         Mark {
-            text: "✓ Done".to_owned(),
+            text: format!("{missing} to choose"),
+            tone: PillTone::Warn,
+        }
+    } else if reviewed {
+        Mark {
+            text: "✓ Reviewed".to_owned(),
             tone: PillTone::Good,
         }
     } else {
         Mark {
-            text: format!("{missing} to choose"),
-            tone: PillTone::Warn,
+            text: "Auto-filled".to_owned(),
+            tone: PillTone::Accent,
         }
     }
 }
@@ -959,6 +1001,12 @@ fn review(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) -> Vec<But
                 },
             ],
         }));
+        for mark in &sheet.marks {
+            blocks.push(banner(
+                PillTone::Warn,
+                &format!("Not in play yet: {}", mark.note),
+            ));
+        }
     }
 
     let incomplete_parts: Vec<(BuildPart, usize)> = BuildPart::FLOW
@@ -1009,30 +1057,30 @@ fn review(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) -> Vec<But
             title: BuildPart::Background.title().to_owned(),
             summary: Some(background_summary(view)),
             abilities: Vec::new(),
-            badge: Some(completion_badge(missing_slots_in_part(
-                view,
-                BuildPart::Background,
-            ))),
+            badge: Some(completion_badge(
+                missing_slots_in_part(view, BuildPart::Background),
+                ui.is_reviewed(BuildPart::Background),
+            )),
             action: BuildTap::Open(Some(BuildPart::Background)).action(),
         },
         ReviewItem {
             title: BuildPart::Abilities.title().to_owned(),
             summary: view.sheet.is_none().then(|| "Not chosen yet".to_owned()),
             abilities: ability_badges(view),
-            badge: Some(completion_badge(missing_slots_in_part(
-                view,
-                BuildPart::Abilities,
-            ))),
+            badge: Some(completion_badge(
+                missing_slots_in_part(view, BuildPart::Abilities),
+                ui.is_reviewed(BuildPart::Abilities),
+            )),
             action: BuildTap::Open(Some(BuildPart::Abilities)).action(),
         },
         ReviewItem {
             title: BuildPart::Skills.title().to_owned(),
             summary: Some(skills_and_tools_summary(view)),
             abilities: Vec::new(),
-            badge: Some(completion_badge(missing_slots_in_part(
-                view,
-                BuildPart::Skills,
-            ))),
+            badge: Some(completion_badge(
+                missing_slots_in_part(view, BuildPart::Skills),
+                ui.is_reviewed(BuildPart::Skills),
+            )),
             action: BuildTap::Open(Some(BuildPart::Skills)).action(),
         },
     ];
@@ -1042,7 +1090,10 @@ fn review(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) -> Vec<But
                 title: part.title().to_owned(),
                 summary: Some(groups_line(view, part)),
                 abilities: Vec::new(),
-                badge: Some(completion_badge(missing_slots_in_part(view, part))),
+                badge: Some(completion_badge(
+                    missing_slots_in_part(view, part),
+                    ui.is_reviewed(part),
+                )),
                 action: BuildTap::Open(Some(part)).action(),
             });
         }
@@ -1078,20 +1129,20 @@ fn review(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) -> Vec<But
             title: BuildPart::Equipment.title().to_owned(),
             summary: Some(groups_line(view, BuildPart::Equipment)),
             abilities: Vec::new(),
-            badge: Some(completion_badge(missing_slots_in_part(
-                view,
-                BuildPart::Equipment,
-            ))),
+            badge: Some(completion_badge(
+                missing_slots_in_part(view, BuildPart::Equipment),
+                ui.is_reviewed(BuildPart::Equipment),
+            )),
             action: BuildTap::Open(Some(BuildPart::Equipment)).action(),
         },
         ReviewItem {
             title: BuildPart::Languages.title().to_owned(),
             summary: Some(line_value(lang_parts)),
             abilities: Vec::new(),
-            badge: Some(completion_badge(missing_slots_in_part(
-                view,
-                BuildPart::Languages,
-            ))),
+            badge: Some(completion_badge(
+                missing_slots_in_part(view, BuildPart::Languages),
+                ui.is_reviewed(BuildPart::Languages),
+            )),
             action: BuildTap::Open(Some(BuildPart::Languages)).action(),
         },
         ReviewItem {
@@ -1123,15 +1174,6 @@ fn review(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) -> Vec<But
         account_and_base_blocks(view, ui.busy, blocks);
     }
 
-    if let Some(sheet) = &view.sheet {
-        for mark in &sheet.marks {
-            blocks.push(banner(
-                PillTone::Neutral,
-                &format!("Not in play yet: {}", mark.note),
-            ));
-        }
-    }
-
     // Hero options drawer above the dock (Edit look & Switch hero tucked cleanly out of dock).
     if ui.open_drawer == Some(CreatorDrawer::HeroMenu) {
         blocks.push(Block::Creator(CreatorBlock::HeroMenuSheet {
@@ -1155,7 +1197,11 @@ fn review(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) -> Vec<But
 
     let ready = view.state == BuildState::Reviewing && !ui.busy;
     let ready_button = button(
-        if ui.busy { "Updating..." } else { "I'm ready" },
+        if ui.busy {
+            "Entering lobby…"
+        } else {
+            "Enter Lobby"
+        },
         ButtonKind::Primary,
         &BuildTap::Submit,
         ready,
@@ -1804,8 +1850,8 @@ fn skills_blocks(view: &CreationView, ui: &BuildUi, blocks: &mut Vec<Block>) -> 
         blocks.push(Block::Creator(CreatorBlock::SectionHead {
             title: group.label.clone(),
             badge: Some(badge),
-            hint: (chosen_count >= total && total > 1)
-                .then(|| "Tap a picked row to free a slot.".to_owned()),
+            hint: (total > 1)
+                .then(|| "Tap any row to toggle; tap a picked row to swap.".to_owned()),
             sticky: group.id == CLASS_SKILLS,
             progress_percent: Some(percent),
         }));
@@ -1991,8 +2037,7 @@ fn part_blocks(
         blocks.push(Block::Creator(CreatorBlock::SectionHead {
             title: group.label.clone(),
             badge,
-            hint: (chosen_count >= total && total > 1)
-                .then(|| "Tap a chosen option to swap.".to_owned()),
+            hint: (total > 1).then(|| "Tap any option to toggle or swap.".to_owned()),
             sticky: false,
             progress_percent: progress,
         }));
@@ -2163,13 +2208,13 @@ fn part_dock_buttons(view: &CreationView, ui: &BuildUi, current: BuildPart) -> V
     let next = next_part_after(view, current);
     let primary = match next {
         Some(next_part) => button(
-            &format!("Next: {}", next_part.short_title()),
+            &format!("Save & Continue: {}", next_part.short_title()),
             ButtonKind::Primary,
             &BuildTap::Open(Some(next_part)),
             !ui.busy,
         ),
         None => button(
-            "Review hero",
+            "Save & Continue",
             ButtonKind::Primary,
             &BuildTap::Open(None),
             !ui.busy,
@@ -2262,7 +2307,7 @@ pub(crate) fn pack_gallery_blocks(
                     label: label.to_owned(),
                     picture: Some(picture.clone()),
                     selected: false,
-                    action: None,
+                    action: Some(crate::seat::screen::LobbyTap::View(picture.clone()).action()),
                 });
             }
             PackStatus::Pending => {

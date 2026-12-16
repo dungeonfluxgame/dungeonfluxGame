@@ -25,6 +25,8 @@ M.fallbacks = {
     trust = "joy",
     pride = "joy",
     attraction = "joy",
+    curious = "surprise",
+    pensive = "sadness",
     disgust = "irritation",
     jealousy = "irritation",
     embarrassment = "fear",
@@ -55,8 +57,8 @@ M.slots = {
         tier = 1,
         fallback_key = "joy",
         cues = {
-            "warm bright smile with crinkling eyes, open relaxed shoulders, "
-                .. "hands resting lightly at sides in cheerful ease",
+            "warm bright smile with crinkling eyes, relaxed natural contrapposto stance with "
+                .. "weight shifted onto one hip and one hand resting lightly on the belt",
             "beaming celebratory grin with raised chin, "
                 .. "one hand lifted in an enthusiastic wave or triumphant gesture, buoyant stance",
             "radiant full-hearted laugh with head tilted slightly back, "
@@ -129,10 +131,10 @@ M.slots = {
         tier = 2,
         fallback_key = "joy",
         cues = {
-            "steady warm eye contact and reassuring soft smile, "
-                .. "open unguarded posture with palms visible at sides",
-            "calm dependable nod with relaxed brow, "
-                .. "one hand resting sincerely over the chest, grounded balanced stance",
+            "steady warm eye contact and reassuring soft smile, relaxed three-quarter "
+                .. "contrapposto stance with one hand resting naturally on the belt or hip",
+            "calm dependable nod with relaxed brow, slight lean forward in attentive "
+                .. "conversation, natural asymmetrical stance with one hand gesturing lightly",
             "welcoming open-armed gesture with gentle confident expression, "
                 .. "leaning slightly forward in attentive solidarity",
         },

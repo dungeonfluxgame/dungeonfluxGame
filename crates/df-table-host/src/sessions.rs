@@ -306,12 +306,9 @@ async fn ensure_lobby_open(entry: &SessionEntry) {
             let _ = state.seats().open().await;
             if let Some(checkpoint) = crate::seat::live_state::load_checkpoint(&state)
                 && checkpoint.in_play
-                && crate::seat::live_state::restore_live_session(&state, &checkpoint).await
+                && crate::seat::live_state::restore_and_resume_live_session(&state, &checkpoint)
+                    .await
             {
-                state
-                    .narrative()
-                    .resume_from_checkpoint(&state, &checkpoint)
-                    .await;
                 return;
             }
             crate::creation::reconcile_lobby(&state).await;

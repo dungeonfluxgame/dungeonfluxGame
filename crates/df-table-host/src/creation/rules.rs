@@ -112,10 +112,12 @@ pub fn hero_profile(sheet: &HeroSheet) -> Result<HeroProfile, AdapterError> {
         sheet.proficiency_bonus,
         sheet.proficient_skills.iter().copied(),
     )?;
-    Ok(profile.with_skill_totals(
-        sheet
-            .skills
-            .iter()
-            .filter_map(|(key, total)| Skill::from_key(key).map(|skill| (skill, *total))),
-    ))
+    Ok(profile
+        .with_skill_totals(
+            sheet
+                .skills
+                .iter()
+                .filter_map(|(key, total)| Skill::from_key(key).map(|skill| (skill, *total))),
+        )
+        .with_mental_save_advantage(sheet.species_traits.contains_key("gnomish_cunning")))
 }

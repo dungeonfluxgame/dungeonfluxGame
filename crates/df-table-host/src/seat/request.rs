@@ -745,3 +745,43 @@ pub struct Approved {
 pub struct HeroAdded {
     pub hero: HeroCard,
 }
+
+/// `path::HOST`: promotes a seated player to host (dev-only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostPromote {
+    pub seat: u64,
+    #[serde(default)]
+    pub force: Option<bool>,
+}
+
+/// `path::HOST`'s answer: the promoted host seat and the previous host seat, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostPromoted {
+    pub seat: u64,
+    pub previous_host: Option<u64>,
+}
+
+/// Which adventure mode `path::START_ADVENTURE` starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartAdventureMode {
+    #[default]
+    FreeRoam,
+    Story,
+}
+
+/// `path::START_ADVENTURE`: starts a new adventure as the current host (dev-only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartAdventure {
+    #[serde(default)]
+    pub mode: StartAdventureMode,
+}
+
+/// `path::START_ADVENTURE`'s answer: the host seat and the adventure mode started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdventureStarted {
+    pub seat: u64,
+    pub mode: StartAdventureMode,
+}

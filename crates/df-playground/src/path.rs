@@ -41,6 +41,8 @@ pub const CAPABILITIES: &str = "/playground/capabilities.json";
 /// development host (`HostCapabilities::dev_surfaces`) has this route; a production host answers
 /// 404.
 pub const CLIENT_REPORT: &str = "/dev/playground/report";
+/// The host's current players and room code (GET, dev hosts only).
+pub const DEV_PLAYERS: &str = "/dev/players";
 /// Whether speech to text is set up on the host (GET).
 pub const SPEECH_STATUS: &str = "/dev/speech/status";
 /// Turns a recording into text (POST raw 16 kHz mono signed 16-bit little-endian PCM).

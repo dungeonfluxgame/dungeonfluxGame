@@ -564,6 +564,33 @@ pub(super) fn take_in(
     })
 }
 
+/// Like [`take_in`], but initializes an empty [`OwnerKind::Character`] inventory when `owner`
+/// has no stored inventory yet so narrative item/coin updates never fail on unhydrated seats.
+pub(super) fn take_in_or_create<T>(
+    book: &WorldBook,
+    owner: &str,
+    change: impl FnOnce(&Inventory) -> Result<(Inventory, Vec<InventoryApplied>, T), InventoryError>,
+) -> Result<(Changed, T), InventoryError> {
+    check_owner(owner)?;
+    transact(book, &[owner], |stored| {
+        let inventory = match stored.into_iter().next().flatten() {
+            Some(inventory) => inventory,
+            None => Inventory::new(owner, OwnerKind::Character, Vec::new())?,
+        };
+        let (updated, applied, extra) = change(&inventory)?;
+        Ok((
+            vec![updated.clone()],
+            (
+                Changed {
+                    applied,
+                    owners: vec![view_of(updated)],
+                },
+                extra,
+            ),
+        ))
+    })
+}
+
 /// The change lines the host's log still holds (`WORLD inventory_changed` and `WORLD
 /// inventory_set`), oldest first: those of `query.owner` when given, the newest `query.limit`.
 pub(super) fn history(log: &EventLog, query: &HistoryQuery) -> Result<History, InventoryError> {

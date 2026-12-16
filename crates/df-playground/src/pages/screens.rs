@@ -628,6 +628,9 @@ impl PageTap {
 pub struct PagesUi {
     /// The person addressed; none is the room.
     pub addressing: Option<String>,
+    /// Display name of the last explicitly addressed person, kept so if they leave the scene the
+    /// Talk page can show `"<Name> has left — choose who to address."`.
+    pub addressing_name: Option<String>,
     pub talk_draft: String,
     pub note_draft: String,
     pub filter: NotesFilter,
@@ -1330,12 +1333,16 @@ fn talk(input: &PagesInput<'_>) -> PhonePanels {
         })
         .collect::<Vec<_>>();
     let people = speakable(input);
-    let addressing = input
+    let addressed_person = input
         .ui
         .addressing
         .as_deref()
-        .and_then(|id| person_named(input, id))
-        .map(|person| person.name.clone());
+        .and_then(|id| person_named(input, id));
+    let departed_recipient = match (&input.ui.addressing, addressed_person) {
+        (Some(_), None) => Some(input.ui.addressing_name.clone().unwrap_or_default()),
+        _ => None,
+    };
+    let addressing = addressed_person.map(|person| person.name.clone());
     let cast = people
         .iter()
         .map(|person| {
@@ -1371,9 +1378,10 @@ fn talk(input: &PagesInput<'_>) -> PhonePanels {
     page.push(Block::Field {
         label: "Message".to_owned(),
         value: input.ui.talk_draft.clone(),
-        placeholder: match &addressing {
-            Some(name) => format!("Speak to {name}..."),
-            None => "Speak to the room...".to_owned(),
+        placeholder: match (&addressing, &departed_recipient) {
+            (Some(name), _) => format!("Speak to {name}..."),
+            (None, Some(_)) => "Choose who to address...".to_owned(),
+            (None, None) => "Speak to the room...".to_owned(),
         },
         message: None,
         tall: false,
@@ -1386,16 +1394,26 @@ fn talk(input: &PagesInput<'_>) -> PhonePanels {
         ));
     }
     let mut send = button("Send", ButtonKind::Primary, PageTap::Send.action());
-    send.enabled = !input.ui.talk_draft.trim().is_empty();
+    send.enabled = !input.ui.talk_draft.trim().is_empty() && departed_recipient.is_none();
     let mut buttons = vec![send];
     buttons.extend(mic_buttons(input.mic));
     page.push(Block::Buttons { buttons });
-    page.extend(problem(input));
+    if let Some(problem_block) = problem(input) {
+        page.push(problem_block);
+    } else if let Some(name) = &departed_recipient {
+        let departed_text = if name.is_empty() {
+            "That character has left — choose who to address.".to_owned()
+        } else {
+            format!("{name} has left — choose who to address.")
+        };
+        page.push(notice(PillTone::Warn, &departed_text));
+    }
     PhonePanels {
         talk: Some(TalkPanel {
             cast,
             addressing,
             room_action: Some(PageTap::Address(None).action()),
+            departed_recipient,
             thread,
         }),
         ..blocks(page)

@@ -41,7 +41,11 @@ fn mark_focus(layer: &Element, id: Option<&str>) -> Result<(), JsValue> {
 }
 
 /// The landing page of `scene`, or `None` when it has none.
-pub fn build(document: &Document, scene: &TvScene) -> Result<Option<Element>, JsValue> {
+pub fn build(
+    document: &Document,
+    scene: &TvScene,
+    room_code: Option<&str>,
+) -> Result<Option<Element>, JsValue> {
     let Some(home) = &scene.home else {
         return Ok(None);
     };
@@ -59,7 +63,7 @@ pub fn build(document: &Document, scene: &TvScene) -> Result<Option<Element>, Js
             document,
             &layer,
             "top",
-            &crate::view::home::chrome::top(document, top, scene)?,
+            &crate::view::home::chrome::top(document, top, scene, room_code)?,
         )?;
     }
     if let Some(title) = &home.title {

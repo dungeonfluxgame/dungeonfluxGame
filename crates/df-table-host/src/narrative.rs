@@ -44,7 +44,8 @@ use df_playground::seat::wire::{AskKind, StoryDraft, SuggestedLine};
 use self::scene_plate::{
     BackgroundPlateOptions, BackgroundPlatePromptInput, CameraShot, PAINTING_SCENE_TITLE,
     PlateRenderSpec, RoomPlatePromptInput, background_plate_cache_key,
-    build_composition_background_prompt, build_opening_plate_prompt_with_clock,
+    build_composition_background_prompt_with_direction, build_opening_plate_prompt_with_clock,
+    resolve_lua_scene_plate_direction,
     build_room_plate_prompt_with_context, collect_seated_hero_visuals, lighting_band_from_clock,
     resolve_cast_sheet_tags, spawn_scene_plate_render, spawn_scene_plate_render_for_strategy,
 };
@@ -52,7 +53,9 @@ pub use self::scene_plate::{
     SCENE_VISUAL_STRATEGY_VARIABLE, SceneVisualStrategy, scene_visual_strategy_from_env,
     scene_visual_strategy_from_str,
 };
-pub(crate) use self::story_spine::clear_story_spine;
+pub(crate) use self::story_spine::{
+    clear_story_spine, generate_location_town_dossier, set_world_updating_badge,
+};
 use self::story_spine::{
     SPINE_TURN_WAIT_CAP, STORYTELLER_MODEL_VARIABLE, StorySpineState, bootstrap_campaign_spine,
     bootstrap_retroactive_spine, load_story_spine, save_story_spine,
@@ -553,6 +556,42 @@ pub(crate) async fn emit_tempo_signal(app: &AppState, signal: NarrativeSignal) {
     }
 }
 
+/// Explicit lifecycle state machine for the real-time 6× world clock (`1h game = 10m real`).
+/// Prevents the clock or town dossier generation from ever firing on the Start screen or Lobby.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum WorldClockPhase {
+    /// Start screen, character creation, or Session Lobby — clock is frozen.
+    #[default]
+    Idle,
+    /// Active roleplay phase — clock ticks at 1 in-game hour per 10 real-time minutes.
+    Running { last_real_ms: u64 },
+    /// Explicitly paused — resuming re-anchors `last_real_ms` so paused time never jumps.
+    #[allow(dead_code)]
+    Paused,
+}
+
+impl WorldClockPhase {
+    #[must_use]
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Running { .. } => "running",
+            Self::Paused => "paused",
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn is_running(self) -> bool {
+        matches!(self, Self::Running { .. })
+    }
+}
+
+fn current_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
 #[derive(Debug, Default)]
 struct DirectorState {
     status: NarrativePlotStatus,
@@ -566,6 +605,10 @@ struct DirectorState {
     harvester_task: Option<JoinHandle<()>>,
     world_atlas: Option<crate::world::atlas::WorldAtlas>,
     story_spine: StorySpineState,
+    /// Explicit state machine governing when the 6× real-time world clock may tick.
+    world_clock_phase: WorldClockPhase,
+    /// Guarded background ticker advancing the dilated world clock in real time while `Running`.
+    world_clock_ticker_task: Option<JoinHandle<()>>,
     prewarm_scheduler: Option<Arc<prewarm::LocationPrewarmScheduler>>,
     lua_runtime: Option<Arc<lua_runtime::RoleplayLuaRuntime>>,
     v2: Option<engine_v2::NarrativeV2State>,
@@ -620,6 +663,117 @@ impl NarrativeDirector {
     }
 
     /// Replaces this session's server-only [`StorySpineState`] (`ALPHA-156`).
+    /// Transitions the world clock state machine into `Running` (only called on live roleplay
+    /// entry or resume). Re-anchors `last_real_ms` so Start/Lobby/Paused time never jumps forward.
+    pub(crate) fn start_world_clock(&self) {
+        let now_ms = current_epoch_ms();
+        let mut inner = self.lock();
+        if !inner.world_clock_phase.is_running() {
+            inner.world_clock_phase = WorldClockPhase::Running {
+                last_real_ms: now_ms,
+            };
+        }
+    }
+
+    /// Resets the world clock state machine to `Idle` (Start screen / Session Lobby).
+    #[allow(dead_code, reason = "state machine lifecycle transition")]
+    pub(crate) fn reset_world_clock(&self) {
+        self.lock().world_clock_phase = WorldClockPhase::Idle;
+    }
+
+    /// Returns the current [`WorldClockPhase`] of the world clock state machine.
+    #[must_use]
+    pub(crate) fn world_clock_phase(&self) -> WorldClockPhase {
+        self.lock().world_clock_phase
+    }
+
+    /// Advances `story_spine.world_clock` by real-time elapsed since the last tick at
+    /// **1 in-game hour per 10 real-time minutes** (10,000 real ms = 1 in-game minute).
+    /// Returns `(minutes_advanced, period_changed)`. Strictly no-ops unless [`WorldClockPhase::Running`].
+    pub(crate) fn tick_world_clock_realtime(&self) -> (u32, bool) {
+        const REAL_MS_PER_GAME_MINUTE: u64 = 10_000;
+        let now_ms = current_epoch_ms();
+        let mut inner = self.lock();
+        let WorldClockPhase::Running { last_real_ms } = inner.world_clock_phase else {
+            return (0, false);
+        };
+        let elapsed_ms = now_ms.saturating_sub(last_real_ms);
+        let game_minutes = elapsed_ms / REAL_MS_PER_GAME_MINUTE;
+        if game_minutes == 0 {
+            return (0, false);
+        }
+        let clamped = u16::try_from(game_minutes).unwrap_or(u16::MAX);
+        inner.world_clock_phase = WorldClockPhase::Running {
+            last_real_ms: last_real_ms
+                .saturating_add(game_minutes.saturating_mul(REAL_MS_PER_GAME_MINUTE)),
+        };
+        let period_changed = inner.story_spine.world_clock.advance(clamped, None);
+        (u32::from(clamped), period_changed)
+    }
+
+    /// Spawns (once) the background real-time world-clock ticker (10s real = 1m game, 6× dilation).
+    /// While [`WorldClockPhase::Running`], advances the clock automatically, refreshes the live TV
+    /// clock badge, and notifies the Lua director whenever a time-of-day period boundary crosses.
+    pub(crate) fn ensure_world_clock_ticker(&self, app: Arc<AppState>) {
+        let mut inner = self.lock();
+        if inner
+            .world_clock_ticker_task
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
+        {
+            return;
+        }
+        let handle = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                if !app.narrative().world_clock_phase().is_running() {
+                    continue;
+                }
+                let (advanced, period_changed) = app.narrative().tick_world_clock_realtime();
+                if advanced > 0 {
+                    let clock = app.narrative().spine_snapshot().world_clock;
+                    story_spine::set_world_clock_badge(&app, Some(&clock));
+                    app.record_line(format!(
+                        "NARRATIVE world_clock_tick day={} time={} period={}",
+                        clock.day.max(1),
+                        clock.clock_display(),
+                        clock.period.key(),
+                    ));
+                    if period_changed {
+                        let minute_of_day =
+                            u64::from(clock.hour % 24) * 60 + u64::from(clock.minute % 60);
+                        app.record_line(format!(
+                            "NARRATIVE world_clock_realtime_tick day={} time={} period={} advanced_mins={} period_changed=true",
+                            clock.day.max(1),
+                            clock.clock_display(),
+                            clock.period.key(),
+                            advanced,
+                        ));
+                        let _ = app.narrative().lua_runtime().run_director_hook(
+                            Some(app.as_ref()),
+                            df_roleplay_script::DirectorHookKind::ClockTick,
+                            &df_roleplay_script::DirectorHookInput {
+                                location_id: String::new(),
+                                pov_id: String::new(),
+                                turn_index: 0,
+                                world_minute: minute_of_day,
+                                payload: serde_json::json!({
+                                    "day": clock.day.max(1),
+                                    "clock": clock.clock_display(),
+                                    "period": clock.period.key(),
+                                    "weather": clock.weather,
+                                }),
+                            },
+                        );
+                    }
+                }
+            }
+        });
+        inner.world_clock_ticker_task = Some(handle);
+    }
+
     pub(crate) fn set_story_spine(&self, spine: StorySpineState) {
         self.lock().story_spine = spine;
     }
@@ -775,15 +929,17 @@ impl NarrativeDirector {
         guard.spine_ready_rx = Some(ready_rx);
     }
 
-    /// Waits up to [`SPINE_TURN_WAIT_CAP`] for an in-flight opening Campaign Spine bootstrap to
-    /// finish so Turn 1 has the hidden Story Bible when ready, proceeding fail-open on timeout.
+    /// Waits at most once per session (up to [`SPINE_TURN_WAIT_CAP`]) for an in-flight opening
+    /// Campaign Spine bootstrap to finish, proceeding fail-open on timeout so subsequent turns
+    /// never pay a repeated 6-second stall (R5 P1-1).
     pub(super) async fn wait_for_initial_spine(&self) {
         let maybe_rx = {
-            let guard = self.lock();
+            let mut guard = self.lock();
             if guard.story_spine.spine.is_seeded() {
+                guard.spine_ready_rx = None;
                 None
             } else {
-                guard.spine_ready_rx.clone()
+                guard.spine_ready_rx.take()
             }
         };
         let Some(mut rx) = maybe_rx else {
@@ -1083,7 +1239,7 @@ impl NarrativeDirector {
                 .to_owned()
         });
 
-        let voiced = match app.speech() {
+        let voiced = match app.speech_if_audible() {
             Some(speech) => speech.narrate(&opening_intro).await,
             None => None,
         };
@@ -1201,6 +1357,12 @@ impl NarrativeDirector {
 
         let (seat_ids, hero_names) = bind_seated_personas(app).await;
         clear_story_spine(app);
+        crate::seat::live_state::clear_clues_state(app);
+        let _ = crate::playground::apply_scene_change(
+            app,
+            df_playground::scene::SceneChange::ClearClues {},
+        )
+        .await;
         self.reset_v2(app);
         let party_snapshots = turn_loop::collect_party_snapshot(app).await;
         let v2_heroes: Vec<engine_v2::HeroSnapshot> = party_snapshots
@@ -1208,9 +1370,12 @@ impl NarrativeDirector {
             .map(turn_loop::PartyHeroSnapshot::to_v2_hero_snapshot)
             .collect();
         let v2_config = self.v2_config();
-        let live_text_available = app
-            .text()
-            .is_some_and(|text| !text.status().profile.starts_with("scripted"));
+        // On Codex CLI, open immediately from the grounded Free Roam starter instead of blocking
+        // 25-90s on a synchronous world-forge; `campaign_spine_bootstrap` enriches the world in the background.
+        let live_text_available = app.text().is_some_and(|text| {
+            let p = text.status().profile;
+            !p.starts_with("scripted") && !p.starts_with("codex")
+        });
         let (opening, atlas, initial_spine) = match &mode {
             AdventureMode::FreeRoam => {
                 if live_text_available {
@@ -1290,6 +1455,9 @@ impl NarrativeDirector {
         self.set_atlas(atlas.clone());
         let opening_clock = initial_spine.world_clock.clone();
         self.set_story_spine(initial_spine.clone());
+        self.start_world_clock();
+        self.ensure_world_clock_ticker(Arc::clone(app));
+        story_spine::set_world_clock_badge(app, Some(&opening_clock));
         save_story_spine(app, &initial_spine);
         let initial_board = self.clear_storyboard_insets();
         self.lock().active_scene_index = 0;
@@ -1304,42 +1472,136 @@ impl NarrativeDirector {
             let boot_heroes = hero_names.clone();
             let boot_constraints = self.constraints();
             let boot_atlas = atlas.clone();
+            let boot_opening_clock = opening_clock.clone();
             let handle = tokio::spawn(async move {
+                set_world_updating_badge(&boot_app, true, None);
                 match bootstrap_campaign_spine(
                     &boot_app,
                     &boot_heroes,
                     &boot_constraints,
                     &boot_atlas,
-                    None,
+                    Some(boot_opening_clock.clone()),
                     1,
                     None,
                 )
                 .await
                 {
                     Ok(bootstrapped) => {
+                        let established_v2_npcs: Vec<(
+                            String,
+                            String,
+                            Option<String>,
+                            story_spine::NpcDisposition,
+                        )> = boot_app.narrative().with_v2_ref(&boot_app, |v2| {
+                            v2.memory
+                                .graph()
+                                .entities()
+                                .filter(|card| {
+                                    card.kind == df_knowledge::memory::EntityKind::Npc
+                                        && (card.created_turn > 0
+                                            || card.updated_turn > 0
+                                            || card.emotional_state.last_shift_turn > 0
+                                            || card.rapport != 0
+                                            || card.attitude
+                                                != df_knowledge::memory::Attitude::Neutral)
+                                })
+                                .map(|card| {
+                                    (
+                                        card.display_name.clone(),
+                                        card.summary.clone(),
+                                        card.location_id.clone(),
+                                        story_spine::NpcDisposition::from_v2_attitude(
+                                            card.attitude,
+                                            card.rapport,
+                                        ),
+                                    )
+                                })
+                                .collect()
+                        });
+                        let mut added_npcs: Vec<(String, String, String)> = Vec::new();
                         let merged = boot_app.narrative().with_spine_mut(|current| {
+                            let has_committed_play = !current.action_chronicle.is_empty()
+                                || current.world_clock != boot_opening_clock;
                             if !current.spine.is_seeded() {
+                                let preserved_phase = current.spine.act_phase;
                                 current.spine = bootstrapped.spine;
-                                current.world_clock = bootstrapped.world_clock;
-                                for npc in bootstrapped.characters.npcs {
+                                current.spine.act_phase =
+                                    preserved_phase.max_phase(current.spine.act_phase);
+                                // Never jump the live world clock mid-scene once turns or realtime ticks have progressed.
+                                if !has_committed_play {
+                                    current.world_clock = bootstrapped.world_clock;
+                                }
+                                for mut npc in bootstrapped.characters.npcs {
+                                    if let Some((
+                                        _,
+                                        established_summary,
+                                        established_loc,
+                                        established_attitude,
+                                    )) = established_v2_npcs
+                                        .iter()
+                                        .find(|(name, _, _, _)| npc.matches_name(name))
+                                    {
+                                        if !established_summary.trim().is_empty() {
+                                            npc.role = established_summary.clone();
+                                        }
+                                        if let Some(loc) = established_loc
+                                            .as_deref()
+                                            .map(str::trim)
+                                            .filter(|id| !id.is_empty())
+                                        {
+                                            npc.last_seen_place_id = loc.to_owned();
+                                        }
+                                        npc.attitude_toward_party = *established_attitude;
+                                    }
                                     if !current
                                         .characters
                                         .npcs
                                         .iter()
                                         .any(|existing| existing.matches_name(&npc.name))
                                     {
+                                        added_npcs.push((
+                                            npc.name.clone(),
+                                            npc.role.clone(),
+                                            npc.last_seen_place_id.clone(),
+                                        ));
                                         current.characters.npcs.push(npc);
                                     }
                                 }
-                                for action in bootstrapped.action_chronicle {
-                                    story_spine::push_action_record(
-                                        &mut current.action_chronicle,
-                                        action,
-                                    );
+                                // Never inject synthetic T00 opening chronicle entries after real turns have been played
+                                // (e.g., a late bootstrap completing after morning turns).
+                                if current.action_chronicle.is_empty() {
+                                    for action in bootstrapped.action_chronicle {
+                                        story_spine::push_action_record(
+                                            &mut current.action_chronicle,
+                                            action,
+                                        );
+                                    }
                                 }
                             }
+                            // Keep already-met NPCs' spine attitude synchronized with live v2.memory.
+                            for existing in &mut current.characters.npcs {
+                                if let Some((_, _, _, established_attitude)) = established_v2_npcs
+                                    .iter()
+                                    .find(|(name, _, _, _)| existing.matches_name(name))
+                                {
+                                    existing.attitude_toward_party = *established_attitude;
+                                }
+                            }
+                            let _ = current.merge_town_dossier(
+                                bootstrapped.location_plans,
+                                bootstrapped.cast_schedule,
+                            );
                             current.clone()
                         });
+                        if !added_npcs.is_empty() {
+                            boot_app.narrative().with_v2_mut(&boot_app, |v2| {
+                                for (name, role, place_id) in &added_npcs {
+                                    let loc =
+                                        (!place_id.trim().is_empty()).then_some(place_id.as_str());
+                                    engine_v2::ensure_npc_entity(&mut v2.memory, name, role, loc);
+                                }
+                            });
+                        }
                         save_story_spine(&boot_app, &merged);
                     }
                     Err(reason) => {
@@ -1348,13 +1610,14 @@ impl NarrativeDirector {
                         ));
                     }
                 }
+                set_world_updating_badge(&boot_app, false, None);
                 let _ = ready_tx.send(true);
             });
             self.track_spine_bootstrap(handle, ready_rx);
         }
 
         // Synthesize ONE Storyteller TTS clip before swapping the fixture and TV scene.
-        let voiced = match app.speech() {
+        let voiced = match app.speech_if_audible() {
             Some(speech) => speech.narrate(&opening.narration).await,
             None => None,
         };
@@ -1369,6 +1632,31 @@ impl NarrativeDirector {
         // scene transition clears the lobby cleanly without wiping the narration box.
         let _ = crate::playground::go_fixture(app, "painters_day.json").await;
 
+        let media_dir = crate::media_library::media_directory(app.playground().files());
+        let cached_opening_backdrop = scene_plate::find_cached_opening_plate(
+            &media_dir,
+            &atlas,
+            &atlas.party_location,
+            &opening.place,
+        );
+        let backdrop_change = match cached_opening_backdrop {
+            Some(cached_media) => SceneChange::Image {
+                slot: ImageSlot::TvBackdrop,
+                media: cached_media,
+                caption: None,
+                rotation_degrees: 0,
+                slide: None,
+                layout: None,
+                plate: PlateKind::Room,
+            },
+            // Never leave `tv-lobby-hall.png` (moonlit indoor hall) visible while narrating a
+            // fresh opening location; clear to a neutral atmospheric transition backdrop until
+            // the opening plate finishes painting (`#15`).
+            None => SceneChange::ClearImage {
+                slot: ImageSlot::TvBackdrop,
+            },
+        };
+
         let mut changes = vec![
             SceneChange::Home {
                 edit: df_playground::home::change::HomeEdit::Clear {},
@@ -1379,15 +1667,7 @@ impl NarrativeDirector {
             SceneChange::Screen {
                 edit: df_playground::lobby::change::ScreenEdit::LoadingClear {},
             },
-            SceneChange::Image {
-                slot: ImageSlot::TvBackdrop,
-                media: OPENING_BACKDROP.to_owned(),
-                caption: None,
-                rotation_degrees: 0,
-                slide: None,
-                layout: None,
-                plate: PlateKind::default(),
-            },
+            backdrop_change,
             SceneChange::Story {
                 mark: StoryMark {
                     title: opening.title.clone(),
@@ -1473,6 +1753,8 @@ impl NarrativeDirector {
                             .as_deref()
                             .and_then(crate::speech::VoiceAge::from_key)
                             .unwrap_or_default(),
+                        stage_layer: turn_loop::StageLayer::Foreground,
+                        damage_state: turn_loop::DamageState::None,
                     })
                     .collect()
             })
@@ -1556,16 +1838,26 @@ impl NarrativeDirector {
                 Some((bp, rs)) => (Some(bp), Some(rs)),
                 None => (None, None),
             };
-            let plate_prompt = build_composition_background_prompt(BackgroundPlatePromptInput {
-                location: &opening.place,
-                atmosphere: &opening.plate_atmosphere,
-                blueprint,
-                room_state,
-                camera_shot: opening_shot,
-                world_clock: Some(&opening_clock),
-                pov_id: None,
-                style_anchor: None,
-            });
+            let lua_plate_direction = resolve_lua_scene_plate_direction(
+                app,
+                location_key,
+                &opening.place,
+                Some(&opening_clock),
+                false,
+            );
+            let plate_prompt = build_composition_background_prompt_with_direction(
+                BackgroundPlatePromptInput {
+                    location: &opening.place,
+                    atmosphere: &opening.plate_atmosphere,
+                    blueprint,
+                    room_state,
+                    camera_shot: opening_shot,
+                    world_clock: Some(&opening_clock),
+                    pov_id: None,
+                    style_anchor: None,
+                },
+                lua_plate_direction.as_deref(),
+            );
             spawn_scene_plate_render_for_strategy(
                 Arc::clone(app),
                 plate_slot,
@@ -1588,12 +1880,11 @@ impl NarrativeDirector {
                     cache_key,
                 }),
             );
-            storybook_stage::sync_live_storybook_stage(
+            self.activate_live_stage(
                 app,
                 &stage_location_id,
                 opening_shot.key(),
                 &opening_scene_npcs,
-                None,
                 0,
             )
             .await;
@@ -1698,7 +1989,10 @@ impl NarrativeDirector {
                 });
             }
         }
+        self.start_world_clock();
+        self.ensure_world_clock_ticker(Arc::clone(app));
         if let Some(loaded_spine) = load_story_spine(app) {
+            story_spine::set_world_clock_badge(app, Some(&loaded_spine.world_clock));
             self.set_story_spine(loaded_spine);
         } else if matches!(mode, AdventureMode::Story) {
             let adapted = self
@@ -1706,10 +2000,12 @@ impl NarrativeDirector {
                 .as_ref()
                 .map(StorySpineState::from_plotted_story)
                 .unwrap_or_default();
+            story_spine::set_world_clock_badge(app, Some(&adapted.world_clock));
             self.set_story_spine(adapted.clone());
             save_story_spine(app, &adapted);
         } else {
             let baseline = StorySpineState::default();
+            story_spine::set_world_clock_badge(app, Some(&baseline.world_clock));
             self.set_story_spine(baseline.clone());
             save_story_spine(app, &baseline);
             if checkpoint.turn_number > 0
@@ -1753,8 +2049,36 @@ impl NarrativeDirector {
                     .await
                     {
                         Ok(bootstrapped) => {
-                            boot_app.narrative().set_story_spine(bootstrapped.clone());
-                            save_story_spine(&boot_app, &bootstrapped);
+                            let merged = boot_app.narrative().with_spine_mut(|current| {
+                                if !current.spine.is_seeded() {
+                                    current.spine = bootstrapped.spine;
+                                    if current.action_chronicle.is_empty() {
+                                        current.world_clock = bootstrapped.world_clock;
+                                        for action in bootstrapped.action_chronicle {
+                                            story_spine::push_action_record(
+                                                &mut current.action_chronicle,
+                                                action,
+                                            );
+                                        }
+                                    }
+                                    for npc in bootstrapped.characters.npcs {
+                                        if !current
+                                            .characters
+                                            .npcs
+                                            .iter()
+                                            .any(|existing| existing.matches_name(&npc.name))
+                                        {
+                                            current.characters.npcs.push(npc);
+                                        }
+                                    }
+                                }
+                                let _ = current.merge_town_dossier(
+                                    bootstrapped.location_plans,
+                                    bootstrapped.cast_schedule,
+                                );
+                                current.clone()
+                            });
+                            save_story_spine(&boot_app, &merged);
                         }
                         Err(reason) => {
                             boot_app.record_line(format!(
@@ -1777,7 +2101,7 @@ impl NarrativeDirector {
         } else {
             clean_phrase(&checkpoint.current_location)
         };
-        let scene_npcs = checkpoint
+        let scene_npcs: Vec<turn_loop::SceneNpc> = checkpoint
             .scene_npcs
             .iter()
             .filter(|npc| !npc.name.trim().is_empty())
@@ -1787,6 +2111,8 @@ impl NarrativeDirector {
                 voice_gender: crate::speech::VoiceGender::from_key(&npc.voice_gender)
                     .unwrap_or_default(),
                 voice_age: crate::speech::VoiceAge::from_key(&npc.voice_age).unwrap_or_default(),
+                stage_layer: turn_loop::StageLayer::Foreground,
+                damage_state: turn_loop::DamageState::None,
             })
             .collect();
 
@@ -1799,6 +2125,22 @@ impl NarrativeDirector {
             emit_tempo_signal(app, NarrativeSignal::OpeningScene).await;
         }
 
+        let restored_npcs = scene_npcs.clone();
+        let resume_shot_key = checkpoint
+            .last_camera_shot
+            .as_deref()
+            .and_then(CameraShot::from_key)
+            .unwrap_or(CameraShot::EstablishingWide)
+            .key();
+        let stage_location_id = self
+            .atlas_snapshot()
+            .map(|atlas| atlas.party_location.clone())
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| {
+                location
+                    .to_ascii_lowercase()
+                    .replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+            });
         let seed = DmSessionSeed {
             adventure_title: title.clone(),
             adventure_mode: mode.clone(),
@@ -1841,6 +2183,14 @@ impl NarrativeDirector {
         if !checkpoint.story_leads.is_empty() {
             turn_loop::sync_clue_board(app, &checkpoint.story_leads).await;
         }
+        self.activate_live_stage(
+            app,
+            &stage_location_id,
+            resume_shot_key,
+            &restored_npcs,
+            usize::try_from(checkpoint.turn_number).unwrap_or(0),
+        )
+        .await;
         app.record_line_and_echo(format!(
             "NARRATIVE resumed_from_checkpoint mode={} title={:?} place={:?} turn={} plate={}",
             mode.key(),
@@ -1849,6 +2199,48 @@ impl NarrativeDirector {
             checkpoint.turn_number,
             checkpoint.active_plate_media.as_deref().unwrap_or("-")
         ));
+    }
+
+    /// Single shared activation surface for entering live play (used by BOTH New Adventure and
+    /// Continue/checkpoint resume): guarantees the real-time world clock, clock badge, live
+    /// storybook figures, and SAM silhouette masks always initialize identically with zero drift.
+    pub(in crate::narrative) async fn activate_live_stage(
+        &self,
+        app: &Arc<AppState>,
+        location_id: &str,
+        shot_key: &str,
+        scene_npcs: &[turn_loop::SceneNpc],
+        speech_beat: usize,
+    ) {
+        self.start_world_clock();
+        self.ensure_world_clock_ticker(Arc::clone(app));
+        let clock = self.spine_snapshot().world_clock;
+        story_spine::set_world_clock_badge(app, Some(&clock));
+        self.with_v2_mut(app, |v2| {
+            let loc = (!location_id.trim().is_empty()).then_some(location_id);
+            if let Some(pid) = loc {
+                engine_v2::sync_hero_entities_location(&mut v2.memory, pid, 0);
+            }
+            for npc in scene_npcs {
+                engine_v2::ensure_npc_entity_from_scene(
+                    &mut v2.memory,
+                    &npc.name,
+                    &npc.look,
+                    loc,
+                    Some(npc.voice_gender.key()),
+                    Some(npc.voice_age.key()),
+                );
+            }
+        });
+        storybook_stage::sync_live_storybook_stage(
+            app,
+            location_id,
+            shot_key,
+            scene_npcs,
+            None,
+            speech_beat,
+        )
+        .await;
     }
 }
 
@@ -2193,10 +2585,10 @@ fn forged_world_opening(
 fn free_roam_opening(hero_names: &[String]) -> OpeningBeat {
     let title = "Free Roam".to_owned();
     let place = "Lantern Crossroads".to_owned();
-    let party_intro = if hero_names.is_empty() {
-        "You stand together".to_owned()
-    } else {
-        format!("{} gather", join_prose_list(hero_names))
+    let party_intro = match hero_names {
+        [] => "You stand together".to_owned(),
+        [solo] => format!("{solo} stands"),
+        many => format!("{} gather", join_prose_list(many)),
     };
     let narration = format!(
         "Amber lanternlight cuts through the cool morning mist at Lantern Crossroads, where \

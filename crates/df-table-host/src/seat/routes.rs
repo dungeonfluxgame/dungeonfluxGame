@@ -58,8 +58,8 @@ use super::HostTake;
 use super::book::{Book, Books, Holder, SeatRecord, VerifiedAccountId};
 use super::key::{KeyHash, SeatCaller};
 use super::live_state::{
-    PersistedCluesState, attach_media_to_note, load_checkpoint, load_clues_state,
-    normalize_clue_key, save_checkpoint, save_clues_state,
+    PersistedCluesState, attach_media_to_note, load_checkpoint, load_clues_state, save_checkpoint,
+    save_clues_state,
 };
 use super::request::{SeatActionError, SeatError};
 use super::room::Missed;
@@ -110,6 +110,12 @@ pub mod path {
     /// POST: seeds 6 ready-to-play shared starter heroes for instant 1-6 player onboarding.
     #[cfg(feature = "dev-surfaces")]
     pub const SEED_STARTERS: &str = "/dev/players/seed-starters";
+    /// POST a `HostPromote`: promotes a seated player to host (dev only).
+    #[cfg(feature = "dev-surfaces")]
+    pub const HOST: &str = "/dev/players/host";
+    /// POST a `StartAdventure`: starts a new adventure as the current host (dev only).
+    #[cfg(feature = "dev-surfaces")]
+    pub const START_ADVENTURE: &str = "/dev/players/start";
     /// POST a `HostSeatTarget`: host phone skips an AFK seat's open ask/roll.
     pub const PLAY_SEAT_HOST_SKIP: &str = "/play/seat/host/skip";
     /// POST a `HostSeatTarget`: host phone removes/kicks another seat from the table.
@@ -558,6 +564,14 @@ async fn seat_guest(state: &AppState, key: &KeyHash, name: &str) -> Result<JoinS
     let card = open.books().seat(key, seat, Holder::Guest, name, now_ms());
     open.save(Book::Seats).await?;
     drop(open);
+    #[cfg(feature = "dev-surfaces")]
+    if state.seats().host_seat().is_none()
+        && let Ok(HostTake::Claimed) = state.seats().claim_host(seat).await
+    {
+        state.record_line(format!(
+            "SEAT host claimed seat={seat} source=dev_first_guest"
+        ));
+    }
     if state.playground().snapshot().controls.stt_on {
         state.seats().talk().set_stt(seat, true);
     }
@@ -1020,6 +1034,7 @@ pub(crate) async fn build_seat_view(
         // Read talk state before locking `SeatDesk::books` so all book reads batch into one lock.
         let ask = state.seats().talk().ask_of(seat).cloned();
         let asked_seat = state.seats().talk().single_asked_seat();
+        let resolving_action = ask.is_none() && state.seats().talk().is_resolving(seat);
         let answered = state.seats().talk().answered_of(seat).cloned();
         let (records, heroes, profile_seeds, active_hero, answered_by) = {
             let mut open = state.seats().open().await?;
@@ -1027,9 +1042,15 @@ pub(crate) async fn build_seat_view(
             let records = books.records().to_vec();
             let heroes = heroes_from_books(books, &records);
             let profile_seeds = profile_seeds_from_books(books, &records);
-            let active_hero = if ask.is_none() {
+            let active_hero = if ask.is_none() && !resolving_action {
                 match asked_seat {
-                    Some(other) if other != seat => Some(seat_hero_name(books, other)),
+                    Some(other)
+                        if other != seat
+                            && books.record_at(other).is_some()
+                            && !state.seats().presence().is_left(other) =>
+                    {
+                        Some(seat_hero_name(books, other))
+                    }
                     _ => None,
                 }
             } else {
@@ -1059,7 +1080,17 @@ pub(crate) async fn build_seat_view(
         } else {
             Vec::new()
         };
-        let host = state.seats().host_seat();
+        let mut host = state.seats().host_seat();
+        if let Some(held) = host
+            && !records.iter().any(|record| record.seat == held)
+            && let Ok(mut open) = state.seats().open().await
+        {
+            if let Some(next_host) = state.seats().promote_fifo_host(open.books()) {
+                let _ = open.save(Book::Seats).await;
+                state.record_line(format!("SEAT host promoted seat={next_host} source=fifo"));
+            }
+            host = state.seats().host_seat();
+        }
         let is_host = host == Some(seat);
         let host_name = host.and_then(|host| {
             records
@@ -1074,7 +1105,7 @@ pub(crate) async fn build_seat_view(
             None => persona,
         };
         let story = match playing.filter(|_| !table::is_gathering(&view)) {
-            Some(persona) => Some(Box::new(story_of(state, &persona).await)),
+            Some(persona) => Some(Box::new(story_of(state, seat, &persona).await)),
             None => None,
         };
         // Each read of the seat's talk is its own statement: the talk is locked while one runs.
@@ -1118,6 +1149,7 @@ pub(crate) async fn build_seat_view(
             players,
             ask,
             active_hero,
+            resolving_action,
             story,
             day_end: state
                 .seats()
@@ -1143,12 +1175,22 @@ pub(crate) async fn build_seat_view(
             story_draft,
             saved_adventures: if is_host {
                 let dir = super::saves::saves_directory(state);
-                crate::blocking::run_blocking(
+                let mut summaries = crate::blocking::run_blocking(
                     move || Ok::<_, ()>(super::saves::list_summaries(&dir)),
                     (),
                 )
                 .await
-                .unwrap_or_default()
+                .unwrap_or_default();
+                if summaries.is_empty() && ensure_checkpoint_saved_for_continue(state).await {
+                    let dir = super::saves::saves_directory(state);
+                    summaries = crate::blocking::run_blocking(
+                        move || Ok::<_, ()>(super::saves::list_summaries(&dir)),
+                        (),
+                    )
+                    .await
+                    .unwrap_or_default();
+                }
+                summaries
             } else {
                 Vec::new()
             },
@@ -1439,7 +1481,7 @@ fn unnamed_label(job: &str) -> String {
 
 /// The story as the character `persona` lives it: their name, the active place, the picture the
 /// shared screen shows, the lines heard so far and their own latest thought.
-async fn story_of(state: &Arc<AppState>, persona: &str) -> SeatStory {
+async fn story_of(state: &Arc<AppState>, seat: u64, persona: &str) -> SeatStory {
     let hero = hero_name(state, persona).await;
     let reader = Arc::clone(state);
     // A place that cannot be read is written by `active_place_name`; a stopped task is no place.
@@ -1461,7 +1503,10 @@ async fn story_of(state: &Arc<AppState>, persona: &str) -> SeatStory {
     });
     let thought = state.seats().talk().thought_of(persona, shown);
     let plate = backdrop.map(|image| image.media);
-    let heard = state.seats().talk().story_lines(persona);
+    let heard = state
+        .seats()
+        .talk()
+        .story_lines_for_seat(Some(seat), persona);
     // A speaker is shown by the name the hero knows them by, never by an id; the names are read
     // once for the whole story.
     let names = speaker_names(state, persona, &heard).await;
@@ -1686,7 +1731,16 @@ async fn seat_transcribe(
 async fn say_line(
     state: &Arc<AppState>,
     caller: &SeatCaller,
+    line: Line,
+) -> Result<Option<u64>, SeatError> {
+    say_line_with_travel_place(state, caller, line, None).await
+}
+
+async fn say_line_with_travel_place(
+    state: &Arc<AppState>,
+    caller: &SeatCaller,
     mut line: Line,
+    travel_place_id: Option<String>,
 ) -> Result<Option<u64>, SeatError> {
     caller.character()?;
     if let Some(listener) = line.to.as_deref() {
@@ -1702,7 +1756,10 @@ async fn say_line(
         line.thing.is_some(),
         line.text.trim().chars().count(),
     );
-    let ask = state.seats().say(caller.seat(), line)?;
+    let ask = match travel_place_id {
+        Some(place_id) => state.seats().say_travel(caller.seat(), line, place_id)?,
+        None => state.seats().say(caller.seat(), line)?,
+    };
     let hero_name = {
         state
             .seats()
@@ -2109,8 +2166,14 @@ async fn travel_to_place(
         return Err(SeatError::NotApplied);
     }
     let open_ask = state.seats().talk().ask_of(caller.seat()).map(|ask| ask.id);
+    let via = crate::seat_pages::multi_hop_via_names(&view, &place.id);
+    let travel_text = if via.is_empty() {
+        format!("Travel to {}", place.name)
+    } else {
+        format!("Travel to {} (via {})", place.name, via.join(" → "))
+    };
     let line = Line {
-        text: format!("Travel to {} [place_id={}]", place.name, place.id),
+        text: travel_text,
         to: None,
         kind: if open_ask.is_some() {
             SayKind::Answer
@@ -2120,7 +2183,7 @@ async fn travel_to_place(
         thing: None,
         ask: open_ask,
     };
-    say_line(state, caller, line).await?;
+    say_line_with_travel_place(state, caller, line, Some(place.id.clone())).await?;
     state.record_line(format!(
         "SEAT travel seat={} place_id={}",
         caller.seat(),
@@ -2372,14 +2435,19 @@ async fn leave(
     }
     open.books().free(seat);
     state.seats().release_host(seat);
+    let promoted_host = state.seats().promote_fifo_host(open.books());
     open.save(Book::Seats).await?;
     drop(open);
     state.seats().talk().forget_seat(seat);
     // The seat is out of creation; its hero's finished build is kept for the hero (`creation`).
     crate::creation::release_seat(state, seat).await?;
     state.record_line(format!("SEAT left seat={seat}"));
+    if let Some(next_host) = promoted_host {
+        state.record_line(format!("SEAT host promoted seat={next_host} source=fifo"));
+    }
     // The TV lobby follows the table as it gathers: a seat taken off it goes off the TV now.
     super::lobby::show(state).await;
+    state.announce_change();
     Ok(SeatIntentReply::Left)
 }
 
@@ -2437,13 +2505,55 @@ async fn lobby_step(
             } else {
                 return relaunch(state, seat).await;
             }
+        } else if !table::is_gathering(&table::quiet_view(state.engine()?, seat).await?)
+            && let Some(checkpoint) = load_checkpoint(state)
+            && checkpoint.in_play
+        {
+            // Host reconnected and pressed Play while the table is already in play: close any
+            // lingering lobby overlay, ensure the live session is resumed, and broadcast the
+            // change so all connected ready guest seats transition cleanly into the active view.
+            super::room::close_lobby(state).await;
+            let _ = super::live_state::restore_and_resume_live_session(state, &checkpoint).await;
+            state.announce_change();
+            return Ok(SeatIntentReply::Applied);
         }
     }
     // A seat building a hero is ready when its build is submitted (`creation`).
-    if action == LobbyStep::Ready
-        && let Some(reason) = crate::creation::ready_waits(state, seat).await?
-    {
-        return Ok(SeatIntentReply::Declined { reason });
+    // If a saved hero fails current rules-version compatibility (`A03`), return a clear,
+    // actionable decline explaining the older rules version and how to refresh or re-seat.
+    if action == LobbyStep::Ready {
+        match crate::creation::ready_waits(state, seat).await {
+            Ok(None) => {}
+            Ok(Some(reason)) => {
+                if let Some(incompatible_reason) =
+                    rules_version_incompatibility_message(state, seat, Some(&reason)).await
+                {
+                    state.record_line(format!(
+                        "SEAT ready_refused reason=rules_version_incompatible seat={seat}"
+                    ));
+                    state.seats().talk().note(seat, &incompatible_reason);
+                    return Ok(SeatIntentReply::Declined {
+                        reason: incompatible_reason,
+                    });
+                }
+                return Ok(SeatIntentReply::Declined { reason });
+            }
+            Err(SeatError::NotApplied) => {
+                let incompatible_reason = rules_version_incompatibility_message(state, seat, None)
+                    .await
+                    .unwrap_or_else(|| {
+                        "This saved hero was created under an older rules version and cannot be readied as-is. Open Characters to refresh your hero build, or choose a fresh hero to re-seat.".to_owned()
+                    });
+                state.record_line(format!(
+                    "SEAT ready_refused reason=rules_version_incompatible seat={seat}"
+                ));
+                state.seats().talk().note(seat, &incompatible_reason);
+                return Ok(SeatIntentReply::Declined {
+                    reason: incompatible_reason,
+                });
+            }
+            Err(error) => return Err(error),
+        }
     }
     // The day does not start while a build is unfinished. Creation is claimed first, readiness
     // checked and the table marked started in one locked step, so no phone can reopen a draft
@@ -2528,10 +2638,15 @@ async fn lobby_step(
                 reason: "Your hero changed: choose I'm ready again.".to_owned(),
             });
         }
-        auto_start_if_solo(state, holder, seat, said).await?;
+        // Reflect the player's Ready state on the TV lobby immediately; the host then taps
+        // Start the game explicitly (even on a solo table).
+        super::lobby::show(state).await;
+        state.announce_change();
     }
     if action == LobbyStep::Unready && reply == SeatIntentReply::Applied {
         crate::creation::reopen_after_unready(state, seat).await?;
+        super::lobby::show(state).await;
+        state.announce_change();
     }
     if action == LobbyStep::Start && reply == SeatIntentReply::Applied {
         let scenario = start_scenario(state, seat, party).await;
@@ -2541,9 +2656,42 @@ async fn lobby_step(
         {
             crate::creation::start_play(state, started).await;
         }
+        state.announce_change();
         scenario?;
     }
     Ok(reply)
+}
+
+/// Checks whether `seat`'s currently selected saved hero failed rules-version compatibility
+/// (`A03`): true when the hero already has saved `base_picks` that no longer derive under the
+/// current rules or was demoted back to draft (`"Finish your hero first"`). Returns a clear,
+/// actionable message offering a direct path to refresh in Characters or re-seat.
+async fn rules_version_incompatibility_message(
+    state: &AppState,
+    seat: u64,
+    waits_reason: Option<&str>,
+) -> Option<String> {
+    let mut open = state.seats().open().await.ok()?;
+    let books = open.books();
+    let hero_id = books.record_at(seat)?.hero?;
+    let hero = books.hero(hero_id)?;
+    let has_saved_picks = !hero.base_picks.is_empty();
+    let picks_incompatible = has_saved_picks
+        && df_rules::hero::derive_hero(&format!("hero-{}", hero.id), &hero.name, &hero.base_picks)
+            .is_err();
+    let demoted_saved_hero = has_saved_picks
+        && waits_reason.is_some_and(|reason| reason.contains("Finish your hero first"));
+    if !picks_incompatible && !demoted_saved_hero && waits_reason.is_some() {
+        return None;
+    }
+    let hero_name = if hero.name.trim().is_empty() {
+        "This saved hero"
+    } else {
+        hero.name.trim()
+    };
+    Some(format!(
+        "{hero_name} was created under an older rules version and needs a quick refresh before readying. Open Characters to review and re-confirm your hero, or pick a fresh hero to re-seat."
+    ))
 }
 
 /// That `seat` is the host, else `not_host` and one `SEAT <what> refused reason=not_host seat=`
@@ -2554,33 +2702,6 @@ fn require_host(state: &AppState, what: &str, seat: u64) -> Result<(), SeatError
     }
     state.record_line(format!("SEAT {what} refused reason=not_host seat={seat}"));
     Err(SeatError::NotHost)
-}
-
-/// Programmatically transitions from the lobby into the adventure as soon as the host is ready and
-/// the only seat at the table, without waiting for a manual Start tap. With any other seat at the
-/// table, the host presses Start.
-pub(crate) async fn auto_start_if_solo(
-    state: &Arc<AppState>,
-    holder: &KeyHash,
-    seat: u64,
-    said: u64,
-) -> Result<(), SeatError> {
-    let alone = state.seats().open().await?.books().records().len() == 1;
-    if state.seats().host_seat() != Some(seat) || !alone || super::adventure::plotting(state) {
-        return Ok(());
-    }
-    let ready_to_start = match state.engine() {
-        Ok(engine) => engine
-            .intent_view(AudienceSpec::Seat { seat })
-            .await
-            .is_ok_and(|view| table::offers(&view, LobbyAction::Start)),
-        Err(_) => false,
-    };
-    if !ready_to_start {
-        return Ok(());
-    }
-    let _ = Box::pin(lobby_step(state, holder, seat, said, LobbyStep::Start)).await?;
-    Ok(())
 }
 
 /// Launches again the scenario of a Start the lobby committed and creation still holds (the host
@@ -2613,7 +2734,9 @@ async fn relaunch(state: &Arc<AppState>, seat: u64) -> Result<SeatIntentReply, S
         party.len()
     ));
     start_scenario(state, seat, party).await?;
+    super::room::close_lobby(state).await;
     crate::creation::end_launch(state).await;
+    state.announce_change();
     Ok(SeatIntentReply::Applied)
 }
 
@@ -2709,7 +2832,7 @@ async fn start_scenario(
             state.seats().set_active_save_id(Some(save.id.clone()));
             state.seats().set_runner_state(Some(save.runner.clone()));
             if let Some(checkpoint) = super::live_state::load_checkpoint(state)
-                && super::live_state::restore_live_session(state, &checkpoint).await
+                && super::live_state::restore_and_resume_live_session(state, &checkpoint).await
             {
                 return Ok(());
             }
@@ -2727,6 +2850,7 @@ async fn start_scenario(
         state.narrative().open_opening_scene(state, mode).await;
         let checkpoint = super::live_state::snapshot_from_state(state, &mode_key);
         super::live_state::save_checkpoint(state, &checkpoint);
+        let _ = ensure_checkpoint_saved_for_continue(state).await;
         return Ok(());
     };
     let launches = {
@@ -2892,6 +3016,7 @@ async fn host_choice(
             if on_home {
                 focus_home(state, "nav:1").await;
             }
+            let _ = ensure_checkpoint_saved_for_continue(state).await;
             super::adventure::open_continue(state)
                 .await
                 .map_err(refuse)?;
@@ -2999,6 +3124,79 @@ async fn host_choice(
     Ok(choice)
 }
 
+/// Snapshots the currently seated party heroes into [`super::saves::SavedHero`] records for
+/// durable save capture (`PauseSave` and Continue recovery).
+fn current_saved_heroes(books: &Books) -> Vec<super::saves::SavedHero> {
+    let mut records = books.records().to_vec();
+    records.sort_by_key(|record| record.seat);
+    records
+        .iter()
+        .filter_map(|record| {
+            let hero = books.hero(record.hero?)?;
+            Some(super::saves::SavedHero {
+                hero_id: hero.id,
+                persona: record
+                    .persona
+                    .clone()
+                    .unwrap_or_else(|| scenario::persona_of(hero.id)),
+                name: hero.name.clone(),
+                species: hero.species.clone(),
+                class: hero.class.clone(),
+                look_key: String::new(),
+                portrait: hero.portrait.clone(),
+                reference_sheet: hero.pack.sheet.picture().map(str::to_owned),
+                vitals: None,
+                backstory: hero.backstory.clone(),
+                base_backstory: hero.base_backstory.clone(),
+                base_picks: hero.base_picks.clone(),
+                hero_revision: hero.revision,
+            })
+        })
+        .collect()
+}
+
+/// Ensures an active or recovered `live-state.json` checkpoint is materialized in `saves/` so
+/// `Continue` reliably lists the adventure even after a disconnect without an explicit Pause &
+/// Save. Returns `true` when a save was newly materialized.
+async fn ensure_checkpoint_saved_for_continue(state: &Arc<AppState>) -> bool {
+    let Some(checkpoint) = load_checkpoint(state) else {
+        return false;
+    };
+    let has_progress = checkpoint.in_play
+        || checkpoint.turn_number > 0
+        || !checkpoint.heard.is_empty()
+        || !checkpoint.story_leads.is_empty();
+    if !has_progress {
+        return false;
+    }
+    let dir = super::saves::saves_directory(state);
+    let existing = crate::blocking::run_blocking(
+        move || Ok::<_, ()>(super::saves::list_summaries(&dir)),
+        (),
+    )
+    .await
+    .unwrap_or_default();
+    if !existing.is_empty() && state.seats().active_save_id().is_none() {
+        return false;
+    }
+    let heroes = match state.seats().open().await {
+        Ok(mut open) => current_saved_heroes(open.books()),
+        Err(_) => Vec::new(),
+    };
+    let save_id = state
+        .seats()
+        .active_save_id()
+        .unwrap_or_else(|| super::saves::new_save_id(now_ms()));
+    let runner_state = state.seats().runner_state().unwrap_or_default();
+    match super::saves::capture_live(state, save_id, heroes, runner_state, false).await {
+        Ok(save) => {
+            state.seats().set_active_save_id(Some(save.id));
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// Pauses and saves an active standalone session (without a dev bash `Scenario`): persists the
 /// story checkpoint when a story file exists (and flushes table seat state in Free Roam or the
 /// lobby), stops the autonomous DM loop, clears live play chrome, posts a clear Storyteller
@@ -3017,30 +3215,7 @@ async fn pause_save_standalone(
             .iter()
             .map(|record| (record.seat, record.persona.clone()))
             .collect();
-        let heroes: Vec<super::saves::SavedHero> = records
-            .iter()
-            .filter_map(|record| {
-                let hero = books.hero(record.hero?)?;
-                Some(super::saves::SavedHero {
-                    hero_id: hero.id,
-                    persona: record
-                        .persona
-                        .clone()
-                        .unwrap_or_else(|| scenario::persona_of(hero.id)),
-                    name: hero.name.clone(),
-                    species: hero.species.clone(),
-                    class: hero.class.clone(),
-                    look_key: String::new(),
-                    portrait: hero.portrait.clone(),
-                    reference_sheet: hero.pack.sheet.picture().map(str::to_owned),
-                    vitals: None,
-                    backstory: hero.backstory.clone(),
-                    base_backstory: hero.base_backstory.clone(),
-                    base_picks: hero.base_picks.clone(),
-                    hero_revision: hero.revision,
-                })
-            })
-            .collect();
+        let heroes = current_saved_heroes(books);
         if gathering {
             open.save(Book::Seats).await?;
         }
@@ -4078,7 +4253,7 @@ async fn commit_clue_board(
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
-    text.chars().take(max_chars).collect()
+    crate::seat::live_state::truncate_clue_text(text, max_chars)
 }
 
 fn clue_media_stem(clue_id: &str, ordinal: usize) -> String {
@@ -4102,7 +4277,10 @@ fn clue_media_stem(clue_id: &str, ordinal: usize) -> String {
 
 fn build_clue_evidence_prompt(note: &ClueNote) -> String {
     let title = truncate_chars(note.name.trim(), 120);
-    let detail = truncate_chars(note.detail.trim(), 360);
+    let detail = truncate_chars(
+        note.detail.trim(),
+        crate::seat::live_state::MAXIMUM_CLUE_DETAIL_CHARS,
+    );
     let subject = if detail.is_empty() {
         title
     } else {
@@ -4307,21 +4485,15 @@ async fn seat_clue_combine(
     let merged_detail = match custom_detail {
         Some(detail) => truncate_chars(detail, MAXIMUM_CAPTION_CHARACTERS),
         None => {
-            let mut details: Vec<String> = Vec::new();
+            let mut merged = String::new();
             for note in &selected {
-                let candidate = note.detail.trim();
-                if candidate.is_empty() {
-                    continue;
-                }
-                let norm = normalize_clue_key(candidate);
-                if !details
-                    .iter()
-                    .any(|existing| normalize_clue_key(existing) == norm)
-                {
-                    details.push(candidate.to_owned());
-                }
+                merged = crate::seat::live_state::merge_clue_detail_with_limit(
+                    &merged,
+                    &note.detail,
+                    MAXIMUM_CAPTION_CHARACTERS,
+                );
             }
-            truncate_chars(&details.join(" | "), MAXIMUM_CAPTION_CHARACTERS)
+            merged
         }
     };
 
@@ -4555,6 +4727,129 @@ async fn seat_clue_illustrate(
         }),
     )
         .into_response()
+}
+
+/// Automatically spawns a bounded, non-blocking background visual evidence render for a newly
+/// discovered clue (`#26`, `#30`) using the configured `ImageGenerator` backend (`codex-cli`),
+/// sharing the same concurrency and session limits as `POST PLAY_SEAT_CLUES_ILLUSTRATE`.
+/// Silently skips when image generation is disabled, the clue already has a picture, the session
+/// illustration cap is reached, or concurrency is full.
+pub(crate) async fn auto_illustrate_clue(state: &Arc<AppState>, note: ClueNote) {
+    if !note.all_pictures().is_empty() {
+        return;
+    }
+    let generator = state.image_generator();
+    if !generator.generates() {
+        return;
+    }
+    let reader = Arc::clone(state);
+    let clues_state = run_blocking(
+        move || Ok::<_, ()>(crate::seat::live_state::load_clues_state(&reader)),
+        (),
+    )
+    .await
+    .unwrap_or_default();
+    if clues_state.images_generated >= MAXIMUM_CLUE_ILLUSTRATIONS_PER_SESSION {
+        return;
+    }
+    {
+        let tasks = CLUE_ILLUSTRATE_TASKS.get_or_init(|| Mutex::new(Vec::new()));
+        let mut guard = tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.retain(|handle| !handle.is_finished());
+        if guard.len() >= MAXIMUM_CONCURRENT_CLUE_ILLUSTRATIONS {
+            return;
+        }
+    }
+
+    let clue_id = note.id.trim().to_owned();
+    if clue_id.is_empty() {
+        return;
+    }
+    let media_stem = clue_media_stem(&clue_id, 1);
+    let media_name = format!("{media_stem}.png");
+    let prompt = build_clue_evidence_prompt(&note);
+    let square = Aspect::new(1, 1).ok();
+    let Ok(request) = ImageRequest::new(&prompt, &media_stem, Some(Purpose::Plate), square) else {
+        return;
+    };
+    let started = match generator.start(state, request).await {
+        Ok(started) => started,
+        Err(error) => {
+            state.record_line(format!(
+                "NARRATIVE clue_auto_illustrate_skipped clue={clue_id} reason={}",
+                error.key()
+            ));
+            return;
+        }
+    };
+
+    state.record_line(format!(
+        "NARRATIVE clue_auto_illustrate_started clue={clue_id} media={media_name}"
+    ));
+
+    let task_state = Arc::clone(state);
+    let task_clue_id = clue_id;
+    let handle = tokio::spawn(async move {
+        match tokio::time::timeout(CLUE_ILLUSTRATE_TIMEOUT, started.finished).await {
+            Ok(Ok(Ok(JobView {
+                state: JobState::Stored { provenance, .. },
+                ..
+            }))) => {
+                let media_file = provenance.media_file;
+                let Ok((mut live_notes, _, mut saved_clues)) =
+                    load_live_clues_and_state(&task_state).await
+                else {
+                    return;
+                };
+                saved_clues.images_generated = saved_clues.images_generated.saturating_add(1);
+                if let Some(target) = live_notes.iter_mut().find(|n| n.id == task_clue_id) {
+                    attach_media_to_note(target, &media_file);
+                    let _ = commit_clue_board(&task_state, live_notes, saved_clues, None).await;
+                    task_state.record_line(format!(
+                        "NARRATIVE clue_auto_illustrated clue={task_clue_id} media={media_file}"
+                    ));
+                } else {
+                    let _ = saved_clues.attach_media(&task_clue_id, &media_file);
+                    let writer = Arc::clone(&task_state);
+                    let _ = run_blocking(
+                        move || {
+                            save_clues_state(&writer, &saved_clues);
+                            Ok::<_, ()>(())
+                        },
+                        (),
+                    )
+                    .await;
+                }
+            }
+            Ok(Ok(Ok(_))) => {
+                task_state.record_line(format!(
+                    "NARRATIVE clue_auto_illustrate_failed clue={task_clue_id} reason=not_stored"
+                ));
+            }
+            Ok(Ok(Err(error))) => {
+                task_state.record_line(format!(
+                    "NARRATIVE clue_auto_illustrate_failed clue={task_clue_id} reason={}",
+                    error.key()
+                ));
+            }
+            Ok(Err(_)) => {
+                task_state.record_line(format!(
+                    "NARRATIVE clue_auto_illustrate_failed clue={task_clue_id} reason=cancelled"
+                ));
+            }
+            Err(_) => {
+                task_state.record_line(format!(
+                    "NARRATIVE clue_auto_illustrate_failed clue={task_clue_id} reason=timeout"
+                ));
+            }
+        }
+    });
+    {
+        let tasks = CLUE_ILLUSTRATE_TASKS.get_or_init(|| Mutex::new(Vec::new()));
+        let mut guard = tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.retain(|existing| !existing.is_finished());
+        guard.push(handle);
+    }
 }
 
 /// The phone's seat routes, for the player listener and the loopback listener.
@@ -6149,5 +6444,213 @@ mod rate_limit_tests {
         );
 
         server.abort();
+    }
+
+    #[cfg(feature = "dev-surfaces")]
+    #[tokio::test]
+    async fn dev_host_promote_claims_unhosted_and_force_transfers_host() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        use crate::seat::request::{HostPromoted, SeatReply};
+
+        async fn post_dev_json(
+            addr: std::net::SocketAddr,
+            uri: &str,
+            body: &str,
+        ) -> (u16, String) {
+            let mut stream = TcpStream::connect(addr).await.expect("connect");
+            let req = format!(
+                "POST {uri} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
+                 Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(req.as_bytes()).await.expect("write");
+            let mut raw = Vec::new();
+            stream.read_to_end(&mut raw).await.expect("read");
+            let text = String::from_utf8_lossy(&raw).into_owned();
+            let status = text
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|code| code.parse::<u16>().ok())
+                .expect("status code");
+            let body = text
+                .split_once("\r\n\r\n")
+                .map_or_else(String::new, |(_, b)| b.to_owned());
+            (status, body)
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let assets = dir.path().join("assets");
+        std::fs::create_dir_all(&assets).expect("assets dir");
+        std::fs::create_dir_all(dir.path().join("pkg")).expect("pkg dir");
+        let files = crate::playground::PlaygroundFiles::new(assets, dir.path().join("pkg"));
+        let log = Arc::new(crate::event_log::EventLog::default());
+        let state = Arc::new(AppState::new(
+            df_table::canvas::Canvas::new(df_table::testkit::registry_from(&[
+                df_table::testkit::MARKER_KIND,
+            ])),
+            crate::observe::HostEventSink::new(
+                Arc::clone(&log),
+                Arc::new(crate::observe::WallClock),
+            ),
+            None,
+            dir.path().to_path_buf(),
+            files,
+        ));
+        let key1 = "1111111111111111111111111111111111111111111111111111111111111111";
+        let key2 = "2222222222222222222222222222222222222222222222222222222222222222";
+        {
+            let mut open = state.seats().open().await.expect("opens books");
+            open.books().seat(
+                &KeyHash::of(key1),
+                1,
+                crate::seat::book::Holder::Guest,
+                "Alice",
+                10,
+            );
+            open.books().seat(
+                &KeyHash::of(key2),
+                2,
+                crate::seat::book::Holder::Guest,
+                "Bob",
+                11,
+            );
+            open.save(Book::Seats).await.expect("saves seats");
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let app = super::dev_router(Arc::clone(&state));
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // Unknown seat is rejected with 404.
+        let (unknown_status, unknown_body) =
+            post_dev_json(addr, super::path::HOST, r#"{"seat":9}"#).await;
+        assert_eq!(unknown_status, 404, "unknown seat: {unknown_body}");
+        assert_eq!(state.seats().host_seat(), None);
+
+        // Promote unhosted seat 1.
+        let (status1, body1) = post_dev_json(addr, super::path::HOST, r#"{"seat":1}"#).await;
+        assert_eq!(status1, 200, "promote seat 1: {body1}");
+        let reply1: SeatReply<HostPromoted> =
+            serde_json::from_str(&body1).expect("parses HostPromoted reply");
+        let promoted1 = match reply1 {
+            SeatReply::Done { value } => value,
+            SeatReply::Rejected { error, .. } => panic!("unexpected error: {error}"),
+        };
+        assert_eq!(
+            promoted1,
+            HostPromoted {
+                seat: 1,
+                previous_host: None,
+            }
+        );
+        assert_eq!(state.seats().host_seat(), Some(1));
+        assert_eq!(
+            state.seats().open().await.expect("open").books().host_seat(),
+            Some(1)
+        );
+
+        // force=false refuses to steal host from seat 1.
+        let (refused_status, refused_body) =
+            post_dev_json(addr, super::path::HOST, r#"{"seat":2,"force":false}"#).await;
+        assert_eq!(refused_status, 409, "force=false must refuse: {refused_body}");
+        assert_eq!(state.seats().host_seat(), Some(1));
+
+        // Default force=true force-transfers host from seat 1 to seat 2.
+        let (status2, body2) = post_dev_json(addr, super::path::HOST, r#"{"seat":2}"#).await;
+        assert_eq!(status2, 200, "force-transfer to seat 2: {body2}");
+        let reply2: SeatReply<HostPromoted> =
+            serde_json::from_str(&body2).expect("parses HostPromoted reply");
+        let promoted2 = match reply2 {
+            SeatReply::Done { value } => value,
+            SeatReply::Rejected { error, .. } => panic!("unexpected error: {error}"),
+        };
+        assert_eq!(
+            promoted2,
+            HostPromoted {
+                seat: 2,
+                previous_host: Some(1),
+            }
+        );
+        assert_eq!(state.seats().host_seat(), Some(2));
+        assert_eq!(
+            state.seats().open().await.expect("open").books().host_seat(),
+            Some(2)
+        );
+
+        let lines = log.snapshot();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("SEAT host promoted seat=1 source=dev")),
+            "expected seat=1 promotion log in {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("SEAT host promoted seat=2 source=dev")),
+            "expected seat=2 promotion log in {lines:?}"
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn fifo_host_auto_promotion_picks_earliest_joined_remaining_seat() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let desk = crate::seat::SeatDesk::new(dir.path().to_path_buf());
+        let key1 = KeyHash::of("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let key2 = KeyHash::of("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        let key3 = KeyHash::of("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
+        {
+            let mut open = desk.open().await.expect("open");
+            open.books()
+                .seat(&key1, 1, crate::seat::book::Holder::Guest, "Alice", 100);
+            open.books()
+                .seat(&key3, 3, crate::seat::book::Holder::Guest, "Cara", 150);
+            open.books()
+                .seat(&key2, 2, crate::seat::book::Holder::Guest, "Bob", 200);
+            open.save(Book::Seats).await.expect("save");
+        }
+        assert_eq!(desk.claim_host(1).await.expect("claim 1"), HostTake::Claimed);
+
+        // Removing host seat 1 promotes seat 3 (joined_ms=150) over seat 2 (joined_ms=200).
+        {
+            let mut open = desk.open().await.expect("open");
+            open.books().free(1);
+            desk.release_host(1);
+            assert_eq!(desk.promote_fifo_host(open.books()), Some(3));
+            assert_eq!(desk.host_seat(), Some(3));
+            assert_eq!(open.books().host_seat(), Some(3));
+            // Calling again while valid host 3 exists is a no-op.
+            assert_eq!(desk.promote_fifo_host(open.books()), None);
+            open.save(Book::Seats).await.expect("save");
+        }
+
+        // Removing host seat 3 promotes remaining solo seat 2.
+        {
+            let mut open = desk.open().await.expect("open");
+            open.books().free(3);
+            desk.release_host(3);
+            assert_eq!(desk.promote_fifo_host(open.books()), Some(2));
+            assert_eq!(desk.host_seat(), Some(2));
+            assert_eq!(open.books().host_seat(), Some(2));
+            open.save(Book::Seats).await.expect("save");
+        }
+
+        // Removing last seat clears host to None.
+        {
+            let mut open = desk.open().await.expect("open");
+            open.books().free(2);
+            desk.release_host(2);
+            assert_eq!(desk.promote_fifo_host(open.books()), None);
+            assert_eq!(desk.host_seat(), None);
+            assert_eq!(open.books().host_seat(), None);
+        }
     }
 }

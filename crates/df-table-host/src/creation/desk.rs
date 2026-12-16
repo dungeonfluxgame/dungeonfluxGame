@@ -900,8 +900,8 @@ pub(crate) async fn submit(
         .await?;
         return Err(error);
     }
-    // Single-player tables need only the player's Ready: skip the multiplayer Start confirmation.
-    let _ = crate::seat::routes::auto_start_if_solo(app, holder, seat, 0).await;
+    // Reflect Ready immediately on the TV lobby; the host taps Start the game explicitly.
+    crate::seat::lobby::show(app).await;
     Ok(submitted)
 }
 

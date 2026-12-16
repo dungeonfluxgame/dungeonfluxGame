@@ -6,16 +6,18 @@ use std::{
 };
 
 use mlua::{Function, LuaSerdeExt, SerializeOptions, Table, Value};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     host_api::{install_rp_api, uninstall_rp_api},
     sandbox::{SandboxedVm, map_lua_error},
     types::{
         DirectorHookInput, DirectorHookKind, DirectorHookOutput, ExpressionSchedulePlan,
-        PacingDecision, PacingInput, RoleplayCommand, RoleplayDispatchResult, RoleplayEvent,
-        RoleplayHostSnapshot, RoleplayLuaError, RoleplayLuaStatus, ScheduleDecision, ScheduleInput,
-        StageComposeInput, StageComposeOutput, VisualStrategyDecision, VisualStrategyInput,
+        JournalPolicyOutput, PacingDecision, PacingInput, PromptPolicyInput, PromptPolicyOutput,
+        RoleplayCommand, RoleplayDispatchResult, RoleplayEvent, RoleplayHostSnapshot,
+        RoleplayLuaError, RoleplayLuaStatus, ScheduleDecision, ScheduleInput, StageComposeInput,
+        StageComposeOutput, TurnPolicyInput, TurnPolicyOutput, VisualStrategyDecision,
+        VisualStrategyInput,
     },
     ui_api::{UiCrudState, install_ui_api, uninstall_ui_api},
     ui_types::{UiContextInput, UiPatchDocument},
@@ -27,6 +29,13 @@ const DIRECTOR_ENTRYPOINT: &str = "director";
 /// Serialize Rust `Option::None` as Lua `nil` rather than `mlua.null` lightuserdata so Lua
 /// scripts can branch naturally with `if input.field then`.
 const LUA_SER_OPTIONS: SerializeOptions = SerializeOptions::new().serialize_none_to_null(false);
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ScenePlateDirectionRaw {
+    direction: String,
+    avoid_terms: Vec<String>,
+}
 
 struct LoadedVm {
     vm: SandboxedVm,
@@ -312,6 +321,144 @@ impl RoleplayLuaEngine {
             RoleplayLuaError::Lua("roleplay ui crud state lock poisoned".to_owned())
         })?;
         Ok(std::mem::take(&mut *guard).into_patch_document(revision))
+    }
+
+    /// Evaluates narrative craft, NPC dialogue, scene-plate, and combat escalation directives
+    /// from `assets/roleplay/scripts/prompts.lua`.
+    pub fn eval_prompt_policy(
+        &self,
+        input: &PromptPolicyInput,
+    ) -> Result<PromptPolicyOutput, RoleplayLuaError> {
+        let table = self.require_table("prompts")?;
+        self.active.vm.reset_budget();
+        let lua = self.active.vm.lua();
+        let lua_input = lua.to_value_with(input, LUA_SER_OPTIONS).map_err(|err| {
+            RoleplayLuaError::Lua(format!("failed to encode prompt policy input: {err}"))
+        })?;
+
+        let storyteller_fn =
+            Self::lookup_table_fn(&table, "prompts", "storyteller_craft_addendum")?;
+        let storyteller_val = storyteller_fn
+            .call::<Value>(lua_input.clone())
+            .map_err(map_lua_error)?;
+        let storyteller_addendum = lua.from_value::<String>(storyteller_val).map_err(|err| {
+            RoleplayLuaError::InvalidOutput(format!(
+                "prompts.storyteller_craft_addendum returned invalid output: {err}"
+            ))
+        })?;
+
+        let npc_fn = Self::lookup_table_fn(&table, "prompts", "npc_dialogue_craft_addendum")?;
+        let npc_val = npc_fn
+            .call::<Value>(lua_input.clone())
+            .map_err(map_lua_error)?;
+        let npc_dialogue_addendum = lua.from_value::<String>(npc_val).map_err(|err| {
+            RoleplayLuaError::InvalidOutput(format!(
+                "prompts.npc_dialogue_craft_addendum returned invalid output: {err}"
+            ))
+        })?;
+
+        let plate_fn = Self::lookup_table_fn(&table, "prompts", "scene_plate_direction")?;
+        let plate_val = plate_fn
+            .call::<Value>(lua_input.clone())
+            .map_err(map_lua_error)?;
+        let plate_raw = lua
+            .from_value::<ScenePlateDirectionRaw>(plate_val)
+            .map_err(|err| {
+                RoleplayLuaError::InvalidOutput(format!(
+                    "prompts.scene_plate_direction returned invalid output: {err}"
+                ))
+            })?;
+
+        let escalation_fn =
+            Self::lookup_table_fn(&table, "prompts", "exchange_escalation_directive")?;
+        let escalation_val = escalation_fn
+            .call::<Value>(lua_input)
+            .map_err(map_lua_error)?;
+        let exchange_escalation_directive =
+            lua.from_value::<String>(escalation_val).map_err(|err| {
+                RoleplayLuaError::InvalidOutput(format!(
+                    "prompts.exchange_escalation_directive returned invalid output: {err}"
+                ))
+            })?;
+
+        Ok(PromptPolicyOutput {
+            storyteller_addendum,
+            npc_dialogue_addendum,
+            scene_plate_direction: plate_raw.direction,
+            scene_plate_avoid_terms: plate_raw.avoid_terms,
+            exchange_escalation_directive,
+        })
+    }
+
+    /// Evaluates turn-loop, exchange pacing, settle-delay, and roll-UX policies from
+    /// `assets/roleplay/scripts/turn_policy.lua`.
+    pub fn eval_turn_policy(
+        &self,
+        input: &TurnPolicyInput,
+    ) -> Result<TurnPolicyOutput, RoleplayLuaError> {
+        let table = self.require_table("turn_policy")?;
+        self.active.vm.reset_budget();
+        let func = Self::lookup_table_fn(&table, "turn_policy", "evaluate_turn_policy")?;
+        let lua = self.active.vm.lua();
+        let lua_input = lua.to_value_with(input, LUA_SER_OPTIONS).map_err(|err| {
+            RoleplayLuaError::Lua(format!("failed to encode turn policy input: {err}"))
+        })?;
+        let result = func.call::<Value>(lua_input).map_err(map_lua_error)?;
+        lua.from_value::<TurnPolicyOutput>(result).map_err(|err| {
+            RoleplayLuaError::InvalidOutput(format!(
+                "turn_policy.evaluate_turn_policy returned invalid output: {err}"
+            ))
+        })
+    }
+
+    /// Evaluates clue normalization, deduplication, and lead-bridging policy from
+    /// `assets/roleplay/scripts/journal_policy.lua`.
+    pub fn eval_journal_policy(&self) -> Result<JournalPolicyOutput, RoleplayLuaError> {
+        let table = self.require_table("journal_policy")?;
+        self.active.vm.reset_budget();
+        let func = Self::lookup_table_fn(&table, "journal_policy", "clue_policy")?;
+        let lua = self.active.vm.lua();
+        let result = func.call::<Value>(()).map_err(map_lua_error)?;
+        lua.from_value::<JournalPolicyOutput>(result).map_err(|err| {
+            RoleplayLuaError::InvalidOutput(format!(
+                "journal_policy.clue_policy returned invalid output: {err}"
+            ))
+        })
+    }
+
+    /// Reads `config.show_stage_nameplates` from `assets/roleplay/scripts/config.lua`,
+    /// defaulting to `false` (permanent owner rule: never show persistent stage nameplates).
+    pub fn show_stage_nameplates(&self) -> bool {
+        let Ok(table) = self.require_table("config") else {
+            return false;
+        };
+        table
+            .get::<Option<bool>>("show_stage_nameplates")
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+    }
+
+    fn require_table(&self, module_name: &str) -> Result<Table, RoleplayLuaError> {
+        match self.active.vm.require_module(module_name)? {
+            Value::Table(table) => Ok(table),
+            other => Err(RoleplayLuaError::InvalidOutput(format!(
+                "module '{module_name}' must return a table, got {}",
+                other.type_name()
+            ))),
+        }
+    }
+
+    fn lookup_table_fn(
+        table: &Table,
+        module_name: &str,
+        fn_name: &str,
+    ) -> Result<Function, RoleplayLuaError> {
+        table.get::<Function>(fn_name).map_err(|err| {
+            RoleplayLuaError::MissingEntrypoint(format!(
+                "{module_name}.{fn_name} missing or not a function: {err}"
+            ))
+        })
     }
 
     fn lookup_director_fn(&self, fn_name: &str) -> Result<Function, RoleplayLuaError> {

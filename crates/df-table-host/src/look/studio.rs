@@ -36,6 +36,29 @@ use super::request::{
 /// draws a plain figure, so what sets the hero apart is asked for in every view.
 const SHEET_DETAILS_LEAD: &str =
     "In all three views, the same in each, the character shows these features of their look: ";
+/// Mandatory headshot framing directive appended whenever a studio file's headshot prompt does not
+/// already enforce a tight head-and-shoulders close-up crop.
+const HEADSHOT_FRAMING_DIRECTIVE: &str = concat!(
+    " STRICT FRAMING: tight square 1:1 head-and-shoulders close-up portrait ONLY — face and eyes ",
+    "centered, filling roughly 65% of the square frame, cropped tightly at the upper collarbone and ",
+    "shoulders so the face is unmistakable even in a 40px avatar circle; ZERO full-body, ZERO ",
+    "torso below the chest, ZERO waist, ZERO legs, ZERO feet or boots."
+);
+/// Negative-prompt terms attached to every headshot request so full-body framing never leaks in.
+const HEADSHOT_AVOID_TERMS: [&str; 12] = [
+    "full body",
+    "full-length figure",
+    "standing full body",
+    "torso below chest",
+    "waist",
+    "hips",
+    "legs",
+    "knees",
+    "feet",
+    "boots",
+    "wide shot",
+    "distant figure",
+];
 /// Environment variable controlling how many independent post-sheet pack items (`Headshot`,
 /// `Portrait`, `Ready`) generate concurrently per hero (default `2`, clamped `1..=3`).
 pub const LOOK_PACK_PARALLEL_VARIABLE: &str = "DF_LOOK_PACK_PARALLEL";
@@ -103,6 +126,7 @@ pub(super) struct VersionPlan {
     pub(super) prompt: String,
     pub(super) base: String,
     pub(super) things: Vec<ThingReference>,
+    pub(super) avoid: Vec<String>,
 }
 
 /// Active background portrait pack tasks owned by a seat for one hero.
@@ -339,13 +363,23 @@ pub(super) fn plan_version_with_pose(
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(str::to_owned);
+    let (positive_constraints, avoid) = studio.trait_constraints(hero, &draft);
+    let constraints_clause = if positive_constraints.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Mandatory visual trait constraints (never let species tropes override these): {}.",
+            positive_constraints.join("; ")
+        )
+    };
     let Some(parent) = parent else {
         let base_description = studio.description(hero, &draft)?;
         let description = match &custom {
             Some(extra) => format!(
-                "{CUSTOM_FIRST_LEAD}{extra}. Hero context and baseline traits: {base_description}"
+                "{CUSTOM_FIRST_LEAD}{extra}. Hero context and baseline traits: \
+                 {base_description}{constraints_clause}"
             ),
-            None => base_description,
+            None => format!("{base_description}{constraints_clause}"),
         };
         let frame = studio.frame_of(&hero.species)?;
         let prompt = studio.first_prompt_for_frame(&description, frame, reused_medium);
@@ -356,6 +390,7 @@ pub(super) fn plan_version_with_pose(
             prompt,
             base: base_pose.to_owned(),
             things: Vec::new(),
+            avoid,
         });
     };
     let control_changes = studio.changes(&hero.species, &parent.draft, &draft)?;
@@ -367,6 +402,16 @@ pub(super) fn plan_version_with_pose(
     if changes.is_empty() {
         return Err(LookError::NothingChanged);
     }
+    let clean_shaven_note = if matches!(
+        draft.values.get("facial_hair"),
+        Some(df_playground::look::wire::ControlValue::Choice(fh)) if fh == "none"
+    ) {
+        " STRICT: clean-shaven face, completely smooth chin, cheeks, and upper lip — NO beard, \
+         NO mustache, NO stubble, NO braided beard, NO facial hair whatsoever, even for gnomes \
+         or dwarves."
+    } else {
+        ""
+    };
     let prompt = match &custom {
         Some(extra) => {
             let mut prompt_changes = Vec::with_capacity(control_changes.len() + 1);
@@ -374,9 +419,12 @@ pub(super) fn plan_version_with_pose(
                 "Apply this requested visual change prominently and visibly: {extra}"
             ));
             prompt_changes.extend(control_changes);
-            format!("{}{CUSTOM_EDIT_TAIL}", studio.edit_prompt(&prompt_changes))
+            format!(
+                "{}{CUSTOM_EDIT_TAIL}{clean_shaven_note}",
+                studio.edit_prompt(&prompt_changes)
+            )
         }
-        None => studio.edit_prompt(&changes),
+        None => format!("{}{clean_shaven_note}", studio.edit_prompt(&changes)),
     };
     let base = parent.picture.clone().ok_or(LookError::NotKeepable {
         version: parent.id,
@@ -392,6 +440,7 @@ pub(super) fn plan_version_with_pose(
             picture: base_pose.to_owned(),
             shows: studio.prompts.pose_shows.clone(),
         }],
+        avoid,
     })
 }
 
@@ -405,6 +454,7 @@ impl VersionPlan {
         )
         .and_then(|request| request.editing(&self.base))
         .and_then(|request| request.showing(&self.things))
+        .map(|request| request.avoiding(&self.avoid))
         .map_err(invalid_request)
     }
 }
@@ -466,6 +516,12 @@ impl LookStudio {
     pub fn with_expressions(mut self, expressions: Arc<HeroExpressionPipeline>) -> Self {
         self.expressions = expressions;
         self
+    }
+
+    /// Returns a shared handle to the character expression & NPC conjuration pipeline.
+    #[must_use]
+    pub(crate) fn expressions_pipeline(&self) -> Arc<HeroExpressionPipeline> {
+        Arc::clone(&self.expressions)
     }
 
     /// Reads the persisted expression manifest for `hero`, if present.
@@ -903,7 +959,25 @@ impl LookStudio {
         let LookJudgement {
             category,
             safe_visual_prompt,
-        } = judge_look(&self.text, &judged, trimmed_custom).await?;
+        } = match judge_look(&self.text, &judged, trimmed_custom).await {
+            Ok(judgement) => judgement,
+            Err(
+                error @ (LookError::TextServiceMissing { .. }
+                | LookError::TextService { .. }
+                | LookError::AnswerRefused { .. }
+                | LookError::InvalidModel { .. }),
+            ) => {
+                app.record_line_and_echo(format!(
+                    "LOOK judge_fallback seat={seat} cause={} action=proceed_direct",
+                    error.audit_key()
+                ));
+                LookJudgement {
+                    category: CreatorCategory::General,
+                    safe_visual_prompt: None,
+                }
+            }
+            Err(error) => return Err(error),
+        };
         if let Some(cause) = held(category) {
             app.record_line(format!(
                 "LOOK held seat={seat} category={} cause={}",
@@ -1660,6 +1734,11 @@ impl LookStudio {
         };
         let prompts = &studio.prompts;
         let name = item_name(item, record.id);
+        let trait_avoid = record
+            .look
+            .as_ref()
+            .map(|draft| studio.trait_avoid_terms(draft))
+            .unwrap_or_default();
         let (prompt, aspect, view) = match item {
             PackItem::Sheet => {
                 let frame = studio
@@ -1702,13 +1781,37 @@ impl LookStudio {
                         .following(&follow_images)
                         .map_err(|_| PictureFailure::Backend)?;
                 }
-                return Ok(req);
+                return Ok(req.avoiding(&trait_avoid));
             }
-            PackItem::Headshot => (
-                prompts.headshot.clone(),
-                prompts.headshot_aspect,
-                SheetPick::Front,
-            ),
+            PackItem::Headshot => {
+                let prompt = if prompts.headshot.contains("ZERO full-body") {
+                    prompts.headshot.clone()
+                } else {
+                    format!("{}{HEADSHOT_FRAMING_DIRECTIVE}", prompts.headshot)
+                };
+                let mut references = vec![portrait];
+                if let Some(sheet_pic) = record.pack.sheet.picture() {
+                    references.push(sheet_pic.to_owned());
+                }
+                let mut avoid: Vec<String> = HEADSHOT_AVOID_TERMS
+                    .iter()
+                    .map(|term| (*term).to_owned())
+                    .collect();
+                avoid.extend(trait_avoid);
+                return ImageRequest::new(
+                    &prompt,
+                    &name,
+                    Some(Purpose::Figure),
+                    Some(prompts.headshot_aspect),
+                )
+                .and_then(|request| request.following(&references))
+                .map(|request| {
+                    request
+                        .showing_sheets(Some(SheetPick::Front))
+                        .avoiding(&avoid)
+                })
+                .map_err(|_| PictureFailure::Backend);
+            }
             PackItem::Portrait => (
                 prompts.half_portrait.clone(),
                 prompts.half_portrait_aspect,
@@ -1732,7 +1835,7 @@ impl LookStudio {
         ImageRequest::new(&prompt, &name, Some(Purpose::Figure), Some(aspect))
             .and_then(|request| request.editing(&portrait))
             .and_then(|request| request.following(&sheet))
-            .map(|request| request.showing_sheets(Some(view)))
+            .map(|request| request.showing_sheets(Some(view)).avoiding(&trait_avoid))
             .map_err(|_| PictureFailure::Backend)
     }
 
@@ -1744,25 +1847,48 @@ impl LookStudio {
         studio: &Studio,
         record: &HeroRecord,
     ) -> Result<ImageRequest, PictureFailure> {
-        let description = match record.look.as_ref() {
+        let public = PublicHero::of(record);
+        let (description, positive_constraints, avoid) = match record.look.as_ref() {
             Some(look) => {
-                let public = PublicHero::of(record);
-                studio
+                let desc = studio
                     .description(&public, look)
-                    .map_err(|_| PictureFailure::NoPrompt)?
+                    .map_err(|_| PictureFailure::NoPrompt)?;
+                let (pos, neg) = studio.trait_constraints(&public, look);
+                (desc, pos, neg)
             }
-            None => format!("{}, a {} {}", record.name, record.species, record.class),
+            None => (
+                format!("{}, a {} {}", record.name, record.species, record.class),
+                Vec::new(),
+                Vec::new(),
+            ),
         };
         let LookJudgement {
             category,
             safe_visual_prompt,
-        } = judge_look(&self.text, &description, None)
-            .await
-            .map_err(|_| PictureFailure::Backend)?;
+        } = match judge_look(&self.text, &description, None).await {
+            Ok(judgement) => judgement,
+            Err(
+                error @ (LookError::TextServiceMissing { .. }
+                | LookError::TextService { .. }
+                | LookError::AnswerRefused { .. }
+                | LookError::InvalidModel { .. }),
+            ) => {
+                app.record_line_and_echo(format!(
+                    "LOOK judge_fallback hero={} cause={} action=proceed_direct",
+                    record.id,
+                    error.audit_key()
+                ));
+                LookJudgement {
+                    category: CreatorCategory::General,
+                    safe_visual_prompt: None,
+                }
+            }
+            Err(_) => return Err(PictureFailure::Backend),
+        };
         if held(category).is_some() {
             return Err(PictureFailure::Held);
         }
-        let description = match safe_visual_prompt {
+        let mut description = match safe_visual_prompt {
             Some(translated) => {
                 app.record_line_and_echo(format!(
                     "LOOK trait_translated hero={} original_chars={} translated_chars={}",
@@ -1774,6 +1900,13 @@ impl LookStudio {
             }
             None => description,
         };
+        if !positive_constraints.is_empty() {
+            description.push_str(
+                " Mandatory visual trait constraints (never let species tropes override these): ",
+            );
+            description.push_str(&positive_constraints.join("; "));
+            description.push('.');
+        }
         let frame = studio.frame_of(&record.species).ok();
         let pose = match frame {
             Some(frame) => Self::poses_now(app).await.ok().and_then(|poses| {
@@ -1795,7 +1928,8 @@ impl LookStudio {
             Some(Purpose::Figure),
             Some(studio.prompts.pose_aspect),
         )
-        .map_err(|_| PictureFailure::Backend)?;
+        .map_err(|_| PictureFailure::Backend)?
+        .avoiding(&avoid);
         if let Some((base, _)) = pose {
             request = request
                 .editing(&base)

@@ -9,6 +9,12 @@
   "fields": [
     { "name": "name", "type": "text", "maximum_length": 24, "required": true },
     { "name": "color", "type": "color", "default": "#d9a441" },
-    { "name": "portrait", "type": "text", "maximum_length": 80 }
+    { "name": "portrait", "type": "text", "maximum_length": 80 },
+    { "name": "mood", "type": "text", "maximum_length": 32 },
+    { "name": "speaking", "type": "flag" },
+    { "name": "facing", "type": "text", "maximum_length": 16 },
+    { "name": "scale", "type": "number", "minimum": 40, "maximum": 140, "default": 100 },
+    { "name": "height_pct", "type": "number", "minimum": 40, "maximum": 140, "default": 100 },
+    { "name": "player_label", "type": "text", "maximum_length": 48 }
   ]
 }

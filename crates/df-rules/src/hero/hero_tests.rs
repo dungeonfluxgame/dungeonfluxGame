@@ -633,7 +633,7 @@ fn surprise_me_replaces_a_background_the_srd_does_not_print() {
         ("background", "sailor"),
     ]);
     let built = surprise_build(&start, &mut |_| 0);
-    assert_eq!(built.get("background").map(String::as_str), Some("acolyte"));
+    assert_eq!(built.get("background").map(String::as_str), Some("criminal"));
     sheet(&built);
 }
 

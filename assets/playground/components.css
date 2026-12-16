@@ -1,0 +1,750 @@
+/* ============================================================================
+   DungeonFlux Canonical UI Component Library (TV + Phone)
+   ----------------------------------------------------------------------------
+   Modular, token-driven UI primitives shared across TV (cqw) and Phone (px).
+   Every z-index, colour, depth scale, and easing curve comes from the
+   Authoritative Design Token Registry in `assets/playground/theme.css`
+   (`--z-*`, `--df-brass*`, `--df-obsidian*`, `--ui-*`, `--kit-*`, `--stage-*`,
+   `--ph-*`, `--df-ease-*`).
+
+   Rules:
+   - Never hardcode z-index magic numbers; always reference `var(--z-*)`.
+   - Never add reduced-motion media overrides (owner decision: full motion).
+   - Never stack double borders on cards or buttons (one outer hairline or
+     one accent rule, never nested bordered boxes).
+   - Documentation & Lua `rp_ui` hooks: `planning/ui-component-library.md`.
+   ============================================================================ */
+
+/* --- Shared Keyframes --- */
+@keyframes df-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes df-banner-in {
+  from {
+    opacity: 0;
+    translate: 0 -0.4cqw;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes df-bubble-pop {
+  from {
+    opacity: 0;
+    scale: 0.68;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes df-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* ============================================================================
+   1. Plaque / Badge Primitive (.df-plaque, .df-plaque--hanging)
+   Hanging brass & obsidian header mounts (world clock, location badge).
+   ============================================================================ */
+.df-plaque {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  column-gap: 0.85cqw;
+  row-gap: 0.22cqw;
+  padding: 0.65cqw 1.45cqw 0.6cqw 0.85cqw;
+  border: 1px solid var(--df-brass);
+  border-radius: var(--ui-r-tile, 0.7cqw);
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(243, 216, 146, 0.14), transparent 60%),
+    var(--df-obsidian-surface);
+  box-shadow:
+    inset 0 -1px 0 rgba(243, 216, 146, 0.4),
+    inset 0 0 0 2px rgba(8, 10, 18, 0.9),
+    inset 0 0 0 3px rgba(195, 154, 76, 0.3),
+    0 0.6cqw 1.8cqw rgba(0, 0, 0, 0.7);
+  color: var(--df-brass-text);
+  font: 600 1.72cqw/1 var(--kit-display, var(--ui-font));
+  font-variant-numeric: lining-nums tabular-nums;
+  letter-spacing: 0.06em;
+  text-shadow: 0 1px 0 #000, 0 0 0.8cqw var(--df-brass-glow);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* Top-edge hanging mount (world clock, centered location crest). */
+.df-plaque--hanging {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--z-tv-clock);
+  padding: 0.95cqw 1.55cqw 0.58cqw 0.72cqw;
+  border-top: 0;
+  border-radius: 0 0 2.2cqw 2.2cqw / 0 0 1.7cqw 1.7cqw;
+}
+
+.df-plaque__icon {
+  grid-row: 1 / span 2;
+  flex: none;
+  width: var(--df-clock-dial);
+  height: var(--df-clock-dial);
+  border-radius: 50%;
+  border: 0.2cqw solid var(--df-brass);
+  box-shadow:
+    0 0 0 1px var(--df-brass-lo),
+    inset 0 0 0 1px var(--df-brass-hi),
+    inset 0 -0.45cqw 0.6cqw rgba(0, 0, 0, 0.55),
+    0 0 0.9cqw var(--df-brass-glow);
+}
+
+.df-plaque__meta {
+  grid-column: 2;
+  grid-row: 1;
+  font: 600 1.2cqw/1.05 var(--ui-font);
+  font-variant-caps: all-small-caps;
+  letter-spacing: 0.14em;
+  color: var(--df-plaque-meta-color, var(--df-brass-meta));
+}
+
+.df-plaque__value {
+  grid-column: 2;
+  grid-row: 2;
+  color: var(--df-brass-text);
+}
+
+.df-plaque--dawn  { --df-plaque-meta-color: var(--df-clock-tone-dawn); }
+.df-plaque--dusk  { --df-plaque-meta-color: var(--df-clock-tone-dusk); }
+.df-plaque--night { --df-plaque-meta-color: var(--df-clock-tone-night); }
+
+/* ============================================================================
+   2. Status Banner Primitive (.df-banner, .df-banner__spinner)
+   Chamfered smoked-glass bar fading right with spinning open-arc gold ring
+   (world_updating_badge, npc_building_badge, .kit-banner-header).
+   ============================================================================ */
+.df-banner {
+  --df-banner-rim: var(--df-brass-rim-soft);
+  --df-banner-rim-fade: var(--df-brass-rim-fade);
+  --df-banner-accent: var(--kit-gold-title, var(--df-brass-meta));
+  position: relative;
+  z-index: var(--z-tv-heading);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65cqw;
+  min-width: 0;
+  width: fit-content;
+  max-width: var(--df-status-badge-max-w, 24cqw);
+  min-height: var(--df-status-badge-height, 2.6cqw);
+  padding: 0.35cqw 1.6cqw 0.35cqw 1cqw;
+  border: 0;
+  border-radius: 0;
+  background: var(--df-status-badge-bg, var(--df-obsidian-banner));
+  color: var(--df-brass-text, var(--ui-text-strong));
+  font: 600 1.15cqw/1.2 var(--kit-body, var(--ui-font));
+  letter-spacing: 0.02em;
+  text-shadow: 0 0.1cqw 0.35cqw rgba(0, 0, 0, 0.85);
+  clip-path: polygon(0.6cqw 0, 100% 0, 100% 100%, 0.6cqw 100%, 0 calc(100% - 0.6cqw), 0 0.6cqw);
+  pointer-events: none;
+  animation: df-banner-in 260ms var(--df-ease-out-expo) both;
+}
+
+/* Right-fading top/bottom/left hairline trim matching the left chamfer. */
+.df-banner::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(90deg, var(--df-banner-rim) 0%, var(--df-banner-rim-fade) 65%, transparent 100%) top / 100% 1px no-repeat,
+    linear-gradient(90deg, var(--df-banner-rim) 0%, var(--df-banner-rim-fade) 65%, transparent 100%) bottom / 100% 1px no-repeat,
+    linear-gradient(180deg, var(--df-banner-rim), var(--df-banner-rim)) left / 1px calc(100% - 1.6cqw) no-repeat;
+}
+
+.df-banner__spinner {
+  width: 1.35cqw;
+  height: 1.35cqw;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  border: 0.16cqw solid var(--df-banner-accent);
+  border-left-color: transparent;
+  background: transparent;
+  filter: drop-shadow(0 0 0.3cqw var(--df-gold-glow-mid, rgba(243, 216, 146, 0.42)));
+  animation: df-spin 1.2s linear infinite;
+}
+
+.df-banner__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.df-banner--danger {
+  --df-banner-rim: color-mix(in srgb, var(--ui-danger) 75%, transparent);
+  --df-banner-rim-fade: color-mix(in srgb, var(--ui-danger) 35%, transparent);
+  --df-banner-accent: var(--ui-danger);
+}
+
+.df-banner--info {
+  --df-banner-rim: color-mix(in srgb, var(--ui-info) 70%, transparent);
+  --df-banner-rim-fade: color-mix(in srgb, var(--ui-info) 30%, transparent);
+  --df-banner-accent: var(--ui-info);
+}
+
+/* ============================================================================
+   3. Stage Depth Layer Primitive (.df-layer-fg, .df-layer-bg)
+   Foreground & background actor staging scales, ground lines, atmospheric
+   haze, and smooth layer-glide transitions.
+   ============================================================================ */
+.df-layer-fg,
+.df-layer-bg {
+  position: absolute;
+  top: auto;
+  transform: translateX(-50%);
+  transform-origin: center bottom;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+  pointer-events: none;
+  transition:
+    width var(--stage-layer-transition),
+    height var(--stage-layer-transition),
+    bottom var(--stage-layer-transition),
+    left var(--stage-layer-transition);
+}
+
+/* Soft elliptical ground-contact shadow anchored beneath staged actors. */
+.df-layer-fg::after,
+.df-layer-bg::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -1.6%;
+  width: 54%;
+  height: 5.2%;
+  transform: translateX(-50%);
+  background: var(--stage-contact-shadow, radial-gradient(ellipse closest-side, rgba(4, 6, 14, 0.78) 0%, rgba(4, 6, 14, 0.42) 48%, rgba(4, 6, 14, 0.12) 76%, transparent 100%));
+  filter: blur(0.45cqw);
+  z-index: var(--z-behind);
+  pointer-events: none;
+}
+
+.df-layer-fg {
+  width: calc(var(--stage-fg-width) * var(--figure-scale, 1));
+  height: calc(var(--stage-fg-height) * var(--figure-scale, 1));
+  bottom: var(--stage-fg-bottom);
+  z-index: var(--z-figure-fg);
+}
+
+.df-layer-fg > img,
+.df-layer-fg .figure-portrait {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center bottom;
+  filter: var(--df-figure-filter, var(--stage-light-filter) var(--stage-fg-drop-shadow));
+  transition: filter var(--stage-layer-transition);
+}
+
+.df-layer-bg {
+  width: calc(var(--stage-bg-width) * var(--figure-scale, 1));
+  height: calc(var(--stage-bg-height) * var(--figure-scale, 1));
+  bottom: var(--stage-bg-bottom);
+  z-index: var(--z-figure-bg);
+}
+
+.df-layer-bg > img,
+.df-layer-bg .figure-portrait {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center bottom;
+  filter: var(--stage-bg-filter);
+  transition: filter var(--stage-layer-transition);
+}
+
+/* Stage figure nameplates stay hidden by default on TV figures unless explicitly enabled by a
+   Lua UI override (`[data-show-stage-nameplates="true"]`). */
+.sb-nameplate,
+.sb-figure .figure-label,
+.df-layer-fg .figure-label,
+.df-layer-bg .figure-label {
+  display: none;
+}
+
+[data-show-stage-nameplates="true"] .sb-nameplate,
+[data-show-stage-nameplates="true"] .sb-figure .figure-label,
+[data-show-stage-nameplates="true"] .df-layer-fg .figure-label,
+[data-show-stage-nameplates="true"] .df-layer-bg .figure-label {
+  display: inline-block;
+}
+
+/* Subtle arcane shimmer & sigil badge for disguised TV figures (`Disguise Self` / illusion art). */
+@keyframes df-disguise-shimmer {
+  0%, 100% {
+    filter: var(--df-figure-filter, var(--stage-light-filter) var(--stage-fg-drop-shadow))
+      drop-shadow(0 0 0.55cqw rgba(168, 130, 255, 0.48));
+  }
+  50% {
+    filter: var(--df-figure-filter, var(--stage-light-filter) var(--stage-fg-drop-shadow))
+      drop-shadow(0 0 1.15cqw rgba(196, 162, 255, 0.78));
+  }
+}
+
+.sb-figure[data-disguised="true"] > img,
+.sb-figure[data-disguised="true"] .figure-portrait {
+  animation: df-disguise-shimmer 3.2s ease-in-out infinite;
+}
+
+.sb-figure[data-disguised="true"]::before {
+  content: "\2726  Disguised";
+  position: absolute;
+  top: 4%;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--z-local-glint);
+  padding: 0.25cqw 0.85cqw;
+  border-radius: 999px;
+  border: 1px solid rgba(196, 162, 255, 0.68);
+  background: linear-gradient(180deg, rgba(28, 18, 52, 0.88), rgba(14, 10, 30, 0.94));
+  color: #e9dcff;
+  font: 600 0.95cqw/1.2 var(--ui-font, sans-serif);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  box-shadow: 0 0.3cqw 1cqw rgba(12, 6, 28, 0.72), 0 0 0.9cqw rgba(168, 130, 255, 0.4);
+  pointer-events: none;
+}
+
+/* ============================================================================
+   4. Speech & Thought Bubble Primitives (.df-bubble, .df-thought)
+   Unified top-anchor elevation (var(--z-tv-anchors)), crisp dark-glass
+   readability, and speaker-toned gold / rose / mystic rims.
+   ============================================================================ */
+.df-bubble {
+  --df-bubble-rim: var(--df-brass);
+  position: relative;
+  z-index: var(--z-tv-anchors);
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-1);
+  width: fit-content;
+  max-width: 34cqw;
+  max-height: calc(100% - var(--df-clock-safe-top, 10.5cqw) - 2cqw);
+  padding: var(--ui-space-2) var(--ui-space-3);
+  border: 1.5px solid color-mix(in srgb, var(--df-bubble-rim) 82%, transparent);
+  border-radius: var(--ui-cut, 0.9cqw);
+  background: var(--df-obsidian-surface);
+  box-shadow:
+    0 0.5cqw 1.6cqw rgba(0, 0, 0, 0.72),
+    0 0 1cqw var(--df-brass-glow),
+    inset 0 1px 0 rgba(243, 216, 146, 0.12);
+  color: var(--ui-text-strong);
+  font: 400 var(--kit-t-body, 1.65cqw)/1.35 var(--kit-body, var(--ui-font));
+  text-shadow: var(--kit-text-shadow, 0 0.1cqw 0.4cqw #000c);
+  pointer-events: none;
+  animation: df-bubble-pop 320ms var(--df-ease-pop) both;
+}
+
+.df-bubble__speaker {
+  font: 600 var(--ui-t-small, 1.2cqw)/1.15 var(--ui-font);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--df-bubble-rim);
+}
+
+.df-bubble__text {
+  margin: 0;
+  color: var(--ui-text-strong);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+/* Unified warm antique gold / amber torchlight speaker rims (danger retains crimson alert). */
+.df-bubble--hero     { --df-bubble-rim: var(--df-brass-hi); }
+.df-bubble--npc      { --df-bubble-rim: var(--df-brass); }
+.df-bubble--ally     { --df-bubble-rim: var(--df-brass-meta); }
+.df-bubble--mystic   { --df-bubble-rim: var(--df-brass); }
+.df-bubble--narrator { --df-bubble-rim: var(--df-brass-hi); }
+.df-bubble--danger   { --df-bubble-rim: var(--ui-tone-danger); }
+
+.df-bubble[data-side="above_head"] {
+  margin-bottom: 0.6cqw;
+}
+
+.df-bubble[data-side="below_head"] {
+  margin-top: 0.6cqw;
+}
+
+.df-thought {
+  --df-thought-rim: var(--df-brass);
+  position: relative;
+  z-index: var(--z-tv-anchors);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  width: fit-content;
+  max-width: 28cqw;
+  padding: var(--ui-space-2) var(--ui-space-4);
+  border: 1.5px solid color-mix(in srgb, var(--df-thought-rim) 72%, transparent);
+  border-radius: var(--ui-r-chip, 99px);
+  background: var(--df-obsidian-surface);
+  box-shadow:
+    0 0.45cqw 1.4cqw rgba(0, 0, 0, 0.68),
+    0 0 0.9cqw var(--df-brass-glow);
+  color: var(--ui-text);
+  font: italic 400 var(--ui-t-body, 1.5cqw)/1.3 var(--kit-body, var(--ui-font));
+  text-shadow: var(--kit-text-shadow, 0 0.1cqw 0.4cqw #000c);
+  pointer-events: none;
+  animation: df-bubble-pop 320ms var(--df-ease-pop) both;
+}
+
+/* Trailing thought dots anchored below the pill (or above via .df-thought--above). */
+.df-thought::before,
+.df-thought::after {
+  content: "";
+  position: absolute;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--df-thought-rim) 72%, transparent);
+  background: var(--df-obsidian-mid);
+  pointer-events: none;
+}
+
+.df-thought::before {
+  width: 0.95cqw;
+  height: 0.95cqw;
+  left: 2.2cqw;
+  bottom: -1.3cqw;
+}
+
+.df-thought::after {
+  width: 0.55cqw;
+  height: 0.55cqw;
+  left: 1.4cqw;
+  bottom: -2.15cqw;
+}
+
+.df-thought--above::before {
+  top: -1.3cqw;
+  bottom: auto;
+}
+
+.df-thought--above::after {
+  top: -2.15cqw;
+  bottom: auto;
+}
+
+.df-thought--hero   { --df-thought-rim: var(--df-brass-hi); }
+.df-thought--npc    { --df-thought-rim: var(--df-brass); }
+.df-thought--mystic { --df-thought-rim: var(--df-brass-meta); }
+
+/* ============================================================================
+   5. Phone Action Card & Overflow Bar Primitives
+      (.df-action-card, .df-action-bar, .df-action-bar__primary,
+       .df-action-bar__overflow, .df-danger-btn)
+      70% / 30% ready + overflow bar, clean hierarchy, zero double borders.
+   ============================================================================ */
+.df-action-card {
+  display: flex;
+  align-items: center;
+  gap: var(--df-phone-card-gap, 10px);
+  width: 100%;
+  min-height: 58px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--ui-brass) 16%, transparent);
+  border-left: 3px solid color-mix(in srgb, var(--ui-brass) 75%, transparent);
+  background: var(--df-obsidian-surface);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.35);
+  color: var(--ui-text-strong);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    transform 120ms var(--df-ease-out-quart),
+    border-color 150ms var(--df-ease-in-out-std),
+    background 150ms var(--df-ease-in-out-std);
+}
+
+.df-action-card:active:not(:disabled) {
+  transform: scale(0.985);
+  border-color: var(--ui-brass-hi);
+}
+
+.df-action-card--lit {
+  border-color: color-mix(in srgb, var(--ui-brass-hi) 68%, transparent);
+  border-left-color: var(--ui-brass-hi);
+  background: linear-gradient(180deg, rgba(39, 30, 20, 0.94), rgba(18, 14, 9, 0.96));
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42), 0 0 12px var(--df-brass-glow);
+}
+
+.df-action-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.df-action-card__title {
+  font: 600 15.5px/1.25 var(--ui-font-sans);
+  color: var(--ui-text-strong);
+  overflow-wrap: anywhere;
+}
+
+.df-action-card__detail {
+  font: 400 14px/1.4 var(--ui-font-sans);
+  color: var(--ui-muted-warm);
+  opacity: 0.78;
+}
+
+/* 70% primary CTA + 30% overflow menu dock bar. */
+.df-action-bar {
+  position: relative;
+  z-index: var(--z-ph-dock-split);
+  display: grid;
+  grid-template-columns: 7fr 3fr;
+  gap: 8px;
+  align-items: stretch;
+  overflow: visible;
+}
+
+.df-action-bar__primary {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.df-action-bar__primary > button,
+.df-action-bar__primary > .ph-btn {
+  width: 100%;
+  min-height: 52px;
+  height: 100%;
+}
+
+.df-action-bar__overflow {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.df-action-bar__overflow-trigger {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  min-height: 52px;
+  padding: 0 10px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--ui-brass) 38%, rgba(143, 180, 224, 0.26));
+  background: var(--df-obsidian-surface);
+  color: var(--ui-text-strong);
+  font: 600 14px/1 var(--ui-font-sans);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  transition:
+    border-color 160ms var(--df-ease-in-out-std),
+    background 160ms var(--df-ease-in-out-std),
+    transform 120ms var(--df-ease-out-quart);
+}
+
+.df-action-bar__overflow-trigger::-webkit-details-marker {
+  display: none;
+}
+
+.df-action-bar__overflow-trigger::after {
+  content: "\22EF";
+  font-size: 16px;
+  line-height: 1;
+  color: var(--ui-brass-hi);
+}
+
+.df-action-bar__overflow[open] > .df-action-bar__overflow-trigger {
+  border-color: color-mix(in srgb, var(--ui-brass-hi) 80%, transparent);
+  background: linear-gradient(180deg, var(--ui-glass-navy-hi), var(--df-obsidian-mid));
+}
+
+.df-action-bar__overflow-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: var(--z-ph-popover);
+  min-width: 188px;
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--ui-brass) 48%, rgba(143, 180, 224, 0.26));
+  background: var(--df-obsidian-surface);
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.72),
+    inset 0 0 0 1px rgba(255, 224, 150, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  animation: df-popover-in 160ms var(--df-ease-out-expo) both;
+}
+
+.df-action-bar__menu-item {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ui-text-strong);
+  font: 600 14.5px/1.2 var(--ui-font-sans);
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms var(--df-ease-in-out-std), color 140ms var(--df-ease-in-out-std);
+}
+
+.df-action-bar__menu-item:hover,
+.df-action-bar__menu-item:focus-visible {
+  background: rgba(212, 175, 110, 0.16);
+  outline: none;
+}
+
+.df-action-bar__menu-sep {
+  height: 1px;
+  margin: 2px 6px;
+  background: linear-gradient(90deg, transparent, var(--df-brass-rim-fade), transparent);
+}
+
+/* Destructive action button (single border, clear crimson contrast, zero double borders). */
+.df-danger-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 18px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--ui-danger) 70%, transparent);
+  background: linear-gradient(180deg, rgba(60, 18, 22, 0.92), rgba(30, 9, 12, 0.96));
+  color: var(--ph-danger-soft-ink);
+  font: 600 15px/1.15 var(--ui-font-sans);
+  text-align: center;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    transform 120ms var(--df-ease-out-quart),
+    border-color 150ms var(--df-ease-in-out-std),
+    background 150ms var(--df-ease-in-out-std);
+}
+
+.df-danger-btn:active:not(:disabled) {
+  transform: scale(0.98);
+  border-color: var(--ui-danger);
+}
+
+.df-danger-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+  filter: saturate(0.3);
+}
+
+.df-danger-btn--ghost {
+  flex: 0 0 48px;
+  width: 48px;
+  min-width: 48px;
+  padding: 0;
+  border-color: color-mix(in srgb, var(--ui-danger) 55%, transparent);
+  background: rgba(42, 13, 17, 0.88);
+}
+
+.df-danger-btn--menu {
+  justify-content: flex-start;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ui-danger);
+  font-size: 14.5px;
+}
+
+.df-danger-btn--menu:hover,
+.df-danger-btn--menu:focus-visible {
+  background: color-mix(in srgb, var(--ui-danger) 16%, transparent);
+  color: var(--ph-danger-soft-ink);
+  outline: none;
+}
+
+/* ============================================================================
+   6. Reusable Progress Pill Primitive (.df-progress-pill)
+   Opt-in compact progress indicator kept ready for future scenes.
+   ============================================================================ */
+.df-progress-pill {
+  position: relative;
+  z-index: var(--z-tv-hud);
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.5cqw;
+  max-width: 40cqw;
+  padding: 0.55cqw 1.2cqw;
+  border: 1px solid var(--df-brass-rim-fade);
+  border-radius: var(--ui-r-chip, 99px);
+  background: var(--df-obsidian-surface);
+  box-shadow: 0 0.4cqw 1.2cqw rgba(0, 0, 0, 0.55);
+  color: var(--ui-text-strong);
+  font: 600 var(--ui-t-small, 1.2cqw)/1.2 var(--ui-font);
+  pointer-events: none;
+}
+
+.df-progress-pill__label {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 0.6cqw;
+  color: var(--df-brass-text);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.df-progress-pill__track {
+  position: relative;
+  width: 18cqw;
+  height: 0.55cqw;
+  border-radius: var(--ui-r-chip, 99px);
+  background: rgba(5, 7, 15, 0.78);
+  border: 1px solid var(--df-brass-rim-fade);
+  overflow: hidden;
+}
+
+.df-progress-pill__fill {
+  height: 100%;
+  width: var(--df-progress, 0%);
+  border-radius: var(--ui-r-chip, 99px);
+  background: linear-gradient(90deg, var(--df-brass), var(--df-brass-hi));
+  box-shadow: 0 0 0.6cqw var(--df-brass-glow);
+  transition: width 360ms var(--df-ease-out-quart);
+}
+
+.df-progress-pill--hidden {
+  display: none;
+}

@@ -146,6 +146,48 @@ pub fn build(
     let body = element(document, "main", "ph-body ph-look-body")?;
     append(
         &body,
+        &crate::phone_kit::draw::creator::creation_stepper(document, screen.step)?,
+    )?;
+    if let Some(portrait) = screen.pinned_portrait.as_deref() {
+        let pinned = element(document, "div", "ph-look-pinned-preview")?;
+        pinned.set_attribute("data-pinned-preview", "true")?;
+        if let Some(thumb) = photo(
+            document,
+            "ph-look-pinned-thumb",
+            Some(portrait),
+            "Current portrait",
+        )? {
+            let open = element(document, "button", "ph-look-pinned-btn")?;
+            open.set_attribute("type", "button")?;
+            open.set_attribute("aria-label", "View current portrait full screen")?;
+            set_action(&open, &LookTap::View(portrait.to_owned()).action())?;
+            append(&open, &thumb)?;
+            append(&pinned, &open)?;
+        }
+        let meta = element(document, "div", "ph-look-pinned-meta")?;
+        append(
+            &meta,
+            &text_element(
+                document,
+                "span",
+                "ph-look-pinned-title",
+                "Editing current portrait",
+            )?,
+        )?;
+        append(
+            &meta,
+            &text_element(
+                document,
+                "span",
+                "ph-look-pinned-sub",
+                "Tap thumbnail to expand · describe changes below",
+            )?,
+        )?;
+        append(&pinned, &meta)?;
+        append(&body, &pinned)?;
+    }
+    append(
+        &body,
         &text_element(document, "h2", "ph-join-heading", &screen.heading)?,
     )?;
     for block in &screen.blocks {
@@ -159,6 +201,16 @@ pub fn build(
         "ph-dock ph-look-dock"
     };
     let dock = element(document, "div", dock_class)?;
+    if let Some(notice) = screen.dock_notice.as_deref().filter(|t| !t.trim().is_empty()) {
+        let banner = text_element(
+            document,
+            "div",
+            "ph-notice ph-notice-warn ph-dock-notice",
+            notice,
+        )?;
+        banner.set_attribute("role", "alert")?;
+        append(&dock, &banner)?;
+    }
     if drawer_open {
         let drawer = element(document, "div", "ph-look-drawer")?;
         drawer.set_attribute("id", DRAWER_ID)?;

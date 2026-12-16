@@ -175,6 +175,11 @@ impl Presence {
         self.tapped.remove(&seat);
         self.left.remove(&seat)
     }
+
+    /// Whether `seat` has left the active game (tapped Leave or away past `LEAVE_AFTER`).
+    pub(crate) fn is_left(&self, seat: u64) -> bool {
+        self.left.contains(&seat) || self.tapped.contains(&seat)
+    }
 }
 
 /// A change of one seat's presence, taken from the presence book by a look or a tap.

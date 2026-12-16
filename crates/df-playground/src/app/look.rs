@@ -181,6 +181,7 @@ async fn refresh_expressions(locked: bool) {
 async fn refresh() {
     if let Ok(studio) = get::<LookStudioView>(PLAY_LOOK).await {
         let locked = is_locked(&studio);
+        let was_locked = read(|page| page.studio.as_ref().is_some_and(is_locked));
         if read(|page| page.studio.as_ref() != Some(&studio)) {
             change(|page| {
                 let before = page.phase();
@@ -194,6 +195,9 @@ async fn refresh() {
             });
         }
         refresh_expressions(locked).await;
+        if locked && !was_locked {
+            spawn_local(super::pages::poll_build());
+        }
     }
 }
 
@@ -201,6 +205,7 @@ async fn refresh() {
 /// else starts a new hero. Starts the loop that follows the host.
 pub(super) fn enter() {
     FOCUS_REFINE_PROMPT.with(|focus| focus.set(false));
+    super::pages::reset_build();
     change(|page| *page = LookPage::default());
     spawn_local(open());
     if SHOWN.with(|shown| shown.replace(true)) {
@@ -238,6 +243,7 @@ async fn open() {
     });
     if locked {
         refresh_expressions(true).await;
+        spawn_local(super::pages::poll_build());
     }
     if open_hero && load_controls().await {
         return;
@@ -301,8 +307,28 @@ fn description_text() -> Option<String> {
 
 /// Sends what a tap asks of the host, then sets the page from the answer.
 async fn ask(tap: LookTap) {
+    let pending = match &tap {
+        LookTap::Refine => {
+            let anew = read(|page| {
+                page.studio
+                    .as_ref()
+                    .is_none_or(|studio| studio.kept.is_none())
+                    || page.fresh
+            });
+            Some(if anew {
+                crate::look::studio::LookPendingAction::GeneratingPortrait
+            } else {
+                crate::look::studio::LookPendingAction::RefiningPortrait
+            })
+        }
+        LookTap::LockIn | LookTap::KeepAndLock(_) => {
+            Some(crate::look::studio::LookPendingAction::LockingLook)
+        }
+        _ => None,
+    };
     change(|page| {
         page.sending = true;
+        page.pending_action = pending;
         page.notice = None;
         page.actions_open = false;
     });
@@ -416,7 +442,10 @@ async fn ask(tap: LookTap) {
         }
         _ => {}
     }
-    change(|page| page.sending = false);
+    change(|page| {
+        page.sending = false;
+        page.pending_action = None;
+    });
 }
 
 /// Fetches the seat's locked hero 3D GLB with the seat key header and triggers a browser
@@ -511,6 +540,7 @@ async fn settle(answer: Answer<LookStudioView>, draft_of: Option<u64>) -> bool {
         return false;
     };
     let locked = is_locked(&studio);
+    let was_locked = read(|page| page.studio.as_ref().is_some_and(is_locked));
     change(|page| {
         if let Some(version) = studio
             .versions
@@ -530,6 +560,9 @@ async fn settle(answer: Answer<LookStudioView>, draft_of: Option<u64>) -> bool {
     });
     if locked {
         refresh_expressions(true).await;
+        if !was_locked {
+            spawn_local(super::pages::poll_build());
+        }
     }
     true
 }
@@ -556,8 +589,7 @@ pub(super) fn on_action(action: &str) -> bool {
     }
     if let LookTap::TakeSeat(hero) = tap {
         leave();
-        super::seat::back();
-        super::seat::dispatch(&crate::seat::screen::SeatTap::PlayHero(hero).action());
+        super::seat::take_seat_hero(hero);
         return true;
     }
     if tap == LookTap::Done {
@@ -633,12 +665,18 @@ pub(super) fn draw_into(
         focused
     };
     if let Some(element) = focus_id.as_deref().and_then(field) {
-        if focus_refine {
-            element.scroll_into_view();
-        }
-        // The field typed in before the redraw keeps the focus, so typing goes on.
-        if let Ok(field) = element.dyn_into::<web_sys::HtmlElement>() {
-            field.focus()?;
+        // Keep the portrait preview pinned in view: never scroll the portrait out of view when
+        // focusing the edit input.
+        if let Ok(focus_fn) = js_sys::Reflect::get(&element, &JsValue::from_str("focus"))
+            && let Ok(func) = focus_fn.dyn_into::<js_sys::Function>()
+        {
+            let opts = js_sys::Object::new();
+            let _ = js_sys::Reflect::set(
+                &opts,
+                &JsValue::from_str("preventScroll"),
+                &JsValue::TRUE,
+            );
+            let _ = func.call1(&element, &opts);
         }
     }
     Ok(())

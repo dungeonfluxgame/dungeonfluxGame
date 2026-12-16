@@ -654,6 +654,21 @@ impl AppState {
         self.speech.get()
     }
 
+    /// Returns the speech service ONLY when both `sound` and `tts` are enabled on the table's
+    /// live audio controls, so muting Sound never silently wastes TTS provider calls.
+    pub(crate) fn speech_if_audible(&self) -> Option<&crate::speech::Speech> {
+        let speech = self.speech.get()?;
+        let controls = self.playground.snapshot().controls;
+        if !controls.audio.sound_on || !controls.tts_on {
+            self.record_line(format!(
+                "SPEECH skipped reason=muted sound={} tts={}",
+                controls.audio.sound_on, controls.tts_on
+            ));
+            return None;
+        }
+        Some(speech)
+    }
+
     /// Keeps the speech service the routes were built with; the first one stands.
     pub(crate) fn set_speech(&self, speech: crate::speech::Speech) {
         let _first_stands = self.speech.set(speech);
@@ -1128,15 +1143,20 @@ impl AppState {
     }
 
     fn arm_narration_clear(self: &Arc<Self>, dwell: Duration) {
+        let armed_narration = self.playground().snapshot().scene.narration.clone();
         let app = Arc::downgrade(self);
         self.narration_rest.keep(tokio::spawn(async move {
             tokio::time::sleep(dwell).await;
             if let Some(app) = app.upgrade() {
-                let _ = crate::playground::apply_scene_changes(
-                    &app,
-                    vec![df_playground::scene::SceneChange::ClearNarration {}],
-                )
-                .await;
+                // Only clear if the narration box still holds the exact line that armed this timer;
+                // never wipe a newer player or NPC caption that arrived in the meantime.
+                if app.playground().snapshot().scene.narration == armed_narration {
+                    let _ = crate::playground::apply_scene_changes(
+                        &app,
+                        vec![df_playground::scene::SceneChange::ClearNarration {}],
+                    )
+                    .await;
+                }
             }
         }));
     }

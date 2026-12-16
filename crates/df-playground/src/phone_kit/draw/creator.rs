@@ -17,9 +17,57 @@ use crate::phone_kit::glyph::PhoneGlyph;
 use crate::phone_kit::page::{Mark, bar_share};
 use crate::phone_kit::shell::{ButtonSpec, Pill, PillTone};
 
+/// Renders the persistent 4-step character creation progress bar (`1. Concept -> 2. Look ->
+/// 3. Build -> 4. Lobby`) with `Step N of 4` and active/completed states.
+pub fn creation_stepper(document: &Document, current_step: u8) -> Result<Element, JsValue> {
+    const STEPS: [&str; 4] = ["Concept", "Look", "Build", "Lobby"];
+    let clamped = current_step.clamp(1, 4);
+    let nav = element(document, "nav", "ph-cr-stepper")?;
+    nav.set_attribute("aria-label", "Character creation progress")?;
+    nav.set_attribute("data-step", &clamped.to_string())?;
+    append(
+        &nav,
+        &text_element(
+            document,
+            "span",
+            "ph-cr-stepper-count",
+            &format!("Step {clamped} of 4"),
+        )?,
+    )?;
+    let list = element(document, "ol", "ph-cr-stepper-steps")?;
+    for (index, label) in STEPS.iter().enumerate() {
+        let step_num = (index + 1) as u8;
+        let state = if step_num < clamped {
+            "is-done"
+        } else if step_num == clamped {
+            "is-active"
+        } else {
+            "is-upcoming"
+        };
+        let item = element(document, "li", &format!("ph-cr-stepper-step {state}"))?;
+        if step_num == clamped {
+            item.set_attribute("aria-current", "step")?;
+        }
+        let num = if step_num < clamped {
+            "✓".to_owned()
+        } else {
+            step_num.to_string()
+        };
+        append(&item, &text_element(document, "span", "ph-cr-stepper-num", &num)?)?;
+        append(
+            &item,
+            &text_element(document, "span", "ph-cr-stepper-label", label)?,
+        )?;
+        append(&list, &item)?;
+    }
+    append(&nav, &list)?;
+    Ok(nav)
+}
+
 /// Renders one `CreatorBlock` into its DOM element.
 pub fn block(document: &Document, block: &CreatorBlock) -> Result<Element, JsValue> {
     match block {
+        CreatorBlock::Stepper { step } => creation_stepper(document, *step),
         CreatorBlock::VitalsBar { items } => vitals_bar(document, items),
         CreatorBlock::IncompleteBar { summary, jumps } => incomplete_bar(document, summary, jumps),
         CreatorBlock::SectionHead {

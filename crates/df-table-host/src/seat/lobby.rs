@@ -158,6 +158,7 @@ impl LobbyShown {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SeatFacts {
     pub(crate) seat: u64,
+    pub(crate) joined_ms: u64,
     pub(crate) player: TablePlayer,
     pub(crate) locked: bool,
     /// Whether the seat is the host (`SeatDesk::host_seat`): its card wears the crown.
@@ -223,16 +224,22 @@ fn seat_card(facts: &SeatFacts) -> LobbySeat {
     card
 }
 
-/// The lobby of `seats` (the held seats, by seat) with the look `look` and the join panel `join`:
-/// the title, one card per seat of the table (an open one where nobody sits), the join panel and
-/// how many are here and ready. No begin button: the phones start the game.
+/// The lobby of `seats` (the held seats, compacted and ordered by join order) with the look `look`
+/// and the join panel `join`: the title, occupied cards first in FIFO join order followed by open
+/// slots up to table capacity, the join panel and how many are here and ready. No begin button: the
+/// phones start the game.
 pub(crate) fn lobby_screen(look: &LobbyLook, join: JoinCode, seats: &[SeatFacts]) -> LobbyScreen {
-    let cards = (1..=DEV_SEAT_COUNT)
-        .map(|seat| match seats.iter().find(|facts| facts.seat == seat) {
-            Some(facts) => seat_card(facts),
-            None => open_seat(),
-        })
+    let capacity = usize::try_from(DEV_SEAT_COUNT).unwrap_or(usize::MAX);
+    let mut ordered: Vec<&SeatFacts> = seats.iter().collect();
+    ordered.sort_by_key(|facts| (facts.joined_ms, facts.seat));
+    let mut cards: Vec<LobbySeat> = ordered
+        .into_iter()
+        .take(capacity)
+        .map(seat_card)
         .collect();
+    while cards.len() < capacity {
+        cards.push(open_seat());
+    }
     let here = seats.iter().filter(|facts| facts.player.present).count();
     let ready = seats
         .iter()
@@ -371,6 +378,7 @@ async fn seat_facts(state: &AppState) -> Option<Vec<SeatFacts>> {
             .zip(players)
             .map(|(record, player)| SeatFacts {
                 seat: record.seat,
+                joined_ms: record.joined_ms,
                 locked: books.card_of(record).hero_locked,
                 host: host == Some(record.seat),
                 player,
@@ -655,6 +663,62 @@ mod tests {
                 table.impulse(signal.kind()).is_some(),
                 "lobby.music.json is missing impulse for {signal:?}"
             );
+        }
+    }
+
+    #[test]
+    fn lobby_screen_compacts_seats_by_join_order_without_leading_gap() {
+        use df_playground::lobby::model::{JoinCode, SeatState};
+        use df_playground::seat::wire::TablePlayer;
+
+        use super::{LobbyLook, SeatFacts, lobby_screen};
+
+        let seat3 = SeatFacts {
+            seat: 3,
+            joined_ms: 100,
+            locked: false,
+            host: true,
+            player: TablePlayer {
+                seat: 3,
+                name: "Cara".to_owned(),
+                present: true,
+                ready: false,
+                you: false,
+                hero: None,
+            },
+        };
+        let seat2 = SeatFacts {
+            seat: 2,
+            joined_ms: 200,
+            locked: false,
+            host: false,
+            player: TablePlayer {
+                seat: 2,
+                name: "Bob".to_owned(),
+                present: true,
+                ready: false,
+                you: false,
+                hero: None,
+            },
+        };
+        let join = JoinCode {
+            hint: None,
+            join_link: None,
+            game_code: Some("ABCDEF".to_owned()),
+            qr: None,
+        };
+        // Seat 1 is absent; seat 3 joined before seat 2.
+        let screen = lobby_screen(&LobbyLook::default(), join, &[seat2, seat3]);
+        assert_eq!(screen.seats.len(), 6);
+        assert_eq!(screen.seats[0].state, SeatState::Creating);
+        assert_eq!(screen.seats[0].name.as_deref(), Some("Cara"));
+        assert!(screen.seats[0].host);
+        assert_eq!(screen.seats[1].state, SeatState::Creating);
+        assert_eq!(screen.seats[1].name.as_deref(), Some("Bob"));
+        assert!(!screen.seats[1].host);
+        for slot in &screen.seats[2..] {
+            assert_eq!(slot.state, SeatState::Open);
+            assert!(slot.name.is_none());
         }
     }
 }

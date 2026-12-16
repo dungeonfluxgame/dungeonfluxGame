@@ -148,6 +148,24 @@ pub struct SpeciesCombatTraits {
     pub poison_resistance: bool,
     pub reroll_natural_ones: bool,
     pub relentless_endurance: bool,
+    /// SRD 5.2.1 p. 85 (Gnomish Cunning): Advantage on Intelligence, Wisdom, and Charisma saving
+    /// throws.
+    #[serde(default)]
+    pub mental_save_advantage: bool,
+}
+
+impl SpeciesCombatTraits {
+    /// Whether this species grants Advantage on a saving throw of `ability` (SRD 5.2.1 p. 85:
+    /// Gnomish Cunning grants Advantage on Intelligence, Wisdom, and Charisma saving throws).
+    pub const fn has_saving_throw_advantage(self, ability: crate::roll::Ability) -> bool {
+        self.mental_save_advantage
+            && matches!(
+                ability,
+                crate::roll::Ability::Intelligence
+                    | crate::roll::Ability::Wisdom
+                    | crate::roll::Ability::Charisma
+            )
+    }
 }
 
 impl HeroSpecies {
@@ -179,6 +197,7 @@ impl HeroSpecies {
                 poison_resistance: false,
                 reroll_natural_ones: false,
                 relentless_endurance: false,
+                mental_save_advantage: false,
             },
             // SRD 5.2.1 p. 84: "You have Darkvision with a range of 120 feet."
             // "Your Hit Point maximum increases by 1, and it increases by 1 again whenever you gain
@@ -191,6 +210,7 @@ impl HeroSpecies {
                 poison_resistance: true,
                 reroll_natural_ones: false,
                 relentless_endurance: false,
+                mental_save_advantage: false,
             },
             Self::Elf => SpeciesCombatTraits {
                 size: Medium,
@@ -200,7 +220,10 @@ impl HeroSpecies {
                 poison_resistance: false,
                 reroll_natural_ones: false,
                 relentless_endurance: false,
+                mental_save_advantage: false,
             },
+            // SRD 5.2.1 p. 85 (Gnomish Cunning): Advantage on Intelligence, Wisdom, and Charisma
+            // saving throws.
             Self::Gnome => SpeciesCombatTraits {
                 size: Small,
                 speed_ft: 30,
@@ -209,6 +232,7 @@ impl HeroSpecies {
                 poison_resistance: false,
                 reroll_natural_ones: false,
                 relentless_endurance: false,
+                mental_save_advantage: true,
             },
             Self::Goliath => SpeciesCombatTraits {
                 size: Medium,
@@ -218,6 +242,7 @@ impl HeroSpecies {
                 poison_resistance: false,
                 reroll_natural_ones: false,
                 relentless_endurance: false,
+                mental_save_advantage: false,
             },
             // SRD 5.2.1 p. 86: "When you roll a 1 on the d20 of a D20 Test, you can reroll the die,
             // and you must use the new roll."
@@ -229,6 +254,7 @@ impl HeroSpecies {
                 poison_resistance: false,
                 reroll_natural_ones: true,
                 relentless_endurance: false,
+                mental_save_advantage: false,
             },
             Self::Human => SpeciesCombatTraits {
                 size: Medium,
@@ -238,6 +264,7 @@ impl HeroSpecies {
                 poison_resistance: false,
                 reroll_natural_ones: false,
                 relentless_endurance: false,
+                mental_save_advantage: false,
             },
             // SRD 5.2.1 p. 86: "You have Darkvision with a range of 120 feet."
             Self::Orc => SpeciesCombatTraits {
@@ -248,6 +275,7 @@ impl HeroSpecies {
                 poison_resistance: false,
                 reroll_natural_ones: false,
                 relentless_endurance: true,
+                mental_save_advantage: false,
             },
             Self::Tiefling => SpeciesCombatTraits {
                 size: Medium,
@@ -257,6 +285,7 @@ impl HeroSpecies {
                 poison_resistance: false,
                 reroll_natural_ones: false,
                 relentless_endurance: false,
+                mental_save_advantage: false,
             },
         }
     }

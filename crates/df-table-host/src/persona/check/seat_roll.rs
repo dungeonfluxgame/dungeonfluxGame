@@ -30,11 +30,13 @@ use axum::routing::post;
 use df_playground::fixture::{DieRole, RollView};
 use df_playground::path::PLAY_SEAT_ROLL;
 use df_playground::seat::wire::{SeatCheck, SeatRoll, SeatRolled};
+use df_rules::roll::Skill;
 
 use super::flow::{Pacer, RunClock, hydrate_live_context, run_check, scene_creatures_here};
+use super::numbers::{ability_word, skill_word};
 use super::request::{
-    CheckError, CheckJudgeRequest, CheckKind, CheckRouteError, CheckRunRequest, CheckSheet,
-    CheckTest, Initiator,
+    CheckError, CheckJudgeRequest, CheckKind, CheckReason, CheckRouteError, CheckRunRequest,
+    CheckSheet, CheckTest, DcBand, Initiator,
 };
 use super::routes::CheckRoutes;
 use super::sheet::{ability_of, read_sheet, skill_of};
@@ -71,6 +73,38 @@ fn test_of(check: &SeatCheck) -> Result<CheckTest, CheckRouteError> {
             skill: None,
         },
     })
+}
+
+/// Whether `test` is a self-contained observation, inspection, or knowledge skill check that a
+/// player can sensibly make in the current scene without first stating a separate action in Act.
+fn is_self_contained_scene_check(test: &CheckTest) -> bool {
+    test.kind == CheckKind::AbilityCheck
+        && matches!(
+            test.skill,
+            Some(
+                Skill::Perception
+                    | Skill::Investigation
+                    | Skill::Insight
+                    | Skill::Arcana
+                    | Skill::History
+                    | Skill::Nature
+                    | Skill::Religion
+                    | Skill::Medicine
+                    | Skill::Survival
+            )
+        )
+}
+
+/// Plain-English label for `test` used in player-facing refusal guidance.
+fn check_phrase(test: &CheckTest) -> String {
+    match (test.kind, test.skill, test.ability) {
+        (CheckKind::AbilityCheck, Some(skill), _) => format!("{} check", skill_word(skill)),
+        (CheckKind::AbilityCheck, None, Some(ability)) => format!("{} check", ability_word(ability)),
+        (CheckKind::SavingThrow, _, Some(ability)) => {
+            format!("{} saving throw", ability_word(ability))
+        }
+        _ => "check".to_owned(),
+    }
 }
 
 /// The check as the log names it: `skill:athletics`, `ability:str`, `save:con`.
@@ -127,6 +161,12 @@ pub(super) async fn roll_for_seat<P: Pacer>(
     let character = sheet.id.clone();
     let (live_context, _) = hydrate_live_context(app, &character).await;
     let scene_creatures = scene_creatures_here(app, &character).await;
+    let phrase = check_phrase(&test);
+    let fallback_dc = if ask.about.is_some() || is_self_contained_scene_check(&test) {
+        Some(DcBand::Medium)
+    } else {
+        None
+    };
     let judge = CheckJudgeRequest {
         character: character.clone(),
         sheet,
@@ -146,18 +186,35 @@ pub(super) async fn roll_for_seat<P: Pacer>(
         speak: true,
         inspiration: None,
         told: None,
-        dc: None,
+        dc: fallback_dc,
         tool: None,
     };
     let run = run_check(routes, pacer, &request).await?;
     let check = logged_check(&ask.check);
     let Some(rolled) = &run.rolled else {
-        let reason = run.judged.verdict.reason.key();
+        let reason = run.judged.verdict.reason;
+        let reason_key = reason.key();
         app.record_line(format!(
-            "SEAT roll_skipped seat={seat} check={check} reason={reason}"
+            "SEAT roll_skipped seat={seat} check={check} reason={reason_key}"
         ));
+        if reason == CheckReason::IntentUnsuitable {
+            let guidance = app
+                .narrative()
+                .lua_runtime()
+                .eval_turn_policy(
+                    Some(app.as_ref()),
+                    &df_roleplay_script::TurnPolicyInput::default(),
+                )
+                .map(|policy| policy.roll_needs_intent_template.trim().to_owned())
+                .filter(|template| !template.is_empty())
+                .map(|template| template.replace("{check}", &phrase));
+            return Err(refused(CheckError::SeatRollNeedsIntent {
+                check: phrase,
+                guidance,
+            }));
+        }
         return Ok(SeatRolled::NotCalled {
-            reason: reason.to_owned(),
+            reason: reason_key.to_owned(),
         });
     };
     // The test as called (a skill with its ability), as the judge compares what was rolled here.

@@ -30,6 +30,8 @@ pub enum SeatTap {
     MakeHero,
     /// Return from the seated lobby to the hero picker without leaving the table.
     SwitchHero,
+    /// Reopen the seat's hero build / inspection view from the waiting lobby.
+    EditHero,
     Act(LobbyStep),
     /// Start again from the room.
     Retry,
@@ -114,6 +116,7 @@ impl SeatTap {
             Self::PlayHero(id) => format!("hero-{id}"),
             Self::MakeHero => "new-hero".to_owned(),
             Self::SwitchHero => "switch-hero".to_owned(),
+            Self::EditHero => "edit-hero".to_owned(),
             Self::Act(action) => format!("act-{}", action.key()),
             Self::Retry => "retry".to_owned(),
             Self::Say(index) => format!("say-{index}"),
@@ -165,6 +168,7 @@ impl SeatTap {
             "join-guest" => Some(Self::JoinGuest),
             "new-hero" => Some(Self::MakeHero),
             "switch-hero" => Some(Self::SwitchHero),
+            "edit-hero" => Some(Self::EditHero),
             "retry" => Some(Self::Retry),
             "roll" => Some(Self::Roll),
             "enter-code" => Some(Self::EnterCode),
@@ -777,11 +781,62 @@ fn home_screen(machine: &SeatMachine, seat: &SeatCard, view: &SeatView) -> JoinS
             screen.buttons.push(privacy_button(view));
         }
     } else {
+        let hero_showcase = showcase(view);
+        if hero_showcase.is_some() {
+            screen.header = Some(room_header(machine));
+        }
+        screen.status = Some(if own_ready(view) {
+            Pill {
+                text: "Ready".to_owned(),
+                tone: PillTone::Good,
+                glyph: None,
+            }
+        } else {
+            Pill {
+                text: "Waiting".to_owned(),
+                tone: PillTone::Warn,
+                glyph: None,
+            }
+        });
         screen.heading = Some("At the table".to_owned());
         screen.lead = Some(match &view.host_name {
-            Some(name) => format!("Waiting for {name} to choose what to play"),
-            None => "Waiting for the host to join".to_owned(),
+            Some(name) => format!("Waiting for {name} to choose what to play."),
+            None => "Waiting for the host to open the adventure.".to_owned(),
         });
+        screen.showcase = hero_showcase;
+        screen.table = table_cards(view, None);
+        if own_ready(view) && view.can_toggle_ready {
+            screen.body_buttons.push(button(
+                "Cancel Ready",
+                ButtonKind::Secondary,
+                SeatTap::Act(LobbyStep::Unready),
+            ));
+        }
+        if seat.hero.is_some() {
+            screen.body_buttons.push(button(
+                "Inspect / Edit Hero",
+                ButtonKind::Secondary,
+                SeatTap::EditHero,
+            ));
+        }
+        screen.body_buttons.push(button(
+            "Leave Table",
+            ButtonKind::Danger,
+            SeatTap::AskLeave,
+        ));
+        screen.buttons.push(button(
+            "Switch hero",
+            ButtonKind::Secondary,
+            SeatTap::SwitchHero,
+        ));
+        if !own_ready(view) && view.can_toggle_ready {
+            screen.buttons.push(button(
+                "I'm ready",
+                ButtonKind::Primary,
+                SeatTap::Act(LobbyStep::Ready),
+            ));
+        }
+        screen.confirm = machine.confirm();
     }
     screen
 }
@@ -1456,24 +1511,36 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
         ButtonKind::Danger,
         SeatTap::AskLeave,
     ));
-    if view.can_toggle_ready {
-        buttons.push(if own_ready(view) {
-            button(
-                "Not ready",
-                ButtonKind::Secondary,
-                SeatTap::Act(LobbyStep::Unready),
-            )
-        } else {
-            button(
-                "I'm ready",
-                ButtonKind::Primary,
-                SeatTap::Act(LobbyStep::Ready),
-            )
-        });
+    let mut body_buttons = Vec::new();
+    if own_ready(view) && view.can_toggle_ready {
+        body_buttons.push(button(
+            "Cancel Ready",
+            ButtonKind::Secondary,
+            SeatTap::Act(LobbyStep::Unready),
+        ));
+    }
+    if seat.hero.is_some() {
+        body_buttons.push(button(
+            "Inspect / Edit Hero",
+            ButtonKind::Secondary,
+            SeatTap::EditHero,
+        ));
+    }
+    body_buttons.push(button(
+        "Leave Table",
+        ButtonKind::Danger,
+        SeatTap::AskLeave,
+    ));
+    if view.can_toggle_ready && !own_ready(view) {
+        buttons.push(button(
+            "I'm ready",
+            ButtonKind::Primary,
+            SeatTap::Act(LobbyStep::Ready),
+        ));
     }
     if view.can_start && present > 0 && ready == present {
         buttons.push(button(
-            "Start the game",
+            "Start Adventure",
             ButtonKind::Primary,
             SeatTap::Act(LobbyStep::Start),
         ));
@@ -1513,6 +1580,7 @@ fn seated(machine: &SeatMachine, seat: &SeatCard, view: Option<&SeatView>) -> Op
         heading: Some("At the table".to_owned()),
         lead: Some(lead),
         showcase: hero_showcase,
+        body_buttons,
         table: table_cards(view, None),
         // How the last day ended stays in view at the table until the next day starts; a start
         // that failed says why.

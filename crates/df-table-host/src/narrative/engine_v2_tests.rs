@@ -657,6 +657,7 @@ async fn fifty_turn_stress_zero_amnesia_isolation_gate_and_sub_2ms_latency() {
                             "Four silver pieces for a midnight skiff past the shoals.".to_owned(),
                         ),
                         already_logged_facts: Vec::new(),
+                        is_private: false,
                     },
                 )
                 .await
@@ -870,6 +871,7 @@ async fn fifty_turn_stress_zero_amnesia_isolation_gate_and_sub_2ms_latency() {
                         as_ritual: false,
                         healing_dice: Some("1d8".to_owned()),
                     }),
+                    inventory_changes: Vec::new(),
                     combat_trigger: None,
                     spatial_update: SpatialUpdate::MoveToKnown {
                         place_id: "marrow_guildhall".to_owned(),

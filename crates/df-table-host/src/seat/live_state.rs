@@ -38,6 +38,10 @@ pub(crate) const CLUES_STATE_FILE: &str = "clues-state.json";
 pub(crate) const MAXIMUM_DISMISSED_CLUES: usize = 32;
 /// Maximum absorbed source clue ids tracked from combine operations (`ALPHA-135`).
 pub(crate) const MAXIMUM_ABSORBED_CLUES: usize = 128;
+/// Generous character cap for clue evidence descriptions (`V-UI03`).
+pub(crate) const MAXIMUM_CLUE_DETAIL_CHARS: usize = 480;
+/// Generous character cap for clue titles (`V-UI03`).
+pub(crate) const MAXIMUM_CLUE_TITLE_CHARS: usize = 96;
 
 /// Default prompt re-posted on resume when the checkpoint did not record a specific prompt.
 const DEFAULT_RESTORED_PROMPT: &str = "What do you do next?";
@@ -84,6 +88,254 @@ pub(crate) fn normalize_clue_key(text: &str) -> String {
         }
     }
     out.trim().to_owned()
+}
+
+/// Truncates clue text to at most `max_chars` characters on a clean sentence or word boundary
+/// with `"…"`, never mid-word (`V-UI03`).
+pub(crate) fn truncate_clue_text(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if max_chars == 0 || trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_owned();
+    }
+    let keep = max_chars.saturating_sub(1);
+    if keep == 0 {
+        return "…".to_owned();
+    }
+    let cut_byte = trimmed
+        .char_indices()
+        .nth(keep)
+        .map_or(trimmed.len(), |(idx, _)| idx);
+    let prefix = &trimmed[..cut_byte];
+
+    // Prefer a complete sentence boundary in the latter half of the budget.
+    let mut sentence_end: Option<usize> = None;
+    let mut iter = prefix.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
+        if matches!(ch, '.' | '!' | '?') {
+            let next_byte = idx + ch.len_utf8();
+            let followed_by_space = iter
+                .peek()
+                .is_none_or(|(_, next_ch)| next_ch.is_whitespace());
+            if followed_by_space && next_byte >= prefix.len() / 2 {
+                sentence_end = Some(next_byte);
+            }
+        }
+    }
+    if let Some(end) = sentence_end {
+        let sentence = prefix[..end].trim_end();
+        if !sentence.is_empty() && sentence.chars().count() + 2 <= max_chars {
+            return format!("{sentence} …");
+        }
+    }
+
+    // Otherwise cut cleanly at the last word boundary.
+    if let Some(last_space) = prefix.rfind(char::is_whitespace) {
+        let word_cut = prefix[..last_space].trim_end_matches(|ch: char| {
+            ch.is_whitespace() || matches!(ch, ',' | ';' | ':' | '-' | '—' | '–' | '(')
+        });
+        if !word_cut.is_empty() {
+            return format!("{word_cut}…");
+        }
+    }
+
+    // Fallback only when the entire prefix is a single unbroken token with no whitespace.
+    format!("{prefix}…")
+}
+
+/// Splits a clue description into trimmed non-empty evidence sentences/clauses.
+fn split_evidence_sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for pipe_part in text.split(" | ") {
+        for line in pipe_part.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let mut start = 0;
+            let mut iter = trimmed.char_indices().peekable();
+            while let Some((idx, ch)) = iter.next() {
+                if matches!(ch, '.' | '!' | '?') {
+                    let end = idx + ch.len_utf8();
+                    let next_is_space = iter
+                        .peek()
+                        .is_some_and(|(_, next_ch)| next_ch.is_whitespace());
+                    if next_is_space {
+                        let seg = trimmed[start..end].trim();
+                        if !seg.is_empty() {
+                            out.push(seg);
+                        }
+                        start = end;
+                    }
+                }
+            }
+            let tail = trimmed[start..].trim();
+            if !tail.is_empty() {
+                out.push(tail);
+            }
+        }
+    }
+    out
+}
+
+fn normalized_contains_tokens(haystack: &str, needle: &str) -> bool {
+    if haystack == needle {
+        return true;
+    }
+    if needle.is_empty() || needle.len() >= haystack.len() {
+        return false;
+    }
+    let padded_haystack = format!(" {haystack} ");
+    let padded_needle = format!(" {needle} ");
+    padded_haystack.contains(&padded_needle)
+}
+
+fn clue_content_tokens(norm: &str) -> Vec<&str> {
+    const STOPWORDS: &[&str] = &[
+        "the", "and", "for", "that", "with", "from", "this", "into", "onto", "was", "were",
+        "are", "has", "had", "have", "his", "her", "its", "she", "you", "not", "but", "all",
+        "can", "will", "just", "now", "out", "off", "one", "two", "they", "them", "their",
+        "there", "about", "after", "before", "under", "over", "near", "still",
+    ];
+    let mut tokens: Vec<&str> = norm
+        .split_whitespace()
+        .filter(|tok| tok.len() >= 3 && !STOPWORDS.contains(tok))
+        .collect();
+    tokens.sort_unstable();
+    tokens.dedup();
+    tokens
+}
+
+/// Returns `true` when two normalized clue sentences express the same proposition, either via
+/// contiguous token containment or `>= overlap_ratio` (default `0.75`) overlap of meaningful
+/// content tokens.
+fn sentences_substantially_overlap_with_ratio(
+    a_norm: &str,
+    b_norm: &str,
+    overlap_ratio: f64,
+) -> bool {
+    if normalized_contains_tokens(a_norm, b_norm) || normalized_contains_tokens(b_norm, a_norm) {
+        return true;
+    }
+    let a_tokens = clue_content_tokens(a_norm);
+    let b_tokens = clue_content_tokens(b_norm);
+    let min_len = a_tokens.len().min(b_tokens.len());
+    if min_len < 3 {
+        return false;
+    }
+    let shared = a_tokens
+        .iter()
+        .filter(|tok| b_tokens.binary_search(tok).is_ok())
+        .count();
+    let ratio = if overlap_ratio.is_finite() && overlap_ratio > 0.0 && overlap_ratio <= 1.0 {
+        overlap_ratio
+    } else {
+        0.75
+    };
+    (shared as f64) >= (min_len as f64) * ratio
+}
+
+/// Merges `incoming` evidence onto `existing` clue text without losing previously confirmed
+/// evidence sentences, deduplicating normalized sentences and capping at `max_chars` on a clean
+/// sentence/word boundary (`V-UI03`).
+pub(crate) fn merge_clue_detail_with_limit(
+    existing: &str,
+    incoming: &str,
+    max_chars: usize,
+) -> String {
+    merge_clue_detail_with_limit_and_ratio(existing, incoming, max_chars, 0.75)
+}
+
+fn merge_clue_detail_with_limit_and_ratio(
+    existing: &str,
+    incoming: &str,
+    max_chars: usize,
+    overlap_ratio: f64,
+) -> String {
+    let existing_trimmed = existing.trim();
+    let incoming_trimmed = incoming.trim();
+    if existing_trimmed.is_empty() {
+        return truncate_clue_text(incoming_trimmed, max_chars);
+    }
+    if incoming_trimmed.is_empty() {
+        return truncate_clue_text(existing_trimmed, max_chars);
+    }
+
+    let mut kept: Vec<(String, String)> = Vec::new();
+    for seg in split_evidence_sentences(existing_trimmed) {
+        let norm = normalize_clue_key(seg);
+        if norm.is_empty() {
+            continue;
+        }
+        if let Some(pos) = kept.iter().position(|(_, kept_norm)| {
+            sentences_substantially_overlap_with_ratio(kept_norm, &norm, overlap_ratio)
+        }) {
+            if norm.len() > kept[pos].1.len() {
+                kept[pos] = (seg.to_owned(), norm);
+            }
+        } else {
+            kept.push((seg.to_owned(), norm));
+        }
+    }
+
+    for seg in split_evidence_sentences(incoming_trimmed) {
+        let norm = normalize_clue_key(seg);
+        if norm.is_empty() {
+            continue;
+        }
+        if let Some(pos) = kept.iter().position(|(_, kept_norm)| {
+            sentences_substantially_overlap_with_ratio(kept_norm, &norm, overlap_ratio)
+        }) {
+            if norm.len() > kept[pos].1.len() {
+                kept[pos] = (seg.to_owned(), norm);
+            }
+        } else {
+            kept.push((seg.to_owned(), norm));
+        }
+    }
+
+    if kept.is_empty() {
+        return truncate_clue_text(existing_trimmed, max_chars);
+    }
+
+    let mut joined = String::new();
+    for (idx, (seg, _)) in kept.iter().enumerate() {
+        if idx > 0 {
+            joined.push(' ');
+        }
+        joined.push_str(seg);
+        if idx + 1 < kept.len() && !seg.ends_with(['.', '!', '?', '…']) {
+            joined.push('.');
+        }
+    }
+    truncate_clue_text(&joined, max_chars)
+}
+
+/// Merges `incoming` evidence onto `existing` clue text using a hot-reloaded
+/// [`df_roleplay_script::JournalPolicyOutput`].
+pub(crate) fn merge_clue_detail_with_policy(
+    existing: &str,
+    incoming: &str,
+    policy: &df_roleplay_script::JournalPolicyOutput,
+) -> String {
+    let max_chars = if policy.max_clue_chars == 0 {
+        MAXIMUM_CLUE_DETAIL_CHARS
+    } else {
+        policy.max_clue_chars
+    };
+    merge_clue_detail_with_limit_and_ratio(
+        existing,
+        incoming,
+        max_chars,
+        policy.dedup_token_overlap_ratio,
+    )
+}
+
+/// Merges `incoming` evidence onto `existing` clue text using [`MAXIMUM_CLUE_DETAIL_CHARS`].
+pub(crate) fn merge_clue_detail(existing: &str, incoming: &str) -> String {
+    merge_clue_detail_with_limit(existing, incoming, MAXIMUM_CLUE_DETAIL_CHARS)
 }
 
 /// Extracts the short headline portion of a flat `story_leads` string (`"Title: detail"`).
@@ -214,32 +466,133 @@ impl PersistedCluesState {
         }
     }
 
-    /// Reconciles live board notes against persisted evidence pictures, combined clues, and
-    /// dismissed tombstones. Returns `(reconciled_notes, changed)`.
-    pub(crate) fn reconcile_board_notes(&self, board_notes: &[ClueNote]) -> (Vec<ClueNote>, bool) {
-        if self.notes.is_empty() && self.dismissed_clues.is_empty() && self.absorbed_ids.is_empty()
-        {
-            return (board_notes.to_vec(), false);
+    /// Inserts `incoming` into `self.notes` only if an existing note matches it via
+    /// [`clue_notes_match`]. When a matching note already exists, merges any new distinct evidence
+    /// sentences and pictures in place without wiping prior evidence or creating a second copy.
+    /// Distinct physical documents/certificates with their own `lead_key` or distinct title are
+    /// kept as separate selectable clue rows with unique ids (`V73–74`). Returns `true` only when
+    /// a brand-new clue was inserted.
+    pub(crate) fn upsert_note(&mut self, incoming: ClueNote) -> bool {
+        self.upsert_note_with_policy(incoming, &df_roleplay_script::JournalPolicyOutput::default())
+    }
+
+    /// Policy-driven variant of [`Self::upsert_note`] governed by hot-reloadable
+    /// `journal_policy.lua`.
+    pub(crate) fn upsert_note_with_policy(
+        &mut self,
+        mut incoming: ClueNote,
+        policy: &df_roleplay_script::JournalPolicyOutput,
+    ) -> bool {
+        if self.is_dismissed(&incoming.id, &incoming.name) {
+            return false;
         }
+        let max_clue_chars = if policy.max_clue_chars == 0 {
+            MAXIMUM_CLUE_DETAIL_CHARS
+        } else {
+            policy.max_clue_chars
+        };
+        incoming.name = truncate_clue_text(&incoming.name, MAXIMUM_CLUE_TITLE_CHARS);
+        incoming.detail = truncate_clue_text(&incoming.detail, max_clue_chars);
+        if let Some(existing) = self.notes.iter_mut().find(|existing| {
+            clue_notes_match_with_policy(existing, &incoming, policy.keep_distinct_documents_separate)
+        }) {
+            existing.detail =
+                merge_clue_detail_with_policy(&existing.detail, &incoming.detail, policy);
+            for pic in incoming.all_pictures() {
+                attach_media_to_note(existing, pic);
+            }
+            existing.worked_out |= incoming.worked_out;
+            return false;
+        }
+        ensure_unique_clue_id(&self.notes, &mut incoming);
+        self.notes.push(incoming);
+        if self.notes.len() > MAXIMUM_CLUE_NOTES {
+            let excess = self.notes.len() - MAXIMUM_CLUE_NOTES;
+            self.notes.drain(..excess);
+        }
+        true
+    }
+
+    /// Reconciles live board notes against persisted evidence pictures, combined clues, and
+    /// dismissed tombstones, deduplicating via [`clue_notes_match`] so identical clues never
+    /// appear twice while distinct documents/certificates stay separate selectable clue rows
+    /// (`V73–74`). Returns `(reconciled_notes, changed)`.
+    pub(crate) fn reconcile_board_notes(&self, board_notes: &[ClueNote]) -> (Vec<ClueNote>, bool) {
+        self.reconcile_board_notes_with_policy(
+            board_notes,
+            &df_roleplay_script::JournalPolicyOutput::default(),
+        )
+    }
+
+    /// Policy-driven variant of [`Self::reconcile_board_notes`] governed by hot-reloadable
+    /// `journal_policy.lua`.
+    pub(crate) fn reconcile_board_notes_with_policy(
+        &self,
+        board_notes: &[ClueNote],
+        policy: &df_roleplay_script::JournalPolicyOutput,
+    ) -> (Vec<ClueNote>, bool) {
+        let max_clue_chars = if policy.max_clue_chars == 0 {
+            MAXIMUM_CLUE_DETAIL_CHARS
+        } else {
+            policy.max_clue_chars
+        };
+        let keep_distinct = policy.keep_distinct_documents_separate;
         let mut out: Vec<ClueNote> = Vec::with_capacity(board_notes.len().max(self.notes.len()));
         for note in board_notes {
             if self.is_dismissed(&note.id, &note.name) {
                 continue;
             }
             let mut merged = note.clone();
-            if let Some(saved) = self.notes.iter().find(|saved| saved.id == note.id) {
+            if let Some(saved) = self
+                .notes
+                .iter()
+                .find(|saved| clue_notes_match_with_policy(saved, note, keep_distinct))
+            {
+                if merged.id.starts_with("lead-") && !saved.id.starts_with("lead-") {
+                    merged.id = saved.id.clone();
+                }
+                merged.worked_out |= saved.worked_out;
+                merged.detail =
+                    merge_clue_detail_with_policy(&saved.detail, &merged.detail, policy);
                 for pic in saved.all_pictures() {
                     attach_media_to_note(&mut merged, pic);
                 }
             }
-            out.push(merged);
+            if let Some(existing) = out
+                .iter_mut()
+                .find(|existing| clue_notes_match_with_policy(existing, &merged, keep_distinct))
+            {
+                existing.worked_out |= merged.worked_out;
+                existing.detail =
+                    merge_clue_detail_with_policy(&existing.detail, &merged.detail, policy);
+                for pic in merged.all_pictures() {
+                    attach_media_to_note(existing, pic);
+                }
+            } else {
+                merged.detail = truncate_clue_text(&merged.detail, max_clue_chars);
+                ensure_unique_clue_id(&out, &mut merged);
+                out.push(merged);
+            }
         }
         for saved in &self.notes {
             if self.is_dismissed(&saved.id, &saved.name) {
                 continue;
             }
-            if !out.iter().any(|existing| existing.id == saved.id) {
-                out.push(saved.clone());
+            if let Some(existing) = out
+                .iter_mut()
+                .find(|existing| clue_notes_match_with_policy(existing, saved, keep_distinct))
+            {
+                existing.worked_out |= saved.worked_out;
+                existing.detail =
+                    merge_clue_detail_with_policy(&saved.detail, &existing.detail, policy);
+                for pic in saved.all_pictures() {
+                    attach_media_to_note(existing, pic);
+                }
+            } else {
+                let mut saved_clean = saved.clone();
+                saved_clean.detail = truncate_clue_text(&saved_clean.detail, max_clue_chars);
+                ensure_unique_clue_id(&out, &mut saved_clean);
+                out.push(saved_clean);
             }
         }
         if out.len() > MAXIMUM_CLUE_NOTES {
@@ -248,6 +601,87 @@ impl PersistedCluesState {
         let changed = out.as_slice() != board_notes;
         (out, changed)
     }
+}
+
+/// Returns `true` when `id` is empty or a hash-derived fallback id from flat `story_leads`.
+fn is_fallback_lead_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    trimmed.is_empty() || trimmed.starts_with("lead-")
+}
+
+/// Returns `true` when two normalized clue titles refer to the same document/subject (empty,
+/// exact match, or contiguous token containment), and `false` when both are non-empty distinct
+/// titles (e.g. a warrant vs. a separate signed certificate or receipt, `V73–74`).
+fn clue_titles_compatible(a_title: &str, b_title: &str) -> bool {
+    a_title.is_empty()
+        || b_title.is_empty()
+        || a_title == b_title
+        || normalized_contains_tokens(a_title, b_title)
+        || normalized_contains_tokens(b_title, a_title)
+}
+
+/// Ensures `incoming.id` does not collide with any existing note in `notes` when two distinct
+/// clues share a reused `lead_key` (`V73–74`), assigning a deterministic unique id from the title.
+fn ensure_unique_clue_id(notes: &[ClueNote], incoming: &mut ClueNote) {
+    let trimmed = incoming.id.trim();
+    let collides = |candidate: &str| {
+        notes
+            .iter()
+            .any(|existing| existing.id.trim().eq_ignore_ascii_case(candidate))
+    };
+    if !trimmed.is_empty() && !collides(trimmed) {
+        return;
+    }
+    let title_slug = normalize_clue_key(&incoming.name).replace(' ', "_");
+    let base = if !title_slug.is_empty() {
+        if trimmed.is_empty() || is_fallback_lead_id(trimmed) {
+            title_slug
+        } else {
+            format!("{trimmed}__{title_slug}")
+        }
+    } else if !trimmed.is_empty() {
+        trimmed.to_owned()
+    } else {
+        lead_fallback_id(&incoming.detail)
+    };
+    let mut candidate = base.clone();
+    let mut suffix = 2_u32;
+    while collides(&candidate) {
+        candidate = format!("{base}_{suffix}");
+        suffix = suffix.saturating_add(1);
+    }
+    incoming.id = candidate;
+}
+
+/// Returns `true` when `a` and `b` represent the same clue:
+/// - Matching `id` merges only when the titles are compatible (`V73–74`: a separate document or
+///   certificate with a distinct title is never collapsed into an unrelated warrant/mystery row
+///   even if the same `lead_key` was reused).
+/// - Distinct explicit `lead_key`s (non-fallback ids) stay separate selectable clue rows.
+/// - When either side uses an empty or `lead-` fallback id, exact normalized title match
+///   deduplicates flat `story_leads` copies against persisted notes.
+pub(crate) fn clue_notes_match(a: &ClueNote, b: &ClueNote) -> bool {
+    clue_notes_match_with_policy(a, b, true)
+}
+
+/// Policy-driven variant of [`clue_notes_match`]: when `keep_distinct_documents_separate` is
+/// `true` (default), matching `id`s only merge if their titles are compatible (`V73–74`).
+pub(crate) fn clue_notes_match_with_policy(
+    a: &ClueNote,
+    b: &ClueNote,
+    keep_distinct_documents_separate: bool,
+) -> bool {
+    let a_id = a.id.trim();
+    let b_id = b.id.trim();
+    let a_title = normalize_clue_key(&a.name);
+    let b_title = normalize_clue_key(&b.name);
+    if !a_id.is_empty() && a_id.eq_ignore_ascii_case(b_id) {
+        return !keep_distinct_documents_separate || clue_titles_compatible(&a_title, &b_title);
+    }
+    if !is_fallback_lead_id(a_id) && !is_fallback_lead_id(b_id) {
+        return false;
+    }
+    !a_title.is_empty() && a_title == b_title
 }
 
 /// Appends `media` onto `note` (`picture` when empty, else `pictures`) without duplicates.
@@ -926,8 +1360,8 @@ pub(crate) async fn restore_live_session(
             }
             notes.push(ClueNote {
                 id,
-                name: headline.to_owned(),
-                detail: trimmed.to_owned(),
+                name: truncate_clue_text(headline, MAXIMUM_CLUE_TITLE_CHARS),
+                detail: truncate_clue_text(trimmed, MAXIMUM_CLUE_DETAIL_CHARS),
                 worked_out: false,
                 picture: None,
                 pictures: Vec::new(),
@@ -1006,6 +1440,23 @@ pub(crate) async fn restore_live_session(
         saved_lines.len(),
         seat_ids.len()
     ));
+    true
+}
+
+/// Single shared entry point for resuming a saved live session (used by both boot auto-resume in
+/// `sessions.rs` and lobby Continue in `seat/routes.rs`) so the seat state, DM loop, world clock,
+/// and storybook figures are ALWAYS restored together.
+pub(crate) async fn restore_and_resume_live_session(
+    state: &Arc<AppState>,
+    checkpoint: &LiveSessionCheckpoint,
+) -> bool {
+    if !restore_live_session(state, checkpoint).await {
+        return false;
+    }
+    state
+        .narrative()
+        .resume_from_checkpoint(state, checkpoint)
+        .await;
     true
 }
 
@@ -1356,6 +1807,189 @@ mod tests {
             board.notes.iter().all(|note| note.name != "Old Rumour"),
             "dismissed clue must not reappear on restart"
         );
+    }
+
+    #[test]
+    fn duplicate_clue_insertion_and_reconciliation_are_clean_noops() {
+        let mut clues = PersistedCluesState::default();
+        let primary = ClueNote {
+            id: "road_declared_closed".to_owned(),
+            name: "A Road Declared Closed".to_owned(),
+            detail: "The charter seals the northern road until further notice.".to_owned(),
+            worked_out: false,
+            picture: Some("clue-road-1.png".to_owned()),
+            pictures: Vec::new(),
+        };
+        assert!(clues.upsert_note(primary.clone()));
+
+        // Re-inserting with different casing, extra whitespace, and a different fallback id
+        // must be a clean no-op without duplicating the clue.
+        let duplicate_by_title = ClueNote {
+            id: "lead-deadbeef".to_owned(),
+            name: "  a road declared closed  ".to_owned(),
+            detail: "Duplicate copy from flat story_leads.".to_owned(),
+            worked_out: false,
+            picture: None,
+            pictures: Vec::new(),
+        };
+        assert!(!clues.upsert_note(duplicate_by_title.clone()));
+        assert_eq!(clues.notes.len(), 1);
+        assert_eq!(clues.notes[0].id, "road_declared_closed");
+
+        // Reconciling board_notes that carry both a lead-hashed copy and an identical title
+        // copy must collapse into a single canonical clue preserving its evidence picture.
+        let board_notes = vec![
+            duplicate_by_title,
+            ClueNote {
+                id: "lead-cafebabe".to_owned(),
+                name: "A Road Declared Closed!".to_owned(),
+                detail: "Second duplicate copy.".to_owned(),
+                worked_out: false,
+                picture: None,
+                pictures: Vec::new(),
+            },
+        ];
+        let (reconciled, changed) = clues.reconcile_board_notes(&board_notes);
+        assert!(changed);
+        assert_eq!(reconciled.len(), 1);
+        assert_eq!(reconciled[0].id, "road_declared_closed");
+        assert_eq!(reconciled[0].all_pictures(), vec!["clue-road-1.png"]);
+    }
+
+    #[test]
+    fn truncate_clue_text_never_cuts_mid_word_and_prefers_sentence_boundaries() {
+        let short = "The ledger bears a cracked-tower wax stamp.";
+        assert_eq!(truncate_clue_text(short, MAXIMUM_CLUE_DETAIL_CHARS), short);
+
+        let mid_word_case = "Saw a woman wearing a red wrist cord coming out of the cellar";
+        let cut = truncate_clue_text(mid_word_case, 40);
+        assert_eq!(cut, "Saw a woman wearing a red wrist cord…");
+        assert!(cut.chars().count() <= 40);
+        assert!(!cut.ends_with("co…"));
+
+        let two_sentences =
+            "The courier carried a cracked-tower wax stamp. A blue-coated man handed over a sack.";
+        let sentence_cut = truncate_clue_text(two_sentences, 65);
+        assert_eq!(
+            sentence_cut,
+            "The courier carried a cracked-tower wax stamp. …"
+        );
+        assert!(sentence_cut.chars().count() <= 65);
+    }
+
+    #[test]
+    fn clue_updates_preserve_prior_evidence_and_deduplicate_sentences() {
+        let mut clues = PersistedCluesState::default();
+        let initial = ClueNote {
+            id: "courier_ledger".to_owned(),
+            name: "Courier Ledger".to_owned(),
+            detail: "The ledger bears a cracked-tower wax stamp.".to_owned(),
+            worked_out: false,
+            picture: None,
+            pictures: Vec::new(),
+        };
+        assert!(clues.upsert_note(initial));
+
+        let updated = ClueNote {
+            id: "courier_ledger".to_owned(),
+            name: "Courier Ledger".to_owned(),
+            detail: "A woman wearing a red wrist cord met the courier behind the tavern."
+                .to_owned(),
+            worked_out: false,
+            picture: None,
+            pictures: Vec::new(),
+        };
+        assert!(!clues.upsert_note(updated));
+        assert_eq!(
+            clues.notes[0].detail,
+            "The ledger bears a cracked-tower wax stamp. A woman wearing a red wrist cord met the courier behind the tavern."
+        );
+
+        // Re-applying an identical sentence with different casing/punctuation does not duplicate.
+        let duplicate = ClueNote {
+            id: "courier_ledger".to_owned(),
+            name: "Courier Ledger".to_owned(),
+            detail: "the ledger bears a cracked tower wax stamp!".to_owned(),
+            worked_out: false,
+            picture: None,
+            pictures: Vec::new(),
+        };
+        assert!(!clues.upsert_note(duplicate));
+        assert_eq!(
+            clues.notes[0].detail,
+            "The ledger bears a cracked-tower wax stamp. A woman wearing a red wrist cord met the courier behind the tavern."
+        );
+
+        // Reconciling a board note with a newer fact preserves all prior saved evidence too.
+        let (reconciled, _) = clues.reconcile_board_notes(&[ClueNote {
+            id: "courier_ledger".to_owned(),
+            name: "Courier Ledger".to_owned(),
+            detail: "The dockmaster signed page four.".to_owned(),
+            worked_out: false,
+            picture: None,
+            pictures: Vec::new(),
+        }]);
+        assert_eq!(reconciled.len(), 1);
+        assert!(
+            reconciled[0]
+                .detail
+                .contains("The ledger bears a cracked-tower wax stamp.")
+        );
+        assert!(
+            reconciled[0]
+                .detail
+                .contains("A woman wearing a red wrist cord met the courier behind the tavern.")
+        );
+        assert!(
+            reconciled[0]
+                .detail
+                .contains("The dockmaster signed page four.")
+        );
+    }
+
+    #[test]
+    fn distinct_physical_documents_stay_separate_selectable_clue_rows() {
+        let mut clues = PersistedCluesState::default();
+        let warrant = ClueNote {
+            id: "road_warrant".to_owned(),
+            name: "Road Closure Warrant".to_owned(),
+            detail: "Signed by Magistrate Vane sealing the east road.".to_owned(),
+            worked_out: false,
+            picture: None,
+            pictures: Vec::new(),
+        };
+        assert!(clues.upsert_note(warrant));
+
+        // A separate physical certificate reusing the same lead_key but carrying a distinct title
+        // must remain its own selectable clue row with a unique id instead of collapsing into the
+        // warrant row (`V73–74`).
+        let certificate = ClueNote {
+            id: "road_warrant".to_owned(),
+            name: "Signed Burial Certificate".to_owned(),
+            detail: "Issued by the sexton for an unnamed courier.".to_owned(),
+            worked_out: false,
+            picture: None,
+            pictures: Vec::new(),
+        };
+        assert!(clues.upsert_note(certificate));
+
+        // A receipt with its own distinct lead_key also stays separate.
+        let receipt = ClueNote {
+            id: "foundry_assay_receipt".to_owned(),
+            name: "Foundry Assay Receipt".to_owned(),
+            detail: "Stamped for four ingots of bell bronze.".to_owned(),
+            worked_out: false,
+            picture: None,
+            pictures: Vec::new(),
+        };
+        assert!(clues.upsert_note(receipt));
+
+        assert_eq!(clues.notes.len(), 3);
+        assert_ne!(clues.notes[0].id, clues.notes[1].id);
+        assert_ne!(clues.notes[1].id, clues.notes[2].id);
+        assert_eq!(clues.notes[0].name, "Road Closure Warrant");
+        assert_eq!(clues.notes[1].name, "Signed Burial Certificate");
+        assert_eq!(clues.notes[2].name, "Foundry Assay Receipt");
     }
 
     #[tokio::test]

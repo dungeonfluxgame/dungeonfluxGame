@@ -120,7 +120,7 @@ pub enum GateClass {
 /// sheet and which known thing it is, the frame watch's judge, finding who is where in a
 /// picture, and the advice on a new hero model's skeleton (`creation::rig_fit`). Every other
 /// operation is one the player waits on.
-pub const BACKGROUND_OPERATIONS: [&str; 7] = [
+pub const BACKGROUND_OPERATIONS: [&str; 10] = [
     "backfill",
     "privacy",
     "story_item",
@@ -128,6 +128,9 @@ pub const BACKGROUND_OPERATIONS: [&str; 7] = [
     "frame",
     "identify",
     "rig_fit",
+    "bootstrap",
+    "town_dossier",
+    "harvest",
 ];
 
 impl GateClass {
@@ -280,7 +283,21 @@ impl CodexGate {
                 let first = GateClass::ALL
                     .iter()
                     .find_map(|class| waiting.queues[class.index()].front().copied());
-                if waiting.free > 0 && first == Some(id) {
+                // Reserve 2 slots exclusively for Player work when `limit >= 3` (1 slot when `limit == 2`)
+                // so Pass 1 + parallel Pass 2 never queue behind background bootstrap/dossier/harvest jobs.
+                let slot_available = match class {
+                    GateClass::Player => waiting.free > 0,
+                    GateClass::Background => {
+                        if self.limit >= 3 {
+                            waiting.free > 2
+                        } else if self.limit >= 2 {
+                            waiting.free > 1
+                        } else {
+                            waiting.free > 0
+                        }
+                    }
+                };
+                if slot_available && first == Some(id) {
                     waiting.free -= 1;
                     waiting.queues[class.index()].pop_front();
                     ticket.entered = true;
@@ -333,18 +350,23 @@ where
 {
     let asked = Instant::now();
     let class = submitting_class();
-    // No place means the deadline passed.
-    let place = tokio::time::timeout(request.deadline, gate.enter(class))
+    let wait_budget = match class {
+        GateClass::Player => request.deadline,
+        GateClass::Background => request.deadline.max(Duration::from_secs(180)),
+    };
+    let place = tokio::time::timeout(wait_budget, gate.enter(class))
         .await
         .ok();
     let waited = asked.elapsed();
-    let left = request.deadline.saturating_sub(waited);
-    let entered = place.is_some() && !left.is_zero();
+    let entered = place.is_some();
     record(gated_line(request, class, waited, gate.limit, entered));
     if !entered {
-        return TextOutcome::Deadline.into();
+        // Gate refusal never started a model call — report Interrupted so it is never billed.
+        return TextOutcome::Unavailable(UnavailableReason::Interrupted).into();
     }
-    work(left).await
+    let _place = place;
+    // Start the execution deadline at gate entry so queued calls get their full budget once running.
+    work(request.deadline).await
 }
 
 /// Where Codex runs, and the gate its runs pass.
@@ -368,8 +390,19 @@ impl CodexRoute {
     /// the gate `PARALLEL_RUNS_VARIABLE` sizes. `None` when no executable is named and none is on
     /// the path.
     pub fn from_environment(model: Option<String>) -> Option<Self> {
-        let named = environment::path(EXECUTABLE_VARIABLE).filter(|path| path.is_file());
-        let executable = named.or_else(|| on_path("codex"))?;
+        let configured = environment::path(EXECUTABLE_VARIABLE);
+        let executable = configured
+            .as_deref()
+            .filter(|path| path.is_file())
+            .map(Path::to_path_buf)
+            .or_else(|| {
+                configured
+                    .as_deref()
+                    .filter(|path| is_windows_store_codex_path(path))
+                    .and_then(|_| resolve_windows_store_codex())
+            })
+            .or_else(|| on_path("codex"))
+            .or_else(resolve_windows_store_codex)?;
         let work_root = environment::path(WORK_DIRECTORY_VARIABLE)
             .unwrap_or_else(|| std::env::temp_dir().join("df-codex-text"));
         Some(Self {
@@ -379,6 +412,67 @@ impl CodexRoute {
             gate: CodexGate::from_environment(),
         })
     }
+}
+
+/// Whether `path` looks like a versioned Windows Store `OpenAI.Codex_*` package path that can go
+/// stale after an automatic Microsoft Store update.
+pub(crate) fn is_windows_store_codex_path(path: &Path) -> bool {
+    let text = path.to_string_lossy().to_ascii_lowercase();
+    text.contains("windowsapps") && text.contains("openai.codex_")
+}
+
+/// Resolves the latest installed Microsoft Store `OpenAI.Codex` CLI executable on Windows so
+/// automatic Windows Store app updates never leave a stale version path offline.
+#[cfg(windows)]
+pub(crate) fn resolve_windows_store_codex() -> Option<PathBuf> {
+    let candidate_in = |root: &Path| -> Option<PathBuf> {
+        [
+            root.join("app").join("resources").join("codex.exe"),
+            root.join("codex.exe"),
+        ]
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+    };
+    if let Ok(output) = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "(Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction SilentlyContinue | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        && output.status.success()
+    {
+        let location = String::from_utf8_lossy(&output.stdout);
+        let trimmed = location.trim();
+        if !trimmed.is_empty()
+            && let Some(found) = candidate_in(Path::new(trimmed))
+        {
+            return Some(found);
+        }
+    }
+    let windows_apps = Path::new(r"C:\Program Files\WindowsApps");
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(windows_apps)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_dir()
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.to_ascii_lowercase().starts_with("openai.codex_"))
+        })
+        .collect();
+    dirs.sort();
+    dirs.into_iter().rev().find_map(|dir| candidate_in(&dir))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn resolve_windows_store_codex() -> Option<PathBuf> {
+    None
 }
 
 fn on_path(name: &str) -> Option<PathBuf> {
@@ -942,7 +1036,14 @@ pub(super) fn lean_arguments(instructions: &Path) -> Vec<String> {
 const PROMPT_FROM_STDIN: &str = "-";
 
 fn command(route: &CodexRoute, attempt: &PreparedAttempt) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(&route.executable);
+    let executable = if !route.executable.is_file()
+        && is_windows_store_codex_path(&route.executable)
+    {
+        resolve_windows_store_codex().unwrap_or_else(|| route.executable.clone())
+    } else {
+        route.executable.clone()
+    };
+    let mut command = tokio::process::Command::new(&executable);
     command
         .env_clear()
         .envs(filtered_codex_env(std::env::vars_os()))

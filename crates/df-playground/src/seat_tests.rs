@@ -377,6 +377,7 @@ mod screens {
             ],
             ask: None,
             active_hero: None,
+            resolving_action: false,
             story: None,
             day_end: None,
             start_problem: None,
@@ -1280,6 +1281,7 @@ mod play {
             players: Vec::new(),
             ask,
             active_hero: None,
+            resolving_action: false,
             story: Some(Box::new(SeatStory {
                 hero: "Danny".to_owned(),
                 place: Some("The Mill Ford".to_owned()),
@@ -1353,6 +1355,19 @@ mod play {
         assert_eq!(
             play.act.prompt.as_deref(),
             Some("Playing out on the shared screen")
+        );
+
+        let mut resolving = view(None);
+        resolving.resolving_action = true;
+        resolving.active_hero = Some("Vex".to_owned());
+        let resolving_play = play_of(&resolving).expect("in play");
+        assert_eq!(
+            crate::copy::status_copy(&resolving_play.phone.status).as_deref(),
+            Some("Reading your move"),
+        );
+        assert_eq!(
+            resolving_play.act.prompt.as_deref(),
+            Some("Resolving your action\u{2026}")
         );
 
         let mut other_turn = view(None);
@@ -1626,6 +1641,7 @@ mod hero_header {
             }],
             ask: None,
             active_hero: None,
+            resolving_action: false,
             story: None,
             day_end: None,
             start_problem: None,
@@ -1839,6 +1855,7 @@ mod mobile_journal_and_navigation {
                 note: None,
             }),
             active_hero: None,
+            resolving_action: false,
             story: Some(Box::new(SeatStory {
                 hero: "Aria".to_owned(),
                 place: Some("Lantern Crossroads".to_owned()),

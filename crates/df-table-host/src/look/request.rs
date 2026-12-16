@@ -488,9 +488,10 @@ impl fmt::Display for LookError {
                 formatter.write_str("the creator is not ready for this hero's size yet")
             }
             Self::EmptyWords => formatter.write_str("write something about the look first"),
-            Self::TextServiceMissing { .. } => {
-                formatter.write_str("reading your words is not available right now")
-            }
+            Self::TextServiceMissing { .. } => formatter.write_str(
+                "Couldn't auto-fill traits from your description right now — pick your traits below \
+                 or tap Generate directly to build your portrait.",
+            ),
             Self::InvalidModel { cause } => write!(formatter, "the model is not usable: {cause}"),
             Self::TextService { .. } | Self::AnswerRefused { .. } => {
                 formatter.write_str("your words could not be read just now; try again")

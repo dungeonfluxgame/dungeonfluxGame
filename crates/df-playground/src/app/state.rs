@@ -165,6 +165,9 @@ pub struct App {
     /// Whether the listener the page came from serves the speech status and the personas, once the
     /// host has said (`HostCapabilities::dev_speech`).
     pub dev_speech: Option<bool>,
+    /// The table's active room code (fetched from `/dev/players` on dev hosts for TV/Playground
+    /// display when not already shown by a lobby screen).
+    pub room_code: Option<String>,
     pub polls_since_report: u32,
     /// How many times in a row the host could not be reached, for the retry wait.
     pub failures: u32,
@@ -177,6 +180,9 @@ pub struct App {
     pub gate: ReplyGate,
     /// Set while the server cannot be reached.
     pub connection_problem: Option<PageError>,
+    /// True once TV frame polling has failed at least twice in a row; cleared on the next
+    /// successful frame so a server disconnect is visually distinct from a slow Storyteller turn.
+    pub tv_disconnected: bool,
     /// What the page is made from as drawn, to tell what a change touches.
     pub drawn: Option<Snapshot>,
     /// The pieces of the page, once it has been drawn.

@@ -122,7 +122,13 @@ fn build_part(
     app: &App,
 ) -> Result<Option<Element>, JsValue> {
     if view::tv::PARTS.contains(&part) {
-        view::tv::build_part(document, part, &fixture.tv, &app.controls)
+        view::tv::build_part(
+            document,
+            part,
+            &fixture.tv,
+            &app.controls,
+            app.room_code.as_deref(),
+        )
     } else if part == Part::PhoneComposer {
         let (view, draft) = super::voice::composer_inputs(app);
         view::composer::build(document, &view, &draft).map(Some)
@@ -461,8 +467,46 @@ fn rebuild_devices(
     #[cfg(feature = "studio")]
     if let Chrome::Studio { live_phones, .. } = &page.chrome {
         live_phones.show(app.controls.device)?;
+        let hide_stage = !app.controls.device.shows_tv()
+            && view::live_phone::shows(app.controls.device);
+        if hide_stage {
+            page.wrap.set_attribute("hidden", "")?;
+        } else {
+            page.wrap.remove_attribute("hidden")?;
+        }
     }
     Ok(leaving)
+}
+
+/// Redraws the TV top-bar and panel slots in place when the table's room code arrives or changes.
+pub fn redraw_tv_room_code() {
+    let Ok(document) = document() else {
+        return;
+    };
+    with_app(|app| {
+        let Some(page) = app.page.as_ref() else {
+            return;
+        };
+        let parts = [Part::TvPills, Part::TvPanels];
+        if let Err(error) = redraw_parts(&document, page, app, parts.into_iter()) {
+            log_error(ErrorSource::Draw, &js_message(&error));
+        }
+    });
+}
+
+/// Redraws the TV full-screen clue popover slot in place when a collapsed clue chip is tapped.
+pub fn redraw_tv_shown_clue() {
+    let Ok(document) = document() else {
+        return;
+    };
+    with_app(|app| {
+        let Some(page) = app.page.as_ref() else {
+            return;
+        };
+        if let Err(error) = redraw_parts(&document, page, app, std::iter::once(Part::TvShownClue)) {
+            log_error(ErrorSource::Draw, &js_message(&error));
+        }
+    });
 }
 
 fn redraw_parts(
@@ -522,15 +566,30 @@ fn phone_chrome(
     Ok((shell, Chrome::Phone { link }))
 }
 
-/// A shared TV display's page: only the shared screen filling the window, and the line that says
-/// its link is down.
+/// A shared TV display's page: only the shared screen filling the window, and the floating
+/// reconnect pill shown when the frame link drops (`failures >= 2`).
 fn tv_chrome(document: &Document, wrap: &Element, app: &App) -> Result<(Element, Chrome), JsValue> {
     let shell = element(document, "div", "tv-role")?;
-    let link = view::phone::link_line(document)?;
-    view::phone::show_link_line(&link, app.connection_problem.is_some())?;
+    let link = view::overlays::disconnect_pill(document)?;
+    view::overlays::sync_disconnect_pill(&link, app.tv_disconnected)?;
     append(&shell, &link)?;
     append(&shell, wrap)?;
     Ok((shell, Chrome::Tv { link }))
+}
+
+/// Updates the TV's floating `"Reconnecting to table…"` status pill in place without redrawing the
+/// stage.
+pub fn sync_tv_disconnect_pill() {
+    with_app(|app| {
+        if let Some(Page {
+            chrome: Chrome::Tv { link },
+            ..
+        }) = app.page.as_ref()
+            && let Err(error) = view::overlays::sync_disconnect_pill(link, app.tv_disconnected)
+        {
+            log_error(ErrorSource::Draw, &js_message(&error));
+        }
+    });
 }
 
 fn build_page(document: &Document, root: &Element, app: &App) -> Result<Page, JsValue> {
@@ -548,6 +607,9 @@ fn build_page(document: &Document, root: &Element, app: &App) -> Result<Page, Js
             fill_notes(document, &notes, app)?;
             append(&body, &notes.details)?;
             let stage = element(document, "div", "studio-stage")?;
+            if !app.controls.device.shows_tv() && view::live_phone::shows(app.controls.device) {
+                wrap.set_attribute("hidden", "")?;
+            }
             append(&stage, &wrap)?;
             let live_phones =
                 view::live_phone::LivePhones::build(document, &stage, app.controls.device)?;
@@ -714,13 +776,17 @@ fn apply_plan(
             tv.sync(document, app.stage_elements(), camera, layout, zoom_limit)?;
         }
     }
-    // The notes follow the connection problem, so a phone's or TV's link line follows them too.
+    // The notes follow the connection problem, so a phone's link line or TV's reconnect pill
+    // follows them too.
     if plan.notes {
         match &page.chrome {
             #[cfg(feature = "studio")]
             Chrome::Studio { notes, .. } => fill_notes(document, notes, app)?,
-            Chrome::Phone { link } | Chrome::Tv { link } => {
+            Chrome::Phone { link } => {
                 view::phone::show_link_line(link, app.connection_problem.is_some())?;
+            }
+            Chrome::Tv { link } => {
+                view::overlays::sync_disconnect_pill(link, app.tv_disconnected)?;
             }
         }
     }

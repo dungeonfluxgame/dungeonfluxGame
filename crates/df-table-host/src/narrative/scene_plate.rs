@@ -144,30 +144,47 @@ pub(super) const SCENE_SAM3_ENABLED_ENV: &str = "DF_SCENE_SAM3_ENABLED";
 /// Environment variable selecting the TV scene visual pipeline strategy (default `composition`).
 pub const SCENE_VISUAL_STRATEGY_VARIABLE: &str = "DF_SCENE_VISUAL_STRATEGY";
 
-/// Empty-environment framing directive enforced on every [`SceneVisualStrategy::Composition`]
-/// background plate so characters are staged cleanly as foreground cutouts without diffusion
-/// hallucinations baked into the room backdrop.
+/// Empty-foreground environment framing directive enforced on every
+/// [`SceneVisualStrategy::Composition`] background plate so characters are staged cleanly as
+/// foreground cutouts without diffusion-baked people, giant faces, or oversized props (`V-ART02`).
 pub(super) const COMPOSITION_EMPTY_ENVIRONMENT_DIRECTION: &str = concat!(
-    "Empty atmospheric environment plate only: render ONLY the location architecture, props, ",
-    "surfaces, weather, and practical lighting. Strictly NO people, NO heroes, NO NPCs, NO ",
-    "silhouettes, NO crowds, and NO foreground figures anywhere in the frame. Keep an open, ",
-    "uncluttered lower-mid foreground floor/ground area ready for staged character cutouts."
+    "Empty environment backdrop plate for live foreground character cutouts: shoot at true ",
+    "eye-level human-scale architectural perspective (camera ~5.5 ft / 1.65 m off the ground, ",
+    "wide architectural establishing lens) with clear, open, unobstructed ground, cobblestones, ",
+    "or floorboards across the lower-middle foreground so full-body human-height characters can ",
+    "stand naturally on the floor. Strictly NO people, NO heroes, NO NPCs, NO faces, NO portraits, ",
+    "NO departing figures, and NO duplicate characters anywhere in the foreground or midground ",
+    "(the live cutout cast is composited on top of this empty set). Keep all tables, counters, ",
+    "bars, signs, charter boards, parchment notices, and wax seals at realistic human-scale ",
+    "distance—NEVER macro close-ups, NEVER giant countertops, NEVER giant wax seals, and NEVER ",
+    "oversized foreground props dominating behind the cast."
 );
 
 /// Negative-prompt avoidance terms appended in [`SceneVisualStrategy::Composition`] mode so
-/// background plates remain strictly character-free.
+/// background plates keep the foreground/midground strictly clear of people, faces, and
+/// oversized macro props (`V-ART02`).
 const COMPOSITION_AVOID_TERMS: &[&str] = &[
     "people",
     "person",
     "characters",
     "heroes",
     "npcs",
-    "figures",
-    "silhouettes",
     "crowd",
+    "pedestrians",
+    "merchants",
+    "bystanders",
+    "foreground figures",
+    "midground figures",
+    "foreground silhouettes",
+    "duplicate characters",
     "portraits",
     "faces",
+    "giant faces",
     "hands",
+    "macro close-up",
+    "oversized props",
+    "giant countertop",
+    "giant wax seal",
 ];
 
 /// High-level TV scene visual rendering strategy.
@@ -920,6 +937,25 @@ impl PlateSlot {
             .collect();
         Some((matched, others, plate.media.clone()))
     }
+}
+
+/// Looks up `speaker_name` in the live TV backdrop's active [`SceneLayout`] (such as the synthetic
+/// `"storybook-sam"` layout built from staged cutout figures when using composition plates).
+pub(super) fn find_speaker_in_backdrop(
+    app: &AppState,
+    speaker_name: &str,
+) -> Option<(String, Vec<String>, String)> {
+    let backdrop = app.playground().scene_backdrop();
+    let image = backdrop.set_value()?;
+    let layout = image.layout.as_ref()?;
+    let matched = match_speaker_in_layout(layout, speaker_name)?;
+    let others: Vec<String> = layout
+        .names()
+        .into_iter()
+        .filter(|name| *name != matched)
+        .map(str::to_owned)
+        .collect();
+    Some((matched, others, image.media.clone()))
 }
 
 /// Looks up `speaker_name` in `layout` by normalized id slug, exact display name, or unambiguous
@@ -2305,6 +2341,14 @@ fn house_avoid_terms_for_strategy(
     with_cast_sheet: bool,
     strategy: SceneVisualStrategy,
 ) -> Vec<String> {
+    house_avoid_terms_for_strategy_with_lua(with_cast_sheet, strategy, None)
+}
+
+fn house_avoid_terms_for_strategy_with_lua(
+    with_cast_sheet: bool,
+    strategy: SceneVisualStrategy,
+    lua_avoid_terms: Option<&[String]>,
+) -> Vec<String> {
     let mut avoid = BriefStyle::default().avoid;
     for extra in ["watermarks", "explicit content"] {
         if !avoid.iter().any(|item| item == extra) {
@@ -2319,9 +2363,19 @@ fn house_avoid_terms_for_strategy(
         }
     }
     if strategy.is_composition() {
-        for term in COMPOSITION_AVOID_TERMS {
-            if !avoid.iter().any(|item| item == term) {
-                avoid.push((*term).to_owned());
+        let custom_terms = lua_avoid_terms.filter(|terms| !terms.is_empty());
+        if let Some(terms) = custom_terms {
+            for term in terms {
+                let cleaned = term.trim();
+                if !cleaned.is_empty() && !avoid.iter().any(|item| item == cleaned) {
+                    avoid.push(cleaned.to_owned());
+                }
+            }
+        } else {
+            for term in COMPOSITION_AVOID_TERMS {
+                if !avoid.iter().any(|item| item == term) {
+                    avoid.push((*term).to_owned());
+                }
             }
         }
     }
@@ -2422,11 +2476,52 @@ pub(super) struct BackgroundPlatePromptInput<'a> {
     pub(super) style_anchor: Option<&'a str>,
 }
 
+/// Queries hot-reloadable `prompts.lua` for the active empty-environment scene-plate direction.
+/// Returns `None` when Lua is disabled, errors, or yields an empty direction (fail-closed fallback
+/// to [`COMPOSITION_EMPTY_ENVIRONMENT_DIRECTION`]).
+pub(super) fn resolve_lua_scene_plate_direction(
+    app: &AppState,
+    location_id: &str,
+    location_name: &str,
+    world_clock: Option<&WorldClock>,
+    is_indoor: bool,
+) -> Option<String> {
+    let input = df_roleplay_script::PromptPolicyInput {
+        location_id: location_id.to_owned(),
+        location_name: location_name.to_owned(),
+        lighting_band: lighting_band_from_clock(world_clock),
+        weather: world_clock
+            .map(|clock| clock.weather.clone())
+            .unwrap_or_default(),
+        is_indoor,
+        ..df_roleplay_script::PromptPolicyInput::default()
+    };
+    app.narrative()
+        .lua_runtime()
+        .eval_prompt_policy(Some(app), &input)
+        .map(|policy| policy.scene_plate_direction.trim().to_owned())
+        .filter(|dir| !dir.is_empty())
+}
+
 /// Builds an environment-only background plate prompt for [`SceneVisualStrategy::Composition`].
 /// Explicitly omits all heroes, NPCs, party staging, and character eye-line/posture directives,
 /// enforcing an empty architectural backdrop with open lower-mid foreground space for character
 /// cutouts.
 pub(super) fn build_composition_background_prompt(input: BackgroundPlatePromptInput<'_>) -> String {
+    build_composition_background_prompt_with_direction(input, None)
+}
+
+/// Like [`build_composition_background_prompt`], but accepts an optional hot-reloaded direction
+/// from `prompts.lua` (`scene_plate_direction`), falling back to
+/// [`COMPOSITION_EMPTY_ENVIRONMENT_DIRECTION`] when `None` or empty.
+pub(super) fn build_composition_background_prompt_with_direction(
+    input: BackgroundPlatePromptInput<'_>,
+    lua_direction: Option<&str>,
+) -> String {
+    let empty_env_direction = lua_direction
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or(COMPOSITION_EMPTY_ENVIRONMENT_DIRECTION);
     let style = BriefStyle::default();
     let place = input.location.trim();
     let mut camera_style = format!(
@@ -2459,11 +2554,11 @@ pub(super) fn build_composition_background_prompt(input: BackgroundPlatePromptIn
 
     let atmosphere = truncate_at_word_boundary(input.atmosphere.trim(), MAXIMUM_VISUAL_BEAT_CHARS);
     let action_staging = if atmosphere.is_empty() {
-        COMPOSITION_EMPTY_ENVIRONMENT_DIRECTION.to_owned()
+        empty_env_direction.to_owned()
     } else if atmosphere.ends_with('.') {
-        format!("Environment atmosphere: {atmosphere} {COMPOSITION_EMPTY_ENVIRONMENT_DIRECTION}")
+        format!("Environment atmosphere: {atmosphere} {empty_env_direction}")
     } else {
-        format!("Environment atmosphere: {atmosphere}. {COMPOSITION_EMPTY_ENVIRONMENT_DIRECTION}")
+        format!("Environment atmosphere: {atmosphere}. {empty_env_direction}")
     };
 
     let mut room_parts = Vec::new();
@@ -2534,7 +2629,7 @@ pub(super) fn build_composition_background_prompt(input: BackgroundPlatePromptIn
         .unwrap_or_default();
 
     let house_closing = format!(
-        "{COMPOSITION_EMPTY_ENVIRONMENT_DIRECTION} {} {HOUSE_PHOTOREALISM_CLOSING}",
+        "{empty_env_direction} {} {HOUSE_PHOTOREALISM_CLOSING}",
         style.writing
     );
     let sections = ScenePromptSections {
@@ -2948,6 +3043,73 @@ pub(super) fn quiet_anchored_bubbles_changes_with_policy(
     changes
 }
 
+/// Looks up a previously rendered, on-disk cached plate matching the opening location/biome
+/// (`atlas.current_node().cached_plate`, or the newest `plate-*.png` in `media_dir` whose
+/// filename matches the opening place slug) so `open_opening_scene` never leaves the moonlit
+/// indoor lobby hall (`tv-lobby-hall.png`) visible during an outdoor or mismatched opening
+/// narration (`#15`).
+pub(super) fn find_cached_opening_plate(
+    media_dir: &Path,
+    atlas: &crate::world::atlas::WorldAtlas,
+    place_id: &str,
+    place_name: &str,
+) -> Option<String> {
+    if let Some(cached) = atlas
+        .current_node()
+        .and_then(|node| node.cached_plate.as_ref())
+        && cached.media != crate::narrative::OPENING_BACKDROP
+        && is_existing_media_picture(media_dir, &cached.media)
+    {
+        return Some(cached.media.clone());
+    }
+
+    let mut slugs: Vec<String> = Vec::new();
+    for candidate in [place_id, place_name] {
+        let slug = crate::world::atlas::plate_place_slug(candidate);
+        if !slug.is_empty() && slug != "scene" && !slugs.contains(&slug) {
+            slugs.push(slug);
+        }
+    }
+    if slugs.is_empty() {
+        return None;
+    }
+
+    let entries = std::fs::read_dir(media_dir).ok()?;
+    let mut best: Option<(std::time::SystemTime, String)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("plate-") || !name.ends_with(".png") {
+            continue;
+        }
+        if name == crate::narrative::OPENING_BACKDROP || check_picture_name(name).is_err() {
+            continue;
+        }
+        let matches_slug = slugs
+            .iter()
+            .any(|slug| name.contains(&format!("-{slug}-")));
+        if !matches_slug {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        if best
+            .as_ref()
+            .is_none_or(|(best_time, _)| modified > *best_time)
+        {
+            best = Some((modified, name.to_owned()));
+        }
+    }
+    best.map(|(_, name)| name)
+}
+
 /// Immediately restores a clean cached scene plate and its stored SAM3 `<media>.layout.json` on
 /// backtrack (`<100ms`, `$0`, Living Atlas Phase 1B). Returns `false` if the cached PNG is not on
 /// disk or cannot be applied so the caller can fall back to rendering.
@@ -3012,6 +3174,10 @@ pub(super) async fn restore_cached_plate(
     }
     app.record_line_and_echo(format!(
         "NARRATIVE scene_plate_restored place_id={place_id} media={media} layout={has_layout}"
+    ));
+    app.record_line_and_echo(format!(
+        "NARRATIVE scene_plate_ready kind=cached strategy=cached media={media} count=0 \
+         location={location:?}"
     ));
     true
 }
@@ -3153,6 +3319,10 @@ pub(super) fn spawn_scene_plate_render_for_strategy(
     let handle = tokio::spawn(async move {
         set_plate_indicator_if_idle_or_replacing(&task_app, &banner_title, prior_banner.as_deref())
             .await;
+        task_app.record_line_and_echo(format!(
+            "NARRATIVE scene_painting kind={kind} location={location:?} banner={banner_title:?} \
+             generation={my_generation}"
+        ));
 
         let (attached_refs, dropped_refs, sheet_pick, used_cast_sheet, effective_prompt) =
             if use_cast_sheet {
@@ -3228,7 +3398,26 @@ pub(super) fn spawn_scene_plate_render_for_strategy(
                 )
             };
 
-        let avoid = house_avoid_terms_for_strategy(used_cast_sheet, strategy);
+        let lua_avoid_terms = if strategy.is_composition() {
+            let policy_input = df_roleplay_script::PromptPolicyInput {
+                location_id: place_id.clone(),
+                location_name: location.clone(),
+                ..df_roleplay_script::PromptPolicyInput::default()
+            };
+            task_app
+                .narrative()
+                .lua_runtime()
+                .eval_prompt_policy(Some(task_app.as_ref()), &policy_input)
+                .map(|policy| policy.scene_plate_avoid_terms)
+                .filter(|terms| !terms.is_empty())
+        } else {
+            None
+        };
+        let avoid = house_avoid_terms_for_strategy_with_lua(
+            used_cast_sheet,
+            strategy,
+            lua_avoid_terms.as_deref(),
+        );
         let built = ImageRequest::new(
             &effective_prompt,
             &media_name,
@@ -3345,7 +3534,7 @@ pub(super) fn spawn_scene_plate_render_for_strategy(
                             }
                             task_app.record_line_and_echo(format!(
                                 "NARRATIVE scene_plate_ready kind={kind} strategy={} media={} \
-                                 count={}",
+                                 count={} location={location:?} generation={my_generation}",
                                 strategy.key(),
                                 provenance.media_file,
                                 attached_refs.len()
@@ -4729,7 +4918,11 @@ mod scene_visual_strategy_tests {
         let comp_avoid = house_avoid_terms_for_strategy(false, SceneVisualStrategy::Composition);
         assert!(comp_avoid.iter().any(|term| term == "people"));
         assert!(comp_avoid.iter().any(|term| term == "heroes"));
-        assert!(comp_avoid.iter().any(|term| term == "silhouettes"));
+        assert!(
+            comp_avoid
+                .iter()
+                .any(|term| term == "foreground silhouettes")
+        );
 
         let full_plan = resolve_plate_reference_plan(
             SceneVisualStrategy::FullScreenReference,

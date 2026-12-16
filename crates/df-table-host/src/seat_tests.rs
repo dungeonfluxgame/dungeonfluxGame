@@ -1749,24 +1749,28 @@ fn the_tv_lobby_shows_each_seat_from_choosing_to_ready_and_away_with_nothing_pri
     let seats = vec![
         SeatFacts {
             seat: 1,
+            joined_ms: 10,
             player: player("Mara", true, false, None),
             locked: false,
             host: false,
         },
         SeatFacts {
             seat: 2,
+            joined_ms: 20,
             player: player("Danny", true, false, Some(hero("Odile"))),
             locked: false,
             host: false,
         },
         SeatFacts {
             seat: 3,
+            joined_ms: 30,
             player: player("Wren", true, true, Some(hero("Edda Vane"))),
             locked: true,
             host: false,
         },
         SeatFacts {
             seat: 5,
+            joined_ms: 40,
             player: player("Wren", false, false, None),
             locked: false,
             host: false,
@@ -1796,8 +1800,8 @@ fn the_tv_lobby_shows_each_seat_from_choosing_to_ready_and_away_with_nothing_pri
     assert_eq!(card(2).name.as_deref(), Some("Edda Vane"));
     assert_eq!(card(2).portrait.as_deref(), Some("headshot-7.png"));
     assert_eq!(card(2).badge, None, "ready shows the state's own word");
-    assert_eq!(card(3).state, SeatState::Open);
-    assert_eq!(card(4).badge.as_deref(), Some("Away"));
+    assert_eq!(card(3).badge.as_deref(), Some("Away"));
+    assert_eq!(card(4).state, SeatState::Open);
     let party = screen.party.expect("a party count");
     assert_eq!((party.joined, party.capacity), (3, 6));
     assert_eq!(party.detail.as_deref(), Some("1 ready"));

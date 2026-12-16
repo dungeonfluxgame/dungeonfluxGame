@@ -18,10 +18,12 @@ use serde::Deserialize;
 
 use df_roleplay_script::{
     DirectorHookInput, DirectorHookKind, DirectorHookOutput, ExpressionSchedulePlan,
-    PacingDecision, PacingInput, RoleplayCommand, RoleplayDispatchResult, RoleplayEvent,
-    RoleplayHostSnapshot, RoleplayLuaEngine, RoleplayLuaError, RoleplayLuaStatus, ScheduleDecision,
-    ScheduleInput, StageComposeInput, StageComposeOutput, UiContextInput, UiCustomBlock,
-    UiNodeOverride, UiPatchDocument, UiStyleRule, VisualStrategyDecision, VisualStrategyInput,
+    JournalPolicyOutput, PacingDecision, PacingInput, PromptPolicyInput, PromptPolicyOutput,
+    RoleplayCommand, RoleplayDispatchResult, RoleplayEvent, RoleplayHostSnapshot,
+    RoleplayLuaEngine, RoleplayLuaError, RoleplayLuaStatus, ScheduleDecision, ScheduleInput,
+    StageComposeInput, StageComposeOutput, TurnPolicyInput, TurnPolicyOutput, UiContextInput,
+    UiCustomBlock, UiNodeOverride, UiPatchDocument, UiStyleRule, VisualStrategyDecision,
+    VisualStrategyInput,
 };
 
 use crate::state::AppState;
@@ -297,6 +299,10 @@ enum Command {
     },
     ComposeUi(UiContextInput, Sender<CallOutcome<UiPatchDocument>>),
     PlanExpressions(Sender<CallOutcome<ExpressionSchedulePlan>>),
+    EvalPromptPolicy(PromptPolicyInput, Sender<CallOutcome<PromptPolicyOutput>>),
+    EvalTurnPolicy(TurnPolicyInput, Sender<CallOutcome<TurnPolicyOutput>>),
+    EvalJournalPolicy(Sender<CallOutcome<JournalPolicyOutput>>),
+    ShowStageNameplates(Sender<CallOutcome<bool>>),
 }
 
 struct RoleplayLuaWorker {
@@ -539,6 +545,63 @@ impl RoleplayLuaRuntime {
         finish_call(app, "plan_expressions", outcome)
     }
 
+    /// Evaluates `prompts.lua` via `RoleplayLuaEngine::eval_prompt_policy`, auto-reloading
+    /// modified scripts first. Returns `None` when Lua is disabled or errors (fail-closed).
+    #[must_use]
+    pub(crate) fn eval_prompt_policy(
+        &self,
+        app: Option<&AppState>,
+        input: &PromptPolicyInput,
+    ) -> Option<PromptPolicyOutput> {
+        let tx = self.sender()?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(Command::EvalPromptPolicy(input.clone(), reply_tx))
+            .ok()?;
+        let outcome = reply_rx.recv().ok()?;
+        finish_call(app, "eval_prompt_policy", outcome)
+    }
+
+    /// Evaluates `turn_policy.lua` via `RoleplayLuaEngine::eval_turn_policy`, auto-reloading
+    /// modified scripts first. Returns `None` when Lua is disabled or errors (fail-closed).
+    #[must_use]
+    pub(crate) fn eval_turn_policy(
+        &self,
+        app: Option<&AppState>,
+        input: &TurnPolicyInput,
+    ) -> Option<TurnPolicyOutput> {
+        let tx = self.sender()?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(Command::EvalTurnPolicy(input.clone(), reply_tx))
+            .ok()?;
+        let outcome = reply_rx.recv().ok()?;
+        finish_call(app, "eval_turn_policy", outcome)
+    }
+
+    /// Evaluates `journal_policy.lua` via `RoleplayLuaEngine::eval_journal_policy`, auto-reloading
+    /// modified scripts first. Returns `None` when Lua is disabled or errors (fail-closed).
+    #[must_use]
+    pub(crate) fn eval_journal_policy(
+        &self,
+        app: Option<&AppState>,
+    ) -> Option<JournalPolicyOutput> {
+        let tx = self.sender()?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(Command::EvalJournalPolicy(reply_tx)).ok()?;
+        let outcome = reply_rx.recv().ok()?;
+        finish_call(app, "eval_journal_policy", outcome)
+    }
+
+    /// Evaluates `config.show_stage_nameplates` via `RoleplayLuaEngine::show_stage_nameplates`,
+    /// auto-reloading modified scripts first. Returns `None` when Lua is disabled or stopped.
+    #[must_use]
+    pub(crate) fn show_stage_nameplates(&self, app: Option<&AppState>) -> Option<bool> {
+        let tx = self.sender()?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(Command::ShowStageNameplates(reply_tx)).ok()?;
+        let outcome = reply_rx.recv().ok()?;
+        finish_call(app, "show_stage_nameplates", outcome)
+    }
+
     /// Calls `director.run_director_hook`, auto-reloading modified scripts first.
     #[must_use]
     pub(crate) fn run_director_hook(
@@ -775,6 +838,38 @@ fn handle_command(engine: &mut RoleplayLuaEngine, command: Command) {
         Command::PlanExpressions(reply) => {
             let reload_event = poll_reload_event(engine);
             let result = engine.plan_expressions();
+            let _ = reply.send(CallOutcome {
+                result,
+                reload_event,
+            });
+        }
+        Command::EvalPromptPolicy(input, reply) => {
+            let reload_event = poll_reload_event(engine);
+            let result = engine.eval_prompt_policy(&input);
+            let _ = reply.send(CallOutcome {
+                result,
+                reload_event,
+            });
+        }
+        Command::EvalTurnPolicy(input, reply) => {
+            let reload_event = poll_reload_event(engine);
+            let result = engine.eval_turn_policy(&input);
+            let _ = reply.send(CallOutcome {
+                result,
+                reload_event,
+            });
+        }
+        Command::EvalJournalPolicy(reply) => {
+            let reload_event = poll_reload_event(engine);
+            let result = engine.eval_journal_policy();
+            let _ = reply.send(CallOutcome {
+                result,
+                reload_event,
+            });
+        }
+        Command::ShowStageNameplates(reply) => {
+            let reload_event = poll_reload_event(engine);
+            let result = Ok(engine.show_stage_nameplates());
             let _ = reply.send(CallOutcome {
                 result,
                 reload_event,

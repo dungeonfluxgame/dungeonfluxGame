@@ -561,3 +561,62 @@ fn stt_generation_discards_in_flight_transcription_after_cancel() {
     assert!(!generation.is_current(transcribe_token));
     assert!(generation.is_current(next_recording));
 }
+
+#[test]
+fn departed_recipient_blocks_silent_fallback_to_everyone_until_player_repicks() {
+    let targets = vec![
+        Target {
+            id: String::new(),
+            name: "No one in particular".to_owned(),
+        },
+        Target {
+            id: "guard".to_owned(),
+            name: "Captain Vael".to_owned(),
+        },
+    ];
+    let left_note = Note::RecipientLeft("Bren".to_owned());
+    let departed = ComposerView::of(&ComposerInputs {
+        state: State::Draft,
+        has_text: true,
+        gate: ComposerGate::Open,
+        speech: &SpeechAvailability::Ready,
+        targets: &targets,
+        chosen: Some("bren"),
+        elapsed_ms: 0,
+        level_permille: 0,
+        note: Some(&left_note),
+    });
+    assert_eq!(departed.selected, None);
+    assert!(!departed.send_enabled);
+    assert_eq!(
+        departed.submit_decision("Psst, meet me outside"),
+        SubmitDecision::Refused
+    );
+    assert_eq!(
+        departed.note.as_deref(),
+        Some("Bren has left — choose who to address.")
+    );
+    assert_eq!(departed.send_title, "Choose who to address");
+
+    // Once the player explicitly chooses Everyone (""), Send re-enables.
+    let repicked_room = ComposerView::of(&ComposerInputs {
+        state: State::Draft,
+        has_text: true,
+        gate: ComposerGate::Open,
+        speech: &SpeechAvailability::Ready,
+        targets: &targets,
+        chosen: Some(""),
+        elapsed_ms: 0,
+        level_permille: 0,
+        note: None,
+    });
+    assert_eq!(repicked_room.selected.as_deref(), Some(""));
+    assert!(repicked_room.send_enabled);
+    assert_eq!(
+        repicked_room.submit_decision("Psst, meet me outside"),
+        SubmitDecision::Send {
+            target: "",
+            text: "Psst, meet me outside",
+        }
+    );
+}

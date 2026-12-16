@@ -12,15 +12,18 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
 
+use df_playground::seat::wire::{HostChoice, SeatIntentReply};
 use df_table::lobby::LobbyAction;
 
 use super::{checked_name, leave, now_ms, path, record_seated};
 use crate::dev_http::{read_body, reply};
 use crate::limits::LONGEST_INBOX_WAIT;
+use crate::seat::HostTake;
 use crate::seat::book::{Book, Holder};
 use crate::seat::request::{
-    ApprovalAnswer, Approved, AskClear, AskSet, Asked, FriendAdd, FriendRemove, HeroAdd, HeroAdded,
-    Inbox, InboxWait, PersonaBind, PlayersReport, SeatError, SeatNote, SeatRemove, SeatsNamed,
+    AdventureStarted, ApprovalAnswer, Approved, AskClear, AskSet, Asked, FriendAdd, FriendRemove,
+    HeroAdd, HeroAdded, HostPromote, HostPromoted, Inbox, InboxWait, PersonaBind, PlayersReport,
+    SeatError, SeatNote, SeatRemove, SeatsNamed, StartAdventure, StartAdventureMode,
 };
 use crate::seat::scenario;
 use crate::seat::table;
@@ -459,7 +462,17 @@ async fn seat_remove(
         if !known {
             return Err(SeatError::UnknownSeat { seat });
         }
-        leave(&state, None, seat).await?;
+        match leave(&state, None, seat).await? {
+            SeatIntentReply::Applied | SeatIntentReply::Left => {}
+            SeatIntentReply::Declined { .. } => {
+                // Active play declined a lobby Leave: still mark the seat left in play and clear
+                // any lingering open ask so a removed seat can never show as "Waiting for <hero>".
+                let _ = crate::seat::presence::leave_play(&state, seat, now_ms()).await;
+                state.seats().talk().forget_seat(seat);
+                state.battle_session().remove_seat(seat);
+                state.announce_change();
+            }
+        }
         Ok::<_, SeatError>(state.seats().open().await?.books().report(
             state.seats().room_code(),
             crate::seat::room::host_link(&state),
@@ -648,6 +661,69 @@ async fn seed_starters(State(state): State<Arc<AppState>>) -> Response {
     reply(result)
 }
 
+/// `POST path::HOST`: promotes a seated player to host (default `force = true` so operators can
+/// reassign host cleanly), refreshes lobby/seat views, and logs `SEAT host promoted`.
+async fn promote_host(
+    State(state): State<Arc<AppState>>,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let HostPromote { seat, force } = read_body(bytes)?;
+        let force = force.unwrap_or(true);
+        let previous_host = if force {
+            state.seats().force_claim_host(seat).await?
+        } else {
+            let known = state
+                .seats()
+                .open()
+                .await?
+                .books()
+                .record_at(seat)
+                .is_some();
+            if !known {
+                return Err(SeatError::UnknownSeat { seat });
+            }
+            let previous = state.seats().host_seat();
+            match state.seats().claim_host(seat).await? {
+                HostTake::Taken => return Err(SeatError::HostTaken),
+                HostTake::Claimed | HostTake::Already => previous,
+            }
+        };
+        let _ = crate::seat::lobby::show(&state).await;
+        state.announce_change();
+        state.record_line(format!("SEAT host promoted seat={seat} source=dev"));
+        Ok::<_, SeatError>(HostPromoted {
+            seat,
+            previous_host,
+        })
+    }
+    .await;
+    reply(result)
+}
+
+/// `POST path::START_ADVENTURE`: starts a new adventure (`free_roam` or `story`, defaulting to
+/// `free_roam`) through the exact same `host_choice` path as host `NewAdventure` / `FreeRoam` /
+/// `Story`.
+async fn start_adventure(
+    State(state): State<Arc<AppState>>,
+    bytes: Result<Bytes, BytesRejection>,
+) -> Response {
+    let result = async {
+        let StartAdventure { mode } = read_body(bytes)?;
+        let seat = state.seats().host_seat().ok_or(SeatError::NotHost)?;
+        super::host_choice(&state, seat, HostChoice::NewAdventure, None).await?;
+        let choice = match mode {
+            StartAdventureMode::FreeRoam => HostChoice::FreeRoam,
+            StartAdventureMode::Story => HostChoice::Story,
+        };
+        super::host_choice(&state, seat, choice, None).await?;
+        state.announce_change();
+        Ok::<_, SeatError>(AdventureStarted { seat, mode })
+    }
+    .await;
+    reply(result)
+}
+
 /// The dev routes that manage the players books, for the loopback listener only.
 pub(crate) fn dev_router(state: Arc<AppState>) -> Router {
     Router::new()
@@ -659,6 +735,8 @@ pub(crate) fn dev_router(state: Arc<AppState>) -> Router {
         .route(path::HERO_ADD, post(hero_add))
         .route(path::SEAT_REMOVE, post(seat_remove))
         .route(path::SEED_STARTERS, post(seed_starters))
+        .route(path::HOST, post(promote_host))
+        .route(path::START_ADVENTURE, post(start_adventure))
         .route(path::PERSONA, post(bind_persona))
         .route(path::ASK, post(set_ask))
         .route(path::ASK_CLEAR, post(clear_ask))

@@ -20,11 +20,13 @@ mod tests;
 pub use engine::RoleplayLuaEngine;
 pub use types::{
     DirectorHookInput, DirectorHookKind, DirectorHookOutput, ExpressionSchedulePlan,
-    ExpressionSlotPlan, PacingDecision, PacingInput, RoleplayActorView, RoleplayClockView,
-    RoleplayCommand, RoleplayDispatchResult, RoleplayEvent, RoleplayHostSnapshot,
-    RoleplayLocationView, RoleplayLuaError, RoleplayLuaStatus, ScheduleActorInput,
-    ScheduleDecision, ScheduleInput, ScheduleLocationInput, StageActorInput, StageComposeInput,
-    StageComposeOutput, StageFigureOutput, VisualStrategyDecision, VisualStrategyInput,
+    ExpressionSlotPlan, JournalPolicyOutput, PacingDecision, PacingInput, PromptPolicyInput,
+    PromptPolicyOutput, RoleplayActorView, RoleplayClockView, RoleplayCommand,
+    RoleplayDispatchResult, RoleplayEvent, RoleplayHostSnapshot, RoleplayLocationView,
+    RoleplayLuaError, RoleplayLuaStatus, ScheduleActorInput, ScheduleDecision, ScheduleInput,
+    ScheduleLocationInput, StageActorInput, StageComposeInput, StageComposeOutput,
+    StageFigureOutput, TurnPolicyInput, TurnPolicyOutput, VisualStrategyDecision,
+    VisualStrategyInput,
 };
 pub use ui_types::{
     UiBlockKind, UiContextInput, UiCustomBlock, UiMountSlot, UiNodeOverride, UiPatchDocument,

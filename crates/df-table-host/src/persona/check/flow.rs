@@ -570,8 +570,9 @@ pub(super) async fn scene_creatures_here(app: &Arc<AppState>, character: &str) -
 /// what the sheet's own rules give (`judge::sheet_modes`). An ability check, a saving throw, or a
 /// tool check with the tool the scenario names (`request.tool`, a catalog tool: its proficiency
 /// and a skill used with it count as on any tool check). A weapon's test is never made up. None
-/// when the judge called a roll, nothing was authored, or the judge determined the action is
-/// impossible (`ImpossibleNoCheck`, `PhysicallyImpossible`, or `SociallyUnwilling`).
+/// when the judge called a roll, nothing was authored, the test was already rolled here
+/// (`AlreadyChecked`), or the judge determined the action is impossible (`ImpossibleNoCheck`,
+/// `PhysicallyImpossible`, or `SociallyUnwilling`).
 #[cfg(test)]
 pub(super) fn dm_called(judged: &CheckJudged, request: &CheckRunRequest) -> Option<CheckJudged> {
     dm_called_with(judged, request, false)
@@ -585,7 +586,8 @@ pub(super) fn dm_called_with(
     if judged.verdict.call.is_some() {
         return None;
     }
-    if judged.verdict.reason.is_impossible()
+    if judged.verdict.reason == CheckReason::AlreadyChecked
+        || judged.verdict.reason.is_impossible()
         || matches!(
             judged.verdict.feasibility,
             Feasibility::PhysicallyImpossible | Feasibility::SociallyUnwilling
@@ -1515,7 +1517,13 @@ impl CheckRoutes {
                         die: DieSize::D4,
                         modifier: atk_mod,
                     },
-                    |attack| attack.damage,
+                    |attack| {
+                        let mut dmg = attack.damage;
+                        if attack.id == super::sheet::UNARMED_STRIKE {
+                            dmg.modifier = dmg.modifier.max(1);
+                        }
+                        dmg
+                    },
                 ),
             };
             let damage_req = RollRequest::Dice(DiceRequest {
@@ -1766,8 +1774,18 @@ fn format_narrative_roll_summary(
     if let Some(target) = target_name.filter(|t| !t.trim().is_empty()) {
         context.push_str(&format!(" against {}", target.trim()));
     }
+    let clean_label = label.trim();
+    let header = if clean_label.is_empty()
+        || context
+            .to_ascii_lowercase()
+            .contains(&clean_label.to_ascii_lowercase())
+    {
+        context
+    } else {
+        format!("{context} — {clean_label}")
+    };
     let mut text = format!(
-        "{context} — {label}: rolled d20({d20}) {mod_text} = {}{target_text} ({outcome_text})",
+        "{header}: rolled d20({d20}) {mod_text} = {}{target_text} ({outcome_text})",
         view.total
     );
     if let Some(dmg) = damage {

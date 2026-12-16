@@ -467,6 +467,9 @@ pub struct SeatView {
     /// The hero name of the seat currently being asked when it is another single player's turn.
     #[serde(default)]
     pub active_hero: Option<String>,
+    /// Whether this seat's own submitted action is currently resolving on the server (`UI-01`).
+    #[serde(default)]
+    pub resolving_action: bool,
     /// The story as this seat's hero lives it, when the seat plays a character (boxed: the view
     /// travels in the seat machine's events).
     pub story: Option<Box<SeatStory>>,

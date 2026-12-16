@@ -14,30 +14,6 @@
     "card": null,
     "pills": null,
     "home": {
-      "nav": {
-        "items": [
-          {
-            "label": "Continue",
-            "glyph": "play"
-          },
-          {
-            "label": "New Adventure",
-            "glyph": "sparkle"
-          },
-          {
-            "label": "Join Session",
-            "glyph": "players"
-          },
-          {
-            "label": "Characters",
-            "glyph": "characters"
-          },
-          {
-            "label": "Settings",
-            "glyph": "settings"
-          }
-        ]
-      },
       "actions": {
         "buttons": [
           {

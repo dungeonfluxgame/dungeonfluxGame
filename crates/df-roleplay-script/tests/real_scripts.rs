@@ -2,18 +2,22 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use df_roleplay_script::{
-    DirectorHookInput, DirectorHookKind, PacingInput, RoleplayLuaEngine, ScheduleActorInput,
-    ScheduleInput, ScheduleLocationInput, StageActorInput, StageComposeInput, VisualStrategyInput,
+    DirectorHookInput, DirectorHookKind, PacingInput, PromptPolicyInput, RoleplayLuaEngine,
+    ScheduleActorInput, ScheduleInput, ScheduleLocationInput, StageActorInput, StageComposeInput,
+    TurnPolicyInput, VisualStrategyInput,
 };
 use tempfile::TempDir;
 
-const REAL_SCRIPT_FILES: [&str; 7] = [
+const REAL_SCRIPT_FILES: [&str; 10] = [
     "config.lua",
     "director.lua",
     "expressions.lua",
+    "journal_policy.lua",
     "pacing.lua",
+    "prompts.lua",
     "schedule.lua",
     "staging.lua",
+    "turn_policy.lua",
     "ui.lua",
 ];
 
@@ -405,6 +409,75 @@ fn real_assets_roleplay_scripts_load_and_run_all_five_entrypoints() {
         .expect("embarrassment slot");
     assert_eq!(embarrassment.tier, 2);
     assert_eq!(embarrassment.fallback_key, "fear");
+
+    // 7. Hot-reloadable prompt, turn, journal, and nameplate policies.
+    assert!(!engine.show_stage_nameplates());
+
+    let prompt_policy = engine
+        .eval_prompt_policy(&PromptPolicyInput {
+            location_id: "tavern".to_owned(),
+            location_name: "The Lantern Taproom".to_owned(),
+            lighting_band: "dusk".to_owned(),
+            weather: "rain".to_owned(),
+            is_indoor: true,
+            is_admin: false,
+            music_mood: "danger".to_owned(),
+            active_speaker: Some("Brom".to_owned()),
+            departed_npcs: vec!["Courier".to_owned()],
+            is_continuing_beat: true,
+        })
+        .expect("eval_prompt_policy");
+    assert!(prompt_policy.storyteller_addendum.contains("V-WRITE01"));
+    assert!(prompt_policy.storyteller_addendum.contains("Courier"));
+    assert!(prompt_policy.npc_dialogue_addendum.contains("V-SCRIPT02"));
+    assert!(prompt_policy.npc_dialogue_addendum.contains("V-DM03"));
+    assert!(!prompt_policy.scene_plate_direction.is_empty());
+    assert!(
+        prompt_policy
+            .scene_plate_avoid_terms
+            .iter()
+            .any(|term| term == "giant countertop")
+    );
+    assert!(
+        prompt_policy
+            .exchange_escalation_directive
+            .contains("DANGER")
+    );
+
+    let calm_turn = engine
+        .eval_turn_policy(&TurnPolicyInput::default())
+        .expect("eval_turn_policy default");
+    assert_eq!(calm_turn.max_exchange_beats, 3);
+    assert!(calm_turn.pre_unlock_exchange_beats);
+    assert_eq!(calm_turn.post_roll_settle_delay_ms, 1200);
+    assert!(calm_turn.allow_suppress_dm_narration);
+    assert!(!calm_turn.preserve_travel_speech);
+    assert_eq!(calm_turn.card_history_window, 15);
+    assert_eq!(calm_turn.turn_watchdog_timeout_secs, 120);
+    assert!(calm_turn.roll_needs_intent_template.contains("{check}"));
+
+    let danger_turn = engine
+        .eval_turn_policy(&TurnPolicyInput {
+            has_roll: false,
+            music_mood: "combat_start".to_owned(),
+            speech_playing: true,
+            is_escalated: true,
+            is_composition: true,
+            ..TurnPolicyInput::default()
+        })
+        .expect("eval_turn_policy combat");
+    assert_eq!(danger_turn.max_exchange_beats, 1);
+    assert!(danger_turn.pre_unlock_exchange_beats);
+    assert_eq!(danger_turn.post_roll_settle_delay_ms, 4500);
+    assert!(!danger_turn.allow_suppress_dm_narration);
+    assert!(danger_turn.preserve_travel_speech);
+
+    let journal = engine.eval_journal_policy().expect("eval_journal_policy");
+    assert_eq!(journal.max_clue_chars, 480);
+    assert!((journal.dedup_token_overlap_ratio - 0.75).abs() < 1e-9);
+    assert!(journal.keep_distinct_documents_separate);
+    assert!(journal.bridge_open_clues_to_leads);
+    assert_eq!(journal.multi_hop_via_prefix, "Via ");
 }
 
 #[test]

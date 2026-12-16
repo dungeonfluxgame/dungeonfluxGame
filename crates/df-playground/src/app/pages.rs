@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::spawn_local;
-use web_sys::{Element, HtmlElement, HtmlInputElement};
+use web_sys::{Element, HtmlInputElement};
 
 use super::seat::{act, outcome, player_words, refusal_words, seat_call, seat_error, seat_view};
 use super::state::try_with_app;
@@ -702,10 +702,22 @@ pub(super) fn take_words(text: &str) {
 }
 
 /// The player speaks to `id` on the Talk page (the room's id for no one in particular); the Act
-/// composer keeps its own choice.
+/// composer keeps its own choice. Picking a recipient clears any stale-recipient warning.
 pub(super) fn address(id: &str) {
     let person = Some(id.to_owned()).filter(|id| id != ROOM_TARGET);
-    with_pages(|state| state.ui.addressing = person);
+    with_pages(|state| {
+        let name = person.as_deref().and_then(|target_id| {
+            state.pages.as_ref().and_then(|pages| {
+                speakable_of(pages)
+                    .into_iter()
+                    .find(|p| p.id == target_id)
+                    .map(|p| p.name.clone())
+            })
+        });
+        state.ui.addressing = person;
+        state.ui.addressing_name = name;
+        state.ui.problem = None;
+    });
     repaint();
 }
 
@@ -786,6 +798,13 @@ pub(super) async fn poll() {
         }
         state.seen = Some(newest_seq(&pages));
         state.showing = pages.show;
+        if let Some(target_id) = state.ui.addressing.as_deref()
+            && let Some(person) = speakable_of(&pages)
+                .into_iter()
+                .find(|p| p.id == target_id)
+        {
+            state.ui.addressing_name = Some(person.name.clone());
+        }
         state.pages = Some(pages);
         (changed, pages_changed, open, state.stale, shops_changed)
     });
@@ -946,8 +965,16 @@ async fn on_tap(tap: PageTap) {
         PageTap::Travel(place_id) => send_travel(place_id).await,
         PageTap::Trade(keeper) => {
             with_pages(|state| {
+                let name = state.pages.as_ref().and_then(|pages| {
+                    speakable_of(pages)
+                        .into_iter()
+                        .find(|p| p.id == keeper)
+                        .map(|p| p.name.clone())
+                });
                 state.ui.addressing = Some(keeper);
+                state.ui.addressing_name = name;
                 state.ui.talk_draft = TRADE_LINE.to_owned();
+                state.ui.problem = None;
             });
             nav::on_action(&page_action(TALK_PAGE));
         }
@@ -981,7 +1008,14 @@ async fn on_tap(tap: PageTap) {
         }
         PageTap::TalkWith(person) => {
             with_pages(|state| {
+                let name = state.pages.as_ref().and_then(|pages| {
+                    speakable_of(pages)
+                        .into_iter()
+                        .find(|p| p.id == person)
+                        .map(|p| p.name.clone())
+                });
                 state.ui.addressing = Some(person);
+                state.ui.addressing_name = name;
                 state.ui.problem = None;
             });
             nav::on_action(&page_action(TALK_PAGE));
@@ -1170,6 +1204,26 @@ pub(super) fn shows_build(seat: &SeatCard, view: &SeatView) -> bool {
         })
 }
 
+/// Whether the build screen is still waiting for its initial `CreationView` ("Getting your hero
+/// ready") with no error shown.
+pub(super) fn build_loading() -> bool {
+    with_build(|build| build.view.is_none() && build.ui.problem.is_none())
+}
+
+/// Clears cached hero-build state when entering the look studio or switching heroes so stale build
+/// data from another hero can never linger or suppress `shows_build`.
+pub(super) fn reset_build() {
+    with_build(|build| {
+        build.epoch = build.epoch.wrapping_add(1);
+        build.in_flight = 0;
+        build.asked_to_begin = false;
+        build.stale = false;
+        build.view = None;
+        build.ui = BuildUi::default();
+    });
+    LAST_BUILD.with(|last| *last.borrow_mut() = None);
+}
+
 /// The header `← Back` action while the Hero Build screen is up: returns from a part editor to
 /// the build review sheet, or from the review sheet back to the hero picker.
 pub(super) fn build_back_action() -> String {
@@ -1194,20 +1248,22 @@ pub(super) fn pop_build_back() -> bool {
 /// Draws the build into `layer`, over the room's picture `scene`, unless the same screen is up.
 pub(super) fn draw_build(layer: &Element, scene: Option<&str>) -> Result<(), JsValue> {
     let shown = layer.query_selector(&format!("[{BUILD_MARK}]"))?;
-    let panels = with_build(|build| {
+    let (panels, current_part, dock_problem) = with_build(|build| {
         if shown.is_some() {
             snapshot_backstory_fields(build);
         }
         build.stale = false;
-        build_panels(&BuildInput {
+        let panels = build_panels(&BuildInput {
             view: build.view.as_ref(),
             ui: &build.ui,
             scene,
-        })
+        });
+        (panels, build.ui.part, build.ui.problem.clone())
     });
     if shown.is_some() && LAST_BUILD.with(|last| last.borrow().as_ref() == Some(&panels)) {
         return Ok(());
     }
+    let same_part = LAST_BUILD_PART.with(|last| last.replace(current_part) == current_part);
     let document = crate::dom::document()?;
     let focused_id = document
         .active_element()
@@ -1216,9 +1272,22 @@ pub(super) fn draw_build(layer: &Element, scene: Option<&str>) -> Result<(), JsV
         .filter(|id| !id.is_empty());
     let scrolled = layer
         .query_selector(".ph-body")?
-        .filter(|_| shown.is_some())
+        .filter(|_| shown.is_some() && same_part)
         .map(|body| body.scroll_top());
     let screen = crate::phone_kit::draw::docked_screen(&document, &panels, "")?;
+    if let Some(problem) = dock_problem.as_deref().filter(|t| !t.trim().is_empty())
+        && let Some(dock) = screen.query_selector(".ph-dock")?
+    {
+        let banner = crate::dom::text_element(
+            &document,
+            "div",
+            "ph-notice ph-notice-warn ph-dock-notice",
+            problem,
+        )?;
+        banner.set_attribute("role", "alert")?;
+        let first = dock.first_child();
+        let _ = dock.insert_before(&banner, first.as_ref());
+    }
     screen.set_attribute(BUILD_MARK, "")?;
     crate::dom::clear(layer);
     crate::dom::append(layer, &screen)?;
@@ -1227,9 +1296,12 @@ pub(super) fn draw_build(layer: &Element, scene: Option<&str>) -> Result<(), JsV
     }
     if let Some(id) = focused_id
         && let Some(element) = document.get_element_by_id(&id)
-        && let Ok(html) = element.dyn_into::<HtmlElement>()
+        && let Ok(focus_fn) = js_sys::Reflect::get(&element, &JsValue::from_str("focus"))
+        && let Ok(func) = focus_fn.dyn_into::<js_sys::Function>()
     {
-        html.focus().ok();
+        let opts = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(&opts, &JsValue::from_str("preventScroll"), &JsValue::TRUE);
+        let _ = func.call1(&element, &opts);
     }
     LAST_BUILD.with(|last| *last.borrow_mut() = Some(panels));
     Ok(())
@@ -1238,6 +1310,9 @@ pub(super) fn draw_build(layer: &Element, scene: Option<&str>) -> Result<(), JsV
 thread_local! {
     /// The build screen last drawn.
     static LAST_BUILD: RefCell<Option<PhonePanels>> = const { RefCell::new(None) };
+    /// The last drawn `BuildPart` so scroll position is preserved across toggles on the same part.
+    static LAST_BUILD_PART: std::cell::Cell<Option<crate::pages::build::BuildPart>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Begins a guarded build mutation, bumping the epoch and marking `busy`; returns `false` if
@@ -1375,6 +1450,12 @@ async fn on_build_tap(tap: BuildTap) {
             with_build(|build| {
                 // Preserve unsaved backstory drafts across Back & reopen instead of discarding.
                 snapshot_backstory_fields(build);
+                if let Some(prev) = build.ui.part {
+                    build.ui.mark_reviewed(prev);
+                }
+                if let Some(next) = part {
+                    build.ui.mark_reviewed(next);
+                }
                 build.ui.part = part;
                 build.ui.open_drawer = None;
                 build.ui.swap_note = None;
@@ -1653,6 +1734,9 @@ async fn on_build_tap(tap: BuildTap) {
             );
             let answered = seat_call(request).await;
             settle_build(answered, move |build| {
+                if let Some(part) = build.ui.part {
+                    build.ui.mark_reviewed(part);
+                }
                 build.ui.swap_note = swap_note;
             });
         }
@@ -1664,6 +1748,7 @@ async fn on_build_tap(tap: BuildTap) {
             let answered = seat_call(request).await;
             settle_build(answered, |build| {
                 build.ui.backstory_draft = BackstoryDraft::default();
+                build.ui.reviewed_parts.clear();
             });
         }
         BuildTap::Submit => {
@@ -1676,6 +1761,21 @@ async fn on_build_tap(tap: BuildTap) {
             settle_build(answered, |_| {});
         }
     }
+}
+
+/// Reopens the character build overview from the waiting lobby so a ready player can inspect or
+/// edit their hero without leaving the table.
+pub(super) async fn reopen_build_for_edit() {
+    if !begin_build_request(BuildBusyAction::Other) {
+        return;
+    }
+    with_build(|build| {
+        build.ui.part = None;
+        build.ui.notice = None;
+    });
+    let request = Call::post(crate::path::PLAY_CREATION_REOPEN, &BuildStep {});
+    let answered = seat_call(request).await;
+    settle_build(answered, |_| {});
 }
 
 /// Reads an input or textarea by DOM id if it is currently mounted.

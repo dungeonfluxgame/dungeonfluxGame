@@ -49,9 +49,13 @@ fn marked_button(
     Ok(control)
 }
 
+/// Selector matching the live Act composer bar (never `.composer.composer-talk` on the Talk tab).
+const BAR_SELECTOR: &str = ".composer[data-composer=\"bar\"]";
+
 /// The composer, drawn for `view`, with `draft` in its box.
 pub fn build(document: &Document, view: &ComposerView, draft: &str) -> Result<Element, JsValue> {
     let bar = element(document, "div", "composer")?;
+    mark(&bar, "bar")?;
 
     let who = element(document, "details", "composer-who composer-who-picker")?;
     mark(&who, "who")?;
@@ -137,7 +141,7 @@ pub fn build(document: &Document, view: &ComposerView, draft: &str) -> Result<El
 
 /// Brings the composer on the page up to date with `view`, without touching its box's text.
 pub fn sync(view: &ComposerView) -> Result<(), JsValue> {
-    let Some(bar) = document()?.query_selector(".composer")? else {
+    let Some(bar) = document()?.query_selector(BAR_SELECTOR)? else {
         return Ok(());
     };
     apply(&bar, view)
@@ -147,7 +151,7 @@ pub fn sync(view: &ComposerView) -> Result<(), JsValue> {
 /// or touching the text box's value, focus, or caret. Returns `true` when an existing composer was
 /// updated, or `false` when `slot` has no composer yet and must be built.
 pub fn sync_in(slot: &Element, view: &ComposerView) -> Result<bool, JsValue> {
-    let Some(bar) = slot.query_selector(".composer")? else {
+    let Some(bar) = slot.query_selector(BAR_SELECTOR)? else {
         return Ok(false);
     };
     apply(&bar, view)?;
@@ -200,7 +204,9 @@ pub fn restore_field(kept: &KeptField) -> Result<(), JsValue> {
         return Ok(());
     }
     let field = field.dyn_into::<HtmlInputElement>()?;
-    field.set_value(&kept.text);
+    // `build()` already seeded `field.value()` from authoritative `app.voice.draft`; never
+    // re-inject stale DOM text over an intentionally cleared composer.
+    let same_text = field.value() == kept.text;
     let Some((start, end)) = kept.caret else {
         return Ok(());
     };
@@ -208,13 +214,17 @@ pub fn restore_field(kept: &KeptField) -> Result<(), JsValue> {
         return field.set_attribute(REFOCUS_MARK, "");
     }
     field.focus()?;
-    field.set_selection_range(start, end)
+    if same_text {
+        field.set_selection_range(start, end)
+    } else {
+        Ok(())
+    }
 }
 
 /// Puts `text` in the box (a transcript, or nothing after an answer) and, when asked, gives the
 /// box the focus so the person can read and change it.
 pub fn set_text(text: &str, focus: bool) -> Result<(), JsValue> {
-    let Some(bar) = document()?.query_selector(".composer")? else {
+    let Some(bar) = document()?.query_selector(BAR_SELECTOR)? else {
         return Ok(());
     };
     let field = find(&bar, "field")?.dyn_into::<HtmlInputElement>()?;
@@ -232,15 +242,14 @@ fn apply(bar: &Element, view: &ComposerView) -> Result<(), JsValue> {
 
     let who = find(bar, "who")?;
     set_flag(&who, "hidden", view.targets.is_empty())?;
-    let selected_id = view.selected.as_deref().unwrap_or("");
-    let selected_target = view
-        .targets
-        .iter()
-        .find(|target| target.id == selected_id)
-        .or_else(|| view.targets.first());
+    let selected_id = view.selected.as_deref();
+    let selected_target = selected_id.and_then(|id| {
+        view.targets.iter().find(|target| target.id == id)
+    });
     let selected_label = match selected_target {
         Some(target) if !target.id.is_empty() => format!("To: {}", target.name),
-        _ => "To: Everyone".to_owned(),
+        Some(_) => "To: Everyone".to_owned(),
+        None => "To: Choose recipient".to_owned(),
     };
     if let Ok(label_el) = find(bar, "who-label") {
         label_el.set_text_content(Some(&selected_label));
@@ -288,7 +297,7 @@ fn apply(bar: &Element, view: &ComposerView) -> Result<(), JsValue> {
     if let Ok(strip) = find(bar, "who-strip") {
         let sig = format!(
             "{}|{}",
-            selected_id,
+            selected_id.unwrap_or("<none>"),
             view.targets
                 .iter()
                 .map(|t| format!("{}:{}", t.id, t.name))
@@ -299,7 +308,7 @@ fn apply(bar: &Element, view: &ComposerView) -> Result<(), JsValue> {
             strip.set_attribute("data-sig", &sig)?;
             strip.set_text_content(None);
             for target in &view.targets {
-                let on = selected_id == target.id.as_str();
+                let on = selected_id == Some(target.id.as_str());
                 let chip = element(
                     &document,
                     "button",
@@ -402,6 +411,11 @@ fn apply(bar: &Element, view: &ComposerView) -> Result<(), JsValue> {
     set_flag(&mic, "disabled", !view.mic.enabled())?;
 
     let field = find(bar, "field")?.dyn_into::<HtmlInputElement>()?;
+    // `Idle` strictly means `voice.draft` is empty; self-heal any stale DOM text left behind by
+    // tab switches or concurrent redraws.
+    if view.state == ComposerState::Idle && !field.value().is_empty() {
+        field.set_value("");
+    }
     if field.placeholder() != view.field_placeholder {
         field.set_placeholder(view.field_placeholder);
     }

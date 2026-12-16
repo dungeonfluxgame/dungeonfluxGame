@@ -15,17 +15,34 @@ use crate::overlay::Glyph;
 use crate::view::icons::{Icon, icon};
 use crate::view::kit::glyph;
 
-/// The top bar of `scene`, or `None` when it has none.
-pub fn build(document: &Document, scene: &TvScene) -> Result<Option<Element>, JsValue> {
-    let Some(bar) = &scene.pills else {
-        return Ok(None);
-    };
+/// The top bar of `scene`, or `None` when it has neither pills nor a room code to display.
+pub fn build(
+    document: &Document,
+    scene: &TvScene,
+    room_code: Option<&str>,
+) -> Result<Option<Element>, JsValue> {
+    // The lobby already renders the large join panel when it carries a game code.
+    let show_code = room_code.filter(|code| {
+        !code.trim().is_empty()
+            && scene
+                .lobby
+                .as_ref()
+                .and_then(|lobby| lobby.join.as_ref())
+                .and_then(|join| join.game_code.as_deref())
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .is_none()
+    });
     // The landing page's top bar (`view::home::chrome::top`) draws these same pills with its bell.
     if scene.home.as_ref().is_some_and(|home| home.top.is_some()) {
         return Ok(None);
     }
+    if scene.pills.is_none() && show_code.is_none() {
+        return Ok(None);
+    }
+    let bar = scene.pills.clone().unwrap_or_default();
     let root = element(document, "div", "tb")?;
-    append(&root, &pills(document, bar, None)?)?;
+    append(&root, &pills(document, &bar, None, show_code)?)?;
     Ok(Some(root))
 }
 
@@ -45,13 +62,35 @@ fn pill(
     Ok(pill)
 }
 
-/// The pills of `bar`, with `bell` (the landing page's) before the profile mark.
+/// A prominent room-code pill for the TV top bar when a table code is active and not already
+/// displayed by the full lobby join card.
+fn room_code_pill(document: &Document, code: &str) -> Result<Element, JsValue> {
+    let pill = element(document, "div", "tb-pill tb-room-code")?;
+    pill.set_attribute("data-component", "tv-room-code")?;
+    pill.set_attribute("aria-label", &format!("Room code {code}"))?;
+    append(
+        &pill,
+        &text_element(document, "span", "tb-pill-text tb-room-code-label", "Room code:")?,
+    )?;
+    append(
+        &pill,
+        &text_element(document, "strong", "tb-room-code-value", code)?,
+    )?;
+    Ok(pill)
+}
+
+/// The pills of `bar`, with `bell` (the landing page's) before the profile mark and an optional
+/// prominent room-code pill.
 pub(crate) fn pills(
     document: &Document,
     bar: &TopBar,
     bell: Option<Element>,
+    room_code: Option<&str>,
 ) -> Result<Element, JsValue> {
     let group = element(document, "div", "tb-pills")?;
+    if let Some(code) = room_code.map(str::trim).filter(|c| !c.is_empty()) {
+        append(&group, &room_code_pill(document, code)?)?;
+    }
     if let Some(session) = &bar.session {
         let picture = glyph(document, Glyph::Book, "tb-pill-icon")?;
         append(

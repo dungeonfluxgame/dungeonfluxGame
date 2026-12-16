@@ -142,11 +142,11 @@ pub enum LiveFrame {
 }
 
 impl LiveFrame {
-    /// Whether this phone is shown for `device`: the first beside the shared screen in View
-    /// "Both" and "Table", the second only in "Table".
+    /// Whether this phone is shown for `device`: the first in View "Phone", "Both" and "Table"
+    /// so switching modes preserves the live seat/session state, the second only in "Table".
     pub fn shows(self, device: Device) -> bool {
         match self {
-            Self::First => matches!(device, Device::Both | Device::Table),
+            Self::First => matches!(device, Device::Both | Device::Phone | Device::Table),
             Self::Second => device == Device::Table,
         }
     }

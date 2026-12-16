@@ -533,10 +533,15 @@ async fn execute_cast_spell(
         };
 
     let Some((expression, modifier_label)) = healing_plan else {
+        let slot_label = if cast_outcome.slots_left == 1 {
+            "spell slot"
+        } else {
+            "spell slots"
+        };
         return NarrativeMagicOutcome {
             applied: true,
             summary: format!(
-                "Cast {} (level {}{}); {} spell slots remaining.",
+                "Cast {} (level {}{}); {} {slot_label} remaining.",
                 cast_outcome.name,
                 cast_outcome.level,
                 if cast_outcome.ritual { ", ritual" } else { "" },
@@ -580,11 +585,16 @@ async fn execute_cast_spell(
         Ok(result) => result,
         Err(outcome) => return outcome,
     };
+    let slot_label = if cast_outcome.slots_left == 1 {
+        "slot"
+    } else {
+        "slots"
+    };
     NarrativeMagicOutcome {
         applied: true,
         summary: format!(
             "Cast {} (level {}); rolled {roll_total} ({expression}), seat {eff_seat} HP \
-             {}->{}/{} (+{restored} restored, {} slots left).",
+             {}->{}/{} (+{restored} restored, {} {slot_label} left).",
             cast_outcome.name,
             cast_outcome.level,
             before.current_hp,
@@ -1400,4 +1410,59 @@ async fn refresh_live_vitals(app: &AppState) {
     if !app.refresh_party_heroes().await {
         app.announce_change();
     }
+}
+
+/// Parses an SRD 5.2.1 spell duration string (for example `"1 hour"`, `"Concentration, up to 10
+/// minutes"`, `"8 hours"`, `"24 hours"`, or `"1 day"`) into whole in-game minutes (`V-STATE02`).
+///
+/// Returns `None` for instantaneous, single-round, or indefinite durations (`"Instantaneous"`,
+/// `"1 round"`, `"Until dispelled"`).
+#[must_use]
+pub fn parse_spell_duration_minutes(duration: &str) -> Option<u32> {
+    let tokens: Vec<String> = duration
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    for pair in tokens.windows(2) {
+        let Ok(amount) = pair[0].parse::<u32>() else {
+            continue;
+        };
+        if amount == 0 {
+            continue;
+        }
+        let unit_minutes = match pair[1].as_str() {
+            "minute" | "minutes" | "min" | "mins" => Some(1_u32),
+            "hour" | "hours" | "hr" | "hrs" => Some(60_u32),
+            "day" | "days" => Some(1_440_u32),
+            _ => None,
+        };
+        if let Some(multiplier) = unit_minutes {
+            return Some(amount.saturating_mul(multiplier));
+        }
+    }
+    None
+}
+
+/// Looks up an SRD 5.2.1 spell by catalog id or display name and returns `(canonical_name,
+/// duration_minutes)` when the spell has a finite timed duration measured in minutes, hours, or
+/// days (`V-STATE02`, e.g. `Disguise Self` -> `("Disguise Self", 60)`).
+#[must_use]
+pub fn timed_spell_duration_minutes(spell_id_or_name: &str) -> Option<(String, u32)> {
+    let trimmed = spell_id_or_name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = trimmed
+        .to_ascii_lowercase()
+        .replace([' ', '_'], "-");
+    let facts = df_rules::spells::spell(trimmed)
+        .or_else(|| df_rules::spells::spell(&normalized))
+        .or_else(|| {
+            df_rules::spells::catalog()
+                .iter()
+                .find(|entry| entry.name.eq_ignore_ascii_case(trimmed))
+        })?;
+    let minutes = parse_spell_duration_minutes(facts.duration)?;
+    Some((facts.name.to_owned(), minutes))
 }

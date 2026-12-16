@@ -71,7 +71,7 @@ pub use self::narrative_magic::{
     HeroFeatureSnapshot, HeroMagicSnapshot, HeroPreparedSpellSnapshot, HeroSpellSlotSnapshot,
     LAY_ON_HANDS, NarrativeMagicAction, NarrativeMagicOutcome, collect_hero_magic_facts,
     collect_hero_magic_snapshot, execute_narrative_magic_action, narrative_magic_action_schema,
-    resolve_phone_cast_healing,
+    parse_spell_duration_minutes, resolve_phone_cast_healing, timed_spell_duration_minutes,
 };
 pub use self::rig_fit::{
     FakeRigFitAdvisor, RigAdvisorCause, RigAdvisorError, RigAdvisorRequest, RigFitAdvisor,

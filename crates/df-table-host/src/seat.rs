@@ -283,6 +283,26 @@ impl SeatDesk {
         }
     }
 
+    /// Ensures a valid seated host exists when at least one seat remains: if no host is held (or
+    /// the held host seat is no longer in `books`), promotes the earliest-joined (FIFO) remaining
+    /// seat and updates `books.set_host_seat`. Returns the newly promoted seat, if any.
+    pub(crate) fn promote_fifo_host(&self, books: &mut Books) -> Option<u64> {
+        let mut host = self.host_slot();
+        if let Some(current) = *host
+            && books.record_at(current).is_some()
+        {
+            return None;
+        }
+        let next = books
+            .records()
+            .iter()
+            .min_by_key(|record| (record.joined_ms, record.seat))
+            .map(|record| record.seat);
+        *host = next;
+        books.set_host_seat(next);
+        next
+    }
+
     /// Claims `seat` as the host when none is, persisting the claim atomically to `seat-book.json`
     /// (`ALPHA-049`) so a host restart keeps the Host claim intact.
     pub(crate) async fn claim_host(&self, seat: u64) -> Result<HostTake, SeatError> {
@@ -297,6 +317,29 @@ impl SeatDesk {
             }
         }
         Ok(outcome)
+    }
+
+    /// Promotes `seat` to host (replacing any existing host) and persists the change atomically to
+    /// `seat-book.json`. Returns the previous host seat, if any.
+    #[cfg(feature = "dev-surfaces")]
+    pub(crate) async fn force_claim_host(&self, seat: u64) -> Result<Option<u64>, SeatError> {
+        let mut open = self.open().await?;
+        if open.books().record_at(seat).is_none() {
+            return Err(SeatError::UnknownSeat { seat });
+        }
+        let previous = {
+            let mut host = self.host_slot();
+            host.replace(seat)
+        };
+        if previous != Some(seat) || open.books().host_seat() != Some(seat) {
+            open.books().set_host_seat(Some(seat));
+            if let Err(error) = open.save(Book::Seats).await {
+                *self.host_slot() = previous;
+                open.books().set_host_seat(previous);
+                return Err(error);
+            }
+        }
+        Ok(previous)
     }
 
     /// Imports any cross-session heroes mirrored under the caller's signed-in account directory
@@ -366,6 +409,21 @@ impl SeatDesk {
     /// Takes `text` as `seat`'s answer to what it is asked, and wakes a runner waiting for it.
     pub(crate) fn say(&self, seat: u64, line: talk::Line) -> Result<Option<u64>, SeatError> {
         let ask = self.talk().say(seat, line, WallClock.now_ms())?;
+        self.said.notify_waiters();
+        Ok(ask)
+    }
+
+    /// Takes a map-travel line for `seat`, keeping `place_id` out-of-band so player-facing Talk
+    /// lines and TV speech bubbles never expose `[place_id=...]` (`V-UI04`).
+    pub(crate) fn say_travel(
+        &self,
+        seat: u64,
+        line: talk::Line,
+        place_id: String,
+    ) -> Result<Option<u64>, SeatError> {
+        let ask = self
+            .talk()
+            .say_with_travel_place(seat, line, Some(place_id), WallClock.now_ms())?;
         self.said.notify_waiters();
         Ok(ask)
     }
@@ -451,9 +509,27 @@ impl SeatDesk {
             let mut loaded = run_blocking(move || Books::load(&directory), stopped()).await?;
             let mut host = self.host_slot();
             if let Some(in_memory) = *host {
-                loaded.set_host_seat(Some(in_memory));
+                if loaded.record_at(in_memory).is_some() {
+                    loaded.set_host_seat(Some(in_memory));
+                } else {
+                    let next = loaded
+                        .records()
+                        .iter()
+                        .min_by_key(|record| (record.joined_ms, record.seat))
+                        .map(|record| record.seat);
+                    *host = next;
+                    loaded.set_host_seat(next);
+                }
             } else if let Some(persisted) = loaded.host_seat() {
                 *host = Some(persisted);
+            } else if !loaded.records().is_empty() {
+                let next = loaded
+                    .records()
+                    .iter()
+                    .min_by_key(|record| (record.joined_ms, record.seat))
+                    .map(|record| record.seat);
+                *host = next;
+                loaded.set_host_seat(next);
             }
             *guard = Some(loaded);
         }

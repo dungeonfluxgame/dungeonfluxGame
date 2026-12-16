@@ -971,6 +971,30 @@ async fn with_backdrop_layout(state: &AppState, change: SceneChange) -> SceneCha
     .ok()
     .and_then(Result::ok)
     .flatten();
+    // Preserve an active synthetic storybook SAM layout when a newly rendered composition plate
+    // arrives without a disk SAM3 scan, so SAM outlines, camera zoom, and anchored bubbles stay
+    // live across backdrop fades.
+    let (layout, plate) = if layout.is_some() {
+        (layout, plate)
+    } else if let Some(existing) = state
+        .playground()
+        .scene_backdrop()
+        .set_value()
+        .and_then(|img| img.layout.clone())
+        .filter(|l| l.model() == crate::narrative::storybook_stage::STORYBOOK_SAM_MODEL)
+    {
+        let mut pic = existing.picture().clone();
+        pic.name.clone_from(&media);
+        let preserved = df_scene_layout::SceneLayout::new(
+            pic,
+            existing.model(),
+            existing.prompt(),
+            existing.regions().to_vec(),
+        );
+        (Some(preserved), df_playground::fixture::PlateKind::Room)
+    } else {
+        (None, plate)
+    };
     SceneChange::Image {
         slot: ImageSlot::TvBackdrop,
         media,

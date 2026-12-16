@@ -33,6 +33,9 @@ pub(crate) struct InboxLine {
     pub(crate) text: String,
     /// The character the line is said to, by persona id.
     pub(crate) to: Option<String>,
+    /// Optional canonical atlas `place_id` when the line originates from Map "Go here" travel
+    /// (`V-UI04`), carried out-of-band so player-facing text never shows `[place_id=...]`.
+    pub(crate) travel_place_id: Option<String>,
     /// When the line was taken, in milliseconds since the Unix epoch (the host's wall clock), so a
     /// runner measures how long it waited.
     pub(crate) at_ms: u64,
@@ -118,12 +121,14 @@ pub(crate) struct SavedLine {
     pub(crate) text: String,
 }
 
-/// A line the table heard: by a character (its id) or the narrator.
+/// A line the table heard: by a character (its id) or the narrator. When `seat_only` is `Some`,
+/// only that seat's phone sees the verbatim line (`V-PRIV01`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Heard {
     id: u64,
     speaker: Option<String>,
     text: String,
+    seat_only: Option<u64>,
 }
 
 /// What one of a seat's actions came to, kept for a repeat: the key that held the seat and did
@@ -185,6 +190,9 @@ pub(crate) struct SeatTalk {
     rolls: BTreeMap<u64, (String, Option<RollView>)>,
     /// With each, the picture it was had on, when one.
     thoughts: BTreeMap<String, (Option<String>, SeatThought)>,
+    /// The seat whose submitted `Answer` is actively resolving on the server until the next ask
+    /// is posted (or cleared on leave/skip/reset).
+    resolving_seat: Option<u64>,
     next_ask: u64,
     next_heard: u64,
 }
@@ -258,6 +266,7 @@ impl SeatTalk {
         if seats.len() > 1 {
             self.parties.insert(id, seats.to_vec());
         }
+        self.resolving_seat = None;
         #[cfg(feature = "dev-surfaces")]
         if let Some(seat) = seats.first() {
             crate::fixture_host::note(crate::fixture_host::barrier::Barrier::AskSet {
@@ -266,6 +275,59 @@ impl SeatTalk {
             });
         }
         id
+    }
+
+    /// Asks each seat in `per_seat` with its own tailored prompt/cards under ONE shared party ask
+    /// id (`ALPHA-111`, `UI-01`). When any seat answers, `answer_for_party` closes the ask for all
+    /// sibling seats so no other seat lingers as `single_asked_seat()`.
+    pub(crate) fn ask_party_per_seat(&mut self, per_seat: Vec<(u64, Asking)>) -> u64 {
+        self.next_ask = self.next_ask.saturating_add(1);
+        let id = self.next_ask;
+        let mut seats = Vec::with_capacity(per_seat.len());
+        for (seat, mut asked) in per_seat {
+            let mut things: Vec<String> = Vec::new();
+            asked.cards.retain(|card| match &card.thing {
+                Some(thing) if things.contains(thing) => false,
+                Some(thing) => {
+                    things.push(thing.clone());
+                    true
+                }
+                None => true,
+            });
+            self.notices.remove(&seat);
+            self.answered.remove(&seat);
+            self.asks.insert(
+                seat,
+                SeatAsk {
+                    id,
+                    kind: asked.kind,
+                    prompt: asked.prompt,
+                    cards: asked.cards,
+                    note: asked.note,
+                },
+            );
+            seats.push(seat);
+        }
+        let asks = &self.asks;
+        self.parties
+            .retain(|party, _| asks.values().any(|open| open.id == *party));
+        if seats.len() > 1 {
+            self.parties.insert(id, seats.clone());
+        }
+        self.resolving_seat = None;
+        #[cfg(feature = "dev-surfaces")]
+        if let Some(seat) = seats.first() {
+            crate::fixture_host::note(crate::fixture_host::barrier::Barrier::AskSet {
+                seat: *seat,
+                ask: id,
+            });
+        }
+        id
+    }
+
+    /// Whether `seat`'s submitted action is actively resolving on the server (`UI-01`).
+    pub(crate) fn is_resolving(&self, seat: u64) -> bool {
+        self.resolving_seat == Some(seat)
     }
 
     /// `seat`'s party ask answered from another seat, until its next ask.
@@ -294,6 +356,12 @@ impl SeatTalk {
         self.notices.remove(&seat);
         self.rolls.remove(&seat);
         self.stt_on.remove(&seat);
+        let asks = &self.asks;
+        self.parties
+            .retain(|party, _| asks.values().any(|open| open.id == *party));
+        if self.resolving_seat == Some(seat) {
+            self.resolving_seat = None;
+        }
     }
 
     /// Notes that the roll `roll_id` was called for `seat`'s hero: the shared screen's card of that
@@ -354,6 +422,9 @@ impl SeatTalk {
         let asks = &self.asks;
         self.parties
             .retain(|party, _| asks.values().any(|open| open.id == *party));
+        if self.resolving_seat == Some(seat) {
+            self.resolving_seat = None;
+        }
         self.notices.insert(seat, notice.to_owned());
         self.put_in_inbox(seat, InboxEntry::Left { at_ms });
     }
@@ -366,6 +437,9 @@ impl SeatTalk {
         let asks = &self.asks;
         self.parties
             .retain(|party, _| asks.values().any(|open| open.id == *party));
+        if self.resolving_seat == Some(seat) {
+            self.resolving_seat = None;
+        }
         self.notices
             .insert(seat, "Turn skipped by the host.".to_owned());
         if let Some(ask) = removed {
@@ -377,6 +451,7 @@ impl SeatTalk {
                     thing: None,
                     text: "Steps back and lets the party take the lead.".to_owned(),
                     to: None,
+                    travel_place_id: None,
                     at_ms,
                 }),
             );
@@ -491,6 +566,16 @@ impl SeatTalk {
         line: Line,
         at_ms: u64,
     ) -> Result<Option<u64>, SeatError> {
+        self.say_with_travel_place(seat, line, None, at_ms)
+    }
+
+    pub(crate) fn say_with_travel_place(
+        &mut self,
+        seat: u64,
+        line: Line,
+        travel_place_id: Option<String>,
+        at_ms: u64,
+    ) -> Result<Option<u64>, SeatError> {
         let Line {
             text,
             to,
@@ -528,6 +613,7 @@ impl SeatTalk {
         };
         if let Some(id) = ask {
             self.answer_for_party(seat, id, text);
+            self.resolving_seat = Some(seat);
         }
         self.put_in_inbox(
             seat,
@@ -537,6 +623,7 @@ impl SeatTalk {
                 thing,
                 text: text.to_owned(),
                 to,
+                travel_place_id,
                 at_ms,
             }),
         );
@@ -626,6 +713,16 @@ impl SeatTalk {
 
     /// Notes a line the table heard; the oldest are forgotten first.
     pub(crate) fn hear(&mut self, speaker: Option<&str>, text: &str) {
+        self.push_heard(speaker, text, None);
+    }
+
+    /// Notes a private line (e.g., *Message* spell or whispered exchange) delivered ONLY to
+    /// `seat`'s phone (`V-PRIV01`).
+    pub(crate) fn hear_private(&mut self, seat: u64, speaker: Option<&str>, text: &str) {
+        self.push_heard(speaker, text, Some(seat));
+    }
+
+    fn push_heard(&mut self, speaker: Option<&str>, text: &str, seat_only: Option<u64>) {
         if self.heard.len() >= MAXIMUM_STORY_LINES {
             self.heard.pop_front();
         }
@@ -634,6 +731,7 @@ impl SeatTalk {
             id: self.next_heard,
             speaker: speaker.map(str::to_owned),
             text: text.to_owned(),
+            seat_only,
         });
     }
 
@@ -651,13 +749,15 @@ impl SeatTalk {
         let asks = &self.asks;
         self.parties
             .retain(|party, _| asks.values().any(|open| open.id == *party));
+        self.resolving_seat = None;
         forgotten
     }
 
-    /// A snapshot of the lines heard, oldest first, for saving an adventure in progress.
+    /// A snapshot of the public lines heard, oldest first, for saving an adventure in progress.
     pub(crate) fn snapshot_heard(&self) -> Vec<SavedLine> {
         self.heard
             .iter()
+            .filter(|heard| heard.seat_only.is_none())
             .map(|heard| SavedLine {
                 speaker: heard.speaker.clone(),
                 text: heard.text.clone(),
@@ -676,6 +776,7 @@ impl SeatTalk {
         let asks = &self.asks;
         self.parties
             .retain(|party, _| asks.values().any(|open| open.id == *party));
+        self.resolving_seat = None;
         let keep = lines.len().min(MAXIMUM_STORY_LINES);
         let start = lines.len() - keep;
         for line in &lines[start..] {
@@ -684,10 +785,19 @@ impl SeatTalk {
         keep
     }
 
-    /// The lines heard, oldest first, as the seat whose character is `persona` reads them.
+    /// The public lines heard, oldest first, as the seat whose character is `persona` reads them.
     pub(crate) fn story_lines(&self, persona: &str) -> Vec<StoryLine> {
+        self.story_lines_for_seat(None, persona)
+    }
+
+    /// The lines heard, oldest first, visible to `seat` (all public lines plus any private lines
+    /// scoped to `seat`; `V-PRIV01`).
+    pub(crate) fn story_lines_for_seat(&self, seat: Option<u64>, persona: &str) -> Vec<StoryLine> {
         self.heard
             .iter()
+            .filter(|heard| {
+                heard.seat_only.is_none() || (seat.is_some() && heard.seat_only == seat)
+            })
             .map(|heard| StoryLine {
                 id: heard.id,
                 you: heard.speaker.as_deref() == Some(persona),

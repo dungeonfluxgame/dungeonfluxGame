@@ -1043,6 +1043,12 @@ pub enum CheckError {
     },
     /// A seat's roll came before the host's check runner started.
     ChecksNotStarted,
+    /// A manual roll from the Roll tab had no stated intent or matching scene obstacle.
+    SeatRollNeedsIntent {
+        check: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guidance: Option<String>,
+    },
     /// The seat that was to roll a called check no longer plays its hero: nobody rolls in the
     /// player's place, so the check ends unrolled.
     RollWithdrawn {
@@ -1122,6 +1128,7 @@ impl CheckError {
             Self::UnknownCheck { .. } => "unknown_check",
             Self::UnknownThing { .. } => "unknown_thing",
             Self::ChecksNotStarted => "checks_not_started",
+            Self::SeatRollNeedsIntent { .. } => "seat_roll_needs_intent",
             Self::RollWithdrawn { .. } => "roll_withdrawn",
             Self::Seat(_) => "seat",
             Self::SeatSheet(_) => "seat_sheet",
@@ -1260,6 +1267,21 @@ impl fmt::Display for CheckError {
             Self::UnknownCheck { key } => write!(formatter, "{key:?} is no ability or skill"),
             Self::UnknownThing { id } => write!(formatter, "{id:?} is nothing offered here"),
             Self::ChecksNotStarted => formatter.write_str("Rolls are not open yet."),
+            Self::SeatRollNeedsIntent { check, guidance } => {
+                if let Some(text) = guidance
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                {
+                    formatter.write_str(text)
+                } else {
+                    write!(
+                        formatter,
+                        "Say what you're trying to learn or do in Act first (or include what you're \
+                         checking), and the Storyteller will call for the {check}."
+                    )
+                }
+            }
             Self::RollWithdrawn { seat } => {
                 write!(
                     formatter,

@@ -81,8 +81,8 @@ pub use self::bag::{
     standard_coin_of,
 };
 pub(crate) use self::bag::{
-    bag_view, bag_view_in, buy, coins_in, counting_coin, exact_coins, gain_starting_coins,
-    purse_of, receive, recorded_buy, shop_view, shop_view_in,
+    apply_narrative_delta, bag_view, bag_view_in, buy, coins_in, counting_coin, exact_coins,
+    gain_starting_coins, purse_cp, purse_of, receive, recorded_buy, shop_view, shop_view_in,
 };
 pub(crate) use self::bag::{capacity_of, coin_of};
 pub use self::request::InventoryError;

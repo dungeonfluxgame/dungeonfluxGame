@@ -13,7 +13,7 @@ use super::page::{on_animation_end, on_animation_start, place_bubbles, render};
 use super::report::schedule_report;
 use super::sound;
 #[cfg(feature = "studio")]
-use super::state::with_app;
+use super::state::{with_app, with_app_mut};
 use super::voice;
 use crate::audio;
 #[cfg(feature = "studio")]
@@ -131,6 +131,16 @@ pub fn on_click(event: &Event) {
     let Some((_, action)) = action else {
         return;
     };
+    if let Some(clue_id) = action.strip_prefix("tv-clue:open:") {
+        crate::view::clues::toggle_local_clue(clue_id);
+        super::page::redraw_tv_shown_clue();
+        return;
+    }
+    if action == "tv-clue:close" {
+        crate::view::clues::close_local_clue();
+        super::page::redraw_tv_shown_clue();
+        return;
+    }
     if crate::phone_kit::draw::nav::on_action(&action) {
         return;
     }
@@ -159,6 +169,29 @@ pub fn on_click(event: &Event) {
             _ => None,
         });
         if let Some(change) = change {
+            // Apply local audio switches immediately so Mute (Sound) and Music respond
+            // instantaneously even if the host is busy or restarting.
+            match &change {
+                ControlsChange::Sound(on) => {
+                    let next = with_app_mut(|app| {
+                        app.controls.audio.sound_on = *on;
+                        app.controls.audio
+                    });
+                    audio::set_prefs(next);
+                    sound::sync_audio();
+                    render();
+                }
+                ControlsChange::Music(on) => {
+                    let next = with_app_mut(|app| {
+                        app.controls.audio.music_on = *on;
+                        app.controls.audio
+                    });
+                    audio::set_prefs(next);
+                    sound::sync_audio();
+                    render();
+                }
+                _ => {}
+            }
             spawn_local(send_change(change));
         }
     }

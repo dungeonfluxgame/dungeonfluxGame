@@ -772,6 +772,149 @@ impl Studio {
         Ok(parts.join("; "))
     }
 
+    /// Explicit positive and negative visual constraints for every selected trait of `draft` so
+    /// species tropes (such as bearded gnomes or dwarves) never override explicit player choices.
+    pub(crate) fn trait_constraints(
+        &self,
+        hero: &PublicHero,
+        draft: &LookDraft,
+    ) -> (Vec<String>, Vec<String>) {
+        let Ok(look) = self.species(&hero.species) else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut positive = Vec::new();
+        let mut negative = Vec::new();
+
+        let words_for = |id: &str| -> Option<String> {
+            let control = self.controls_of(look).find(|c| c.id == id)?;
+            let value = draft.values.get(id)?;
+            control.words(look.height_in, value)
+        };
+
+        if let Some(ControlValue::Choice(pres)) = draft.values.get("presentation") {
+            match pres.as_str() {
+                "woman" => {
+                    positive.push(
+                        "STRICT: female woman presentation with unmistakably feminine facial \
+                         features"
+                            .to_owned(),
+                    );
+                    negative.push("masculine male face".to_owned());
+                }
+                "man" => {
+                    positive.push(
+                        "STRICT: male man presentation with unmistakably masculine facial features"
+                            .to_owned(),
+                    );
+                    negative.push("feminine female face".to_owned());
+                }
+                "androgynous" => {
+                    positive.push("STRICT: androgynous presentation".to_owned());
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(ControlValue::Choice(fh)) = draft.values.get("facial_hair") {
+            if fh == "none" {
+                positive.push(
+                    "STRICT: clean-shaven face, completely smooth chin, cheeks, and upper lip — \
+                     NO beard, NO mustache, NO stubble, NO braided beard, NO facial hair \
+                     whatsoever, even for gnomes or dwarves"
+                        .to_owned(),
+                );
+                for term in [
+                    "beard",
+                    "braided beard",
+                    "mustache",
+                    "moustache",
+                    "stubble",
+                    "goatee",
+                    "facial hair",
+                ] {
+                    negative.push(term.to_owned());
+                }
+            } else if let Some(words) = words_for("facial_hair") {
+                positive.push(format!("STRICT: clearly depict {words} on the face"));
+            }
+        }
+
+        positive.push(format!(
+            "authentic {} ancestry features without overriding any explicit presentation, facial \
+             hair, skin, hair, build, or age selection",
+            look.label
+        ));
+
+        if let Some(skin) = words_for("skin") {
+            positive.push(format!("STRICT: {skin} skin tone"));
+        }
+
+        let hair_len = words_for("hair_length");
+        let hair_col = words_for("hair_colour");
+        let hair_style = words_for("hair_style");
+        if hair_len.as_deref() == Some("shaved") {
+            positive.push("STRICT: shaved head / bald scalp".to_owned());
+            negative.push("long hair".to_owned());
+        } else {
+            let mut hair_parts = Vec::new();
+            if let Some(len) = hair_len {
+                hair_parts.push(len);
+            }
+            if let Some(col) = hair_col {
+                hair_parts.push(col);
+            }
+            let base = if hair_parts.is_empty() {
+                "hair".to_owned()
+            } else {
+                format!("{} hair", hair_parts.join(" "))
+            };
+            match hair_style {
+                Some(style) => positive.push(format!("STRICT: {base} worn {style}")),
+                None if !hair_parts.is_empty() => positive.push(format!("STRICT: {base}")),
+                None => {}
+            }
+        }
+
+        if let Some(build) = words_for("build") {
+            positive.push(format!("STRICT: {build} body build"));
+        }
+        if let Some(age) = words_for("age") {
+            positive.push(format!("STRICT: {age} age appearance"));
+        }
+
+        (positive, negative)
+    }
+
+    /// Negative-prompt terms derived from the selected traits of `draft` (such as forbidding
+    /// facial hair when `facial_hair` is `"none"`).
+    pub(crate) fn trait_avoid_terms(&self, draft: &LookDraft) -> Vec<String> {
+        let mut negative = Vec::new();
+        if let Some(ControlValue::Choice(pres)) = draft.values.get("presentation") {
+            match pres.as_str() {
+                "woman" => negative.push("masculine male face".to_owned()),
+                "man" => negative.push("feminine female face".to_owned()),
+                _ => {}
+            }
+        }
+        if matches!(
+            draft.values.get("facial_hair"),
+            Some(ControlValue::Choice(fh)) if fh == "none"
+        ) {
+            for term in [
+                "beard",
+                "braided beard",
+                "mustache",
+                "moustache",
+                "stubble",
+                "goatee",
+                "facial hair",
+            ] {
+                negative.push(term.to_owned());
+            }
+        }
+        negative
+    }
+
     /// The details of `draft` in a prompt's words (the chips: an aura, a scar, jewellery), joined;
     /// none when it has none.
     pub(crate) fn details_text(&self, draft: &LookDraft) -> Option<String> {

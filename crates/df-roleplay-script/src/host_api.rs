@@ -239,6 +239,10 @@ fn install_command_api(
                 let y_percent = clamped_f32(&tbl, "y_percent", 80.0, 0.0, 100.0)?;
                 let scale = clamped_f32(&tbl, "scale", 1.0, 0.1, 3.0)?;
                 let z_index = clamped_u16(&tbl, "z_index", 1, 0, 1000)?;
+                let layer = match optional_string(&tbl, "layer", 16)?.as_deref() {
+                    Some(raw) if raw.eq_ignore_ascii_case("background") => "background".to_owned(),
+                    _ => "foreground".to_owned(),
+                };
 
                 push_command(
                     &cmds,
@@ -253,6 +257,7 @@ fn install_command_api(
                         y_percent,
                         scale,
                         z_index,
+                        layer,
                     },
                 )
             })

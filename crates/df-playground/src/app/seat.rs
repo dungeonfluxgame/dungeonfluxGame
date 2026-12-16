@@ -1202,6 +1202,26 @@ fn draw() {
         {
             let scene = page.machine.room().and_then(|room| room.picture.clone());
             super::pages::draw_build(&page.layer, scene.as_deref())?;
+            if let Some(existing) = page.layer.query_selector(".ph-viewer")? {
+                existing.remove();
+            }
+            if let Some(picture) = page.viewing.as_deref() {
+                let open = lobby_viewer(view, picture).unwrap_or_else(|| {
+                    crate::look::studio::LookViewer {
+                        item: crate::look::studio::ViewItem {
+                            picture: picture.to_owned(),
+                            label: "Hero photo".to_owned(),
+                            buttons: Vec::new(),
+                        },
+                        index: 0,
+                        count: 1,
+                        previous: None,
+                        next: None,
+                        close: LobbyTap::Close.action(),
+                    }
+                });
+                append(&page.layer, &crate::view::look::viewer(&document, &open)?)?;
+            }
             let action = super::pages::build_back_action();
             crate::view::phone::sync_header_back_button(&document, &page.layer, Some(&action))?;
             sync_browser_history_guard(true);
@@ -1427,6 +1447,13 @@ pub(super) fn back() {
     spawn_local(async {
         poll_once().await;
     });
+}
+
+/// Leaves the look studio to take the seat with locked hero `hero`, immediately triggering the
+/// seat and creation poll so the Build screen opens without waiting for a background poll tick.
+pub(super) fn take_seat_hero(hero: u64) {
+    apply(SeatEvent::Back);
+    spawn_local(on_tap(SeatTap::PlayHero(hero)));
 }
 
 /// Returns from the seated lobby or hero build review to the hero picker without leaving the table.
@@ -1672,8 +1699,11 @@ pub async fn say(
         },
     };
     let said = act(action, None).await;
-    // What the table asks next (or that it asks nothing now) shows at once.
-    poll_once().await;
+    // Refresh the seat view in the background so `asked()` clears the composer immediately once
+    // `POST /play/seat/action` is acknowledged instead of leaving sent text in the input.
+    wasm_bindgen_futures::spawn_local(async {
+        poll_once().await;
+    });
     said.map(|_| ()).map_err(seat_error)
 }
 
@@ -1974,6 +2004,17 @@ fn is_document_hidden() -> bool {
         .is_some_and(|document| document.hidden())
 }
 
+fn waiting_for_initial_build() -> bool {
+    super::pages::build_loading()
+        && with_seat(|page| match page.machine.state() {
+            SeatState::Seated {
+                seat,
+                view: Some(view),
+            } => super::pages::may_build(seat, view),
+            _ => false,
+        }) == Some(true)
+}
+
 async fn sync_seat_side_pages() {
     if seat_view().is_some_and(|view| view.story.is_some()) {
         super::pages::poll().await;
@@ -2055,7 +2096,9 @@ async fn watch_seat_grpc() {
                             view.active_battle.is_some(),
                         );
                         apply(SeatEvent::ViewLoaded(Box::new(view)));
-                        if WS_LAST_PAGES_SYNC.get() != Some(fingerprint) {
+                        if WS_LAST_PAGES_SYNC.get() != Some(fingerprint)
+                            || waiting_for_initial_build()
+                        {
                             WS_LAST_PAGES_SYNC.set(Some(fingerprint));
                             sync_seat_side_pages().await;
                         }
@@ -2082,6 +2125,17 @@ async fn watch_seat_grpc() {
 /// live and healthy, slowing fallback polls while `document.hidden == true`, and resyncing
 /// immediately when woken (`visibilitychange` -> visible, `online`, or stream disconnect).
 async fn run() {
+    #[cfg(feature = "studio")]
+    if with_seat(|page| page.code.is_none()).unwrap_or(false)
+        && let Some(code) = super::assets::prefill_dev_room_code().await
+    {
+        with_seat(|page| {
+            if page.code.is_none() {
+                page.code = Some(code);
+            }
+        });
+        draw();
+    }
     spawn_local(watch_seat_grpc());
     let mut failures = 0_u32;
     let mut woken = false;
@@ -2100,12 +2154,15 @@ async fn run() {
             } else {
                 failures.saturating_add(1)
             };
+        } else if waiting_for_initial_build() {
+            super::pages::poll_build().await;
         }
         let poll_kind_after = with_seat(|page| page.machine.poll()).flatten();
+        let build_waiting = waiting_for_initial_build();
         let wait_ms = seat_poll_wait_ms(
             poll_kind_after == Some(SeatPoll::SeatView),
-            WS_SEAT_HEALTHY.get(),
-            is_document_hidden(),
+            WS_SEAT_HEALTHY.get() && !build_waiting,
+            is_document_hidden() && !build_waiting,
             retry_delay_ms(failures),
         );
         woken = wait_or_wake(wait_ms).await;
@@ -2592,11 +2649,19 @@ async fn on_tap(tap: SeatTap) {
                 SeatOutcome::Hero { seat } => Some(seat),
                 _ => None,
             });
-            settle(card.map_err(seat_error), SeatEvent::HeroChosen);
+            if settle(card.map_err(seat_error), SeatEvent::HeroChosen) {
+                WS_LAST_PAGES_SYNC.set(None);
+                poll_once().await;
+                wake();
+            }
         }
         SeatTap::MakeHero => apply(SeatEvent::MakeHero),
         SeatTap::SwitchHero => {
             apply(SeatEvent::SwitchHero);
+            poll_once().await;
+        }
+        SeatTap::EditHero => {
+            super::pages::reopen_build_for_edit().await;
             poll_once().await;
         }
         SeatTap::Act(action) => {

@@ -95,6 +95,8 @@ pub fn play_of(view: &SeatView) -> Option<SeatPlay> {
         // playing out otherwise. Once the day ended the act page says so instead.
         status: if view.ask.is_some() || view.day_end.is_some() {
             Status::Ok
+        } else if view.resolving_action {
+            Status::Reading
         } else if let Some(other) = &view.active_hero {
             Status::WaitingFor {
                 who: other.clone(),
@@ -144,13 +146,21 @@ pub fn play_of(view: &SeatView) -> Option<SeatPlay> {
                 .collect(),
         },
         None => {
-            let (prompt, note) = match (view.day_end.map(DayEnd::player_words), &view.active_hero) {
-                (Some((said, next)), _) => (Some(said.to_owned()), Some(next.to_owned())),
-                (None, Some(other)) => (
+            let (prompt, note) = match (
+                view.day_end.map(DayEnd::player_words),
+                view.resolving_action,
+                &view.active_hero,
+            ) {
+                (Some((said, next)), _, _) => (Some(said.to_owned()), Some(next.to_owned())),
+                (None, true, _) => (
+                    Some("Resolving your action\u{2026}".to_owned()),
+                    Some("Watch the shared screen as the Storyteller responds.".to_owned()),
+                ),
+                (None, false, Some(other)) => (
                     Some(format!("{other}'s turn")),
                     Some("Watch the shared screen — your turn is coming up.".to_owned()),
                 ),
-                (None, None) => (Some("Playing out on the shared screen".to_owned()), None),
+                (None, false, None) => (Some("Playing out on the shared screen".to_owned()), None),
             };
             SeatAct {
                 prompt,

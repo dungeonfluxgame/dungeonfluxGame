@@ -13,9 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::catalog::{HeroBackground, HeroClass};
 use super::choices::{
-    ABILITY_INCREASE, ABILITY_METHOD, BACKGROUND, BACKGROUND_EQUIPMENT, CLASS, CLASS_EQUIPMENT,
-    CLASS_SKILLS, EXPERTISE, INCREASE_ONE, INCREASE_TWO, LANGUAGES, PREPARED, ROGUE_LANGUAGE,
-    SKILLED, SPECIES, SPECIES_SKILL_GROUPS, STANDARD_ARRAY, TWO_AND_ONE, VERSATILE,
+    ABILITY_INCREASE, ABILITY_METHOD, ALIGNMENT, BACKGROUND, BACKGROUND_EQUIPMENT, CLASS,
+    CLASS_EQUIPMENT, CLASS_SKILLS, EXPERTISE, INCREASE_ONE, INCREASE_TWO, LANGUAGES, PREPARED,
+    ROGUE_LANGUAGE, SKILLED, SPECIES, SPECIES_SKILL_GROUPS, STANDARD_ARRAY, TWO_AND_ONE, VERSATILE,
     VERSATILE_SPELL_LIST, build_groups, feat_of, hero_offers, option_id, skill_of,
 };
 use super::derive::derive_hero;
@@ -31,6 +31,68 @@ fn choose<'v, T>(options: &'v [T], pick: &mut dyn FnMut(usize) -> usize) -> Opti
         return None;
     }
     options.get(pick(options.len()) % options.len())
+}
+
+/// Thematic, ability-synergistic SRD 5.2.1 background default for each class so new builds never
+/// land on a mismatched background (such as Soldier / Savage Attacker for a Bard).
+fn recommended_background(class: HeroClass) -> &'static str {
+    match class {
+        HeroClass::Barbarian | HeroClass::Fighter | HeroClass::Paladin => "soldier",
+        HeroClass::Bard | HeroClass::Cleric | HeroClass::Sorcerer | HeroClass::Warlock => "acolyte",
+        HeroClass::Druid | HeroClass::Wizard => "sage",
+        HeroClass::Monk | HeroClass::Ranger | HeroClass::Rogue => "criminal",
+    }
+}
+
+/// Thematic heroic/neutral SRD 5.2.1 alignment default for each class; never defaults a player to
+/// an evil alignment automatically (players may still choose any of the nine SRD alignments).
+fn recommended_alignment(class: HeroClass) -> &'static str {
+    match class {
+        HeroClass::Barbarian | HeroClass::Bard | HeroClass::Sorcerer => "chaotic-good",
+        HeroClass::Cleric | HeroClass::Fighter | HeroClass::Paladin => "lawful-good",
+        HeroClass::Druid | HeroClass::Ranger | HeroClass::Wizard => "neutral-good",
+        HeroClass::Monk => "lawful-neutral",
+        HeroClass::Rogue | HeroClass::Warlock => "chaotic-neutral",
+    }
+}
+
+/// Thematic Human Versatile Origin feat default for each class: casters and skirmishers prefer
+/// Alert (or Skilled if Alert is already granted by background), while martials prefer Savage
+/// Attacker (or Alert if already granted).
+fn recommended_versatile_feat(
+    class: HeroClass,
+    background_feat: Option<OriginFeat>,
+) -> &'static str {
+    match class {
+        HeroClass::Barbarian | HeroClass::Fighter | HeroClass::Paladin => {
+            if background_feat == Some(OriginFeat::SavageAttacker) {
+                "alert"
+            } else {
+                "savage-attacker"
+            }
+        }
+        HeroClass::Bard
+        | HeroClass::Cleric
+        | HeroClass::Druid
+        | HeroClass::Monk
+        | HeroClass::Ranger
+        | HeroClass::Rogue
+        | HeroClass::Sorcerer
+        | HeroClass::Warlock
+        | HeroClass::Wizard => {
+            if background_feat == Some(OriginFeat::Alert) {
+                "skilled"
+            } else {
+                "alert"
+            }
+        }
+    }
+}
+
+fn class_of(built: &BTreeMap<String, String>) -> Option<HeroClass> {
+    built
+        .get(CLASS)
+        .and_then(|id| super::choices::from_option_id(HeroClass::ALL, HeroClass::key, id))
 }
 
 /// A full build for the species and class of `picks` (chosen at random when missing or not
@@ -50,14 +112,23 @@ pub fn surprise_build(
         _ => choose(&ids, pick).cloned(),
     };
     let mut built = BTreeMap::new();
-    let mut set = |slot: &str, value: Option<String>| {
-        if let Some(value) = value {
-            built.insert(slot.to_owned(), value);
-        }
+    if let Some(species) = kept(SPECIES, ids(&offers.species), pick) {
+        built.insert(SPECIES.to_owned(), species);
+    }
+    if let Some(class) = kept(CLASS, ids(&offers.classes), pick) {
+        built.insert(CLASS.to_owned(), class);
+    }
+    let bg_ids = ids(&offers.backgrounds);
+    let background = match picks.get(BACKGROUND) {
+        Some(id) if bg_ids.contains(id) => Some(id.clone()),
+        _ => class_of(&built)
+            .map(|class| recommended_background(class).to_owned())
+            .filter(|id| bg_ids.contains(id))
+            .or_else(|| choose(&bg_ids, pick).cloned()),
     };
-    set(SPECIES, kept(SPECIES, ids(&offers.species), pick));
-    set(CLASS, kept(CLASS, ids(&offers.classes), pick));
-    set(BACKGROUND, kept(BACKGROUND, ids(&offers.backgrounds), pick));
+    if let Some(background) = background {
+        built.insert(BACKGROUND.to_owned(), background);
+    }
     complete(&mut built, &BTreeSet::new(), pick);
     built
 }
@@ -253,10 +324,21 @@ fn complete(
     cleared: &BTreeSet<String>,
     pick: &mut dyn FnMut(usize) -> usize,
 ) {
+    let class = class_of(built);
+    if let Some(class) = class {
+        if !cleared.contains(BACKGROUND) {
+            built
+                .entry(BACKGROUND.to_owned())
+                .or_insert_with(|| recommended_background(class).to_owned());
+        }
+        if !cleared.contains(ALIGNMENT) {
+            built
+                .entry(ALIGNMENT.to_owned())
+                .or_insert_with(|| recommended_alignment(class).to_owned());
+        }
+    }
     // A quick build takes the class's first kit, by the id its file gives it.
-    let first_kit = built
-        .get(CLASS)
-        .and_then(|id| super::choices::from_option_id(HeroClass::ALL, HeroClass::key, id))
+    let first_kit = class
         .and_then(|class| class.kits().first().map(|kit| kit.id))
         .unwrap_or("a");
     for (slot, default) in [
@@ -391,8 +473,17 @@ fn fill_groups(
                 !in_group && !skill_taken && !feat_repeated && !list_repeated
             })
             .collect();
-        let Some(value) = choose(&allowed, pick) else {
-            return;
+        let value = if slot == VERSATILE
+            && let Some(class) = class_of(built)
+            && let preferred = recommended_versatile_feat(class, background_feat.map(|srd| srd.feat))
+            && let Some(found) = allowed.iter().find(|id| id.as_str() == preferred)
+        {
+            found
+        } else {
+            let Some(chosen) = choose(&allowed, pick) else {
+                return;
+            };
+            chosen
         };
         built.insert(slot, value.clone());
     }

@@ -173,6 +173,14 @@ pub enum LookPhase {
     Locked,
 }
 
+/// Optimistic in-flight generation action shown immediately before the HTTP response arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookPendingAction {
+    GeneratingPortrait,
+    RefiningPortrait,
+    LockingLook,
+}
+
 /// The phone's look studio page.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LookPage {
@@ -189,6 +197,8 @@ pub struct LookPage {
     pub notice: Option<String>,
     /// A refine, details reading or lock-in sent and not answered yet.
     pub sending: bool,
+    /// Immediate optimistic stage shown as soon as Generate/Refine/Finalize is tapped.
+    pub pending_action: Option<LookPendingAction>,
     /// The new hero's name as typed, so Start knows whether one is given.
     pub name: String,
     /// A new roll over a kept look: the next picture is a new person from the base pose.
@@ -413,7 +423,7 @@ fn expressions_block(expressions: Option<&ExpressionManifestView>) -> Vec<Block>
     let caption = if complete {
         "Tap any pose to inspect full screen."
     } else {
-        "Renders in the background — you can skip ahead anytime while this finishes."
+        "Generating expressions in background — you can continue"
     };
     let items: Vec<StripItem> = ordered_expression_entries(manifest)
         .into_iter()
@@ -480,30 +490,30 @@ fn comparing_buttons(studio: &LookStudioView, fresh: u64, free: bool) -> Vec<But
     if studio.kept.is_none() {
         vec![
             button(
-                "Edit this image",
+                "Use This Look",
                 ButtonKind::Primary,
+                free.then_some(&LookTap::KeepAndLock(fresh)),
+            ),
+            button(
+                "Refine Look",
+                ButtonKind::Secondary,
                 free.then_some(&LookTap::Keep(fresh)),
             ),
             button(
-                "Try again",
+                "Try Again",
                 ButtonKind::Secondary,
                 free.then_some(&LookTap::KeepOld(fresh)),
-            ),
-            button(
-                "Lock in",
-                ButtonKind::Secondary,
-                free.then_some(&LookTap::KeepAndLock(fresh)),
             ),
         ]
     } else {
         vec![
             button(
-                "Keep it",
+                "Use New Look",
                 ButtonKind::Primary,
                 free.then_some(&LookTap::Keep(fresh)),
             ),
             button(
-                "Keep the old one",
+                "Keep Previous",
                 ButtonKind::Secondary,
                 free.then_some(&LookTap::KeepOld(fresh)),
             ),
@@ -582,8 +592,14 @@ fn control_block(draft: &LookDraft, control: &LookControl) -> Block {
 /// actions housed in the collapsible drawer above the dock.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LookScreen {
+    /// Current step in the 4-step character creation flow (`1` = Concept, `2` = Look).
+    pub step: u8,
     pub heading: String,
+    /// When in portrait edit mode, keeps the current portrait preview pinned above the editor.
+    pub pinned_portrait: Option<String>,
     pub blocks: Vec<Block>,
+    /// Inline error/warning banner shown directly above the fixed bottom action bar.
+    pub dock_notice: Option<String>,
     /// Primary buttons always visible in the compact bottom bar.
     pub buttons: Vec<ButtonSpec>,
     /// Secondary actions revealed when the dock's actions drawer is toggled open.
@@ -779,7 +795,6 @@ impl LookPage {
             tall: false,
             id: Some(NAME_FIELD_ID.to_owned()),
         }];
-        blocks.extend(self.notice_block());
         blocks.extend([
             Block::Caption {
                 text: "Species".to_owned(),
@@ -807,21 +822,16 @@ impl LookPage {
         );
         start.reason = missing;
         LookScreen {
+            step: 1,
             viewer: None,
             heading: "A new hero".to_owned(),
+            pinned_portrait: None,
             blocks,
+            dock_notice: self.notice.clone(),
             buttons: vec![start],
             drawer_buttons: Vec::new(),
             drawer_open: false,
         }
-    }
-
-    /// The host's last refusal, or why an ask failed, as a warning.
-    fn notice_block(&self) -> Option<Block> {
-        self.notice.as_ref().map(|text| Block::Notice {
-            tone: PillTone::Warn,
-            text: text.clone(),
-        })
     }
 
     /// The stage, or the new version beside the kept one.
@@ -852,8 +862,27 @@ impl LookPage {
         }
         let failed =
             newest(studio).is_some_and(|fresh| matches!(fresh.state, VersionState::Failed { .. }));
-        let (state, caption) = match phase {
-            LookPhase::Refining(_) => (StageState::Generating, "Making your look..."),
+        let (state, caption) = match (self.pending_action, phase) {
+            (Some(LookPendingAction::GeneratingPortrait), _) => (
+                StageState::Generating,
+                "Crafting your portrait… (~25–45s)",
+            ),
+            (Some(LookPendingAction::RefiningPortrait), _) => (
+                StageState::Generating,
+                "Refining your portrait… (~20–40s)",
+            ),
+            (Some(LookPendingAction::LockingLook), _) => (
+                StageState::Generating,
+                "Building turnaround reference sheet… (~20–35s)",
+            ),
+            (_, LookPhase::Refining(_)) if kept.is_none() => (
+                StageState::Generating,
+                "Crafting your portrait… (~25–45s)",
+            ),
+            (_, LookPhase::Refining(_)) => (
+                StageState::Generating,
+                "Refining your portrait… (~20–40s)",
+            ),
             _ if failed => (
                 StageState::Failed,
                 "That picture could not be made; your look is as it was.",
@@ -864,7 +893,7 @@ impl LookPage {
             ),
             _ if self.fresh => (
                 StageState::Ready,
-                "A new roll: Generate makes a new person.",
+                "A new roll: Generate Portrait makes a new person.",
             ),
             _ => (StageState::Ready, ""),
         };
@@ -934,10 +963,26 @@ impl LookPage {
             });
         }
         blocks.extend(no_picture_block(studio));
-        blocks.extend(self.notice_block());
         blocks.push(self.stage(studio, phase));
         blocks.extend(Self::strip(studio));
-        if !matches!(phase, LookPhase::Refining(_) | LookPhase::Comparing(_)) {
+        let optimistic_generating = matches!(
+            self.pending_action,
+            Some(
+                LookPendingAction::GeneratingPortrait
+                    | LookPendingAction::RefiningPortrait
+                    | LookPendingAction::LockingLook
+            )
+        );
+        let editing_existing = !optimistic_generating
+            && !matches!(phase, LookPhase::Refining(_) | LookPhase::Comparing(_))
+            && studio.kept.is_some()
+            && !self.fresh;
+        let pinned_portrait = editing_existing
+            .then(|| version(studio, studio.kept).and_then(|kept| kept.picture.clone()))
+            .flatten();
+        if !optimistic_generating
+            && !matches!(phase, LookPhase::Refining(_) | LookPhase::Comparing(_))
+        {
             let anew = studio.kept.is_none() || self.fresh;
             if anew {
                 blocks.push(Block::Field {
@@ -951,7 +996,7 @@ impl LookPage {
                     message: Some(
                         concat!(
                             "Type anything you want — face, clothing, vibe, scars, accessories. ",
-                            "Sent directly when you tap See my hero. ",
+                            "Sent directly when you tap Generate Portrait. ",
                             "(Optional: tap Auto-fill traits below to also update the chips.)"
                         )
                         .to_owned(),
@@ -985,7 +1030,7 @@ impl LookPage {
                     placeholder: "Give them a braided beard, warmer smile, weathered cloak..."
                         .to_owned(),
                     message: Some(
-                        "Edits your current portrait directly when you tap Preview.".to_owned(),
+                        "Edits your current portrait directly when you tap Refine Look.".to_owned(),
                     ),
                     tall: true,
                     id: Some(REFINE_PROMPT_FIELD_ID.to_owned()),
@@ -1005,10 +1050,30 @@ impl LookPage {
             }
         }
         let free = !self.sending;
-        let (buttons, drawer_buttons) = match phase {
-            LookPhase::Comparing(fresh) => (comparing_buttons(studio, fresh, free), Vec::new()),
-            LookPhase::Refining(_) => (
-                vec![button("Making your look...", ButtonKind::Primary, None)],
+        let (buttons, drawer_buttons) = match (self.pending_action, phase) {
+            (Some(LookPendingAction::GeneratingPortrait), _) => (
+                vec![button("Crafting portrait…", ButtonKind::Primary, None)],
+                Vec::new(),
+            ),
+            (Some(LookPendingAction::RefiningPortrait), _) => (
+                vec![button("Refining portrait…", ButtonKind::Primary, None)],
+                Vec::new(),
+            ),
+            (Some(LookPendingAction::LockingLook), _) => (
+                vec![button("Finalizing look…", ButtonKind::Primary, None)],
+                Vec::new(),
+            ),
+            (_, LookPhase::Comparing(fresh)) => (comparing_buttons(studio, fresh, free), Vec::new()),
+            (_, LookPhase::Refining(_)) => (
+                vec![button(
+                    if studio.kept.is_none() {
+                        "Crafting portrait…"
+                    } else {
+                        "Refining portrait…"
+                    },
+                    ButtonKind::Primary,
+                    None,
+                )],
                 Vec::new(),
             ),
             _ => {
@@ -1016,20 +1081,38 @@ impl LookPage {
                 let failed = newest(studio)
                     .is_some_and(|fresh| matches!(fresh.state, VersionState::Failed { .. }));
                 let lockable = studio.kept.is_some() || studio.no_picture.is_some() || failed;
-                let mut lock = button(
-                    "Save look",
-                    ButtonKind::Secondary,
+                let mut use_look = button(
+                    "Use This Look",
+                    if anew {
+                        ButtonKind::Secondary
+                    } else {
+                        ButtonKind::Primary
+                    },
                     (free && lockable).then_some(&LookTap::LockIn),
                 );
-                lock.reason = (!lockable).then(|| "Keep a picture of your hero first.".to_owned());
-                let mut see = button(
-                    if anew { "Generate" } else { "Preview" },
-                    ButtonKind::Primary,
+                use_look.reason =
+                    (!lockable).then(|| "Generate a portrait of your hero first.".to_owned());
+                let mut refine_btn = button(
+                    if anew {
+                        "Generate Portrait"
+                    } else {
+                        "Refine Look"
+                    },
+                    if anew {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Secondary
+                    },
                     (free && studio.no_picture.is_none()).then_some(&LookTap::Refine),
                 );
-                see.reason = studio.no_picture.map(no_picture_reason);
+                refine_btn.reason = studio.no_picture.map(no_picture_reason);
+                let primary_bar = if anew {
+                    vec![refine_btn, use_look]
+                } else {
+                    vec![use_look, refine_btn]
+                };
                 (
-                    vec![see, lock],
+                    primary_bar,
                     vec![button(
                         if studio.kept.is_none() {
                             "Roll a hero"
@@ -1044,9 +1127,12 @@ impl LookPage {
         };
         let drawer_open = !drawer_buttons.is_empty() && self.actions_open;
         LookScreen {
+            step: 2,
             viewer: None,
             heading: "Your look".to_owned(),
+            pinned_portrait,
             blocks,
+            dock_notice: self.notice.clone(),
             buttons,
             drawer_buttons,
             drawer_open,
@@ -1066,10 +1152,12 @@ impl LookPage {
                 },
                 true,
             ),
-            Some(LockState::Sheet { portrait }) => {
-                (portrait.clone(), "Locking in your hero...", false)
-            }
-            _ => (None, "Making your portrait...", false),
+            Some(LockState::Sheet { portrait }) => (
+                portrait.clone(),
+                "Building turnaround reference sheet… (~20–35s)",
+                false,
+            ),
+            _ => (None, "Crafting your portrait… (~25–45s)", false),
         };
         let sheet = match studio.lock.as_ref().map(|lock| &lock.state) {
             Some(LockState::Locked {
@@ -1096,8 +1184,10 @@ impl LookPage {
             .collect(),
         });
         LookScreen {
+            step: 2,
             viewer: None,
             heading: "Your hero".to_owned(),
+            pinned_portrait: None,
             blocks: [Block::Stage {
                 action: picture
                     .clone()
@@ -1119,11 +1209,11 @@ impl LookPage {
             .chain(pair)
             .chain(model_block(studio, !self.sending))
             .chain(expressions_block(self.expressions.as_ref()))
-            .chain(self.notice_block())
             .collect(),
+            dock_notice: self.notice.clone(),
             buttons: match studio.lock.as_ref() {
                 Some(lock) if ready => vec![button(
-                    "Take my seat",
+                    "Continue to Build",
                     ButtonKind::Primary,
                     Some(&LookTap::TakeSeat(lock.hero)),
                 )],
@@ -1254,18 +1344,18 @@ impl LookPage {
                 _,
             ) => self.studio_screen(studio, controls, phase),
             _ => LookScreen {
+                step: 2,
                 viewer: None,
                 heading: "Your look".to_owned(),
+                pinned_portrait: None,
                 blocks: vec![Block::Stage {
                     picture: None,
                     state: StageState::Generating,
-                    caption: "Opening the look studio...".to_owned(),
+                    caption: "Opening the look studio…".to_owned(),
                     action: None,
                     words: None,
-                }]
-                .into_iter()
-                .chain(self.notice_block())
-                .collect(),
+                }],
+                dock_notice: self.notice.clone(),
                 buttons: Vec::new(),
                 drawer_buttons: Vec::new(),
                 drawer_open: false,

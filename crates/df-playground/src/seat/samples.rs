@@ -109,6 +109,7 @@ fn seated_view(ready: bool) -> SeatView {
         ],
         ask: None,
         active_hero: None,
+        resolving_action: false,
         story: None,
         day_end: None,
         start_problem: None,

@@ -66,7 +66,7 @@ async fn a_tapped_check_is_judged_as_the_narrators_intent_and_rolled_by_the_host
 }
 
 #[tokio::test]
-async fn a_check_that_does_not_fit_the_scene_is_answered_as_not_called() {
+async fn a_check_that_does_not_fit_the_scene_is_answered_with_actionable_intent_guidance() {
     let table = table(vec![narrator(trivial_answer(), "intent_unsuitable")]).await;
     let routes = routes_over(&table, dice_showing(&[]));
     let clock = VirtualClock::over(table.app());
@@ -76,18 +76,71 @@ async fn a_check_that_does_not_fit_the_scene_is_answered_as_not_called() {
         },
         about: None,
     };
-    let rolled = roll_for_seat(&routes, &clock, (3, sheet()), &save)
+    let refused = roll_for_seat(&routes, &clock, (3, sheet()), &save)
         .await
-        .expect("the judge answers");
-    assert_eq!(
-        rolled,
-        SeatRolled::NotCalled {
-            reason: "intent_unsuitable".to_owned()
-        }
+        .expect_err("unsuitable manual roll returns actionable intent guidance");
+    assert!(
+        matches!(
+            refused,
+            CheckRouteError::BadRequest {
+                cause: CheckError::SeatRollNeedsIntent { ref check, .. },
+            } if check == "Constitution saving throw"
+        ),
+        "unexpected refusal: {refused:?}"
+    );
+    let message = refused.to_string();
+    assert!(
+        message.contains("Say what you're trying to learn or do in Act first"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Constitution saving throw"),
+        "{message}"
     );
     assert_eq!(
         table.lines_starting_with("SEAT roll_skipped"),
         ["SEAT roll_skipped seat=3 check=save:con reason=intent_unsuitable"]
+    );
+}
+
+#[tokio::test]
+async fn a_self_contained_inspection_check_executes_even_if_judge_says_intent_unsuitable() {
+    let table = table(vec![
+        narrator(trivial_answer(), "intent_unsuitable"),
+        line_answer("The room is quiet.", "A loose stone catches your eye."),
+        line_answer("The room is quiet.", "A loose stone catches your eye."),
+        narrator(trivial_answer(), "already_checked"),
+    ])
+    .await;
+    let routes = routes_over(&table, dice_showing(&[16]));
+    let clock = VirtualClock::over(table.app());
+    let investigation = SeatRoll {
+        check: SeatCheck::Skill {
+            skill: "investigation".to_owned(),
+        },
+        about: None,
+    };
+    let rolled = roll_for_seat(&routes, &clock, (3, sheet()), &investigation)
+        .await
+        .expect("self-contained inspection check rolls cleanly");
+    assert_eq!(
+        rolled,
+        SeatRolled::Rolled {
+            roll: 16,
+            modifier: 0,
+            total: 16,
+            dc: Some(15),
+            outcome: Some(RollOutcome::Success),
+        }
+    );
+    let again = roll_for_seat(&routes, &clock, (3, sheet()), &investigation)
+        .await
+        .expect("repeat check respects already_checked");
+    assert_eq!(
+        again,
+        SeatRolled::NotCalled {
+            reason: "already_checked".to_owned(),
+        }
     );
 }
 

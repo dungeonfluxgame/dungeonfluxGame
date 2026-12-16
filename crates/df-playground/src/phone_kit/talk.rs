@@ -64,15 +64,21 @@ pub struct TalkPanel {
     /// interactive.
     #[serde(default)]
     pub room_action: Option<String>,
+    /// The display name of an explicitly addressed recipient who has left the scene; when set,
+    /// the Talk panel must not highlight Everyone as addressed.
+    #[serde(skip)]
+    pub departed_recipient: Option<String>,
     pub thread: Vec<ThreadLine>,
 }
 
 impl TalkPanel {
     /// Who the hero is speaking to, in words.
     pub fn addressing_text(&self) -> String {
-        match &self.addressing {
-            Some(name) => format!("Speaking to {name}"),
-            None => "Speaking to the room".to_owned(),
+        match (&self.addressing, &self.departed_recipient) {
+            (Some(name), _) => format!("Speaking to {name}"),
+            (None, Some(name)) if !name.is_empty() => format!("{name} has left"),
+            (None, Some(_)) => "Recipient has left".to_owned(),
+            (None, None) => "Speaking to the room".to_owned(),
         }
     }
 
@@ -88,7 +94,9 @@ impl TalkPanel {
 
     /// Whether the whole room (no specific person) is addressed.
     pub fn is_room_addressed(&self) -> bool {
-        self.addressing.is_none() && !self.cast.iter().any(|member| member.selected)
+        self.addressing.is_none()
+            && self.departed_recipient.is_none()
+            && !self.cast.iter().any(|member| member.selected)
     }
 
     /// The thread as turns: neighbouring lines of one speaker are one turn.

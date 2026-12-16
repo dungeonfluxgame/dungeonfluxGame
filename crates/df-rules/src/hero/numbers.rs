@@ -675,9 +675,8 @@ fn feat_marks(feats: &[(OriginFeat, String)]) -> Vec<DesignMark> {
         .iter()
         .filter_map(|(feat, named)| {
             let note = match feat {
-                OriginFeat::Alert => "Initiative Swap is not in play yet",
                 OriginFeat::SavageAttacker => "its damage reroll is not in play yet",
-                OriginFeat::MagicInitiate | OriginFeat::Skilled => return None,
+                OriginFeat::Alert | OriginFeat::MagicInitiate | OriginFeat::Skilled => return None,
             };
             Some(mark(
                 feat.title(),

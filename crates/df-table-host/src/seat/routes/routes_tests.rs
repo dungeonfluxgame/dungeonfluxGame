@@ -527,10 +527,8 @@ async fn travel_action_validates_atlas_fog_of_war_and_submits_structured_line() 
     match entry {
         InboxEntry::Line(line) => {
             assert_eq!(line.kind, SayKind::Answer);
-            assert_eq!(
-                line.text,
-                "Travel to Wayfarer's Rest [place_id=wayfarers_rest]"
-            );
+            assert_eq!(line.text, "Travel to Wayfarer's Rest");
+            assert_eq!(line.travel_place_id.as_deref(), Some("wayfarers_rest"));
             assert_eq!(line.to, None);
         }
         other => panic!("expected inbox line, got {other:?}"),
@@ -560,10 +558,8 @@ async fn travel_action_validates_atlas_fog_of_war_and_submits_structured_line() 
     match talk_entry {
         InboxEntry::Line(line) => {
             assert_eq!(line.kind, SayKind::Talk);
-            assert_eq!(
-                line.text,
-                "Travel to Wayfarer's Rest [place_id=wayfarers_rest]"
-            );
+            assert_eq!(line.text, "Travel to Wayfarer's Rest");
+            assert_eq!(line.travel_place_id.as_deref(), Some("wayfarers_rest"));
         }
         other => panic!("expected inbox line, got {other:?}"),
     }

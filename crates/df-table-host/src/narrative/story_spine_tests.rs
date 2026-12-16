@@ -155,6 +155,7 @@ fn sample_loop_state() -> DmLoopState {
         hero_visual_conditions: BTreeMap::new(),
         npc_visual_conditions: BTreeMap::new(),
         npc_voice_aliases: BTreeMap::new(),
+        active_timed_spells: Vec::new(),
     }
 }
 
@@ -477,6 +478,7 @@ fn epistemic_firewall_keeps_dm_bible_out_of_npc_facts_while_sharing_clock_and_np
         kind: "talk",
         text: "Orrin, are you alright?".to_owned(),
         target: Some("Orrin Pike".to_owned()),
+        travel_place_id: None,
     };
     let turn_facts = build_turn_facts_with_spine(
         &loop_state,
@@ -511,6 +513,7 @@ fn epistemic_firewall_keeps_dm_bible_out_of_npc_facts_while_sharing_clock_and_np
         emotion_shift: None,
         npc_knows: vec!["I am a potter.".to_owned()],
         addressed_npc: None,
+        private_to_acting_hero: false,
     };
     let (npc_facts, _) = build_npc_epistemic_facts_with_spine(
         &NpcEpistemicContext {

@@ -118,6 +118,7 @@ pub fn apply_controls(reply: ControlsReply) -> ControlsUpdate {
         with_app_mut(|app| {
             app.dev_host = None;
             app.dev_speech = None;
+            app.room_code = None;
         });
         super::seat::host_restarted();
     }
@@ -253,6 +254,8 @@ async fn apply_frame(frame: Frame) {
 
 const GRPC_PATH: &str = "/playground/grpc";
 const PLAYGROUND_RPC_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+/// Consecutive frame poll failures before the TV shows its floating reconnect pill.
+const TV_DISCONNECT_FAILURE_THRESHOLD: u32 = 2;
 
 fn grpc_url() -> Option<String> {
     let window = web_sys::window()?;
@@ -317,7 +320,13 @@ async fn follow_frames() {
                     if let Ok(text) = std::str::from_utf8(&event.frame_json)
                         && let Ok(FrameReply::Frame(frame)) = parse_frame_reply(text)
                     {
-                        with_app_mut(|app| app.failures = 0);
+                        let cleared_tv_pill = with_app_mut(|app| {
+                            app.failures = 0;
+                            std::mem::replace(&mut app.tv_disconnected, false)
+                        });
+                        if cleared_tv_pill {
+                            super::page::sync_tv_disconnect_pill();
+                        }
                         apply_frame(*frame).await;
                     }
                 }
@@ -338,14 +347,26 @@ async fn follow_frames() {
             });
         match answer {
             Ok(FrameReply::Frame(frame)) => {
-                with_app_mut(|app| app.failures = 0);
+                let cleared_tv_pill = with_app_mut(|app| {
+                    app.failures = 0;
+                    std::mem::replace(&mut app.tv_disconnected, false)
+                });
+                if cleared_tv_pill {
+                    super::page::sync_tv_disconnect_pill();
+                }
                 apply_frame(*frame).await;
             }
             Ok(FrameReply::NoChange) => {
-                let was_down = with_app_mut(|app| {
+                let (was_down, cleared_tv_pill) = with_app_mut(|app| {
                     app.failures = 0;
-                    app.connection_problem.take().is_some()
+                    (
+                        app.connection_problem.take().is_some(),
+                        std::mem::replace(&mut app.tv_disconnected, false),
+                    )
                 });
+                if cleared_tv_pill {
+                    super::page::sync_tv_disconnect_pill();
+                }
                 if was_down {
                     render();
                     wake();
@@ -353,12 +374,20 @@ async fn follow_frames() {
                 }
             }
             Err(error) => {
-                let failures = with_app_mut(|app| {
+                let (failures, showed_tv_pill) = with_app_mut(|app| {
                     app.failures = app.failures.saturating_add(1);
-                    app.failures
+                    let newly_disconnected =
+                        app.failures >= TV_DISCONNECT_FAILURE_THRESHOLD && !app.tv_disconnected;
+                    if newly_disconnected {
+                        app.tv_disconnected = true;
+                    }
+                    (app.failures, newly_disconnected)
                 });
                 let first_failure = with_app(|app| app.connection_problem.is_none());
                 set_problem(error);
+                if showed_tv_pill {
+                    super::page::sync_tv_disconnect_pill();
+                }
                 if first_failure {
                     voice::on_host_lost();
                     render();
