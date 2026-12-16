@@ -2,8 +2,9 @@
 //! the overlays on the screen and the sound. Each control only names the action a click or a
 //! change on it asks for; `events` turns that into a change sent to the host.
 //!
-//! Controls come in groups that never break inside, and three kinds look different: a choice of
-//! one (a segment of options), an on/off switch, and a one-shot action.
+//! Controls come in groups that never break inside, laid out in two tiers (see [`toolbar`]), and
+//! three kinds look different: a choice of one (a segment of options), an on/off switch, and a
+//! one-shot action.
 
 use std::cell::Cell;
 
@@ -579,20 +580,27 @@ fn plate_timer(document: &Document, app: &App) -> Result<Element, JsValue> {
     group(document, "Plate", &[timer])
 }
 
+/// The toolbar in two tiers: the deck steers the show (scenario, view, stage, runtime) and the
+/// rail under it watches and tunes it (simulate, overlays, sound, speech, plate). The last group
+/// of each tier keeps to its right edge.
 pub fn toolbar(document: &Document, app: &App) -> Result<Element, JsValue> {
     let bar = element(document, "header", "studio-bar")?;
+    let deck = element(document, "div", "studio-tier studio-tier-primary")?;
     append(
-        &bar,
+        &deck,
         &text_element(document, "h1", "studio-title", "Playground")?,
     )?;
-    append(&bar, &scenario_field(document, app)?)?;
-    append(&bar, &view_segment(document, app)?)?;
-    append(&bar, &stage_group(document, app)?)?;
-    append(&bar, &simulate_group(document, app)?)?;
-    append(&bar, &overlay_switches(document, app)?)?;
-    append(&bar, &sound_control(document, app)?)?;
-    append(&bar, &speech_switches(document, app)?)?;
-    append(&bar, &runtime_group(document)?)?;
-    append(&bar, &plate_timer(document, app)?)?;
+    append(&deck, &scenario_field(document, app)?)?;
+    append(&deck, &view_segment(document, app)?)?;
+    append(&deck, &stage_group(document, app)?)?;
+    append(&deck, &runtime_group(document)?)?;
+    let rail = element(document, "div", "studio-tier studio-tier-secondary")?;
+    append(&rail, &simulate_group(document, app)?)?;
+    append(&rail, &overlay_switches(document, app)?)?;
+    append(&rail, &sound_control(document, app)?)?;
+    append(&rail, &speech_switches(document, app)?)?;
+    append(&rail, &plate_timer(document, app)?)?;
+    append(&bar, &deck)?;
+    append(&bar, &rail)?;
     Ok(bar)
 }

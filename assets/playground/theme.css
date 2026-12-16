@@ -17,14 +17,48 @@
   --studio-space-3: 12px;
   --studio-space-4: 16px;
   --studio-space-5: 24px;
-  --studio-control-h: 32px;
+  --studio-control-h: 30px;
+  --studio-control-h-sm: 28px;
   --studio-radius: 6px;
+  --studio-radius-sm: 4px;
   --studio-edge: #51696e;
-  --studio-text: 14px;
-  --studio-text-label: 11px;
-  --studio-text-title: 18px;
+  --studio-text: 13px;
+  --studio-text-label: 12px;
+  --studio-text-plate: 14px;
+  --studio-text-plate-lg: 15px;
+  --studio-text-title: 20px;
   /* The toolbar, the scenario strip and the gutters, for the height cap of the screen alone. */
-  --studio-chrome-h: 140px;
+  --studio-chrome-h: 160px;
+  /* The studio console: deck, rail and wells, brass hairlines, keys and indicator lamps. */
+  --studio-deck: #0c1822;
+  --studio-rail: #08121a;
+  --studio-well: #060d14;
+  --studio-hairline: #c6a36b2b;
+  --studio-hairline-strong: #c6a36b55;
+  --studio-hairline-hover: #c6a36bb3;
+  --studio-plate-ink: #c2a574;
+  --studio-dim-ink: #8b9a9b;
+  --studio-focus: #f1d9a0;
+  --studio-hover-wash: #f2e8d50d;
+  --studio-lit-wash: #c6a36b14;
+  --studio-key-lit: linear-gradient(180deg, #ecd29c, #c6a36b 58%, #ad8a54);
+  --studio-key-dim: #34474c;
+  --studio-action-fill: linear-gradient(180deg, #1d3a44, #142c35);
+  --studio-lamp: 8px;
+  --studio-lamp-off: #16242b;
+  --studio-lamp-off-rim: inset 0 0 0 1px #4a5f64, inset 0 1px 2px #000;
+  --studio-lamp-on: #6fe3b8;
+  --studio-lamp-glow: 0 0 0 1px #2fbf8f, 0 0 6px #2fe0b0a6;
+  --studio-lamp-alarm-glow: 0 0 0 1px #8f2a2d, 0 0 6px #e0675aa6;
+  --studio-shadow-deck: 0 1px 0 #c6a36b1f, 0 10px 22px #02060ab3;
+  --studio-shadow-well: inset 0 1px 2px #000000b3;
+  --studio-shadow-key: inset 0 1px 0 #fff3d240, 0 1px 1px #00000080;
+  --studio-drawer-fill: linear-gradient(180deg, #0a1620, #070f17);
+  --studio-shadow-drawer: inset 0 1px 0 #c6a36b1f, 0 14px 28px #02060acc;
+  --studio-drawer-max-h: min(62vh, 680px);
+  --studio-strip-min: 260px;
+  /* The bezel around the shared screen in the studio. */
+  --studio-bezel-shadow: 0 0 0 5px #04090e, 0 0 0 6px #c6a36b40, 0 18px 40px #000000b3;
 
   /* Concept tokens (2026-11-02): sampled from assets/concept-art with Pillow, documented in
      planning/client-presentation.md. Every size is in cqw, so the screen scales like a television.
@@ -288,41 +322,73 @@ body {
 }
 :focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
 
-/* The testing studio: the toolbar, the scenario strip and the stage around the devices. Its
-   classes start with `studio-` so they never meet the classes of what the devices draw. */
+/* The testing studio: a director's console in two tiers. The deck (scenario, view, stage, runtime)
+   steers the show; the rail under it (simulate, overlays, sound, speech, plate) watches and tunes
+   it. Groups are separated by brass hairlines and named by a small italic plate; every on/off
+   control carries one indicator lamp. Its classes start with `studio-` so they never meet the
+   classes of what the devices draw. */
 .studio-bar {
   position: sticky;
   top: 0;
   z-index: var(--z-tv-modal);
   display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--studio-hairline-strong);
+  background: var(--studio-deck);
+  box-shadow: var(--studio-shadow-deck);
+  font-size: var(--studio-text);
+}
+/* One tier of the console. Its groups flow and wrap only between groups; the last group of a tier
+   (Runtime on the deck, Plate on the rail) keeps to the right edge. */
+.studio-tier {
+  display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--studio-space-3) var(--studio-space-4);
+  align-items: center;
+  gap: var(--studio-space-2) 0;
   padding: var(--studio-space-2) var(--studio-space-5);
-  border-bottom: 1px solid var(--line);
-  background: var(--ink);
+}
+.studio-tier-secondary {
+  padding-block: var(--studio-space-1);
+  border-top: 1px solid var(--studio-hairline);
+  background: var(--studio-rail);
+}
+/* The rail's controls stand a little lower than the deck's, so the deck reads first. */
+.studio-tier-secondary :is(select, .studio-segment, .studio-switch, .studio-action, .studio-state, .studio-volume) {
+  height: var(--studio-control-h-sm);
+}
+.studio-tier > .studio-group:last-child {
+  margin-left: auto;
 }
 .studio-title {
-  margin: 0;
+  margin: 0 var(--studio-space-5) 0 0;
   font: 400 var(--studio-text-title)/var(--studio-control-h) var(--serif);
-  color: var(--brass);
+  color: var(--ui-brass-hi);
+  letter-spacing: .01em;
   white-space: nowrap;
+  text-shadow: 0 1px 0 #000;
 }
-/* A group never breaks inside, so the rows of the toolbar break only between groups. */
+/* A group: its italic plate, then its controls on one line, a hairline before it. */
 .studio-group {
   display: flex;
   flex: 0 0 auto;
-  flex-direction: column;
-  gap: var(--studio-space-1);
+  align-items: center;
+  gap: 10px;
   min-width: 0;
+  padding: 0 var(--studio-space-3);
+  border-left: 1px solid var(--studio-hairline);
+}
+.studio-title + .studio-group,
+.studio-tier-secondary > .studio-group:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+.studio-tier > .studio-group:last-child {
+  padding-right: 0;
 }
 .studio-label {
-  color: var(--muted);
-  font-size: var(--studio-text-label);
-  font-weight: 600;
-  line-height: 1.4;
-  letter-spacing: .08em;
-  text-transform: uppercase;
+  color: var(--studio-plate-ink);
+  font: italic 400 var(--studio-text-plate)/1.2 var(--serif);
+  white-space: nowrap;
 }
 .studio-controls {
   display: flex;
@@ -337,7 +403,13 @@ body {
 }
 .studio-sublabel {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--studio-text-label);
+  white-space: nowrap;
+}
+/* A field after another control in the same group stands a little apart, so its label reads as
+   the start of a new control. */
+.studio-controls > * + .studio-field {
+  margin-left: var(--studio-space-2);
 }
 .studio-bar select,
 .studio-option,
@@ -349,25 +421,32 @@ body {
   font-size: var(--studio-text);
 }
 .studio-bar select {
-  max-width: 240px;
+  max-width: 220px;
   padding: 0 var(--studio-space-2);
   border: 1px solid var(--studio-edge);
   border-radius: var(--studio-radius);
   color: var(--ivory);
-  background: var(--panel);
+  background: var(--studio-well);
+  cursor: pointer;
 }
 /* A menu away from its default (a status other than the scenario's own) shows it is overridden. */
 .studio-bar select[data-modified] {
   border-color: var(--brass);
   color: var(--ui-brass-hi);
+  box-shadow: inset 2px 0 0 var(--brass);
 }
 .studio-bar select:hover,
 .studio-switch:hover,
 .studio-action:hover,
 .studio-segment:hover {
-  border-color: var(--brass);
+  border-color: var(--studio-hairline-hover);
 }
-/* A choice of one: the chosen option is filled with brass. */
+.studio-bar :focus-visible,
+.studio-toggles-drawer :focus-visible {
+  outline: 2px solid var(--studio-focus);
+  outline-offset: 2px;
+}
+/* A choice of one: a recessed track whose chosen option is a raised brass key. */
 .studio-segment {
   display: inline-flex;
   height: var(--studio-control-h);
@@ -375,102 +454,132 @@ body {
   gap: 2px;
   border: 1px solid var(--studio-edge);
   border-radius: var(--studio-radius);
+  background: var(--studio-well);
+  box-shadow: var(--studio-shadow-well);
 }
 .studio-option {
   height: 100%;
-  padding: 0 10px;
+  padding: 0 var(--studio-space-3);
   border: 0;
-  border-radius: calc(var(--studio-radius) - 2px);
+  border-radius: var(--studio-radius-sm);
   color: var(--muted);
   background: transparent;
   cursor: pointer;
+  white-space: nowrap;
 }
 .studio-option:hover {
   color: var(--ivory);
+  background: var(--studio-hover-wash);
 }
 .studio-option[aria-pressed="true"] {
-  color: var(--ink);
-  background: var(--brass);
+  color: var(--ph-primary-ink);
+  background: var(--studio-key-lit);
+  box-shadow: var(--studio-shadow-key);
   font-weight: 600;
 }
 .studio-option:focus-visible {
   position: relative;
   z-index: var(--z-local-base);
+  outline-offset: 1px;
 }
 /* Resolution segment when 16:9 lock is off: dimmed while staying clickable to engage 16:9. */
 .studio-segment[data-inactive="true"] {
-  opacity: 0.55;
   border-style: dashed;
+  background: transparent;
+  box-shadow: none;
 }
 .studio-option[data-inactive="true"] {
-  opacity: 0.65;
+  opacity: .6;
 }
 .studio-option[data-inactive="true"][aria-pressed="true"] {
   color: var(--ivory);
-  background: var(--studio-edge);
+  background: var(--studio-key-dim);
+  box-shadow: none;
 }
-/* An on/off switch: a hollow dot when off, a lit dot when on. */
+.studio-segment[data-inactive="true"]:hover .studio-option[data-inactive="true"] {
+  opacity: .85;
+}
+/* An on/off switch: a dark lamp when off, a lit green lamp when on. */
 .studio-switch {
   display: inline-flex;
   align-items: center;
   gap: var(--studio-space-2);
-  padding: 0 10px;
+  padding: 0 var(--studio-space-3) 0 10px;
   border: 1px solid var(--studio-edge);
   border-radius: var(--studio-radius);
   color: var(--muted);
   background: transparent;
   cursor: pointer;
+  white-space: nowrap;
 }
 .studio-switch::before,
-.studio-state::before {
+.studio-state::before,
+.studio-lua-status::before,
+.studio-toggle-item::before {
   content: "";
   flex: 0 0 auto;
-  width: 8px;
-  height: 8px;
+  width: var(--studio-lamp);
+  height: var(--studio-lamp);
   border-radius: 50%;
-  box-shadow: inset 0 0 0 1px var(--studio-edge);
+  background: var(--studio-lamp-off);
+  box-shadow: var(--studio-lamp-off-rim);
 }
 .studio-switch[aria-pressed="true"] {
-  border-color: var(--brass);
+  border-color: var(--studio-hairline-hover);
   color: var(--ivory);
+  background: var(--studio-lit-wash);
 }
 .studio-switch[aria-pressed="true"]::before,
 .studio-state::before {
-  background: var(--ui-ready);
-  box-shadow: none;
+  background: var(--studio-lamp-on);
+  box-shadow: var(--studio-lamp-glow);
 }
 /* A switch whose provider the host has not set up: dimmed, never lit, its reason in the tooltip.
    It stays clickable, so the saved value still works. */
 .studio-switch[data-unavailable="true"] {
-  opacity: 0.6;
   border-style: dashed;
+  color: var(--studio-dim-ink);
+  background: transparent;
 }
 .studio-switch[data-unavailable="true"]::before {
   background: transparent;
-  box-shadow: inset 0 0 0 1px var(--studio-edge);
+  box-shadow: var(--studio-lamp-off-rim);
 }
 .studio-switch[data-unavailable="true"]::after {
   content: "not set up";
-  font-size: 0.8em;
+  color: var(--ember);
+  font-size: var(--studio-text-label);
+  font-style: italic;
 }
-/* The plate timer's dot is lit only while the frame watch runs. */
+/* The plate timer's lamp is lit only while the frame watch runs. */
 .studio-plate[data-running="false"]::before {
-  background: transparent;
-  box-shadow: inset 0 0 0 1px var(--studio-edge);
+  background: var(--studio-lamp-off);
+  box-shadow: var(--studio-lamp-off-rim);
 }
 /* The master volume: a slider as tall as the switches beside it. */
-.studio-volume { width: 110px; height: var(--studio-control-h); accent-color: var(--brass); }
+.studio-volume { width: 96px; height: var(--studio-control-h); accent-color: var(--brass); cursor: pointer; }
 /* The plate timer: its digits keep their width, so the countdown never jitters. */
-.studio-plate { font-variant-numeric: tabular-nums; min-width: 22ch; }
-/* A one-shot action, and the plain state that replaces it once done. */
+.studio-plate { font-variant-numeric: tabular-nums; min-width: 22ch; color: var(--ivory); }
+/* A one-shot action: a brass-rimmed key that sinks a pixel when pressed; and the plain state that
+   replaces it once done. */
 .studio-action {
   padding: 0 var(--studio-space-3);
   border: 1px solid var(--brass);
   border-radius: var(--studio-radius);
   color: var(--ui-brass-hi);
-  background: var(--teal);
+  background: var(--studio-action-fill);
+  box-shadow: var(--studio-shadow-key);
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
+}
+.studio-action:hover {
+  border-color: var(--ui-brass-hi);
+  color: var(--ui-text-strong);
+}
+.studio-action:active {
+  transform: translateY(1px);
+  box-shadow: none;
 }
 .studio-state {
   display: inline-flex;
@@ -478,18 +587,22 @@ body {
   gap: var(--studio-space-2);
   padding: 0 var(--studio-space-1);
   color: var(--ivory);
+  white-space: nowrap;
 }
 
-/* Compact live feedback next to Runtime controls (Lua reload / runtime toggle updates). */
+/* Compact live feedback next to Runtime controls (Lua reload / runtime toggle updates): a pill
+   with its own lamp, green when the last action held, brass and pulsing while one runs, red when
+   it failed. */
 .studio-lua-status {
   display: inline-flex;
   align-items: center;
-  min-height: var(--studio-control-h);
-  max-width: 28ch;
+  gap: var(--studio-space-2);
+  height: calc(var(--studio-control-h) - 6px);
+  max-width: 30ch;
   overflow: hidden;
-  padding: 0 var(--studio-space-2);
+  padding: 0 var(--studio-space-3) 0 var(--studio-space-2);
   border: 1px solid transparent;
-  border-radius: var(--studio-radius);
+  border-radius: var(--ui-r-chip);
   color: var(--muted);
   font-size: var(--studio-text-label);
   font-weight: 600;
@@ -505,40 +618,55 @@ body {
   background: var(--ui-ready-fill);
   color: var(--ui-ready);
 }
+.studio-lua-status[data-state="ok"]::before {
+  background: var(--studio-lamp-on);
+  box-shadow: var(--studio-lamp-glow);
+}
 .studio-lua-status[data-state="error"] {
   border-color: var(--alarm);
   background: var(--ph-danger-soft);
   color: var(--ph-danger-soft-ink);
 }
+.studio-lua-status[data-state="error"]::before {
+  background: var(--alarm);
+  box-shadow: var(--studio-lamp-alarm-glow);
+}
 .studio-lua-status[data-state="busy"] {
   border-color: var(--df-brass-rim-fade);
-  background: var(--panel);
+  background: var(--studio-well);
   color: var(--df-brass-meta);
 }
+.studio-lua-status[data-state="busy"]::before {
+  background: var(--brass);
+  animation: studio-lamp-pulse 900ms var(--df-ease-in-out-std) infinite alternate;
+}
+@keyframes studio-lamp-pulse { from { opacity: 1; } to { opacity: .35; } }
 
-/* Runtime Toggles drawer: dark-brass studio panel mounted directly after `header.studio-bar`. */
+/* Runtime Toggles drawer: an inspector mounted directly under `header.studio-bar`. Each category is
+   a channel strip with a brass top rule and a count of what is on; each toggle shows its lamp, its
+   name, what it does and its key, so nothing hides in a tooltip. */
 .studio-toggles-drawer {
   display: flex;
   flex-direction: column;
   gap: var(--studio-space-3);
+  max-height: var(--studio-drawer-max-h);
   padding: var(--studio-space-3) var(--studio-space-5) var(--studio-space-4);
-  border-bottom: 1px solid var(--df-brass-rim-fade);
-  background: var(--df-obsidian-surface);
-  box-shadow: 0 var(--studio-space-2) var(--studio-space-4) var(--df-obsidian-scrim);
+  border-bottom: 1px solid var(--studio-hairline-strong);
+  background: var(--studio-drawer-fill);
+  box-shadow: var(--studio-shadow-drawer);
 }
 .studio-toggles-head {
   display: flex;
+  flex: 0 0 auto;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--studio-space-2) var(--studio-space-4);
-  padding-bottom: var(--studio-space-2);
-  border-bottom: 1px solid var(--line);
 }
 .studio-toggles-header {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: var(--studio-space-1) var(--studio-space-3);
 }
 .studio-toggles-title {
@@ -548,82 +676,168 @@ body {
 }
 .studio-toggles-caption {
   margin: 0;
-  color: var(--muted);
+  padding: 1px var(--studio-space-2);
+  border: 1px solid var(--studio-hairline-strong);
+  border-radius: var(--ui-r-chip);
+  color: var(--df-brass-meta);
   font-size: var(--studio-text-label);
-  letter-spacing: .04em;
+  font-variant-numeric: tabular-nums;
 }
 .studio-toggles-actions {
   display: inline-flex;
   align-items: center;
   gap: var(--studio-space-2);
 }
+.studio-toggles-refresh,
 .studio-toggles-close {
   height: var(--studio-control-h);
+  font: inherit;
+  font-size: var(--studio-text);
+}
+.studio-toggles-close {
   padding: 0 var(--studio-space-3);
   border: 1px solid var(--studio-edge);
   border-radius: var(--studio-radius);
   color: var(--ivory);
   background: transparent;
-  font: inherit;
-  font-size: var(--studio-text);
   cursor: pointer;
 }
 .studio-toggles-close:hover {
-  border-color: var(--brass);
+  border-color: var(--studio-hairline-hover);
   color: var(--ui-brass-hi);
 }
 .studio-toggles-refresh:disabled {
-  opacity: 0.6;
-  cursor: default;
+  opacity: .6;
+  cursor: progress;
+  transform: none;
 }
 .studio-toggles-error {
+  flex: 0 0 auto;
   padding: var(--studio-space-2) var(--studio-space-3);
   border: 1px solid var(--alarm);
+  border-left-width: 3px;
   border-radius: var(--studio-radius);
   background: var(--ph-danger-soft);
   color: var(--ph-danger-soft-ink);
-  font-size: var(--studio-text);
 }
 .studio-toggles-empty {
-  padding: var(--studio-space-2) var(--studio-space-3);
-  border: 1px dashed var(--line);
+  flex: 0 0 auto;
+  padding: var(--studio-space-3);
+  border: 1px dashed var(--studio-hairline-strong);
   border-radius: var(--studio-radius);
   color: var(--muted);
-  font-size: var(--studio-text);
 }
+/* The strips scroll inside the drawer, so its head (Refresh, Close) stays in reach. */
 .studio-toggles-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: var(--studio-space-3);
+  grid-template-columns: repeat(auto-fill, minmax(var(--studio-strip-min), 1fr));
+  gap: var(--studio-space-4) 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .studio-toggles-cat {
   display: flex;
   flex-direction: column;
-  gap: var(--studio-space-2);
+  gap: var(--studio-space-1);
   min-width: 0;
-  padding: var(--studio-space-3);
-  border: 1px solid var(--line);
-  border-radius: var(--studio-radius);
-  background: var(--panel);
+  padding: 0 var(--studio-space-3) var(--studio-space-2);
+  border-left: 1px solid var(--studio-hairline);
+}
+.studio-toggles-cat-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--studio-space-2);
+  margin: 0 calc(var(--studio-space-3) * -1) var(--studio-space-1);
+  padding: var(--studio-space-2) var(--studio-space-3);
+  border-top: 2px solid var(--studio-hairline-strong);
+}
+.studio-toggles-cat[data-active="true"] > .studio-toggles-cat-head {
+  border-top-color: var(--brass);
 }
 .studio-toggles-cat-title {
   margin: 0;
-  padding-bottom: var(--studio-space-1);
-  border-bottom: 1px solid var(--line);
-  color: var(--df-brass-meta);
+  color: var(--ivory);
+  font: 400 var(--studio-text-plate-lg)/1.25 var(--serif);
+}
+.studio-toggles-cat-count {
+  flex: 0 0 auto;
+  color: var(--muted);
   font-size: var(--studio-text-label);
-  font-weight: 600;
-  letter-spacing: .08em;
-  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.studio-toggles-cat[data-active="true"] .studio-toggles-cat-count {
+  color: var(--ui-ready);
 }
 .studio-toggles-list {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--studio-space-2);
+  flex-direction: column;
+  gap: 2px;
 }
+/* One runtime toggle: lamp, name; under them what it does and its key. */
 .studio-toggle-item {
-  max-width: 100%;
+  display: grid;
+  grid-template-columns: var(--studio-lamp) minmax(0, 1fr);
+  align-items: center;
+  gap: 2px var(--studio-space-3);
+  width: 100%;
+  padding: 6px var(--studio-space-2);
+  border: 1px solid transparent;
+  border-radius: var(--studio-radius-sm);
+  color: var(--muted);
+  background: transparent;
+  font: inherit;
+  font-size: var(--studio-text);
   text-align: left;
+  cursor: pointer;
+}
+.studio-toggle-item::before {
+  grid-row: 1;
+  grid-column: 1;
+}
+.studio-toggle-item:hover {
+  border-color: var(--studio-hairline);
+  background: var(--studio-hover-wash);
+}
+.studio-toggle-item[aria-pressed="true"] {
+  color: var(--ivory);
+  background: var(--studio-lit-wash);
+}
+.studio-toggle-item[aria-pressed="true"]::before {
+  background: var(--studio-lamp-on);
+  box-shadow: var(--studio-lamp-glow);
+}
+.studio-toggle-name {
+  grid-column: 2;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.studio-toggle-desc {
+  grid-column: 2;
+  color: var(--muted);
+  font-size: var(--studio-text-label);
+  line-height: 1.4;
+}
+.studio-toggle-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--studio-space-2);
+  grid-column: 2;
+  min-width: 0;
+  color: var(--studio-dim-ink);
+  font: 11px/1.4 ui-monospace, Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+.studio-toggle-tag {
+  padding: 0 6px;
+  border: 1px solid var(--studio-hairline-strong);
+  border-radius: var(--ui-r-chip);
+  color: var(--df-brass-meta);
+  font: 600 10px/1.5 system-ui, "Segoe UI", sans-serif;
 }
 
 /* A piece of a device is drawn into a slot that takes no box of its own, so the page can redraw one piece alone */
@@ -759,22 +973,25 @@ body {
   margin: 0 0 var(--studio-space-2);
 }
 
-/* A narrow window: each group takes a row with its label to the left, and the toolbar scrolls
-   away with the page instead of covering it. */
+/* A narrow window: each group takes a row with its plate to the left, no hairlines between them,
+   and the toolbar scrolls away with the page instead of covering it. */
 @media (max-width: 640px) {
   .studio-bar {
     position: static;
-    gap: var(--studio-space-2);
-    padding: var(--studio-space-3) var(--studio-space-4);
+  }
+  .studio-tier {
+    padding: var(--studio-space-2) var(--studio-space-4);
   }
   .studio-toggles-drawer {
+    max-height: none;
     padding: var(--studio-space-3) var(--studio-space-4);
   }
-  .studio-group {
+  .studio-group,
+  .studio-tier > .studio-group:last-child {
     flex: 1 1 100%;
-    flex-direction: row;
-    align-items: center;
-    gap: var(--studio-space-3);
+    margin-left: 0;
+    padding: 0;
+    border-left: 0;
   }
   .studio-label {
     flex: 0 0 76px;
@@ -866,6 +1083,26 @@ body:has(.tv-role) {
   width: min(100%, calc(100cqh * 16 / 9));
   height: min(100%, calc(100cqw * 9 / 16));
   container-type: inline-size;
+}
+/* The studio frames the shared screen in a dark bezel with a brass hairline, drawn as shadows so
+   the screen's own geometry never moves. The screen and the live phone sit together as one
+   centred pair: the screen's column is capped at the width the screen itself will take (its
+   height cap, or the locked 16:9 resolution), so no empty band opens between them. */
+.studio .device-tv {
+  border-radius: 8px;
+  box-shadow: var(--studio-bezel-shadow);
+}
+.studio .studio-stage:not([data-table]) {
+  justify-content: safe center;
+}
+.studio:not([data-aspect]) .studio-stage:not([data-table]) > .stage-wrap {
+  max-width: min(100%, max(320px, calc((100dvh - var(--studio-chrome-h)) * 16 / 9)));
+}
+.studio[data-aspect="16:9"][data-resolution="720p"] .studio-stage:not([data-table]) > .stage-wrap {
+  max-width: min(100%, 1280px);
+}
+.studio[data-aspect="16:9"][data-resolution="1080p"] .studio-stage:not([data-table]) > .stage-wrap {
+  max-width: min(100%, 1920px);
 }
 /* Strict 16:9 stage aspect ratio lock (`720p` = 1280x720, `1080p` = 1920x1080). */
 .studio[data-aspect="16:9"] .device-tv {

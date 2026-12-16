@@ -18,7 +18,7 @@ use crate::net::{NetError, fetch_text, post_json};
 use crate::page_log;
 use crate::path::{DEV_LUA_RELOAD, DEV_TOGGLES, DEV_TOGGLES_SET};
 use crate::timeline::ErrorSource;
-use crate::view::kit::{kit_button, kit_notice, kit_section_header, kit_toggle_button};
+use crate::view::kit::{kit_badge, kit_button, kit_notice, kit_section_header, kit_toggle_box};
 
 /// Preferred category display order; any custom categories appear alphabetically afterward.
 const CATEGORY_ORDER: [&str; 7] = [
@@ -530,34 +530,72 @@ fn build_drawer(document: &Document) -> Result<Element, JsValue> {
     let grid = element(document, "div", "studio-toggles-grid")?;
     for (category, items) in grouped_toggles(&toggles) {
         let cat_title = humanize_words(&category);
+        let active = items.iter().filter(|toggle| toggle.enabled).count();
         let cat = element(document, "div", "studio-toggles-cat")?;
         cat.set_attribute("role", "group")?;
         cat.set_attribute("aria-label", &cat_title)?;
+        cat.set_attribute("data-active", if active > 0 { "true" } else { "false" })?;
+        let cat_head = element(document, "div", "studio-toggles-cat-head")?;
         append(
-            &cat,
+            &cat_head,
             &text_element(document, "h3", "studio-toggles-cat-title", &cat_title)?,
         )?;
+        append(
+            &cat_head,
+            &kit_badge(
+                document,
+                "studio-toggles-cat-count",
+                &format!("{active} of {} on", items.len()),
+            )?,
+        )?;
+        append(&cat, &cat_head)?;
 
         let list = element(document, "div", "studio-toggles-list")?;
         for toggle in items {
-            let action = format!("runtime-toggle:{}", toggle.key);
-            let label = toggle_label(&toggle.category, &toggle.key);
-            let button = kit_toggle_button(
-                document,
-                "studio-switch studio-toggle-item",
-                "studio-switch studio-toggle-item",
-                &label,
-                toggle.enabled,
-                Some(&action),
-            )?;
-            button.set_attribute("title", &toggle_tooltip(toggle))?;
-            append(&list, &button)?;
+            append(&list, &toggle_item(document, toggle)?)?;
         }
         append(&cat, &list)?;
         append(&grid, &cat)?;
     }
     append(&drawer, &grid)?;
     Ok(drawer)
+}
+
+/// One runtime toggle's button: its lamp (drawn by the style sheet), its name, what it does when
+/// the host gave a description, and its key, marked when it is a custom toggle. The full text
+/// stays in the tooltip too.
+fn toggle_item(document: &Document, toggle: &RuntimeToggle) -> Result<Element, JsValue> {
+    let action = format!("runtime-toggle:{}", toggle.key);
+    let button = kit_toggle_box(
+        document,
+        "studio-toggle-item",
+        "studio-toggle-item",
+        toggle.enabled,
+        Some(&action),
+    )?;
+    button.set_attribute("title", &toggle_tooltip(toggle))?;
+    append(
+        &button,
+        &text_element(
+            document,
+            "span",
+            "studio-toggle-name",
+            &toggle_label(&toggle.category, &toggle.key),
+        )?,
+    )?;
+    let description = toggle.description.trim();
+    if !description.is_empty() {
+        append(
+            &button,
+            &text_element(document, "span", "studio-toggle-desc", description)?,
+        )?;
+    }
+    let meta = text_element(document, "span", "studio-toggle-meta", &toggle.key)?;
+    if !toggle.built_in {
+        append(&meta, &kit_badge(document, "studio-toggle-tag", "custom")?)?;
+    }
+    append(&button, &meta)?;
+    Ok(button)
 }
 
 fn grouped_toggles(toggles: &[RuntimeToggle]) -> Vec<(String, Vec<&RuntimeToggle>)> {
