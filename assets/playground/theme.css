@@ -17,18 +17,18 @@
   --studio-space-3: 12px;
   --studio-space-4: 16px;
   --studio-space-5: 24px;
-  --studio-control-h: 30px;
-  --studio-control-h-sm: 28px;
-  --studio-radius: 6px;
-  --studio-radius-sm: 4px;
+  --studio-control-h: 24px;
+  --studio-control-h-sm: 24px;
+  --studio-radius: 5px;
+  --studio-radius-sm: 3px;
   --studio-edge: #51696e;
-  --studio-text: 13px;
-  --studio-text-label: 12px;
-  --studio-text-plate: 14px;
-  --studio-text-plate-lg: 15px;
-  --studio-text-title: 20px;
+  --studio-text: 12px;
+  --studio-text-label: 11px;
+  --studio-text-plate: 12px;
+  --studio-text-plate-lg: 14px;
+  --studio-text-title: 15px;
   /* The toolbar, the scenario strip and the gutters, for the height cap of the screen alone. */
-  --studio-chrome-h: 160px;
+  --studio-chrome-h: 48px;
   /* The studio console: deck, rail and wells, brass hairlines, keys and indicator lamps. */
   --studio-deck: #0c1822;
   --studio-rail: #08121a;
@@ -44,7 +44,7 @@
   --studio-key-lit: linear-gradient(180deg, #ecd29c, #c6a36b 58%, #ad8a54);
   --studio-key-dim: #34474c;
   --studio-action-fill: linear-gradient(180deg, #1d3a44, #142c35);
-  --studio-lamp: 8px;
+  --studio-lamp: 6px;
   --studio-lamp-off: #16242b;
   --studio-lamp-off-rim: inset 0 0 0 1px #4a5f64, inset 0 1px 2px #000;
   --studio-lamp-on: #6fe3b8;
@@ -322,94 +322,83 @@ body {
 }
 :focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
 
-/* The testing studio: a director's console in two tiers. The deck (scenario, view, stage, runtime)
-   steers the show; the rail under it (simulate, overlays, sound, speech, plate) watches and tunes
-   it. Groups are separated by brass hairlines and named by a small italic plate; every on/off
-   control carries one indicator lamp. Its classes start with `studio-` so they never meet the
-   classes of what the devices draw. */
+/* The testing studio: a razor-thin, single-row inline console strip at the top of the viewport.
+   Groups sit inline separated by brass hairlines with horizontal scroll on narrow screens so the
+   toolbar never stacks vertically or steals height from the shared TV stage. */
 .studio-bar {
   position: sticky;
   top: 0;
   z-index: var(--z-tv-modal);
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0;
+  padding: var(--studio-space-1) var(--studio-space-3);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--studio-hairline-strong) transparent;
   border-bottom: 1px solid var(--studio-hairline-strong);
   background: var(--studio-deck);
   box-shadow: var(--studio-shadow-deck);
   font-size: var(--studio-text);
 }
-/* One tier of the console. Its groups flow and wrap only between groups; the last group of a tier
-   (Runtime on the deck, Plate on the rail) keeps to the right edge. */
+/* Tiers dissolve into the single inline bar so primary and secondary groups flow side-by-side. */
 .studio-tier {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--studio-space-2) 0;
-  padding: var(--studio-space-2) var(--studio-space-5);
-}
-.studio-tier-secondary {
-  padding-block: var(--studio-space-1);
-  border-top: 1px solid var(--studio-hairline);
-  background: var(--studio-rail);
-}
-/* The rail's controls stand a little lower than the deck's, so the deck reads first. */
-.studio-tier-secondary :is(select, .studio-segment, .studio-switch, .studio-action, .studio-state, .studio-volume) {
-  height: var(--studio-control-h-sm);
-}
-.studio-tier > .studio-group:last-child {
-  margin-left: auto;
+  display: contents;
 }
 .studio-title {
-  margin: 0 var(--studio-space-5) 0 0;
+  flex: 0 0 auto;
+  margin: 0 var(--studio-space-3) 0 0;
   font: 400 var(--studio-text-title)/var(--studio-control-h) var(--serif);
   color: var(--ui-brass-hi);
   letter-spacing: .01em;
   white-space: nowrap;
   text-shadow: 0 1px 0 #000;
 }
-/* A group: its italic plate, then its controls on one line, a hairline before it. */
+/* A group: its italic plate, then its controls inline, separated by a thin brass hairline. */
 .studio-group {
-  display: flex;
+  display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   min-width: 0;
-  padding: 0 var(--studio-space-3);
+  padding: 0 var(--studio-space-2);
   border-left: 1px solid var(--studio-hairline);
 }
-.studio-title + .studio-group,
-.studio-tier-secondary > .studio-group:first-child {
+.studio-title + .studio-group {
   padding-left: 0;
   border-left: 0;
 }
-.studio-tier > .studio-group:last-child {
+.studio-bar > .studio-group:last-child,
+.studio-tier:last-child > .studio-group:last-child {
   padding-right: 0;
 }
 .studio-label {
   color: var(--studio-plate-ink);
-  font: italic 400 var(--studio-text-plate)/1.2 var(--serif);
+  font: italic 400 var(--studio-text-plate)/1 var(--serif);
   white-space: nowrap;
 }
 .studio-controls {
-  display: flex;
+  display: inline-flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: var(--studio-space-2);
+  gap: var(--studio-space-1);
 }
 .studio-field {
   display: inline-flex;
   align-items: center;
-  gap: var(--studio-space-2);
+  gap: var(--studio-space-1);
 }
 .studio-sublabel {
   color: var(--muted);
   font-size: var(--studio-text-label);
   white-space: nowrap;
 }
-/* A field after another control in the same group stands a little apart, so its label reads as
-   the start of a new control. */
+/* A field after another control in the same group stands a little apart. */
 .studio-controls > * + .studio-field {
-  margin-left: var(--studio-space-2);
+  margin-left: var(--studio-space-1);
 }
 .studio-bar select,
 .studio-option,
@@ -419,10 +408,11 @@ body {
   height: var(--studio-control-h);
   font: inherit;
   font-size: var(--studio-text);
+  line-height: 1;
 }
 .studio-bar select {
-  max-width: 220px;
-  padding: 0 var(--studio-space-2);
+  max-width: 148px;
+  padding: 0 6px;
   border: 1px solid var(--studio-edge);
   border-radius: var(--studio-radius);
   color: var(--ivory);
@@ -459,7 +449,7 @@ body {
 }
 .studio-option {
   height: 100%;
-  padding: 0 var(--studio-space-3);
+  padding: 0 7px;
   border: 0;
   border-radius: var(--studio-radius-sm);
   color: var(--muted);
@@ -503,8 +493,8 @@ body {
 .studio-switch {
   display: inline-flex;
   align-items: center;
-  gap: var(--studio-space-2);
-  padding: 0 var(--studio-space-3) 0 10px;
+  gap: 5px;
+  padding: 0 7px;
   border: 1px solid var(--studio-edge);
   border-radius: var(--studio-radius);
   color: var(--muted);
@@ -556,14 +546,14 @@ body {
   background: var(--studio-lamp-off);
   box-shadow: var(--studio-lamp-off-rim);
 }
-/* The master volume: a slider as tall as the switches beside it. */
-.studio-volume { width: 96px; height: var(--studio-control-h); accent-color: var(--brass); cursor: pointer; }
-/* The plate timer: its digits keep their width, so the countdown never jitters. */
-.studio-plate { font-variant-numeric: tabular-nums; min-width: 22ch; color: var(--ivory); }
+/* The master volume: a compact slider as tall as the switches beside it. */
+.studio-volume { width: 68px; height: var(--studio-control-h); accent-color: var(--brass); cursor: pointer; }
+/* The plate timer: compact tabular countdown inline on the bar. */
+.studio-plate { font-variant-numeric: tabular-nums; font-size: var(--studio-text-label); color: var(--ivory); }
 /* A one-shot action: a brass-rimmed key that sinks a pixel when pressed; and the plain state that
    replaces it once done. */
 .studio-action {
-  padding: 0 var(--studio-space-3);
+  padding: 0 var(--studio-space-2);
   border: 1px solid var(--brass);
   border-radius: var(--studio-radius);
   color: var(--ui-brass-hi);
@@ -596,17 +586,17 @@ body {
 .studio-lua-status {
   display: inline-flex;
   align-items: center;
-  gap: var(--studio-space-2);
-  height: calc(var(--studio-control-h) - 6px);
-  max-width: 30ch;
+  gap: 5px;
+  height: calc(var(--studio-control-h) - 2px);
+  max-width: 24ch;
   overflow: hidden;
-  padding: 0 var(--studio-space-3) 0 var(--studio-space-2);
+  padding: 0 var(--studio-space-2);
   border: 1px solid transparent;
   border-radius: var(--ui-r-chip);
   color: var(--muted);
   font-size: var(--studio-text-label);
   font-weight: 600;
-  line-height: 1.3;
+  line-height: 1;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -973,36 +963,16 @@ body {
   margin: 0 0 var(--studio-space-2);
 }
 
-/* A narrow window: each group takes a row with its plate to the left, no hairlines between them,
-   and the toolbar scrolls away with the page instead of covering it. */
+/* A narrow window: keep the studio bar single-row and horizontally scrollable while relaxing the
+   toggles drawer height. */
 @media (max-width: 640px) {
   .studio-bar {
     position: static;
-  }
-  .studio-tier {
-    padding: var(--studio-space-2) var(--studio-space-4);
+    padding: var(--studio-space-1) var(--studio-space-2);
   }
   .studio-toggles-drawer {
     max-height: none;
     padding: var(--studio-space-3) var(--studio-space-4);
-  }
-  .studio-group,
-  .studio-tier > .studio-group:last-child {
-    flex: 1 1 100%;
-    margin-left: 0;
-    padding: 0;
-    border-left: 0;
-  }
-  .studio-label {
-    flex: 0 0 76px;
-  }
-  .studio-controls {
-    flex: 1 1 0;
-    flex-wrap: wrap;
-    min-width: 0;
-  }
-  .studio-bar select {
-    max-width: 100%;
   }
 }
 /* A phone-wide window: the phone frame keeps its size and scrolls inside the stage, so the page
