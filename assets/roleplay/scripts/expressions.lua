@@ -7,6 +7,16 @@ local config = require("config")
 
 local M = {}
 
+--- Chroma-key backdrop & despill parameters for 3-panel expression strip slicing.
+--- Live-tunable in Lua without recompiling Rust.
+M.backdrop = {
+    hex = "#00FF00",
+    key_mode = "chroma_green",
+    green_dominance_min = 38,
+    green_softness = 36,
+    despill_strength = 1.0,
+}
+
 --- Deterministic Tier-2 -> Tier-1 mood fallback map used while Tier 2 strips are still
 --- generating or when an unrecognized mood key is requested.
 M.fallbacks = {

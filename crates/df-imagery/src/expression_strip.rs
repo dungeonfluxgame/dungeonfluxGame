@@ -1,12 +1,13 @@
-//! 3-panel full-body horizontal expression/talking strip slicing, deterministic border flood-fill
-//! backdrop removal, and foot-baseline normalization.
+//! 3-panel full-body horizontal expression/talking strip slicing, chroma-key green-screen
+//! removal with edge despill (plus border flood-fill fallback for neutral backdrops), and
+//! foot-baseline normalization.
 //!
 //! A single `Purpose::Expression` image request can generate three variations of the same
-//! character side by side on a flat neutral studio backdrop (`#E8E8E8`). This module slices the
-//! strip into three independent RGBA PNGs, removes the outer backdrop via border-seeded
-//! flood-fill with soft edge feathering (preserving interior character colors that match the
-//! backdrop), and normalizes every pose to uniform dimensions with a shared foot baseline so
-//! swapping variations or moods never pops character height or position.
+//! character side by side on a flat chroma-key green screen (`#00FF00`). This module slices the
+//! strip into three independent RGBA PNGs, keys out both the outer backdrop and enclosed interior
+//! holes (such as arm-to-torso gaps) with soft alpha feathering and green-spill suppression, and
+//! normalizes every pose to uniform dimensions with a shared foot baseline so swapping variations
+//! or moods never pops character height or position.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -14,14 +15,16 @@ use std::io::Cursor;
 
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, ImageFormat, ImageReader, Limits, Rgba, RgbaImage};
+use serde::{Deserialize, Serialize};
 
 use crate::output::MAXIMUM_OUTPUT_PIXELS;
 
 /// Number of horizontal pose/expression variations per strip.
 pub const STRIP_VARIATIONS: usize = 3;
 
-/// Recommended flat studio backdrop hex color used in generated expression strips.
-pub const STUDIO_BACKDROP_HEX: &str = "#E8E8E8";
+/// Recommended flat chroma-key green screen hex color (`#00FF00`) used in generated expression
+/// strips so both outer backdrops and enclosed interior limb/torso gaps key out cleanly.
+pub const STUDIO_BACKDROP_HEX: &str = "#00FF00";
 
 /// Largest width or height admitted for a strip or target frame, in pixels.
 const MAX_IMAGE_DIMENSION_PX: u32 = 16_384;
@@ -29,10 +32,41 @@ const MAX_IMAGE_DIMENSION_PX: u32 = 16_384;
 const MAX_DECODE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
 /// Minimum alpha value treated as opaque foreground for bounding-box and coverage checks.
 const FOREGROUND_ALPHA_THRESHOLD: u8 = 16;
+/// Minimum green channel intensity required before a pixel can be keyed as chroma green, guarding
+/// dark muted olives and browns on clothing from being punched out.
+const CHROMA_GREEN_MIN_CHANNEL: u8 = 90;
+/// Pixel radius around keyed/soft-keyed pixels where green edge despill is applied unconditionally.
+const DESPILL_EDGE_RADIUS: u8 = 2;
+/// Minimum `g - max(r, b)` excess on bright interior pixels before global despill suppresses spill.
+const DESPILL_GLOBAL_EXCESS_MIN: u8 = 12;
+
+/// Strategy used to remove the studio backdrop from each sliced expression strip panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackdropKeyMode {
+    /// Global chroma-key green screen removal with soft alpha ramp and edge despill, catching
+    /// both outer backdrops and enclosed interior holes. Falls back to border flood-fill if the
+    /// sampled border is non-green.
+    #[default]
+    ChromaGreen,
+    /// Legacy 4-connected border-seeded flood-fill with soft edge feathering for neutral
+    /// non-green backdrops (such as `#E8E8E8`).
+    BorderFloodFill,
+}
 
 /// Configuration for slicing, keying, and normalizing a 3-panel expression strip.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ExpressionStripOptions {
+    /// Backdrop removal mode (`ChromaGreen` by default).
+    pub key_mode: BackdropKeyMode,
+    /// Minimum green channel dominance (`g - max(r, b)`) above which chroma-green keying begins.
+    pub green_dominance_min: u8,
+    /// Soft alpha transition width (in green-excess units) above `green_dominance_min` before
+    /// reaching full transparency.
+    pub green_softness: u8,
+    /// Edge green-spill suppression strength (`0.0..=1.0`, default `1.0`), clamping residual green
+    /// fringe toward `(r + b) / 2`.
+    pub despill_strength: f32,
     /// Maximum Euclidean RGB distance from the sampled border backdrop color treated as pure
     /// background during border flood-fill.
     pub backdrop_tolerance: u8,
@@ -58,6 +92,10 @@ pub struct ExpressionStripOptions {
 impl Default for ExpressionStripOptions {
     fn default() -> Self {
         Self {
+            key_mode: BackdropKeyMode::ChromaGreen,
+            green_dominance_min: 38,
+            green_softness: 36,
+            despill_strength: 1.0,
             backdrop_tolerance: 28,
             feather_radius: 2,
             target_width: 512,
@@ -88,6 +126,7 @@ impl ExpressionStripOptions {
         if !self.foot_baseline_ratio.is_finite()
             || !self.top_margin_ratio.is_finite()
             || !self.min_foreground_coverage.is_finite()
+            || !self.despill_strength.is_finite()
         {
             return Err(ExpressionStripError::DegenerateDimensions);
         }
@@ -95,6 +134,7 @@ impl ExpressionStripOptions {
             || self.foot_baseline_ratio <= self.top_margin_ratio
             || self.foot_baseline_ratio > 1.0
             || !(0.0..=1.0).contains(&self.min_foreground_coverage)
+            || !(0.0..=1.0).contains(&self.despill_strength)
         {
             return Err(ExpressionStripError::DegenerateDimensions);
         }
@@ -192,8 +232,8 @@ pub fn slice_expression_strip(
 }
 
 /// Builds a deterministic prompt for `Purpose::Expression` requesting a 3-panel horizontal
-/// full-body character strip on a flat neutral studio backdrop (`#E8E8E8`) with identical scale,
-/// outfit, lighting, and foot baseline across all three variations.
+/// full-body character strip on a flat chroma-key green screen backdrop (`#00FF00`) with
+/// identical scale, outfit, lighting, and foot baseline across all three variations.
 pub fn build_expression_strip_prompt(
     character_summary: &str,
     mood_key: &str,
@@ -213,9 +253,10 @@ pub fn build_expression_strip_prompt(
          Strict layout requirements: head-to-toe full body with both feet fully visible and \
          aligned on the exact same horizontal ground baseline across all 3 panels; identical \
          character identity, outfit, proportions, scale, and neutral even studio lighting in all \
-         3 panels; solid flat neutral studio gray background ({STUDIO_BACKDROP_HEX}) with no \
-         floor shadows, no cast shadows, no props, no panel borders, no divider lines, and no text \
-         or labels."
+         3 panels; clean separation between limbs and torso; solid, completely flat, evenly lit \
+         chroma-key green screen background ({STUDIO_BACKDROP_HEX}) with zero floor shadows, zero \
+         cast shadows, zero gradients, zero green bounce light or color spill on the character's \
+         outfit or skin, no props, no panel borders, no divider lines, and no text or labels."
     )
 }
 
@@ -369,16 +410,178 @@ fn rgb_distance_sq(px: [u8; 4], bg: [u8; 3]) -> i32 {
     dr * dr + dg * dg + db * db
 }
 
+#[inline]
+fn is_chroma_green_backdrop(rgb: [u8; 3], opts: &ExpressionStripOptions) -> bool {
+    let max_rb = rgb[0].max(rgb[2]);
+    let green_excess = rgb[1].saturating_sub(max_rb);
+    rgb[1] >= CHROMA_GREEN_MIN_CHANNEL && green_excess >= opts.green_dominance_min
+}
+
+/// Dispatches backdrop removal to global chroma-key green removal + edge despill or legacy
+/// border-seeded flood-fill based on `opts.key_mode` and the sampled border color.
+fn key_out_backdrop(panel: &mut RgbaImage, opts: &ExpressionStripOptions) {
+    let (w, h) = panel.dimensions();
+    if (w as usize) * (h as usize) == 0 {
+        return;
+    }
+
+    let backdrop_rgb = sample_border_backdrop(panel);
+    match opts.key_mode {
+        BackdropKeyMode::ChromaGreen => {
+            let use_chroma = backdrop_rgb.is_none_or(|rgb| is_chroma_green_backdrop(rgb, opts));
+            if use_chroma {
+                key_out_chroma_green(panel, opts);
+            } else {
+                key_out_border_flood_fill(panel, backdrop_rgb, opts);
+            }
+        }
+        BackdropKeyMode::BorderFloodFill => {
+            key_out_border_flood_fill(panel, backdrop_rgb, opts);
+        }
+    }
+}
+
+/// Removes saturated chroma-green pixels across the entire panel (catching both outer backdrop
+/// and enclosed interior holes like arm-to-torso gaps), then despills residual green fringe along
+/// keyed edges so silhouettes render cleanly over dark scenes with zero green halo.
+fn key_out_chroma_green(panel: &mut RgbaImage, opts: &ExpressionStripOptions) {
+    let (w, h) = panel.dimensions();
+    let total = (w as usize) * (h as usize);
+    let min_dom = u16::from(opts.green_dominance_min);
+    let softness = u16::from(opts.green_softness);
+    let hard_cut = min_dom + softness;
+
+    let mut keyed_mask = vec![false; total];
+
+    // Pass 1: Global chroma-green alpha keying with smoothstep edge ramp.
+    for y in 0..h {
+        let row = (y as usize) * (w as usize);
+        for x in 0..w {
+            let idx = row + (x as usize);
+            let px = panel.get_pixel_mut(x, y);
+            if px.0[3] == 0 {
+                keyed_mask[idx] = true;
+                continue;
+            }
+            let r = px.0[0];
+            let g = px.0[1];
+            let b = px.0[2];
+            let max_rb = r.max(b);
+            let green_excess = u16::from(g.saturating_sub(max_rb));
+
+            if g >= CHROMA_GREEN_MIN_CHANNEL && green_excess > min_dom {
+                if softness == 0 || green_excess >= hard_cut {
+                    // Zero RGB too so Lanczos3 resampling never bleeds neon green into edges.
+                    px.0 = [0, 0, 0, 0];
+                } else {
+                    let t =
+                        (f32::from(green_excess - min_dom) / f32::from(softness)).clamp(0.0, 1.0);
+                    let smooth = t * t * (3.0 - 2.0 * t);
+                    let alpha_scale = (1.0 - smooth).clamp(0.0, 1.0);
+                    let new_alpha =
+                        (f32::from(px.0[3]) * alpha_scale).round().clamp(0.0, 255.0) as u8;
+                    if new_alpha == 0 {
+                        px.0 = [0, 0, 0, 0];
+                    } else {
+                        px.0[3] = new_alpha;
+                    }
+                }
+                keyed_mask[idx] = true;
+            }
+        }
+    }
+
+    let strength = opts.despill_strength.clamp(0.0, 1.0);
+    if strength <= 0.0 {
+        return;
+    }
+
+    // Pass 2: Distance ring around keyed/soft-keyed pixels for targeted silhouette despill.
+    let mut dist = vec![u8::MAX; total];
+    let mut ring = VecDeque::new();
+    for y in 0..h {
+        let row = (y as usize) * (w as usize);
+        for x in 0..w {
+            let idx = row + (x as usize);
+            if keyed_mask[idx] {
+                dist[idx] = 0;
+                continue;
+            }
+            let touches_keyed = (x > 0 && keyed_mask[idx - 1])
+                || (x + 1 < w && keyed_mask[idx + 1])
+                || (y > 0 && keyed_mask[idx - (w as usize)])
+                || (y + 1 < h && keyed_mask[idx + (w as usize)]);
+            if touches_keyed {
+                dist[idx] = 1;
+                ring.push_back((x, y));
+            }
+        }
+    }
+
+    while let Some((x, y)) = ring.pop_front() {
+        let idx = (y as usize) * (w as usize) + (x as usize);
+        let d = dist[idx];
+        if d >= DESPILL_EDGE_RADIUS {
+            continue;
+        }
+        let next_d = d + 1;
+        let neighbors = [
+            x.checked_sub(1).map(|nx| (nx, y)),
+            (x + 1 < w).then_some((x + 1, y)),
+            y.checked_sub(1).map(|ny| (x, ny)),
+            (y + 1 < h).then_some((x, y + 1)),
+        ];
+        for (nx, ny) in neighbors.into_iter().flatten() {
+            let nidx = (ny as usize) * (w as usize) + (nx as usize);
+            if dist[nidx] > next_d {
+                dist[nidx] = next_d;
+                ring.push_back((nx, ny));
+            }
+        }
+    }
+
+    // Pass 3: Suppress residual green spill by clamping `g` toward `(r + b) / 2`.
+    for y in 0..h {
+        let row = (y as usize) * (w as usize);
+        for x in 0..w {
+            let idx = row + (x as usize);
+            let px = panel.get_pixel_mut(x, y);
+            if px.0[3] == 0 {
+                continue;
+            }
+            let r = px.0[0];
+            let g = px.0[1];
+            let b = px.0[2];
+            let max_rb = r.max(b);
+            if g <= max_rb {
+                continue;
+            }
+            let green_excess = g - max_rb;
+            let near_edge = dist[idx] <= DESPILL_EDGE_RADIUS;
+            if near_edge
+                || (g >= CHROMA_GREEN_MIN_CHANNEL && green_excess > DESPILL_GLOBAL_EXCESS_MIN)
+            {
+                let neutral_g = 0.5 * (f32::from(r) + f32::from(b));
+                let suppressed = f32::from(g) - (f32::from(g) - neutral_g) * strength;
+                px.0[1] = suppressed.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
 /// Removes the outer backdrop by 4-connected BFS flood-fill from all four panel edges, then
 /// applies a color-aware soft alpha feather within `opts.feather_radius` of the cutout boundary.
-fn key_out_backdrop(panel: &mut RgbaImage, opts: &ExpressionStripOptions) {
+fn key_out_border_flood_fill(
+    panel: &mut RgbaImage,
+    backdrop_rgb: Option<[u8; 3]>,
+    opts: &ExpressionStripOptions,
+) {
     let (w, h) = panel.dimensions();
     let total = (w as usize) * (h as usize);
     if total == 0 {
         return;
     }
 
-    let backdrop_rgb = sample_border_backdrop(panel);
     let tol = i32::from(opts.backdrop_tolerance);
     let tol_sq = tol * tol;
 
@@ -598,6 +801,7 @@ mod tests {
 
     const BG_RGB: [u8; 3] = [0xE8, 0xE8, 0xE8];
     const BG_RGBA: Rgba<u8> = Rgba([0xE8, 0xE8, 0xE8, 255]);
+    const GREEN_RGBA: Rgba<u8> = Rgba([0x00, 0xFF, 0x00, 255]);
 
     fn encode_rgba_png(img: &RgbaImage) -> Vec<u8> {
         let mut out = Cursor::new(Vec::new());
@@ -724,6 +928,7 @@ mod tests {
         }
 
         let opts = ExpressionStripOptions {
+            key_mode: BackdropKeyMode::BorderFloodFill,
             target_width: 128,
             target_height: 192,
             ..ExpressionStripOptions::default()
@@ -882,11 +1087,121 @@ mod tests {
             ],
         );
         assert!(prompt.contains(STUDIO_BACKDROP_HEX));
+        assert!(prompt.contains("chroma-key green screen"));
         assert!(prompt.contains("determined"));
         assert!(prompt.contains("human ranger in weathered green cloak"));
         assert!(prompt.contains("chin raised, hand resting on bowstring"));
         assert!(prompt.contains("leaning slightly forward, speaking intently"));
         assert!(prompt.contains("shoulders squared, calm resolute gaze"));
         assert!(prompt.contains("head-to-toe full body"));
+    }
+
+    #[test]
+    fn chroma_green_keys_enclosed_interior_holes_and_preserves_white_and_dark_garments() {
+        let panel_w = 120;
+        let panel_h = 180;
+        let mut strip = RgbaImage::from_pixel(panel_w * 3, panel_h, GREEN_RGBA);
+
+        let dark_coat = Rgba([0x18, 0x18, 0x18, 255]);
+        let white_cuff = Rgba([0xFF, 0xFF, 0xFF, 255]);
+
+        for panel_idx in 0..3_u32 {
+            // Outer dark coat silhouette (x: 20..100, y: 20..160).
+            fill_panel_rect(&mut strip, panel_idx, panel_w, 20, 20, 80, 140, dark_coat);
+            // Enclosed interior #00FF00 green-screen hole (arm-to-torso gap).
+            fill_panel_rect(&mut strip, panel_idx, panel_w, 42, 55, 36, 50, GREEN_RGBA);
+            // Bright white shirt cuff inside the coat (x: 25..40, y: 120..145).
+            fill_panel_rect(&mut strip, panel_idx, panel_w, 25, 120, 15, 25, white_cuff);
+        }
+
+        let opts = ExpressionStripOptions {
+            target_width: 120,
+            target_height: 180,
+            seam_trim_px: 0,
+            ..ExpressionStripOptions::default()
+        };
+        let frames = slice_expression_strip(&encode_rgba_png(&strip), &opts)
+            .expect("green-screen strip should slice and key interior holes");
+
+        for frame in &frames {
+            let decoded = decode_rgba(&frame.png_bytes);
+            // Outer backdrop corners must be fully transparent.
+            assert_eq!(decoded.get_pixel(0, 0).0[3], 0);
+            assert_eq!(decoded.get_pixel(119, 0).0[3], 0);
+            // Enclosed interior arm-to-torso green hole must be 100% transparent.
+            let hole_center = decoded.get_pixel(60, 80).0;
+            assert_eq!(
+                hole_center[3], 0,
+                "enclosed green hole must be keyed to transparent, got {hole_center:?}"
+            );
+            // Dark coat shoulder above the hole must stay 100% opaque and dark.
+            let coat_px = decoded.get_pixel(60, 27).0;
+            assert_eq!(coat_px[3], 255, "dark coat must remain opaque");
+            assert!(
+                coat_px[0] <= 35 && coat_px[1] <= 35 && coat_px[2] <= 35,
+                "dark coat color should remain intact, got {coat_px:?}"
+            );
+            // White shirt cuff must stay 100% opaque and pure white.
+            let cuff_px = decoded.get_pixel(28, 137).0;
+            assert_eq!(cuff_px[3], 255, "white shirt cuff must remain opaque");
+            assert!(
+                cuff_px[0] >= 245 && cuff_px[1] >= 245 && cuff_px[2] >= 245,
+                "white shirt cuff should stay pure white, got {cuff_px:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn chroma_green_despills_silhouette_edge_fringe_with_zero_green_halo() {
+        let mut panel = RgbaImage::from_pixel(80, 80, GREEN_RGBA);
+        let dark_coat = Rgba([28, 28, 32, 255]);
+        let dark_green_fringe = Rgba([22, 76, 24, 255]);
+        let light_green_fringe = Rgba([196, 242, 198, 255]);
+
+        // Solid dark torso in the center.
+        for y in 20..60 {
+            for x in 20..60 {
+                panel.put_pixel(x, y, dark_coat);
+            }
+        }
+        // 1px dark green-spill fringe along top edge, 1px bright green-spill fringe along bottom.
+        for x in 20..60 {
+            panel.put_pixel(x, 19, dark_green_fringe);
+            panel.put_pixel(x, 60, light_green_fringe);
+        }
+
+        let opts = ExpressionStripOptions::default();
+        key_out_backdrop(&mut panel, &opts);
+
+        // Outer green backdrop is keyed out and RGB-zeroed.
+        assert_eq!(panel.get_pixel(0, 0).0, [0, 0, 0, 0]);
+
+        // Every remaining visible pixel must have zero green halo (`g <= r.max(b)`).
+        let top_edge = panel.get_pixel(40, 19).0;
+        assert_eq!(top_edge[3], 255);
+        assert!(
+            top_edge[1] <= top_edge[0].max(top_edge[2]),
+            "dark fringe pixel must be despilled, got {top_edge:?}"
+        );
+
+        let bottom_edge = panel.get_pixel(40, 60).0;
+        assert!(
+            bottom_edge[3] > 0 && bottom_edge[3] < 255,
+            "soft-ramp fringe pixel should be smoothly feathered, got {bottom_edge:?}"
+        );
+        assert!(
+            bottom_edge[1] <= bottom_edge[0].max(bottom_edge[2]),
+            "light fringe pixel must be despilled with zero green halo, got {bottom_edge:?}"
+        );
+    }
+
+    #[test]
+    fn backdrop_key_mode_deserializes_from_lua_snake_case_names() {
+        let chroma: BackdropKeyMode =
+            serde_json::from_str("\"chroma_green\"").expect("parse chroma_green");
+        let flood: BackdropKeyMode =
+            serde_json::from_str("\"border_flood_fill\"").expect("parse border_flood_fill");
+        assert_eq!(chroma, BackdropKeyMode::ChromaGreen);
+        assert_eq!(flood, BackdropKeyMode::BorderFloodFill);
     }
 }

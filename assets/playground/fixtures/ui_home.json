@@ -42,31 +42,8 @@
         "buttons": [
           {
             "label": "Play",
-            "subtitle": "The Ashen Citadel",
             "glyph": "play",
             "variant": "primary"
-          }
-        ]
-      },
-      "campaigns": {
-        "title": "Past Campaigns",
-        "view_all": "See all campaigns",
-        "cards": [
-          {
-            "art": "campaign-ashen-citadel.webp",
-            "title": "The Ashen Citadel",
-            "last_played": "Played yesterday",
-            "selected": true
-          },
-          {
-            "art": "campaign-neon-alley.webp",
-            "title": "Neon Hollow",
-            "last_played": "Played 3 days ago"
-          },
-          {
-            "art": "campaign-ringed-station.webp",
-            "title": "Crown of the Last Machine",
-            "last_played": "Played last week"
           }
         ]
       },
