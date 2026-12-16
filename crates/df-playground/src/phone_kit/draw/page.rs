@@ -16,11 +16,15 @@ use crate::phone_kit::page::{
     Block, Chip, Grid, MapNode, MapWay, Mark, NodeState, PickCard, Row, SliderRange, StageState,
     Stat, StripItem, Swatch, TALLY_MARKS, Token, bar_share, tally_text,
 };
-use crate::phone_kit::shell::{ButtonSpec, EmptyState, Pill, PillTone};
+use crate::phone_kit::shell::{ButtonSpec, EmptyState, PillTone};
 use crate::speaker_card::PortraitCrop;
 use crate::style::css_color;
 use crate::view::icons::{Icon, icon, species_portrait};
-use crate::view::kit::{glyph as overlay_glyph, photo};
+use crate::view::kit::{
+    cropped_photo, glyph as overlay_glyph, kit_badge, kit_button, kit_button_box, kit_card,
+    kit_dialog, kit_empty_block, kit_icon_button, kit_labeled_section, kit_scrim,
+    kit_section_header, kit_toggle_box, photo,
+};
 
 const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
 
@@ -66,27 +70,11 @@ fn cut_art(
     name: &str,
 ) -> Result<Element, JsValue> {
     let frame = element(document, "span", "ph-pcard-art ph-art-cut")?;
-    let image = element(document, "img", "ph-art-cut-image")?;
-    image.set_attribute("src", &crate::path::media_file(media))?;
-    image.set_attribute("alt", name)?;
-    let (width, height, left, top) = crop.frame();
-    set_style(
-        &image,
-        &format!("width:{width:.2}%;height:{height:.2}%;left:{left:.2}%;top:{top:.2}%;"),
+    append(
+        &frame,
+        &cropped_photo(document, "ph-art-cut-image", media, crop, name)?,
     )?;
-    append(&frame, &image)?;
     Ok(frame)
-}
-
-fn mark(document: &Document, mark: &Mark) -> Result<Element, JsValue> {
-    shell::pill(
-        document,
-        &Pill {
-            text: mark.text.clone(),
-            tone: mark.tone,
-            glyph: None,
-        },
-    )
 }
 
 fn card(document: &Document, card: &PickCard, small: bool) -> Result<Element, JsValue> {
@@ -101,11 +89,7 @@ fn card(document: &Document, card: &PickCard, small: bool) -> Result<Element, Js
         class.push_str(" ph-pcard-off");
     }
     class.push_str(&rarity_class(card.rarity));
-    let button = element(document, "button", &class)?;
-    button.set_attribute("type", "button")?;
-    if let Some(action) = &card.action {
-        set_action(&button, action)?;
-    }
+    let button = kit_button_box(document, &class, card.action.as_deref())?;
     let picture = match (card.picture.as_deref(), card.crop) {
         (Some(media), Some(crop)) => cut_art(document, media, crop, &card.title)?,
         (media, _) => art(document, "ph-pcard-art", media, card.glyph, &card.title)?,
@@ -122,7 +106,7 @@ fn card(document: &Document, card: &PickCard, small: bool) -> Result<Element, Js
         )?;
     }
     if let Some(note) = &card.mark {
-        append(&button, &mark(document, note)?)?;
+        append(&button, &shell::mark_pill(document, note)?)?;
     }
     Ok(button)
 }
@@ -144,12 +128,7 @@ fn row(document: &Document, row: &Row, pad_art: bool) -> Result<Element, JsValue
         } else {
             "ph-row ph-row-tap"
         };
-        let btn = element(document, "button", class)?;
-        btn.set_attribute("type", "button")?;
-        if let Some(action) = &row.action {
-            set_action(&btn, action)?;
-        }
-        btn
+        kit_button_box(document, class, row.action.as_deref())?
     } else {
         element(document, "div", "ph-row")?
     };
@@ -212,7 +191,7 @@ fn row(document: &Document, row: &Row, pad_art: bool) -> Result<Element, JsValue
             }
         }
         if let Some(note) = &row.mark {
-            append(&copy, &mark(document, note)?)?;
+            append(&copy, &shell::mark_pill(document, note)?)?;
         }
         append(&copy_wrap, &copy)?;
         if let Some(reason) = sub_reason {
@@ -243,7 +222,7 @@ fn row(document: &Document, row: &Row, pad_art: bool) -> Result<Element, JsValue
         &text_element(document, "div", "ph-row-label", &row.label)?,
     )?;
     if let Some(note) = &row.mark {
-        append(&head, &mark(document, note)?)?;
+        append(&head, &shell::mark_pill(document, note)?)?;
     }
     append(&text, &head)?;
     if let Some(value) = &row.value {
@@ -308,11 +287,7 @@ fn chip(document: &Document, chip: &Chip) -> Result<Element, JsValue> {
     } else {
         "ph-chip"
     };
-    let button = text_element(document, "button", class, &chip.text)?;
-    button.set_attribute("type", "button")?;
-    if let Some(action) = &chip.action {
-        set_action(&button, action)?;
-    }
+    let button = kit_button(document, class, &chip.text, chip.action.as_deref(), false)?;
     if chip.removable {
         append(
             &button,
@@ -324,12 +299,7 @@ fn chip(document: &Document, chip: &Chip) -> Result<Element, JsValue> {
 }
 
 fn labelled(document: &Document, class: &str, label: &str) -> Result<Element, JsValue> {
-    let wrap = element(document, "section", class)?;
-    append(
-        &wrap,
-        &text_element(document, "h3", "ph-group-name", label)?,
-    )?;
-    Ok(wrap)
+    kit_labeled_section(document, class, "ph-group-name", label)
 }
 
 fn slider(
@@ -377,14 +347,16 @@ fn swatch(document: &Document, swatch: &Swatch) -> Result<Element, JsValue> {
     } else {
         "ph-swatch"
     };
-    let button = element(document, "button", class)?;
-    button.set_attribute("type", "button")?;
-    button.set_attribute("aria-label", &swatch.name)?;
+    let button = kit_icon_button(
+        document,
+        class,
+        &swatch.name,
+        swatch.action.as_deref(),
+        false,
+        None,
+    )?;
     if let Some(color) = css_color(&swatch.color) {
         set_style(&button, &format!("--swatch:{color}"))?;
-    }
-    if let Some(action) = &swatch.action {
-        set_action(&button, action)?;
     }
     Ok(button)
 }
@@ -431,7 +403,7 @@ fn stat(document: &Document, stat: &Stat) -> Result<Element, JsValue> {
     } else {
         "ph-glass ph-stat"
     };
-    let cell = element(document, "div", class)?;
+    let cell = kit_card(document, "div", class, None)?;
     append(
         &cell,
         &text_element(document, "div", "ph-stat-value", &stat.value)?,
@@ -477,10 +449,7 @@ fn stage(
     words: Option<&str>,
 ) -> Result<Element, JsValue> {
     let wrap = element(document, "figure", "ph-stage-wrap")?;
-    let stage = element(document, "div", "ph-stage")?;
-    if let Some(action) = action {
-        set_action(&stage, action)?;
-    }
+    let stage = kit_card(document, "div", "ph-stage", action)?;
     stage.set_attribute(
         "data-state",
         match state {
@@ -555,14 +524,12 @@ fn compare(
     .into_iter()
     .enumerate()
     {
-        let side = element(
+        let side = kit_card(
             document,
             "div",
             &format!("ph-glass ph-compare-side {class}"),
+            actions.and_then(|actions| actions.get(index)).map(String::as_str),
         )?;
-        if let Some(action) = actions.and_then(|actions| actions.get(index)) {
-            set_action(&side, action)?;
-        }
         append(
             &side,
             &art(document, "ph-compare-art", Some(media), None, label)?,
@@ -590,11 +557,7 @@ fn strip(document: &Document, label: &str, items: &[StripItem]) -> Result<Elemen
         } else {
             "ph-strip-item"
         };
-        let cell = element(document, "button", class)?;
-        cell.set_attribute("type", "button")?;
-        if let Some(action) = &item.action {
-            set_action(&cell, action)?;
-        }
+        let cell = kit_button_box(document, class, item.action.as_deref())?;
         append(
             &cell,
             &art(
@@ -612,22 +575,6 @@ fn strip(document: &Document, label: &str, items: &[StripItem]) -> Result<Elemen
         append(&row, &cell)?;
     }
     append(&wrap, &row)?;
-    Ok(wrap)
-}
-
-fn notice(document: &Document, tone: PillTone, text: &str) -> Result<Element, JsValue> {
-    let wrap = element(
-        document,
-        "div",
-        &format!("ph-notice ph-notice-{}", tone.key()),
-    )?;
-    wrap.set_attribute("role", "status")?;
-    let drawing = match tone {
-        PillTone::Warn | PillTone::Danger => PhoneGlyph::Warning,
-        _ => PhoneGlyph::Inbox,
-    };
-    append(&wrap, &glyph(document, drawing, "ph-notice-glyph")?)?;
-    append(&wrap, &text_element(document, "span", "", text)?)?;
     Ok(wrap)
 }
 
@@ -690,13 +637,9 @@ fn map(document: &Document, nodes: &[MapNode], ways: &[MapWay]) -> Result<Elemen
         if place.selected {
             class.push_str(" ph-lit");
         }
-        let node = element(document, "button", &class)?;
-        node.set_attribute("type", "button")?;
+        let node = kit_button_box(document, &class, place.action.as_deref())?;
         if let Some(id) = &place.id {
             node.set_attribute("data-place-id", id)?;
-        }
-        if let Some(action) = &place.action {
-            set_action(&node, action)?;
         }
         set_style(
             &node,
@@ -868,20 +811,14 @@ fn buttons(document: &Document, specs: &[ButtonSpec]) -> Result<Element, JsValue
 /// One block of a page.
 pub fn block(document: &Document, block: &Block) -> Result<Element, JsValue> {
     match block {
-        Block::Heading { text, caption } => {
-            let wrap = element(document, "header", "ph-heading")?;
-            append(
-                &wrap,
-                &text_element(document, "h2", "ph-heading-title", text)?,
-            )?;
-            if let Some(caption) = caption {
-                append(
-                    &wrap,
-                    &text_element(document, "p", "ph-heading-caption", caption)?,
-                )?;
-            }
-            Ok(wrap)
-        }
+        Block::Heading { text, caption } => kit_section_header(
+            document,
+            "ph-heading",
+            "ph-heading-title",
+            text,
+            "ph-heading-caption",
+            caption.as_deref(),
+        ),
         Block::Caption { text } => {
             let band = element(document, "div", "ph-narration")?;
             append(&band, &text_element(document, "p", "ph-line", text)?)?;
@@ -992,7 +929,7 @@ pub fn block(document: &Document, block: &Block) -> Result<Element, JsValue> {
         } => compare(document, (kept, fresh), caption, actions.as_ref()),
         Block::Strip { label, items } => strip(document, label, items),
         Block::Buttons { buttons: specs } => buttons(document, specs),
-        Block::Notice { tone, text } => notice(document, *tone, text),
+        Block::Notice { tone, text } => shell::notice(document, *tone, "", None, text),
         Block::Map { nodes, ways } => map(document, nodes, ways),
         Block::Grid(board) => grid(document, board),
         Block::Inspect {
@@ -1012,41 +949,22 @@ pub fn block(document: &Document, block: &Block) -> Result<Element, JsValue> {
     }
 }
 
-fn clue_action_button(
-    document: &Document,
-    class: &str,
-    label: &str,
-    action: &str,
-    disabled: bool,
-) -> Result<Element, JsValue> {
-    let btn = text_element(document, "button", class, label)?;
-    btn.set_attribute("type", "button")?;
-    set_action(&btn, action)?;
-    if disabled {
-        btn.set_attribute("disabled", "")?;
-    }
-    Ok(btn)
-}
-
 fn clue_card_element(document: &Document, card: &ClueCardView) -> Result<Element, JsValue> {
     let class = if card.selected {
         "ph-clue-card ph-clue-card-selected"
     } else {
         "ph-clue-card"
     };
-    let wrap = element(document, "article", class)?;
+    let wrap = kit_card(document, "article", class, None)?;
     wrap.set_attribute("data-clue-id", &card.id)?;
 
-    let select_btn = element(
+    let select_btn = kit_toggle_box(
         document,
-        "button",
-        if card.selected {
-            "ph-clue-check ph-clue-check-on"
-        } else {
-            "ph-clue-check"
-        },
+        "ph-clue-check",
+        "ph-clue-check ph-clue-check-on",
+        card.selected,
+        Some(&card.select_action),
     )?;
-    select_btn.set_attribute("type", "button")?;
     select_btn.set_attribute(
         "aria-label",
         if card.selected {
@@ -1055,8 +973,6 @@ fn clue_card_element(document: &Document, card: &ClueCardView) -> Result<Element
             "Select clue to combine"
         },
     )?;
-    select_btn.set_attribute("aria-pressed", if card.selected { "true" } else { "false" })?;
-    set_action(&select_btn, &card.select_action)?;
     if card.selected {
         append(
             &select_btn,
@@ -1065,9 +981,7 @@ fn clue_card_element(document: &Document, card: &ClueCardView) -> Result<Element
     }
     append(&wrap, &select_btn)?;
 
-    let main = element(document, "button", "ph-clue-card-main")?;
-    main.set_attribute("type", "button")?;
-    set_action(&main, &card.inspect_action)?;
+    let main = kit_button_box(document, "ph-clue-card-main", Some(&card.inspect_action))?;
 
     let media_wrap = element(document, "span", "ph-clue-card-media")?;
     if let Some(first) = card.pictures.first()
@@ -1083,9 +997,8 @@ fn clue_card_element(document: &Document, card: &ClueCardView) -> Result<Element
     if card.pictures.len() > 1 {
         append(
             &media_wrap,
-            &text_element(
+            &kit_badge(
                 document,
-                "span",
                 "ph-clue-photo-badge",
                 &card.pictures.len().to_string(),
             )?,
@@ -1119,7 +1032,7 @@ fn clue_card_element(document: &Document, card: &ClueCardView) -> Result<Element
     if status_mark.is_some() || !card.detail.is_empty() {
         let meta = element(document, "span", "ph-clue-card-meta")?;
         if let Some(m) = status_mark {
-            append(&meta, &mark(document, &m)?)?;
+            append(&meta, &shell::mark_pill(document, &m)?)?;
         }
         if !card.detail.is_empty() {
             append(
@@ -1139,7 +1052,7 @@ fn clue_card_element(document: &Document, card: &ClueCardView) -> Result<Element
 }
 
 fn clue_combine_bar(document: &Document, bar: &ClueCombineBar) -> Result<Element, JsValue> {
-    let panel = element(document, "section", "ph-glass ph-lit ph-clue-combine-bar")?;
+    let panel = kit_card(document, "section", "ph-glass ph-lit ph-clue-combine-bar", None)?;
     append(
         &panel,
         &text_element(
@@ -1165,21 +1078,21 @@ fn clue_combine_bar(document: &Document, bar: &ClueCombineBar) -> Result<Element
     };
     append(
         &row,
-        &clue_action_button(
+        &kit_button(
             document,
             "ph-btn ph-btn-primary ph-clue-act-btn",
             &label,
-            &bar.combine_action,
+            Some(&bar.combine_action),
             bar.busy,
         )?,
     )?;
     append(
         &row,
-        &clue_action_button(
+        &kit_button(
             document,
             "ph-btn ph-btn-secondary ph-clue-act-btn",
             "Cancel",
-            &bar.cancel_action,
+            Some(&bar.cancel_action),
             bar.busy,
         )?,
     )?;
@@ -1201,16 +1114,17 @@ pub fn draw_clues_tab(document: &Document, view: &CluesTabView) -> Result<Elemen
             view.cards.len()
         )
     };
-    let head = element(document, "header", "ph-heading")?;
     append(
-        &head,
-        &text_element(document, "h2", "ph-heading-title", "Clues")?,
+        &root,
+        &kit_section_header(
+            document,
+            "ph-heading",
+            "ph-heading-title",
+            "Clues",
+            "ph-heading-caption",
+            Some(&subtitle),
+        )?,
     )?;
-    append(
-        &head,
-        &text_element(document, "p", "ph-heading-caption", &subtitle)?,
-    )?;
-    append(&root, &head)?;
 
     if let (Some(shown_name), Some(take_off)) = (&view.shown_on_table, &view.take_off_action) {
         let bar = element(document, "div", "ph-clue-banner ph-clue-tv-banner")?;
@@ -1225,11 +1139,11 @@ pub fn draw_clues_tab(document: &Document, view: &CluesTabView) -> Result<Elemen
         )?;
         append(
             &bar,
-            &clue_action_button(
+            &kit_button(
                 document,
                 "ph-btn ph-btn-secondary ph-clue-act-btn",
                 "Take off TV",
-                take_off,
+                Some(take_off),
                 false,
             )?,
         )?;
@@ -1251,21 +1165,21 @@ pub fn draw_clues_tab(document: &Document, view: &CluesTabView) -> Result<Elemen
         let btns = element(document, "div", "ph-clue-undo-actions")?;
         append(
             &btns,
-            &clue_action_button(
+            &kit_button(
                 document,
                 "ph-btn ph-btn-primary ph-clue-act-btn",
                 "Undo",
-                restore_action,
+                Some(restore_action),
                 false,
             )?,
         )?;
         append(
             &btns,
-            &clue_action_button(
+            &kit_button(
                 document,
                 "ph-btn ph-btn-secondary ph-clue-act-btn",
                 "Dismiss",
-                dismiss_action,
+                Some(dismiss_action),
                 false,
             )?,
         )?;
@@ -1274,10 +1188,10 @@ pub fn draw_clues_tab(document: &Document, view: &CluesTabView) -> Result<Elemen
     }
 
     if let Some(msg) = &view.notice {
-        append(&root, &notice(document, PillTone::Good, msg)?)?;
+        append(&root, &shell::notice(document, PillTone::Good, "", None, msg)?)?;
     }
     if let Some(err) = &view.problem {
-        append(&root, &notice(document, PillTone::Warn, err)?)?;
+        append(&root, &shell::notice(document, PillTone::Warn, "", None, err)?)?;
     }
 
     if view.cards.is_empty() {
@@ -1312,14 +1226,19 @@ pub fn draw_clue_gallery_modal(
     document: &Document,
     modal: &ClueGalleryModal,
 ) -> Result<Element, JsValue> {
-    let overlay = element(document, "div", "ph-viewer ph-clue-gallery-modal")?;
-    overlay.set_attribute("role", "dialog")?;
-    overlay.set_attribute("aria-label", &modal.title)?;
+    let overlay = kit_dialog(
+        document,
+        "div",
+        "ph-viewer ph-clue-gallery-modal",
+        Some(&modal.title),
+        false,
+    )?;
     overlay.set_attribute("data-clue-modal", &modal.clue_id)?;
 
-    let scrim = element(document, "div", "ph-viewer-scrim")?;
-    set_action(&scrim, &modal.close_action)?;
-    append(&overlay, &scrim)?;
+    append(
+        &overlay,
+        &kit_scrim(document, "ph-viewer-scrim", &modal.close_action)?,
+    )?;
 
     let head = element(document, "header", "ph-viewer-head")?;
     let heading_label = if modal.pictures.len() > 1 {
@@ -1336,13 +1255,14 @@ pub fn draw_clue_gallery_modal(
         &head,
         &text_element(document, "span", "ph-viewer-label", &heading_label)?,
     )?;
-    let close = element(document, "button", "ph-viewer-control")?;
-    close.set_attribute("type", "button")?;
-    close.set_attribute("aria-label", "Close clue viewer")?;
-    set_action(&close, &modal.close_action)?;
-    append(
-        &close,
-        &glyph(document, PhoneGlyph::Close, "ph-viewer-glyph")?,
+    let close_icon = glyph(document, PhoneGlyph::Close, "ph-viewer-glyph")?;
+    let close = kit_icon_button(
+        document,
+        "ph-viewer-control",
+        "Close clue viewer",
+        Some(&modal.close_action),
+        false,
+        Some(&close_icon),
     )?;
     append(&head, &close)?;
     append(&overlay, &head)?;
@@ -1353,36 +1273,45 @@ pub fn draw_clue_gallery_modal(
     {
         append(&frame, &img)?;
     } else {
-        let dossier = element(document, "div", "ph-glass ph-clue-text-card")?;
-        append(
-            &dossier,
-            &text_element(document, "h3", "ph-clue-text-card-title", &modal.title)?,
-        )?;
-        append(
-            &dossier,
-            &text_element(
-                document,
+        let dossier = kit_empty_block(
+            document,
+            "ph-glass ph-clue-text-card",
+            None,
+            ("h3", "ph-clue-text-card-title", &modal.title),
+            (
                 "p",
                 "ph-clue-text-card-sub",
                 "No visual evidence image yet.",
-            )?,
+            ),
         )?;
         append(&frame, &dossier)?;
     }
 
     if let Some(prev) = &modal.previous_action {
-        let btn = element(document, "button", "ph-viewer-control ph-viewer-previous")?;
-        btn.set_attribute("type", "button")?;
-        btn.set_attribute("aria-label", "Previous evidence photo")?;
-        set_action(&btn, prev)?;
-        append(&frame, &btn)?;
+        append(
+            &frame,
+            &kit_icon_button(
+                document,
+                "ph-viewer-control ph-viewer-previous",
+                "Previous evidence photo",
+                Some(prev),
+                false,
+                None,
+            )?,
+        )?;
     }
     if let Some(next) = &modal.next_action {
-        let btn = element(document, "button", "ph-viewer-control ph-viewer-next")?;
-        btn.set_attribute("type", "button")?;
-        btn.set_attribute("aria-label", "Next evidence photo")?;
-        set_action(&btn, next)?;
-        append(&frame, &btn)?;
+        append(
+            &frame,
+            &kit_icon_button(
+                document,
+                "ph-viewer-control ph-viewer-next",
+                "Next evidence photo",
+                Some(next),
+                false,
+                None,
+            )?,
+        )?;
     }
     append(&overlay, &frame)?;
 
@@ -1394,14 +1323,16 @@ pub fn draw_clue_gallery_modal(
             } else {
                 "ph-clue-dot"
             };
-            let btn = element(document, "button", class)?;
-            btn.set_attribute("type", "button")?;
-            btn.set_attribute("aria-label", &format!("Photo {}", idx + 1))?;
+            let btn = kit_icon_button(
+                document,
+                class,
+                &format!("Photo {}", idx + 1),
+                modal.thumb_actions.get(idx).map(String::as_str),
+                false,
+                None,
+            )?;
             if idx == modal.active_index {
                 btn.set_attribute("aria-current", "true")?;
-            }
-            if let Some(action) = modal.thumb_actions.get(idx) {
-                set_action(&btn, action)?;
             }
             append(&dots, &btn)?;
         }
@@ -1421,21 +1352,21 @@ pub fn draw_clue_gallery_modal(
     if modal.confirming_delete {
         append(
             &dock,
-            &clue_action_button(
+            &kit_button(
                 document,
                 "ph-btn ph-btn-danger ph-clue-act-btn",
                 "Confirm delete",
-                &modal.delete_action,
+                Some(&modal.delete_action),
                 false,
             )?,
         )?;
         append(
             &dock,
-            &clue_action_button(
+            &kit_button(
                 document,
                 "ph-btn ph-btn-secondary ph-clue-act-btn",
                 "Cancel",
-                &modal.cancel_delete_action,
+                Some(&modal.cancel_delete_action),
                 false,
             )?,
         )?;
@@ -1447,22 +1378,22 @@ pub fn draw_clue_gallery_modal(
         };
         append(
             &dock,
-            &clue_action_button(
+            &kit_button(
                 document,
                 "ph-btn ph-btn-primary ph-clue-act-btn",
                 show_label,
-                &modal.show_action,
+                Some(&modal.show_action),
                 false,
             )?,
         )?;
         if modal.illustrating {
             append(
                 &dock,
-                &clue_action_button(
+                &kit_button(
                     document,
                     "ph-btn ph-btn-secondary ph-clue-act-btn",
                     "Developing...",
-                    "",
+                    Some(""),
                     true,
                 )?,
             )?;
@@ -1474,24 +1405,24 @@ pub fn draw_clue_gallery_modal(
             };
             append(
                 &dock,
-                &clue_action_button(
+                &kit_button(
                     document,
                     "ph-btn ph-btn-secondary ph-clue-act-btn",
                     label,
-                    illustrate,
+                    Some(illustrate),
                     false,
                 )?,
             )?;
         }
-        let del = element(
+        let trash_icon = glyph(document, PhoneGlyph::Trash, "ph-icon-glyph")?;
+        let del = kit_icon_button(
             document,
-            "button",
             "ph-btn ph-btn-danger-ghost ph-clue-del-btn",
+            "Delete clue",
+            Some(&modal.delete_action),
+            false,
+            Some(&trash_icon),
         )?;
-        del.set_attribute("type", "button")?;
-        del.set_attribute("aria-label", "Delete clue")?;
-        set_action(&del, &modal.delete_action)?;
-        append(&del, &glyph(document, PhoneGlyph::Trash, "ph-icon-glyph")?)?;
         append(&dock, &del)?;
     }
     append(&overlay, &dock)?;

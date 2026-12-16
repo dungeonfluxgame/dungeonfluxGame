@@ -16,7 +16,7 @@ use crate::overlay::rules::{
     class_line, health_tier, hit_points_text, strip_cards,
 };
 use crate::overlay::{Glyph, PartyLook};
-use crate::view::kit::{accent_style, glass, glyph, portrait};
+use crate::view::kit::{accent_style, glass, glyph, kit_badge, portrait};
 
 fn hero_card(
     document: &Document,
@@ -75,7 +75,7 @@ fn hero_card(
     if !member.conditions.is_empty() {
         let chips = element(document, "div", "party-conditions")?;
         for condition in &member.conditions {
-            append(&chips, &text_element(document, "span", "chip", condition)?)?;
+            append(&chips, &kit_badge(document, "chip", condition)?)?;
         }
         append(&body, &chips)?;
     }

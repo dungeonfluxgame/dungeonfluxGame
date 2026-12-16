@@ -41,6 +41,7 @@ use crate::plate_fit::{PlateFit, set_stage_frame_size, stage_frame_size};
 use crate::role::PageRole;
 use crate::scene::{StoryboardBoard, StoryboardInset, VisualDisplayMode};
 use crate::view::bubble_layout::BubbleLayout;
+use crate::view::kit::{kit_button_box, kit_card, kit_empty_block};
 
 /// The parts of the shared screen, in the order they are drawn.
 pub const PARTS: [Part; 19] = [
@@ -701,9 +702,7 @@ fn muted_speaker_icon(document: &Document) -> Result<Element, JsValue> {
 }
 
 fn audio_unlock_banner(document: &Document) -> Result<Element, JsValue> {
-    let banner = element(document, "button", "tv-audio-banner")?;
-    banner.set_attribute("type", "button")?;
-    banner.set_attribute("data-action", AUDIO_UNLOCK_ACTION)?;
+    let banner = kit_button_box(document, "tv-audio-banner", Some(AUDIO_UNLOCK_ACTION))?;
     banner.set_attribute("aria-live", "polite")?;
     append(&banner, &muted_speaker_icon(document)?)?;
     append(
@@ -961,24 +960,16 @@ fn storyboard_layer(
         append(&layer, &card)?;
     }
     if board.mode == VisualDisplayMode::CollageStrip && board.insets.is_empty() {
-        let placeholder = element(document, "div", "tv-storyboard-empty")?;
-        append(
-            &placeholder,
-            &text_element(
-                document,
-                "span",
-                "tv-storyboard-empty-title",
-                "Living Storyboard",
-            )?,
-        )?;
-        append(
-            &placeholder,
-            &text_element(
-                document,
+        let placeholder = kit_empty_block(
+            document,
+            "tv-storyboard-empty",
+            None,
+            ("span", "tv-storyboard-empty-title", "Living Storyboard"),
+            (
                 "span",
                 "tv-storyboard-empty-hint",
                 "Beat insets will appear here as the scene unfolds.",
-            )?,
+            ),
         )?;
         append(&layer, &placeholder)?;
     }
@@ -996,7 +987,7 @@ fn storyboard_card(
     } else {
         "tv-inset-card"
     };
-    let card = element(document, "figure", class)?;
+    let card = kit_card(document, "figure", class, None)?;
     card.set_attribute("data-inset-id", &inset.id.to_string())?;
     card.set_attribute("data-beat-ordinal", &ordinal.to_string())?;
     if let Some(shot) = inset.shot.as_deref() {

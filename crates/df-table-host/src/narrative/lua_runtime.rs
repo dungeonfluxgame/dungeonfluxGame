@@ -477,12 +477,9 @@ impl RoleplayLuaRuntime {
         app: Option<&AppState>,
         input: &VisualStrategyInput,
     ) -> Option<VisualStrategyDecision> {
-        let tx = self.sender()?;
-        let (reply_tx, reply_rx) = mpsc::channel();
-        tx.send(Command::DecideVisualStrategy(input.clone(), reply_tx))
-            .ok()?;
-        let outcome = reply_rx.recv().ok()?;
-        finish_call(app, "decide_visual_strategy", outcome)
+        self.call(app, "decide_visual_strategy", |reply| {
+            Command::DecideVisualStrategy(input.clone(), reply)
+        })
     }
 
     /// Calls `director.compose_storybook_stage`, auto-reloading modified scripts first.
@@ -492,12 +489,9 @@ impl RoleplayLuaRuntime {
         app: Option<&AppState>,
         input: &StageComposeInput,
     ) -> Option<StageComposeOutput> {
-        let tx = self.sender()?;
-        let (reply_tx, reply_rx) = mpsc::channel();
-        tx.send(Command::ComposeStorybookStage(input.clone(), reply_tx))
-            .ok()?;
-        let outcome = reply_rx.recv().ok()?;
-        finish_call(app, "compose_storybook_stage", outcome)
+        self.call(app, "compose_storybook_stage", |reply| {
+            Command::ComposeStorybookStage(input.clone(), reply)
+        })
     }
 
     /// Calls `director.evaluate_pacing`, auto-reloading modified scripts first.
@@ -508,12 +502,9 @@ impl RoleplayLuaRuntime {
         app: Option<&AppState>,
         input: &PacingInput,
     ) -> Option<PacingDecision> {
-        let tx = self.sender()?;
-        let (reply_tx, reply_rx) = mpsc::channel();
-        tx.send(Command::EvaluatePacing(input.clone(), reply_tx))
-            .ok()?;
-        let outcome = reply_rx.recv().ok()?;
-        finish_call(app, "evaluate_pacing", outcome)
+        self.call(app, "evaluate_pacing", |reply| {
+            Command::EvaluatePacing(input.clone(), reply)
+        })
     }
 
     /// Calls `director.evaluate_cast_schedule`, auto-reloading modified scripts first.
@@ -524,12 +515,9 @@ impl RoleplayLuaRuntime {
         app: Option<&AppState>,
         input: &ScheduleInput,
     ) -> Option<ScheduleDecision> {
-        let tx = self.sender()?;
-        let (reply_tx, reply_rx) = mpsc::channel();
-        tx.send(Command::EvaluateCastSchedule(input.clone(), reply_tx))
-            .ok()?;
-        let outcome = reply_rx.recv().ok()?;
-        finish_call(app, "evaluate_cast_schedule", outcome)
+        self.call(app, "evaluate_cast_schedule", |reply| {
+            Command::EvaluateCastSchedule(input.clone(), reply)
+        })
     }
 
     /// Calls `director.plan_expressions()`, auto-reloading modified scripts first.
@@ -538,11 +526,7 @@ impl RoleplayLuaRuntime {
         &self,
         app: Option<&AppState>,
     ) -> Option<ExpressionSchedulePlan> {
-        let tx = self.sender()?;
-        let (reply_tx, reply_rx) = mpsc::channel();
-        tx.send(Command::PlanExpressions(reply_tx)).ok()?;
-        let outcome = reply_rx.recv().ok()?;
-        finish_call(app, "plan_expressions", outcome)
+        self.call(app, "plan_expressions", Command::PlanExpressions)
     }
 
     /// Evaluates `prompts.lua` via `RoleplayLuaEngine::eval_prompt_policy`, auto-reloading
@@ -553,12 +537,9 @@ impl RoleplayLuaRuntime {
         app: Option<&AppState>,
         input: &PromptPolicyInput,
     ) -> Option<PromptPolicyOutput> {
-        let tx = self.sender()?;
-        let (reply_tx, reply_rx) = mpsc::channel();
-        tx.send(Command::EvalPromptPolicy(input.clone(), reply_tx))
-            .ok()?;
-        let outcome = reply_rx.recv().ok()?;
-        finish_call(app, "eval_prompt_policy", outcome)
+        self.call(app, "eval_prompt_policy", |reply| {
+            Command::EvalPromptPolicy(input.clone(), reply)
+        })
     }
 
     /// Evaluates `turn_policy.lua` via `RoleplayLuaEngine::eval_turn_policy`, auto-reloading
@@ -569,12 +550,9 @@ impl RoleplayLuaRuntime {
         app: Option<&AppState>,
         input: &TurnPolicyInput,
     ) -> Option<TurnPolicyOutput> {
-        let tx = self.sender()?;
-        let (reply_tx, reply_rx) = mpsc::channel();
-        tx.send(Command::EvalTurnPolicy(input.clone(), reply_tx))
-            .ok()?;
-        let outcome = reply_rx.recv().ok()?;
-        finish_call(app, "eval_turn_policy", outcome)
+        self.call(app, "eval_turn_policy", |reply| {
+            Command::EvalTurnPolicy(input.clone(), reply)
+        })
     }
 
     /// Evaluates `journal_policy.lua` via `RoleplayLuaEngine::eval_journal_policy`, auto-reloading
@@ -584,22 +562,14 @@ impl RoleplayLuaRuntime {
         &self,
         app: Option<&AppState>,
     ) -> Option<JournalPolicyOutput> {
-        let tx = self.sender()?;
-        let (reply_tx, reply_rx) = mpsc::channel();
-        tx.send(Command::EvalJournalPolicy(reply_tx)).ok()?;
-        let outcome = reply_rx.recv().ok()?;
-        finish_call(app, "eval_journal_policy", outcome)
+        self.call(app, "eval_journal_policy", Command::EvalJournalPolicy)
     }
 
     /// Evaluates `config.show_stage_nameplates` via `RoleplayLuaEngine::show_stage_nameplates`,
     /// auto-reloading modified scripts first. Returns `None` when Lua is disabled or stopped.
     #[must_use]
     pub(crate) fn show_stage_nameplates(&self, app: Option<&AppState>) -> Option<bool> {
-        let tx = self.sender()?;
-        let (reply_tx, reply_rx) = mpsc::channel();
-        tx.send(Command::ShowStageNameplates(reply_tx)).ok()?;
-        let outcome = reply_rx.recv().ok()?;
-        finish_call(app, "show_stage_nameplates", outcome)
+        self.call(app, "show_stage_nameplates", Command::ShowStageNameplates)
     }
 
     /// Calls `director.run_director_hook`, auto-reloading modified scripts first.
@@ -610,12 +580,9 @@ impl RoleplayLuaRuntime {
         hook: DirectorHookKind,
         input: &DirectorHookInput,
     ) -> Option<DirectorHookOutput> {
-        let tx = self.sender()?;
-        let (reply_tx, reply_rx) = mpsc::channel();
-        tx.send(Command::RunDirectorHook(hook, input.clone(), reply_tx))
-            .ok()?;
-        let outcome = reply_rx.recv().ok()?;
-        finish_call(app, "run_director_hook", outcome)
+        self.call(app, "run_director_hook", |reply| {
+            Command::RunDirectorHook(hook, input.clone(), reply)
+        })
     }
 
     /// Calls `director.handle_event(event)` with a read-only [`RoleplayHostSnapshot`] exposed via
@@ -627,16 +594,11 @@ impl RoleplayLuaRuntime {
         event: &RoleplayEvent,
         snapshot: RoleplayHostSnapshot,
     ) -> Option<RoleplayDispatchResult> {
-        let tx = self.sender()?;
-        let (reply_tx, reply_rx) = mpsc::channel();
-        tx.send(Command::DispatchEvent {
+        let dispatch = self.call(app, "dispatch_event", |reply| Command::DispatchEvent {
             event: event.clone(),
             snapshot,
-            reply: reply_tx,
-        })
-        .ok()?;
-        let outcome = reply_rx.recv().ok()?;
-        let dispatch = finish_call(app, "dispatch_event", outcome)?;
+            reply,
+        })?;
         if let Some(app) = app {
             for command in &dispatch.commands {
                 if let RoleplayCommand::Log { level, message } = command {
@@ -656,13 +618,11 @@ impl RoleplayLuaRuntime {
         app: Option<&AppState>,
         input: &UiContextInput,
     ) -> UiPatchDocument {
-        let lua_doc = self.sender().and_then(|tx| {
-            let (reply_tx, reply_rx) = mpsc::channel();
-            tx.send(Command::ComposeUi(input.clone(), reply_tx)).ok()?;
-            let outcome = reply_rx.recv().ok()?;
-            finish_call(app, "compose_ui", outcome)
-        });
-        let base = lua_doc.unwrap_or_default();
+        let base = self
+            .call(app, "compose_ui", |reply| {
+                Command::ComposeUi(input.clone(), reply)
+            })
+            .unwrap_or_default();
         let overlay = self
             .ui_overlay
             .lock()
@@ -699,6 +659,19 @@ impl RoleplayLuaRuntime {
             },
             ui_overlay: Mutex::new(UiRuntimeOverlay::default()),
         }
+    }
+
+    fn call<T>(
+        &self,
+        app: Option<&AppState>,
+        fn_name: &str,
+        build: impl FnOnce(Sender<CallOutcome<T>>) -> Command,
+    ) -> Option<T> {
+        let tx = self.sender()?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(build(reply_tx)).ok()?;
+        let outcome = reply_rx.recv().ok()?;
+        finish_call(app, fn_name, outcome)
     }
 
     fn sender(&self) -> Option<SyncSender<Command>> {
@@ -747,6 +720,19 @@ fn poll_reload_event(engine: &mut RoleplayLuaEngine) -> Option<ReloadEvent> {
     }
 }
 
+fn reply_with_reload<T>(
+    engine: &mut RoleplayLuaEngine,
+    reply: Sender<CallOutcome<T>>,
+    invoke: impl FnOnce(&mut RoleplayLuaEngine) -> Result<T, RoleplayLuaError>,
+) {
+    let reload_event = poll_reload_event(engine);
+    let result = invoke(engine);
+    let _ = reply.send(CallOutcome {
+        result,
+        reload_event,
+    });
+}
+
 fn handle_command(engine: &mut RoleplayLuaEngine, command: Command) {
     match command {
         Command::Status(reply) => {
@@ -776,104 +762,44 @@ fn handle_command(engine: &mut RoleplayLuaEngine, command: Command) {
             let _ = reply.send((status, event));
         }
         Command::DecideVisualStrategy(input, reply) => {
-            let reload_event = poll_reload_event(engine);
-            let result = engine.decide_visual_strategy(&input);
-            let _ = reply.send(CallOutcome {
-                result,
-                reload_event,
-            });
+            reply_with_reload(engine, reply, |e| e.decide_visual_strategy(&input));
         }
         Command::ComposeStorybookStage(input, reply) => {
-            let reload_event = poll_reload_event(engine);
-            let result = engine.compose_storybook_stage(&input);
-            let _ = reply.send(CallOutcome {
-                result,
-                reload_event,
-            });
+            reply_with_reload(engine, reply, |e| e.compose_storybook_stage(&input));
         }
         Command::EvaluatePacing(input, reply) => {
-            let reload_event = poll_reload_event(engine);
-            let result = engine.evaluate_pacing(&input);
-            let _ = reply.send(CallOutcome {
-                result,
-                reload_event,
-            });
+            reply_with_reload(engine, reply, |e| e.evaluate_pacing(&input));
         }
         Command::EvaluateCastSchedule(input, reply) => {
-            let reload_event = poll_reload_event(engine);
-            let result = engine.evaluate_cast_schedule(&input);
-            let _ = reply.send(CallOutcome {
-                result,
-                reload_event,
-            });
+            reply_with_reload(engine, reply, |e| e.evaluate_cast_schedule(&input));
         }
         Command::RunDirectorHook(hook, input, reply) => {
-            let reload_event = poll_reload_event(engine);
-            let result = engine.run_director_hook(hook, &input);
-            let _ = reply.send(CallOutcome {
-                result,
-                reload_event,
-            });
+            reply_with_reload(engine, reply, |e| e.run_director_hook(hook, &input));
         }
         Command::DispatchEvent {
             event,
             snapshot,
             reply,
         } => {
-            let reload_event = poll_reload_event(engine);
-            let result = engine.dispatch_event(&event, snapshot);
-            let _ = reply.send(CallOutcome {
-                result,
-                reload_event,
-            });
+            reply_with_reload(engine, reply, |e| e.dispatch_event(&event, snapshot));
         }
         Command::ComposeUi(input, reply) => {
-            let reload_event = poll_reload_event(engine);
-            let result = engine.compose_ui(&input);
-            let _ = reply.send(CallOutcome {
-                result,
-                reload_event,
-            });
+            reply_with_reload(engine, reply, |e| e.compose_ui(&input));
         }
         Command::PlanExpressions(reply) => {
-            let reload_event = poll_reload_event(engine);
-            let result = engine.plan_expressions();
-            let _ = reply.send(CallOutcome {
-                result,
-                reload_event,
-            });
+            reply_with_reload(engine, reply, RoleplayLuaEngine::plan_expressions);
         }
         Command::EvalPromptPolicy(input, reply) => {
-            let reload_event = poll_reload_event(engine);
-            let result = engine.eval_prompt_policy(&input);
-            let _ = reply.send(CallOutcome {
-                result,
-                reload_event,
-            });
+            reply_with_reload(engine, reply, |e| e.eval_prompt_policy(&input));
         }
         Command::EvalTurnPolicy(input, reply) => {
-            let reload_event = poll_reload_event(engine);
-            let result = engine.eval_turn_policy(&input);
-            let _ = reply.send(CallOutcome {
-                result,
-                reload_event,
-            });
+            reply_with_reload(engine, reply, |e| e.eval_turn_policy(&input));
         }
         Command::EvalJournalPolicy(reply) => {
-            let reload_event = poll_reload_event(engine);
-            let result = engine.eval_journal_policy();
-            let _ = reply.send(CallOutcome {
-                result,
-                reload_event,
-            });
+            reply_with_reload(engine, reply, |e| e.eval_journal_policy());
         }
         Command::ShowStageNameplates(reply) => {
-            let reload_event = poll_reload_event(engine);
-            let result = Ok(engine.show_stage_nameplates());
-            let _ = reply.send(CallOutcome {
-                result,
-                reload_event,
-            });
+            reply_with_reload(engine, reply, |e| Ok(e.show_stage_nameplates()));
         }
     }
 }

@@ -11,8 +11,9 @@
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Document, Element};
 
-use crate::dom::{append, element, text_element};
+use crate::dom::{append, element};
 use crate::fixture::TvScene;
+use crate::view::kit::kit_live_notice;
 
 /// Words shown in the TV's floating reconnect pill when the frame link drops.
 pub const TV_DISCONNECT_WORDS: &str = "Reconnecting to table…";
@@ -25,19 +26,18 @@ const TV_DISCONNECT_PILL_STYLE_BASE: &str = "position:fixed;top:clamp(14px,2cqw,
 /// toggled in place (`sync_disconnect_pill`) when the frame link drops (`failures >= 2`) and
 /// clears automatically the moment the next frame succeeds.
 pub fn disconnect_pill(document: &Document) -> Result<Element, JsValue> {
-    let pill = element(document, "div", "tv-disconnect-pill")?;
-    pill.set_attribute("role", "status")?;
-    pill.set_attribute("aria-live", "polite")?;
     let dot = element(document, "span", "tv-disconnect-dot")?;
     dot.set_attribute("aria-hidden", "true")?;
     dot.set_attribute(
         "style",
         "width:8px;height:8px;border-radius:50%;background:var(--ui-brass,#d4a853);box-shadow:0 0 8px rgba(232,184,102,0.75);flex:0 0 auto;",
     )?;
-    append(&pill, &dot)?;
-    append(
-        &pill,
-        &text_element(document, "span", "tv-disconnect-words", TV_DISCONNECT_WORDS)?,
+    let pill = kit_live_notice(
+        document,
+        "tv-disconnect-pill",
+        Some(&dot),
+        "tv-disconnect-words",
+        TV_DISCONNECT_WORDS,
     )?;
     sync_disconnect_pill(&pill, false)?;
     Ok(pill)

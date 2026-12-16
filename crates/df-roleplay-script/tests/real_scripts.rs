@@ -8,7 +8,7 @@ use df_roleplay_script::{
 };
 use tempfile::TempDir;
 
-const REAL_SCRIPT_FILES: [&str; 10] = [
+const REAL_SCRIPT_FILES: [&str; 11] = [
     "config.lua",
     "director.lua",
     "expressions.lua",
@@ -19,6 +19,7 @@ const REAL_SCRIPT_FILES: [&str; 10] = [
     "staging.lua",
     "turn_policy.lua",
     "ui.lua",
+    "util.lua",
 ];
 
 fn real_scripts_dir() -> PathBuf {
@@ -40,6 +41,8 @@ fn sample_stage_input(hero_beat: usize) -> StageComposeInput {
                 ready_emotions: vec!["joy".to_owned()],
                 has_talking_frames: true,
                 fallback_picture: None,
+                layer: String::new(),
+                damage_state: String::new(),
             },
             StageActorInput {
                 actor_key: "npc_brom".to_owned(),
@@ -51,6 +54,8 @@ fn sample_stage_input(hero_beat: usize) -> StageComposeInput {
                 ready_emotions: vec!["joy".to_owned()],
                 has_talking_frames: true,
                 fallback_picture: None,
+                layer: String::new(),
+                damage_state: String::new(),
             },
         ],
     }
@@ -156,7 +161,8 @@ fn real_assets_roleplay_scripts_load_and_run_all_five_entrypoints() {
     assert!(npc.z_index < hero.z_index);
     assert!(!npc.speaking);
     assert!(!npc.use_talking);
-    assert_eq!(npc.mood_key, "joy");
+    // Unready emotions settle to calm idle ("trust") rather than spurious celebratory "joy".
+    assert_eq!(npc.mood_key, "trust");
 
     for beat in 0..=3 {
         let cycled = engine

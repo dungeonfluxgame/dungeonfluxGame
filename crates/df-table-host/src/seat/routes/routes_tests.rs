@@ -634,7 +634,7 @@ async fn story_transcript_preserves_real_speaker_names_and_resolves_persona_ids(
 
     // Seat 1 (Kaelen) sees real display names, seated persona ids resolved to Bob Marley,
     // and unlearned stored persona id masked by job per privacy rules.
-    let kaelen_story = super::story_of(&state, "hero-1").await;
+    let kaelen_story = super::story_of(&state, 1, "hero-1").await;
     assert_eq!(kaelen_story.hero, "Kaelen");
     let kaelen_labels: Vec<(Option<&str>, bool)> = kaelen_story
         .lines
@@ -667,14 +667,14 @@ async fn story_transcript_preserves_real_speaker_names_and_resolves_persona_ids(
         "persona-state/hero-1.json",
         r#"{"id": "hero-1", "known_names": ["mara_fenwick"]}"#,
     );
-    let after_learning = super::story_of(&state, "hero-1").await;
+    let after_learning = super::story_of(&state, 1, "hero-1").await;
     assert_eq!(
         after_learning.lines[6].speaker.as_deref(),
         Some("Mara Fenwick")
     );
 
     // Seat 2 (Bob Marley) sees their own lines marked `you = true` and Kaelen by name.
-    let bob_story = super::story_of(&state, "hero-2").await;
+    let bob_story = super::story_of(&state, 2, "hero-2").await;
     assert_eq!(bob_story.hero, "Bob Marley");
     assert_eq!(bob_story.lines[1].speaker.as_deref(), Some("Kaelen"));
     assert!(!bob_story.lines[1].you);
@@ -720,7 +720,7 @@ async fn story_speaker_falls_back_to_someone_only_for_blank_or_opaque_unmapped_i
         talk.hear(Some("Jean-Luc"), "Hyphenated display name.");
     }
 
-    let story = super::story_of(&state, "hero-1").await;
+    let story = super::story_of(&state, 1, "hero-1").await;
     let speakers: Vec<Option<&str>> = story
         .lines
         .iter()

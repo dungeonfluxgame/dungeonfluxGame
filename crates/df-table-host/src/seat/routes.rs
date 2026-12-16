@@ -2446,9 +2446,24 @@ async fn leave(
         state.record_line(format!("SEAT host promoted seat={next_host} source=fifo"));
     }
     // The TV lobby follows the table as it gathers: a seat taken off it goes off the TV now.
+    broadcast_lobby_update(state).await;
+    Ok(SeatIntentReply::Left)
+}
+
+/// Refreshes the TV lobby overlay and wakes connected seat/TV watchers so lobby state changes
+/// (Ready, Unready, Leave) appear immediately across all clients.
+async fn broadcast_lobby_update(state: &AppState) {
     super::lobby::show(state).await;
     state.announce_change();
-    Ok(SeatIntentReply::Left)
+}
+
+/// Refreshes an existing `live-state.json` checkpoint on disk so live-session mutations
+/// (visual display mode changes, clue pruning) persist atomically across restarts.
+/// No-op when no checkpoint exists yet.
+fn refresh_existing_checkpoint(state: &AppState) {
+    if let Some(checkpoint) = load_checkpoint(state) {
+        save_checkpoint(state, &checkpoint);
+    }
 }
 
 /// A step of the seat in the lobby (`SeatAction::Lobby`): ready, not ready, start the day (the
@@ -2528,13 +2543,11 @@ async fn lobby_step(
                 if let Some(incompatible_reason) =
                     rules_version_incompatibility_message(state, seat, Some(&reason)).await
                 {
-                    state.record_line(format!(
-                        "SEAT ready_refused reason=rules_version_incompatible seat={seat}"
+                    return Ok(decline_rules_version_incompatible(
+                        state,
+                        seat,
+                        incompatible_reason,
                     ));
-                    state.seats().talk().note(seat, &incompatible_reason);
-                    return Ok(SeatIntentReply::Declined {
-                        reason: incompatible_reason,
-                    });
                 }
                 return Ok(SeatIntentReply::Declined { reason });
             }
@@ -2544,13 +2557,11 @@ async fn lobby_step(
                     .unwrap_or_else(|| {
                         "This saved hero was created under an older rules version and cannot be readied as-is. Open Characters to refresh your hero build, or choose a fresh hero to re-seat.".to_owned()
                     });
-                state.record_line(format!(
-                    "SEAT ready_refused reason=rules_version_incompatible seat={seat}"
+                return Ok(decline_rules_version_incompatible(
+                    state,
+                    seat,
+                    incompatible_reason,
                 ));
-                state.seats().talk().note(seat, &incompatible_reason);
-                return Ok(SeatIntentReply::Declined {
-                    reason: incompatible_reason,
-                });
             }
             Err(error) => return Err(error),
         }
@@ -2640,13 +2651,11 @@ async fn lobby_step(
         }
         // Reflect the player's Ready state on the TV lobby immediately; the host then taps
         // Start the game explicitly (even on a solo table).
-        super::lobby::show(state).await;
-        state.announce_change();
+        broadcast_lobby_update(state).await;
     }
     if action == LobbyStep::Unready && reply == SeatIntentReply::Applied {
         crate::creation::reopen_after_unready(state, seat).await?;
-        super::lobby::show(state).await;
-        state.announce_change();
+        broadcast_lobby_update(state).await;
     }
     if action == LobbyStep::Start && reply == SeatIntentReply::Applied {
         let scenario = start_scenario(state, seat, party).await;
@@ -2660,6 +2669,20 @@ async fn lobby_step(
         scenario?;
     }
     Ok(reply)
+}
+
+/// Records a rules-version-incompatibility refusal for `seat`, posts the actionable guidance note
+/// to the seat's phone, and returns the matching `SeatIntentReply::Declined` response (`A03`).
+fn decline_rules_version_incompatible(
+    state: &AppState,
+    seat: u64,
+    reason: String,
+) -> SeatIntentReply {
+    state.record_line(format!(
+        "SEAT ready_refused reason=rules_version_incompatible seat={seat}"
+    ));
+    state.seats().talk().note(seat, &reason);
+    SeatIntentReply::Declined { reason }
 }
 
 /// Checks whether `seat`'s currently selected saved hero failed rules-version compatibility
@@ -2926,9 +2949,7 @@ async fn seat_visual_mode(
             }],
         )
         .await;
-        if let Some(checkpoint) = load_checkpoint(&state) {
-            save_checkpoint(&state, &checkpoint);
-        }
+        refresh_existing_checkpoint(&state);
         state.announce_change();
         state.record_line_and_echo(format!(
             "SEAT visual_mode seat={} mode={} insets={}",
@@ -4202,7 +4223,10 @@ async fn load_live_clues_and_state(
         .await
         .unwrap_or_default();
     let board_notes = board.map(|board| board.notes).unwrap_or_default();
-    let (notes, _) = saved.reconcile_board_notes(&board_notes);
+    let (notes, _) = saved.reconcile_board_notes_with_policy(
+        &board_notes,
+        &df_roleplay_script::JournalPolicyOutput::default(),
+    );
     Ok((notes, shown, saved))
 }
 
@@ -4220,9 +4244,7 @@ async fn commit_clue_board(
     let _ = run_blocking(
         move || {
             save_clues_state(&writer, &persisted);
-            if let Some(checkpoint) = load_checkpoint(&writer) {
-                save_checkpoint(&writer, &checkpoint);
-            }
+            refresh_existing_checkpoint(&writer);
             Ok::<_, ()>(())
         },
         (),
@@ -4485,12 +4507,16 @@ async fn seat_clue_combine(
     let merged_detail = match custom_detail {
         Some(detail) => truncate_chars(detail, MAXIMUM_CAPTION_CHARACTERS),
         None => {
+            let combine_policy = df_roleplay_script::JournalPolicyOutput {
+                max_clue_chars: MAXIMUM_CAPTION_CHARACTERS,
+                ..df_roleplay_script::JournalPolicyOutput::default()
+            };
             let mut merged = String::new();
             for note in &selected {
-                merged = crate::seat::live_state::merge_clue_detail_with_limit(
+                merged = crate::seat::live_state::merge_clue_detail_with_policy(
                     &merged,
                     &note.detail,
-                    MAXIMUM_CAPTION_CHARACTERS,
+                    &combine_policy,
                 );
             }
             merged
@@ -6449,10 +6475,15 @@ mod rate_limit_tests {
     #[cfg(feature = "dev-surfaces")]
     #[tokio::test]
     async fn dev_host_promote_claims_unhosted_and_force_transfers_host() {
+        use std::sync::Arc;
+
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::{TcpListener, TcpStream};
 
+        use crate::seat::book::Book;
+        use crate::seat::key::KeyHash;
         use crate::seat::request::{HostPromoted, SeatReply};
+        use crate::state::AppState;
 
         async fn post_dev_json(
             addr: std::net::SocketAddr,
@@ -6583,17 +6614,17 @@ mod rate_limit_tests {
             Some(2)
         );
 
-        let lines = log.snapshot();
+        let lines = log.newest(64);
         assert!(
             lines
                 .iter()
-                .any(|line| line.contains("SEAT host promoted seat=1 source=dev")),
+                .any(|line| line.text.contains("SEAT host promoted seat=1 source=dev")),
             "expected seat=1 promotion log in {lines:?}"
         );
         assert!(
             lines
                 .iter()
-                .any(|line| line.contains("SEAT host promoted seat=2 source=dev")),
+                .any(|line| line.text.contains("SEAT host promoted seat=2 source=dev")),
             "expected seat=2 promotion log in {lines:?}"
         );
 
@@ -6602,6 +6633,10 @@ mod rate_limit_tests {
 
     #[tokio::test]
     async fn fifo_host_auto_promotion_picks_earliest_joined_remaining_seat() {
+        use crate::seat::HostTake;
+        use crate::seat::book::Book;
+        use crate::seat::key::KeyHash;
+
         let dir = tempfile::tempdir().expect("tempdir");
         let desk = crate::seat::SeatDesk::new(dir.path().to_path_buf());
         let key1 = KeyHash::of("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");

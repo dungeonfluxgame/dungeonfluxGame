@@ -26,11 +26,11 @@ use crate::phone_kit::shell::{PhoneHeader, Pill, PillTone};
 use crate::role::PageRole;
 use crate::seat::play::SeatAct;
 use crate::seat::screen::HeroHeader;
+use crate::view::kit::{kit_button, kit_button_box, kit_card};
 use crate::view::tv::slot;
 
 fn choice_button(document: &Document, choice: &Choice) -> Result<Element, JsValue> {
-    let button = element(document, "button", "choice")?;
-    button.set_attribute("type", "button")?;
+    let button = kit_button_box(document, "choice", None)?;
     append(
         &button,
         &text_element(document, "span", "choice-label", &choice.label)?,
@@ -297,7 +297,7 @@ fn note(document: &Document, scene: &PhoneScene) -> Result<Option<Element>, JsVa
     let Some(note) = &scene.note else {
         return Ok(None);
     };
-    let card = element(document, "div", "note-card")?;
+    let card = kit_card(document, "div", "note-card", None)?;
     append(
         &card,
         &text_element(document, "div", "note-title", PRIVATE_NOTE_TITLE)?,
@@ -319,6 +319,21 @@ const FOLLOW_BOUND_ATTRIBUTE: &str = "data-follow-bound";
 /// How far from the bottom, in pixels, still counts as reading the newest line.
 const FOLLOW_SLACK: i32 = 24;
 
+fn journal_section(
+    document: &Document,
+    panels: &crate::phone_kit::PhonePanels,
+) -> Result<Element, JsValue> {
+    let journal = element(document, "section", "ph-journal")?;
+    journal.set_attribute("aria-label", "Adventure Journal")?;
+    for item in &panels.blocks {
+        append(
+            &journal,
+            &crate::phone_kit::draw::page::block(document, item)?,
+        )?;
+    }
+    Ok(journal)
+}
+
 /// Repaints the live Story tab's Adventure Journal slot in place (e.g. after switching segments).
 pub fn repaint_story_journal() -> Result<(), JsValue> {
     let document = crate::dom::document()?;
@@ -328,14 +343,7 @@ pub fn repaint_story_journal() -> Result<(), JsValue> {
     let Some(panels) = crate::app::pages::story_journal_panels() else {
         return Ok(());
     };
-    let journal = element(&document, "section", "ph-journal")?;
-    journal.set_attribute("aria-label", "Adventure Journal")?;
-    for item in &panels.blocks {
-        append(
-            &journal,
-            &crate::phone_kit::draw::page::block(&document, item)?,
-        )?;
-    }
+    let journal = journal_section(&document, &panels)?;
     old.replace_with_with_node_1(&journal)
 }
 
@@ -372,10 +380,8 @@ pub fn sync_header_back_button(
         }
         button.remove();
     }
-    let button = text_element(document, "button", "ph-head-back", "\u{2190} Back")?;
-    button.set_attribute("type", "button")?;
+    let button = kit_button(document, "ph-head-back", "\u{2190} Back", Some(action), false)?;
     button.set_attribute("aria-label", "Go back")?;
-    set_action(&button, action)?;
     head.prepend_with_node_1(&button)?;
     head.set_attribute("data-has-back", "")
 }
@@ -533,15 +539,7 @@ fn player_part(
             if live.act.is_some()
                 && let Some(panels) = crate::app::pages::story_journal_panels()
             {
-                let journal = element(document, "section", "ph-journal")?;
-                journal.set_attribute("aria-label", "Adventure Journal")?;
-                for item in &panels.blocks {
-                    append(
-                        &journal,
-                        &crate::phone_kit::draw::page::block(document, item)?,
-                    )?;
-                }
-                return Ok(Some(journal));
+                return Ok(Some(journal_section(document, &panels)?));
             }
             let lines = kit_act::narration(document, &scene.narration)?;
             if lines.is_some() {

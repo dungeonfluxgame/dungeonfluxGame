@@ -18,11 +18,12 @@ use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Document, Element};
 
 use crate::controls::Controls;
-use crate::dom::{append, element, set_style, text_element};
+use crate::dom::{append, element, set_style};
 use crate::fixture::TvScene;
 use crate::inventory::{FlashClock, Flashing, InventoryPanel, is_covered};
 use crate::kit::draw::ledger;
 use crate::page_log::now_ms;
+use crate::view::kit::kit_badge;
 
 /// The class that fades the panel out while a full-frame picture or the roll card is up.
 const COVERED: &str = "inventory-covered";
@@ -105,7 +106,7 @@ fn look(
         }
         if let Some(flash) = look.flash {
             set_style(&item, &format!("--inv-age:{}ms", look.age_ms))?;
-            let tag = text_element(document, "span", "inv-tag", &flash.tag())?;
+            let tag = kit_badge(document, "inv-tag", &flash.tag())?;
             append(&item, &tag)?;
         }
     }

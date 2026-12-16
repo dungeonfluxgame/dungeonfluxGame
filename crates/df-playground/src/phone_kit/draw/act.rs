@@ -10,7 +10,7 @@ use crate::dom::{append, element, text_element};
 use crate::phone_kit::act::{ActChoices, ActionCard};
 use crate::phone_kit::draw::glyph;
 use crate::phone_kit::glyph::PhoneGlyph;
-use crate::view::kit::glyph as overlay_glyph;
+use crate::view::kit::{glyph as overlay_glyph, kit_button, kit_button_box, kit_pill};
 
 /// The narration lines in one glass panel, or `None` when there are none.
 pub fn narration(document: &Document, lines: &[String]) -> Result<Option<Element>, JsValue> {
@@ -55,16 +55,15 @@ pub fn private_note_seen(
 
 /// One action card: its mark, its label and the line that explains it.
 pub fn card(document: &Document, card: &ActionCard) -> Result<Element, JsValue> {
-    let button = element(
+    let button = kit_button_box(
         document,
-        "button",
         if card.lit {
             "ph-card ph-card-lit"
         } else {
             "ph-card"
         },
+        None,
     )?;
-    button.set_attribute("type", "button")?;
     let mark = element(document, "span", "ph-card-mark")?;
     if let Some(drawing) = card.glyph {
         append(&mark, &overlay_glyph(document, drawing, "ph-card-glyph")?)?;
@@ -86,9 +85,7 @@ pub fn card(document: &Document, card: &ActionCard) -> Result<Element, JsValue> 
 }
 
 fn chip(document: &Document, choice: &ActionCard) -> Result<Element, JsValue> {
-    let chip = text_element(document, "button", "ph-chip", &choice.label)?;
-    chip.set_attribute("type", "button")?;
-    Ok(chip)
+    kit_button(document, "ph-chip", &choice.label, None, false)
 }
 
 /// The things the player may do: up to four cards, then the fixed groups as chips, then what is
@@ -115,13 +112,18 @@ pub fn choices(document: &Document, choices: &ActChoices) -> Result<Element, JsV
     }
     for group in &choices.groups {
         let section = element(document, "section", "ph-group")?;
-        let name = element(document, "h3", "ph-group-name")?;
+        let icon = overlay_glyph(document, group_glyph(&group.name), "ph-group-glyph")?;
         append(
-            &name,
-            &overlay_glyph(document, group_glyph(&group.name), "ph-group-glyph")?,
+            &section,
+            &kit_pill(
+                document,
+                "h3",
+                "ph-group-name",
+                Some(&icon),
+                "",
+                &group.name,
+            )?,
         )?;
-        append(&name, &text_element(document, "span", "", &group.name)?)?;
-        append(&section, &name)?;
         let row = element(document, "div", "ph-chips")?;
         for choice in &group.choices {
             append(&row, &chip(document, choice)?)?;
@@ -131,16 +133,18 @@ pub fn choices(document: &Document, choices: &ActChoices) -> Result<Element, JsV
     }
     if !choices.unavailable.is_empty() {
         let section = element(document, "section", "ph-group ph-group-off")?;
-        let name = element(document, "h3", "ph-group-name")?;
+        let icon = glyph(document, PhoneGlyph::Warning, "ph-group-glyph")?;
         append(
-            &name,
-            &glyph(document, PhoneGlyph::Warning, "ph-group-glyph")?,
+            &section,
+            &kit_pill(
+                document,
+                "h3",
+                "ph-group-name",
+                Some(&icon),
+                "",
+                UNAVAILABLE_TITLE,
+            )?,
         )?;
-        append(
-            &name,
-            &text_element(document, "span", "", UNAVAILABLE_TITLE)?,
-        )?;
-        append(&section, &name)?;
         for off in &choices.unavailable {
             let row = element(document, "div", "ph-off")?;
             append(

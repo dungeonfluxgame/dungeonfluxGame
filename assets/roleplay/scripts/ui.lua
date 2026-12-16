@@ -29,6 +29,7 @@
 --                     --df-obsidian-mid, --df-obsidian-bot, --df-ease-out-expo, --df-ease-out-quart
 
 local config = require("config")
+local util = require("util")
 
 local M = {}
 
@@ -49,25 +50,12 @@ function M.compose_ui(context)
         local clock = type(rp) == "table" and type(rp.clock) == "function" and rp.clock() or nil
         -- Resolve active lighting_band ("dawn" | "morning" | "day" | "dusk" | "night" | "indoor_fixed")
         -- from context first, then live world clock, then config default.
-        local band = (type(context.lighting_band) == "string" and context.lighting_band ~= "")
-            and context.lighting_band
-            or nil
+        local band = util.non_empty(context.lighting_band) and context.lighting_band or nil
         if band == nil and type(clock) == "table" then
-            if type(clock.period) == "string" and clock.period ~= "" then
+            if util.non_empty(clock.period) then
                 band = clock.period
             elseif clock.total_minutes ~= nil then
-                local m_band = math.floor(tonumber(clock.total_minutes) or 0) % 1440
-                if m_band >= 1260 or m_band < 300 then
-                    band = "night"
-                elseif m_band >= 1080 then
-                    band = "dusk"
-                elseif m_band >= 600 then
-                    band = "day"
-                elseif m_band >= 420 then
-                    band = "morning"
-                else
-                    band = "dawn"
-                end
+                band = util.clock_period_for_minute(clock.total_minutes)
             end
         end
         band = band or config.default_lighting_band or "day"
@@ -107,7 +95,7 @@ function M.compose_ui(context)
         local weather = (config.weather_presets or {})[weather_key]
         rp_ui.set_css_var("--df-weather-tint", (weather and weather.stage_tint) or light_tint)
         if type(clock) == "table" and clock.total_minutes then
-            local m = math.floor(tonumber(clock.total_minutes) or 0) % 1440
+            local m = util.minute_of_day(clock.total_minutes) or 0
             local hour = math.floor(m / 60) % 24
             local minute = m % 60
             local hour_deg = (hour % 12) * 30.0 + minute * 0.5

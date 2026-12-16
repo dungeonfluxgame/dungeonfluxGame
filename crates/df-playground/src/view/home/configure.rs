@@ -21,7 +21,7 @@ use crate::home::configure::{
     CardKind, ConfigureData, PanelLayout, PresetSelect, Row, SLIDER_SEGMENTS, SelectRow,
     SettingCard, SliderRow, StatRow,
 };
-use crate::view::kit::photo;
+use crate::view::kit::{kit_card, kit_labeled_section, kit_section_header, photo};
 
 /// The inside of the left and right arrows of a choice, in a 24 by 24 box.
 const ARROW_LEFT: &str = r#"<path d="M15 4.5l-7.5 7.5 7.5 7.5"/>"#;
@@ -63,11 +63,7 @@ fn focusable(target: &Element, id: &str) -> Result<(), JsValue> {
 
 /// The title and, when there is one, the preset selector.
 fn head(document: &Document, data: &ConfigureData) -> Result<Element, JsValue> {
-    let head = element(document, "header", "cfg-head")?;
-    append(
-        &head,
-        &text_element(document, "h2", "cfg-title", &data.title)?,
-    )?;
+    let head = kit_section_header(document, "cfg-head", "cfg-title", &data.title, "", None)?;
     if let Some(presets) = &data.presets {
         append(&head, &preset(document, presets)?)?;
     }
@@ -111,7 +107,7 @@ fn card_view(
     number: usize,
     currency: &str,
 ) -> Result<Element, JsValue> {
-    let section = element(
+    let section = kit_card(
         document,
         "section",
         &format!(
@@ -119,6 +115,7 @@ fn card_view(
             card.kind.key(),
             card.accent.key()
         ),
+        None,
     )?;
     section.set_attribute("aria-label", &card.label)?;
     section.set_attribute("data-card", &card.key)?;
@@ -144,18 +141,15 @@ fn tile_view(
     number: usize,
     currency: &str,
 ) -> Result<Element, JsValue> {
-    let section = element(
+    let section = kit_labeled_section(
         document,
-        "section",
         &format!("cfg-card ui-lit-quiet cfg-tile cfg-{}", card.accent.key()),
+        "cfg-card-label",
+        &card.label,
     )?;
     section.set_attribute("aria-label", &card.label)?;
     section.set_attribute("data-card", &card.key)?;
     focusable(&section, &ConfigureData::card_focus_id(number))?;
-    append(
-        &section,
-        &text_element(document, "h3", "cfg-card-label", &card.label)?,
-    )?;
     match card.drawn_rows().first() {
         Some(Row::Select(select)) => append(
             &section,

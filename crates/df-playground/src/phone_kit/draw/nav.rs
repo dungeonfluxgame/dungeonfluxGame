@@ -10,7 +10,7 @@ use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Document, Element};
 
-use crate::dom::{append, clear, element, js_message, set_action, text_element};
+use crate::dom::{append, clear, element, js_message, text_element};
 #[cfg(debug_assertions)]
 use crate::phone_kit::draw::ensure_style;
 use crate::phone_kit::draw::glyph;
@@ -26,6 +26,7 @@ use crate::phone_kit::{AutoNext, PhonePanels, PhoneScreen};
 use crate::seat::screen::SeatTap;
 use crate::seat::wire::LobbyStep;
 use crate::timeline::ErrorSource;
+use crate::view::kit::{kit_button_box, kit_dialog, kit_scrim};
 
 /// The page the demo and the live phone open on: Act, where the player answers the table.
 const FIRST_PAGE: &str = "act";
@@ -143,16 +144,12 @@ pub fn live_tabs() -> TabBar {
 
 /// The scrim under the open "more" sheet or confirm sheet: a tap on it closes the sheet.
 fn scrim(document: &Document) -> Result<Element, JsValue> {
-    let scrim = element(document, "div", "ph-more-scrim")?;
-    set_action(&scrim, CLOSE_MORE_ACTION)?;
-    Ok(scrim)
+    kit_scrim(document, "ph-more-scrim", CLOSE_MORE_ACTION)
 }
 
 /// The scrim under an open confirm sheet (sits above the bottom tab bar so tabs never peek).
 fn confirm_scrim(document: &Document) -> Result<Element, JsValue> {
-    let scrim = element(document, "div", "ph-confirm-scrim")?;
-    set_action(&scrim, CANCEL_CONFIRM_ACTION)?;
-    Ok(scrim)
+    kit_scrim(document, "ph-confirm-scrim", CANCEL_CONFIRM_ACTION)
 }
 
 /// An explicit confirmation bottom sheet for high-stakes actions (Leave the table or Shared
@@ -164,9 +161,7 @@ pub fn confirm_sheet(
     cap_micro_usd: u64,
     cancel_action: &str,
 ) -> Result<Element, JsValue> {
-    let sheet = element(document, "section", "ph-confirm-sheet")?;
-    sheet.set_attribute("role", "dialog")?;
-    sheet.set_attribute("aria-modal", "true")?;
+    let sheet = kit_dialog(document, "section", "ph-confirm-sheet", None, true)?;
     match kind {
         MoreConfirm::ComputeAuth => {
             let model = crate::pages::screens::compute_confirm_model(
@@ -380,8 +375,7 @@ pub fn paint_live(document: &Document, screen: &Element) -> Result<(), JsValue> 
     if let Some(banner) = crate::app::pages::table_waits().banner(&nav.page)
         && let Some(dock) = screen.query_selector(".ph-dock")?
     {
-        let line = element(document, "button", "ph-wait-banner")?;
-        line.set_attribute("type", "button")?;
+        let line = kit_button_box(document, "ph-wait-banner", Some(&banner.action))?;
         line.set_attribute("title", &banner.text)?;
         if let Some((who, media, crop)) = crate::app::pages::resolve_live_portrait(&banner.text) {
             append(
@@ -403,7 +397,6 @@ pub fn paint_live(document: &Document, screen: &Element) -> Result<(), JsValue> 
             &line,
             &glyph(document, PhoneGlyph::ChevronRight, "ph-wait-banner-chevron")?,
         )?;
-        set_action(&line, &banner.action)?;
         dock.insert_before(&line, dock.first_child().as_ref())?;
     }
     if let Some(old) = screen.query_selector(".ph-confirm-scrim")? {

@@ -14,13 +14,13 @@ use crate::dom::{append, element, set_style, text_element};
 use crate::lobby::model::{LobbySeat, SeatState, seat_view};
 use crate::overlay::Glyph;
 use crate::view::icons::{Icon, icon};
-use crate::view::kit::{glyph, photo};
+use crate::view::kit::{glyph, kit_card, kit_pill, photo};
 
 /// The card of the seat at `index` (counted from 0), as a list item.
 pub fn seat(document: &Document, seat: &LobbySeat, index: usize) -> Result<Element, JsValue> {
     let view = seat_view(seat, index);
     let item = element(document, "li", &format!("pl-seat pl-seat-{}", view.key))?;
-    let card = element(document, "div", "pl-card")?;
+    let card = kit_card(document, "div", "pl-card", None)?;
     match seat.state {
         SeatState::LockedIn | SeatState::Creating => {
             let art = element(document, "div", "pl-art")?;
@@ -81,14 +81,12 @@ pub fn seat(document: &Document, seat: &LobbySeat, index: usize) -> Result<Eleme
 
 /// The line under a hero's name: the class with its small picture, or a maker's stage.
 fn sub_line_of(document: &Document, seat: &LobbySeat, words: &str) -> Result<Element, JsValue> {
-    let line = element(document, "div", "pl-line")?;
-    if seat.state == SeatState::LockedIn
-        && let Some(mark) = seat.glyph
-    {
-        append(&line, &glyph(document, mark, "pl-line-glyph")?)?;
-    }
-    append(&line, &text_element(document, "span", "", words)?)?;
-    Ok(line)
+    let mark_el = (seat.state == SeatState::LockedIn)
+        .then_some(seat.glyph)
+        .flatten()
+        .map(|mark| glyph(document, mark, "pl-line-glyph"))
+        .transpose()?;
+    kit_pill(document, "div", "pl-line", mark_el.as_ref(), "", words)
 }
 
 /// The bar of a player making a character; the number stays in the data.
@@ -117,10 +115,8 @@ fn seal(document: &Document, seat: &LobbySeat, words: &str) -> Result<Element, J
     } else {
         "pl-seal pl-seal-creating"
     };
-    let seal = element(document, "div", class)?;
-    if is_ready {
-        append(&seal, &glyph(document, Glyph::Check, "pl-seal-mark")?)?;
-    }
-    append(&seal, &text_element(document, "span", "", words)?)?;
-    Ok(seal)
+    let check = is_ready
+        .then(|| glyph(document, Glyph::Check, "pl-seal-mark"))
+        .transpose()?;
+    kit_pill(document, "div", class, check.as_ref(), "", words)
 }

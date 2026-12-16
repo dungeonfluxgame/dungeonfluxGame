@@ -388,6 +388,8 @@ return M
                 ready_emotions: vec!["calm".to_owned()],
                 has_talking_frames: true,
                 fallback_picture: None,
+                layer: String::new(),
+                damage_state: String::new(),
             }],
         })
         .expect("compose stage");
@@ -493,6 +495,8 @@ fn sample_host_snapshot() -> RoleplayHostSnapshot {
             has_talking_frames: true,
             fallback_picture: Some("/media/aria_fallback.png".to_owned()),
             pose_map: aria_poses,
+            layer: String::new(),
+            damage_state: String::new(),
         }],
         npcs: vec![RoleplayActorView {
             actor_key: "innkeeper".to_owned(),
@@ -510,6 +514,8 @@ fn sample_host_snapshot() -> RoleplayHostSnapshot {
             has_talking_frames: false,
             fallback_picture: Some("/media/bram.png".to_owned()),
             pose_map: BTreeMap::new(),
+            layer: String::new(),
+            damage_state: String::new(),
         }],
         cached_povs: vec!["tavern:hearth:torchlight".to_owned()],
         configured_strategy: Some("storybook_stage".to_owned()),
@@ -646,6 +652,7 @@ return M
                 y_percent: 82.0,
                 scale: 1.15,
                 z_index: 2,
+                layer: "foreground".to_owned(),
             },
             RoleplayCommand::ClearStaleFigures {
                 keep_actor_keys: vec!["aria".to_owned(), "innkeeper".to_owned()],

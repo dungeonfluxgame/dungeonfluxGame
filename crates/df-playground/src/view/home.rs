@@ -19,25 +19,13 @@ pub mod kit;
 
 use crate::dom::{append, element};
 use crate::fixture::TvScene;
+use crate::view::kit::mark_focus;
 
 /// A slot named `name` holding `content`, put in `layer`.
 fn put(document: &Document, layer: &Element, name: &str, content: &Element) -> Result<(), JsValue> {
     let slot = element(document, "div", &format!("hm-slot hm-slot-{name}"))?;
     append(&slot, content)?;
     append(layer, &slot)
-}
-
-/// Gives the one element whose `data-focus-id` is `id` the focus class. An id the page has no
-/// element for leaves nothing focused; the id was checked to hold no character that needs quoting.
-fn mark_focus(layer: &Element, id: Option<&str>) -> Result<(), JsValue> {
-    let Some(id) = id.filter(|id| crate::home::model::is_focus_id(id)) else {
-        return Ok(());
-    };
-    if let Some(target) = layer.query_selector(&format!("[data-focus-id=\"{id}\"]"))? {
-        let class = target.get_attribute("class").unwrap_or_default();
-        target.set_attribute("class", &format!("{class} hm-focused"))?;
-    }
-    Ok(())
 }
 
 /// The landing page of `scene`, or `None` when it has none.

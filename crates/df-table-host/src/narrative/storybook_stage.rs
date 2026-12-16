@@ -152,9 +152,14 @@ fn disguised_actor_registry() -> &'static Mutex<BTreeSet<String>> {
     DISGUISED_ACTORS.get_or_init(|| Mutex::new(BTreeSet::new()))
 }
 
+#[must_use]
+fn normalize_actor_key(actor_key: &str) -> String {
+    actor_key.trim().to_ascii_lowercase()
+}
+
 /// Marks or clears `actor_key` as visually disguised on the live TV storybook stage (`V41`, `V46`).
 pub(crate) fn set_actor_disguised(actor_key: &str, disguised: bool) {
-    let normalized = actor_key.trim().to_ascii_lowercase();
+    let normalized = normalize_actor_key(actor_key);
     if normalized.is_empty() {
         return;
     }
@@ -171,7 +176,7 @@ pub(crate) fn set_actor_disguised(actor_key: &str, disguised: bool) {
 /// Returns `true` when `actor_key` is currently marked as visually disguised (`V41`, `V46`).
 #[must_use]
 pub(crate) fn is_actor_disguised(actor_key: &str) -> bool {
-    let normalized = actor_key.trim().to_ascii_lowercase();
+    let normalized = normalize_actor_key(actor_key);
     if normalized.is_empty() {
         return false;
     }
@@ -598,6 +603,45 @@ fn resolve_lua_figure_picture(
         .map(ToOwned::to_owned)
 }
 
+#[must_use]
+fn normalize_facing(facing: &str) -> &'static str {
+    if facing.trim().eq_ignore_ascii_case("left") {
+        "left"
+    } else {
+        "right"
+    }
+}
+
+#[must_use]
+fn normalize_stage_layer(layer: &str) -> String {
+    if layer.eq_ignore_ascii_case("background") {
+        "background".to_owned()
+    } else {
+        "foreground".to_owned()
+    }
+}
+
+#[must_use]
+fn clamp_stage_percent(raw: f32, fallback: f32) -> f32 {
+    if raw.is_finite() {
+        raw.clamp(0.0, 100.0)
+    } else {
+        fallback
+    }
+}
+
+#[must_use]
+fn resolve_figure_scale(raw_scale: f32, speaking: bool, scale_pct: u16) -> f32 {
+    let base_scale = if raw_scale.is_finite() && raw_scale > 0.0 {
+        raw_scale
+    } else if speaking {
+        SPEAKER_STAGE_SCALE
+    } else {
+        LISTENER_STAGE_SCALE
+    };
+    base_scale * (f32::from(scale_pct) / 100.0)
+}
+
 fn map_lua_figure_to_placement(
     figure: StageFigureOutput,
     manifest: Option<&ExpressionManifest>,
@@ -612,30 +656,8 @@ fn map_lua_figure_to_placement(
         figure.frame_index,
         fallback_picture,
     );
-    let facing = if figure.facing.trim().eq_ignore_ascii_case("left") {
-        "left"
-    } else {
-        "right"
-    };
-    let x_percent = if figure.x_percent.is_finite() {
-        figure.x_percent.clamp(0.0, 100.0)
-    } else {
-        SINGLE_ACTOR_CENTER_X
-    };
-    let y_percent = if figure.y_percent.is_finite() {
-        figure.y_percent.clamp(0.0, 100.0)
-    } else {
-        LISTENER_STAGE_Y
-    };
     let normalized_scale_pct = normalize_scale_pct(scale_pct);
-    let base_scale = if figure.scale.is_finite() && figure.scale > 0.0 {
-        figure.scale
-    } else if figure.speaking {
-        SPEAKER_STAGE_SCALE
-    } else {
-        LISTENER_STAGE_SCALE
-    };
-    let scale = base_scale * (f32::from(normalized_scale_pct) / 100.0);
+    let scale = resolve_figure_scale(figure.scale, figure.speaking, normalized_scale_pct);
     let disguised = is_actor_disguised(&figure.actor_key);
     StagedFigurePlacement {
         actor_key: figure.actor_key,
@@ -643,17 +665,13 @@ fn map_lua_figure_to_placement(
         picture,
         mood: figure.mood_key.trim().to_ascii_lowercase(),
         speaking: figure.speaking,
-        facing,
-        x_percent,
-        y_percent,
+        facing: normalize_facing(&figure.facing),
+        x_percent: clamp_stage_percent(figure.x_percent, SINGLE_ACTOR_CENTER_X),
+        y_percent: clamp_stage_percent(figure.y_percent, LISTENER_STAGE_Y),
         scale,
         scale_pct: normalized_scale_pct,
         z_index: figure.z_index,
-        layer: if figure.layer.eq_ignore_ascii_case("background") {
-            "background".to_owned()
-        } else {
-            "foreground".to_owned()
-        },
+        layer: normalize_stage_layer(&figure.layer),
         player_label,
         disguised,
     }
@@ -779,16 +797,8 @@ fn distribute_slot(slot_index: usize, count: usize, min_x: f32, max_x: f32) -> f
 /// live `100.0 x 56.25` canvas (`CANVAS_WIDTH_UNITS x CANVAS_HEIGHT_UNITS`).
 #[must_use]
 pub(crate) fn stage_percent_to_canvas_position(x_percent: f32, y_percent: f32) -> Position {
-    let x_pct = if x_percent.is_finite() {
-        x_percent.clamp(0.0, 100.0)
-    } else {
-        SINGLE_ACTOR_CENTER_X
-    };
-    let y_pct = if y_percent.is_finite() {
-        y_percent.clamp(0.0, 100.0)
-    } else {
-        LISTENER_STAGE_Y
-    };
+    let x_pct = clamp_stage_percent(x_percent, SINGLE_ACTOR_CENTER_X);
+    let y_pct = clamp_stage_percent(y_percent, LISTENER_STAGE_Y);
     Position::new(
         (x_pct / 100.0) * CANVAS_WIDTH_UNITS,
         (y_pct / 100.0) * CANVAS_HEIGHT_UNITS,
@@ -1035,6 +1045,311 @@ fn build_figure_fields(
     fields
 }
 
+struct StaticTvStyleSpec {
+    id: &'static str,
+    selector: &'static str,
+    declarations: &'static [(&'static str, &'static str)],
+}
+
+const FIGURE_STYLE_PREFIXES: &[&str] = &["sb_scale_", "sb_disguise_", "sb_disguise_badge_"];
+
+const NAMEPLATE_CLEARANCE_STYLE: StaticTvStyleSpec = StaticTvStyleSpec {
+    id: "sb_nameplate_clearance",
+    selector: ".tv-stage .tv-figures .figure[data-id^=\"sb_\"]:has(.figure-portrait) .figure-label",
+    declarations: &[
+        ("top", "auto !important"),
+        ("bottom", "-2.6cqw !important"),
+        ("z-index", "6 !important"),
+        ("pointer-events", "none"),
+    ],
+};
+
+const NAMEPLATE_HIDDEN_STYLE: StaticTvStyleSpec = StaticTvStyleSpec {
+    id: "sb_nameplate_visibility",
+    selector: ".tv-stage .tv-figures .figure[data-id^=\"sb_\"] .figure-label",
+    declarations: &[("display", "none !important")],
+};
+
+const PLACEHOLDER_STYLE_SPECS: &[StaticTvStyleSpec] = &[
+    StaticTvStyleSpec {
+        id: "sb_placeholder_silhouette",
+        selector: ".tv-stage .tv-figures .figure[data-id^=\"sb_\"]:not(:has(.figure-portrait))",
+        declarations: &[
+            ("width", "14% !important"),
+            ("height", "42% !important"),
+            ("top", "auto !important"),
+            ("bottom", "var(--stage-fg-bottom, 7.5%) !important"),
+            ("border-radius", "1.1cqw 1.1cqw 0.6cqw 0.6cqw !important"),
+            ("border", "1px solid rgba(228, 186, 108, 0.42) !important"),
+            (
+                "background",
+                "linear-gradient(180deg, rgba(16, 22, 38, 0.72) 0%, rgba(10, 14, 26, 0.86) 100%) !important",
+            ),
+            (
+                "box-shadow",
+                "0 0.8cqw 2.2cqw rgba(0, 0, 0, 0.62), inset 0 0 1.4cqw rgba(228, 186, 108, 0.14) !important",
+            ),
+            ("animation", "none !important"),
+        ],
+    },
+    StaticTvStyleSpec {
+        id: "sb_placeholder_silhouette_icon",
+        selector: ".tv-stage .tv-figures .figure[data-id^=\"sb_\"]:not(:has(.figure-portrait))::before",
+        declarations: &[
+            ("content", "\"\" !important"),
+            ("position", "absolute !important"),
+            ("left", "50% !important"),
+            ("bottom", "10% !important"),
+            ("width", "76% !important"),
+            ("height", "78% !important"),
+            ("transform", "translateX(-50%) !important"),
+            ("border-radius", "0 !important"),
+            ("filter", "none !important"),
+            ("mix-blend-mode", "normal !important"),
+            ("animation", "none !important"),
+            (
+                "background",
+                "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 180'%3E%3Ccircle cx='60' cy='42' r='22' fill='%23d8c39a' fill-opacity='0.74'/%3E%3Cpath d='M22 168 C22 114 36 82 60 82 C84 82 98 114 98 168 Z' fill='%23d8c39a' fill-opacity='0.64'/%3E%3C/svg%3E\") center bottom / contain no-repeat !important",
+            ),
+        ],
+    },
+    StaticTvStyleSpec {
+        id: "sb_placeholder_status_badge",
+        selector: ".tv-stage .tv-figures .figure[data-id^=\"sb_\"]:not(:has(.figure-portrait))::after",
+        declarations: &[
+            ("content", "\"Art loading…\" !important"),
+            ("position", "absolute !important"),
+            ("left", "50% !important"),
+            ("top", "0.7cqw !important"),
+            ("bottom", "auto !important"),
+            ("width", "auto !important"),
+            ("height", "auto !important"),
+            ("padding", "0.18cqw 0.65cqw !important"),
+            ("transform", "translateX(-50%) !important"),
+            ("border-radius", "999px !important"),
+            ("background", "rgba(10, 14, 24, 0.86) !important"),
+            ("border", "1px solid rgba(228, 186, 108, 0.38) !important"),
+            ("color", "rgba(244, 226, 184, 0.90) !important"),
+            ("font", "600 0.72cqw/1.2 var(--ui-font, sans-serif) !important"),
+            ("letter-spacing", "0.05em !important"),
+            ("text-transform", "uppercase !important"),
+            ("white-space", "nowrap !important"),
+            ("filter", "none !important"),
+            ("animation", "none !important"),
+        ],
+    },
+];
+
+const PLACEHOLDER_LABEL_STYLE: StaticTvStyleSpec = StaticTvStyleSpec {
+    id: "sb_placeholder_label",
+    selector: ".tv-stage .tv-figures .figure[data-id^=\"sb_\"]:not(:has(.figure-portrait)) .figure-label",
+    declarations: &[
+        ("display", "block !important"),
+        ("top", "auto !important"),
+        ("bottom", "-2.6cqw !important"),
+        ("left", "50% !important"),
+        ("padding", "0.32cqw 1.0cqw !important"),
+        ("border-radius", "999px !important"),
+        ("border", "1px solid rgba(228, 186, 108, 0.58) !important"),
+        (
+            "background",
+            "linear-gradient(180deg, rgba(12, 18, 34, 0.92), rgba(6, 10, 20, 0.96)) !important",
+        ),
+        ("color", "#f6eedc !important"),
+        ("font", "600 1.05cqw/1.2 var(--pl-text, Georgia, serif) !important"),
+        ("white-space", "nowrap !important"),
+        ("z-index", "6 !important"),
+    ],
+};
+
+const DISGUISE_FILTER_DECLARATIONS: &[(&str, &str)] = &[(
+    "filter",
+    "var(--df-figure-filter, var(--stage-light-filter)) hue-rotate(24deg) saturate(1.18) drop-shadow(0 0 0.75cqw rgba(146, 118, 255, 0.72)) drop-shadow(0 0 1.6cqw rgba(96, 188, 255, 0.42)) !important",
+)];
+
+const DISGUISE_BADGE_DECLARATIONS: &[(&str, &str)] = &[
+    ("content", "\"✦ Disguised\" !important"),
+    ("position", "absolute !important"),
+    ("left", "50% !important"),
+    ("top", "-2.2cqw !important"),
+    ("transform", "translateX(-50%) !important"),
+    ("padding", "0.22cqw 0.75cqw !important"),
+    ("border-radius", "999px !important"),
+    ("border", "1px solid rgba(178, 152, 255, 0.78) !important"),
+    (
+        "background",
+        "linear-gradient(180deg, rgba(38, 24, 76, 0.90), rgba(20, 14, 46, 0.95)) !important",
+    ),
+    ("color", "#efe8ff !important"),
+    ("font", "600 0.85cqw/1.2 var(--ui-font, sans-serif) !important"),
+    ("letter-spacing", "0.05em !important"),
+    ("text-transform", "uppercase !important"),
+    ("white-space", "nowrap !important"),
+    (
+        "box-shadow",
+        "0 0.3cqw 1.0cqw rgba(0, 0, 0, 0.6), 0 0 0.9cqw rgba(146, 118, 255, 0.55) !important",
+    ),
+    ("z-index", "7 !important"),
+    ("pointer-events", "none !important"),
+];
+
+fn apply_tv_style(
+    lua_runtime: &RoleplayLuaRuntime,
+    id: impl Into<String>,
+    selector: impl Into<String>,
+    declarations: &[(&str, &str)],
+) {
+    let _ = lua_runtime.apply_ui_crud(UiCrudRequest::CreateStyle(UiStyleRule {
+        id: id.into(),
+        surface: UiSurface::Tv,
+        selector: selector.into(),
+        declarations: declarations
+            .iter()
+            .map(|(prop, val)| ((*prop).to_owned(), (*val).to_owned()))
+            .collect(),
+    }));
+}
+
+fn apply_static_tv_style(lua_runtime: &RoleplayLuaRuntime, spec: &StaticTvStyleSpec) {
+    apply_tv_style(lua_runtime, spec.id, spec.selector, spec.declarations);
+}
+
+fn delete_tv_styles(lua_runtime: &RoleplayLuaRuntime, ids: impl IntoIterator<Item = String>) {
+    for id in ids {
+        let _ = lua_runtime.apply_ui_crud(UiCrudRequest::DeleteStyle { id });
+    }
+}
+
+fn purge_stale_figure_styles(lua_runtime: &RoleplayLuaRuntime, stale_keys: &[String]) {
+    for stale_key in stale_keys {
+        delete_tv_styles(
+            lua_runtime,
+            FIGURE_STYLE_PREFIXES
+                .iter()
+                .map(|prefix| format!("{prefix}{stale_key}")),
+        );
+    }
+}
+
+fn sync_figure_tv_styles(
+    lua_runtime: &RoleplayLuaRuntime,
+    element_id: &str,
+    placement: &StagedFigurePlacement,
+) {
+    let style_id = format!("sb_scale_{element_id}");
+    let scale_pct = normalize_scale_pct(placement.scale_pct);
+    let is_bg = placement.layer.eq_ignore_ascii_case("background");
+    let needs_scale = scale_pct != 100 && !is_bg;
+    let needs_speaker_z = placement.speaking && !is_bg;
+    if needs_scale || needs_speaker_z {
+        let mut declarations = BTreeMap::new();
+        if needs_scale {
+            let ratio = f32::from(scale_pct) / 100.0;
+            declarations.insert(
+                "width".to_owned(),
+                format!("calc(var(--stage-fg-width) * {ratio:.3}) !important"),
+            );
+            declarations.insert(
+                "height".to_owned(),
+                format!("calc(var(--stage-fg-height) * {ratio:.3}) !important"),
+            );
+            declarations.insert(
+                "bottom".to_owned(),
+                "var(--stage-fg-bottom) !important".to_owned(),
+            );
+        }
+        if needs_speaker_z {
+            declarations.insert(
+                "z-index".to_owned(),
+                "calc(var(--z-figure-fg) + 2) !important".to_owned(),
+            );
+        }
+        let _ = lua_runtime.apply_ui_crud(UiCrudRequest::CreateStyle(UiStyleRule {
+            id: style_id,
+            surface: UiSurface::Tv,
+            selector: format!(
+                ".tv-figures .figure[data-id=\"{element_id}\"]:has(.figure-portrait)"
+            ),
+            declarations,
+        }));
+    } else {
+        delete_tv_styles(lua_runtime, [style_id]);
+    }
+
+    let disguise_style_id = format!("sb_disguise_{element_id}");
+    let disguise_badge_id = format!("sb_disguise_badge_{element_id}");
+    if placement.disguised {
+        apply_tv_style(
+            lua_runtime,
+            disguise_style_id,
+            format!(
+                ".tv-stage .tv-figures .figure[data-id=\"{element_id}\"]:has(.figure-portrait) .figure-portrait"
+            ),
+            DISGUISE_FILTER_DECLARATIONS,
+        );
+        apply_tv_style(
+            lua_runtime,
+            disguise_badge_id,
+            format!(
+                ".tv-stage .tv-figures .figure[data-id=\"{element_id}\"]:has(.figure-portrait)::before"
+            ),
+            DISGUISE_BADGE_DECLARATIONS,
+        );
+    } else {
+        delete_tv_styles(lua_runtime, [disguise_style_id, disguise_badge_id]);
+    }
+}
+
+fn sync_stage_tv_styles(
+    lua_runtime: &RoleplayLuaRuntime,
+    sanitized_figures: &[StagedFigurePlacement],
+    despawned_ids: &[String],
+    show_nameplates: bool,
+) {
+    // Purge per-figure TV CSS rules for any departed/stale `sb_*` figures (`V-ART03`) and sync
+    // nameplate visibility (`config.show_stage_nameplates`, default OFF) + legible silhouette
+    // placeholder rules (`V-ART01`).
+    purge_stale_figure_styles(lua_runtime, despawned_ids);
+
+    // Reserve clean bottom viewport margin (`7.5%`).
+    let _ = lua_runtime.apply_ui_crud(UiCrudRequest::SetCssVar {
+        name: "--stage-fg-bottom".to_owned(),
+        value: "7.5%".to_owned(),
+    });
+    if show_nameplates {
+        delete_tv_styles(lua_runtime, [NAMEPLATE_HIDDEN_STYLE.id.to_owned()]);
+        apply_static_tv_style(lua_runtime, &NAMEPLATE_CLEARANCE_STYLE);
+    } else {
+        delete_tv_styles(
+            lua_runtime,
+            [
+                NAMEPLATE_CLEARANCE_STYLE.id.to_owned(),
+                PLACEHOLDER_LABEL_STYLE.id.to_owned(),
+            ],
+        );
+        apply_static_tv_style(lua_runtime, &NAMEPLATE_HIDDEN_STYLE);
+    }
+
+    // Render staged figures awaiting cutout art as a clean, legible character silhouette card
+    // with an `"Art loading…"` badge and visible nameplate instead of a bare glowing orb
+    // (`V-ART01`).
+    for spec in PLACEHOLDER_STYLE_SPECS {
+        apply_static_tv_style(lua_runtime, spec);
+    }
+    if show_nameplates {
+        apply_static_tv_style(lua_runtime, &PLACEHOLDER_LABEL_STYLE);
+    }
+
+    // Sync per-figure height/width scaling, active-speaker z-order (`V-ART04`), and arcane
+    // disguise shimmer + badge (`V41`, `V46`) anchored to the shared ground line.
+    for placement in sanitized_figures {
+        let Some(element_id) = storybook_element_id(&placement.actor_key) else {
+            continue;
+        };
+        sync_figure_tv_styles(lua_runtime, element_id.as_str(), placement);
+    }
+}
+
 /// Projects `plan.figures` onto `app`'s live [`Canvas`] using the registered portrait/figure kind,
 /// updating positions and presentational fields (`portrait`, `mood`, `speaking`, `facing`) and
 /// despawning stale `sb_*` storybook figures that are no longer in `plan.figures`.
@@ -1175,270 +1490,12 @@ pub(crate) async fn sync_storybook_stage_to_canvas(app: &Arc<AppState>, plan: &S
         (any_changed, despawned_ids)
     };
 
-    // Purge per-figure TV CSS rules for any departed/stale `sb_*` figures (`V-ART03`) and sync
-    // nameplate visibility (`config.show_stage_nameplates`, default OFF) + legible silhouette
-    // placeholder rules (`V-ART01`).
-    for stale_key in &despawned_ids {
-        let _ = lua_runtime.apply_ui_crud(UiCrudRequest::DeleteStyle {
-            id: format!("sb_scale_{stale_key}"),
-        });
-        let _ = lua_runtime.apply_ui_crud(UiCrudRequest::DeleteStyle {
-            id: format!("sb_disguise_{stale_key}"),
-        });
-        let _ = lua_runtime.apply_ui_crud(UiCrudRequest::DeleteStyle {
-            id: format!("sb_disguise_badge_{stale_key}"),
-        });
-    }
-
-    // Reserve clean bottom viewport margin (`7.5%`).
-    let _ = lua_runtime.apply_ui_crud(UiCrudRequest::SetCssVar {
-        name: "--stage-fg-bottom".to_owned(),
-        value: "7.5%".to_owned(),
-    });
-    if show_nameplates {
-        let _ = lua_runtime.apply_ui_crud(UiCrudRequest::DeleteStyle {
-            id: "sb_nameplate_visibility".to_owned(),
-        });
-        let _ = lua_runtime.apply_ui_crud(UiCrudRequest::CreateStyle(UiStyleRule {
-            id: "sb_nameplate_clearance".to_owned(),
-            surface: UiSurface::Tv,
-            selector: ".tv-stage .tv-figures .figure[data-id^=\"sb_\"]:has(.figure-portrait) .figure-label"
-                .to_owned(),
-            declarations: BTreeMap::from([
-                ("top".to_owned(), "auto !important".to_owned()),
-                ("bottom".to_owned(), "-2.6cqw !important".to_owned()),
-                ("z-index".to_owned(), "6 !important".to_owned()),
-                ("pointer-events".to_owned(), "none".to_owned()),
-            ]),
-        }));
-    } else {
-        let _ = lua_runtime.apply_ui_crud(UiCrudRequest::DeleteStyle {
-            id: "sb_nameplate_clearance".to_owned(),
-        });
-        let _ = lua_runtime.apply_ui_crud(UiCrudRequest::DeleteStyle {
-            id: "sb_placeholder_label".to_owned(),
-        });
-        let _ = lua_runtime.apply_ui_crud(UiCrudRequest::CreateStyle(UiStyleRule {
-            id: "sb_nameplate_visibility".to_owned(),
-            surface: UiSurface::Tv,
-            selector: ".tv-stage .tv-figures .figure[data-id^=\"sb_\"] .figure-label".to_owned(),
-            declarations: BTreeMap::from([("display".to_owned(), "none !important".to_owned())]),
-        }));
-    }
-
-    // Render staged figures awaiting cutout art as a clean, legible character silhouette card
-    // with an `"Art loading…"` badge and visible nameplate instead of a bare glowing orb
-    // (`V-ART01`).
-    let _ = lua_runtime.apply_ui_crud(UiCrudRequest::CreateStyle(UiStyleRule {
-        id: "sb_placeholder_silhouette".to_owned(),
-        surface: UiSurface::Tv,
-        selector: ".tv-stage .tv-figures .figure[data-id^=\"sb_\"]:not(:has(.figure-portrait))"
-            .to_owned(),
-        declarations: BTreeMap::from([
-            ("width".to_owned(), "14% !important".to_owned()),
-            ("height".to_owned(), "42% !important".to_owned()),
-            ("top".to_owned(), "auto !important".to_owned()),
-            ("bottom".to_owned(), "var(--stage-fg-bottom, 7.5%) !important".to_owned()),
-            ("border-radius".to_owned(), "1.1cqw 1.1cqw 0.6cqw 0.6cqw !important".to_owned()),
-            ("border".to_owned(), "1px solid rgba(228, 186, 108, 0.42) !important".to_owned()),
-            (
-                "background".to_owned(),
-                "linear-gradient(180deg, rgba(16, 22, 38, 0.72) 0%, rgba(10, 14, 26, 0.86) 100%) !important"
-                    .to_owned(),
-            ),
-            (
-                "box-shadow".to_owned(),
-                "0 0.8cqw 2.2cqw rgba(0, 0, 0, 0.62), inset 0 0 1.4cqw rgba(228, 186, 108, 0.14) !important"
-                    .to_owned(),
-            ),
-            ("animation".to_owned(), "none !important".to_owned()),
-        ]),
-    }));
-    let _ = lua_runtime.apply_ui_crud(UiCrudRequest::CreateStyle(UiStyleRule {
-        id: "sb_placeholder_silhouette_icon".to_owned(),
-        surface: UiSurface::Tv,
-        selector: ".tv-stage .tv-figures .figure[data-id^=\"sb_\"]:not(:has(.figure-portrait))::before"
-            .to_owned(),
-        declarations: BTreeMap::from([
-            ("content".to_owned(), "\"\" !important".to_owned()),
-            ("position".to_owned(), "absolute !important".to_owned()),
-            ("left".to_owned(), "50% !important".to_owned()),
-            ("bottom".to_owned(), "10% !important".to_owned()),
-            ("width".to_owned(), "76% !important".to_owned()),
-            ("height".to_owned(), "78% !important".to_owned()),
-            ("transform".to_owned(), "translateX(-50%) !important".to_owned()),
-            ("border-radius".to_owned(), "0 !important".to_owned()),
-            ("filter".to_owned(), "none !important".to_owned()),
-            ("mix-blend-mode".to_owned(), "normal !important".to_owned()),
-            ("animation".to_owned(), "none !important".to_owned()),
-            (
-                "background".to_owned(),
-                "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 180'%3E%3Ccircle cx='60' cy='42' r='22' fill='%23d8c39a' fill-opacity='0.74'/%3E%3Cpath d='M22 168 C22 114 36 82 60 82 C84 82 98 114 98 168 Z' fill='%23d8c39a' fill-opacity='0.64'/%3E%3C/svg%3E\") center bottom / contain no-repeat !important"
-                    .to_owned(),
-            ),
-        ]),
-    }));
-    let _ = lua_runtime.apply_ui_crud(UiCrudRequest::CreateStyle(UiStyleRule {
-        id: "sb_placeholder_status_badge".to_owned(),
-        surface: UiSurface::Tv,
-        selector: ".tv-stage .tv-figures .figure[data-id^=\"sb_\"]:not(:has(.figure-portrait))::after"
-            .to_owned(),
-        declarations: BTreeMap::from([
-            ("content".to_owned(), "\"Art loading…\" !important".to_owned()),
-            ("position".to_owned(), "absolute !important".to_owned()),
-            ("left".to_owned(), "50% !important".to_owned()),
-            ("top".to_owned(), "0.7cqw !important".to_owned()),
-            ("bottom".to_owned(), "auto !important".to_owned()),
-            ("width".to_owned(), "auto !important".to_owned()),
-            ("height".to_owned(), "auto !important".to_owned()),
-            ("padding".to_owned(), "0.18cqw 0.65cqw !important".to_owned()),
-            ("transform".to_owned(), "translateX(-50%) !important".to_owned()),
-            ("border-radius".to_owned(), "999px !important".to_owned()),
-            ("background".to_owned(), "rgba(10, 14, 24, 0.86) !important".to_owned()),
-            ("border".to_owned(), "1px solid rgba(228, 186, 108, 0.38) !important".to_owned()),
-            ("color".to_owned(), "rgba(244, 226, 184, 0.90) !important".to_owned()),
-            ("font".to_owned(), "600 0.72cqw/1.2 var(--ui-font, sans-serif) !important".to_owned()),
-            ("letter-spacing".to_owned(), "0.05em !important".to_owned()),
-            ("text-transform".to_owned(), "uppercase !important".to_owned()),
-            ("white-space".to_owned(), "nowrap !important".to_owned()),
-            ("filter".to_owned(), "none !important".to_owned()),
-            ("animation".to_owned(), "none !important".to_owned()),
-        ]),
-    }));
-    if show_nameplates {
-        let _ = lua_runtime.apply_ui_crud(UiCrudRequest::CreateStyle(UiStyleRule {
-            id: "sb_placeholder_label".to_owned(),
-            surface: UiSurface::Tv,
-            selector: ".tv-stage .tv-figures .figure[data-id^=\"sb_\"]:not(:has(.figure-portrait)) .figure-label"
-                .to_owned(),
-            declarations: BTreeMap::from([
-                ("display".to_owned(), "block !important".to_owned()),
-                ("top".to_owned(), "auto !important".to_owned()),
-                ("bottom".to_owned(), "-2.6cqw !important".to_owned()),
-                ("left".to_owned(), "50% !important".to_owned()),
-                ("padding".to_owned(), "0.32cqw 1.0cqw !important".to_owned()),
-                ("border-radius".to_owned(), "999px !important".to_owned()),
-                ("border".to_owned(), "1px solid rgba(228, 186, 108, 0.58) !important".to_owned()),
-                (
-                    "background".to_owned(),
-                    "linear-gradient(180deg, rgba(12, 18, 34, 0.92), rgba(6, 10, 20, 0.96)) !important"
-                        .to_owned(),
-                ),
-                ("color".to_owned(), "#f6eedc !important".to_owned()),
-                ("font".to_owned(), "600 1.05cqw/1.2 var(--pl-text, Georgia, serif) !important".to_owned()),
-                ("white-space".to_owned(), "nowrap !important".to_owned()),
-                ("z-index".to_owned(), "6 !important".to_owned()),
-            ]),
-        }));
-    }
-
-    // Sync per-figure height/width scaling, active-speaker z-order (`V-ART04`), and arcane
-    // disguise shimmer + badge (`V41`, `V46`) anchored to the shared ground line.
-    for placement in &sanitized_figures {
-        let Some(element_id) = storybook_element_id(&placement.actor_key) else {
-            continue;
-        };
-        let style_id = format!("sb_scale_{}", element_id.as_str());
-        let scale_pct = normalize_scale_pct(placement.scale_pct);
-        let is_bg = placement.layer.eq_ignore_ascii_case("background");
-        let needs_scale = scale_pct != 100 && !is_bg;
-        let needs_speaker_z = placement.speaking && !is_bg;
-        if needs_scale || needs_speaker_z {
-            let mut declarations = BTreeMap::new();
-            if needs_scale {
-                let ratio = f32::from(scale_pct) / 100.0;
-                declarations.insert(
-                    "width".to_owned(),
-                    format!("calc(var(--stage-fg-width) * {ratio:.3}) !important"),
-                );
-                declarations.insert(
-                    "height".to_owned(),
-                    format!("calc(var(--stage-fg-height) * {ratio:.3}) !important"),
-                );
-                declarations.insert(
-                    "bottom".to_owned(),
-                    "var(--stage-fg-bottom) !important".to_owned(),
-                );
-            }
-            if needs_speaker_z {
-                declarations.insert(
-                    "z-index".to_owned(),
-                    "calc(var(--z-figure-fg) + 2) !important".to_owned(),
-                );
-            }
-            let _ = lua_runtime.apply_ui_crud(UiCrudRequest::CreateStyle(UiStyleRule {
-                id: style_id,
-                surface: UiSurface::Tv,
-                selector: format!(
-                    ".tv-figures .figure[data-id=\"{}\"]:has(.figure-portrait)",
-                    element_id.as_str()
-                ),
-                declarations,
-            }));
-        } else {
-            let _ = lua_runtime.apply_ui_crud(UiCrudRequest::DeleteStyle { id: style_id });
-        }
-
-        let disguise_style_id = format!("sb_disguise_{}", element_id.as_str());
-        let disguise_badge_id = format!("sb_disguise_badge_{}", element_id.as_str());
-        if placement.disguised {
-            let _ = lua_runtime.apply_ui_crud(UiCrudRequest::CreateStyle(UiStyleRule {
-                id: disguise_style_id,
-                surface: UiSurface::Tv,
-                selector: format!(
-                    ".tv-stage .tv-figures .figure[data-id=\"{}\"]:has(.figure-portrait) .figure-portrait",
-                    element_id.as_str()
-                ),
-                declarations: BTreeMap::from([(
-                    "filter".to_owned(),
-                    "var(--df-figure-filter, var(--stage-light-filter)) hue-rotate(24deg) saturate(1.18) drop-shadow(0 0 0.75cqw rgba(146, 118, 255, 0.72)) drop-shadow(0 0 1.6cqw rgba(96, 188, 255, 0.42)) !important"
-                        .to_owned(),
-                )]),
-            }));
-            let _ = lua_runtime.apply_ui_crud(UiCrudRequest::CreateStyle(UiStyleRule {
-                id: disguise_badge_id,
-                surface: UiSurface::Tv,
-                selector: format!(
-                    ".tv-stage .tv-figures .figure[data-id=\"{}\"]:has(.figure-portrait)::before",
-                    element_id.as_str()
-                ),
-                declarations: BTreeMap::from([
-                    ("content".to_owned(), "\"✦ Disguised\" !important".to_owned()),
-                    ("position".to_owned(), "absolute !important".to_owned()),
-                    ("left".to_owned(), "50% !important".to_owned()),
-                    ("top".to_owned(), "-2.2cqw !important".to_owned()),
-                    ("transform".to_owned(), "translateX(-50%) !important".to_owned()),
-                    ("padding".to_owned(), "0.22cqw 0.75cqw !important".to_owned()),
-                    ("border-radius".to_owned(), "999px !important".to_owned()),
-                    ("border".to_owned(), "1px solid rgba(178, 152, 255, 0.78) !important".to_owned()),
-                    (
-                        "background".to_owned(),
-                        "linear-gradient(180deg, rgba(38, 24, 76, 0.90), rgba(20, 14, 46, 0.95)) !important"
-                            .to_owned(),
-                    ),
-                    ("color".to_owned(), "#efe8ff !important".to_owned()),
-                    ("font".to_owned(), "600 0.85cqw/1.2 var(--ui-font, sans-serif) !important".to_owned()),
-                    ("letter-spacing".to_owned(), "0.05em !important".to_owned()),
-                    ("text-transform".to_owned(), "uppercase !important".to_owned()),
-                    ("white-space".to_owned(), "nowrap !important".to_owned()),
-                    (
-                        "box-shadow".to_owned(),
-                        "0 0.3cqw 1.0cqw rgba(0, 0, 0, 0.6), 0 0 0.9cqw rgba(146, 118, 255, 0.55) !important"
-                            .to_owned(),
-                    ),
-                    ("z-index".to_owned(), "7 !important".to_owned()),
-                    ("pointer-events".to_owned(), "none !important".to_owned()),
-                ]),
-            }));
-        } else {
-            let _ = lua_runtime.apply_ui_crud(UiCrudRequest::DeleteStyle {
-                id: disguise_style_id,
-            });
-            let _ = lua_runtime.apply_ui_crud(UiCrudRequest::DeleteStyle {
-                id: disguise_badge_id,
-            });
-        }
-    }
+    sync_stage_tv_styles(
+        lua_runtime.as_ref(),
+        &sanitized_figures,
+        &despawned_ids,
+        show_nameplates,
+    );
 
     if changed {
         app.announce_change();
@@ -1842,34 +1899,12 @@ async fn execute_roleplay_commands_with_actors(
                     continue;
                 }
                 let normalized_picture = filter_transparent_sprite(&media_dir, picture.clone());
-                let normalized_facing = if facing.trim().eq_ignore_ascii_case("left") {
-                    "left"
-                } else {
-                    "right"
-                };
-                let clamped_x = if x_percent.is_finite() {
-                    x_percent.clamp(0.0, 100.0)
-                } else {
-                    SINGLE_ACTOR_CENTER_X
-                };
-                let clamped_y = if y_percent.is_finite() {
-                    y_percent.clamp(0.0, 100.0)
-                } else {
-                    LISTENER_STAGE_Y
-                };
                 let (scale_pct, player_label) = actor_meta
                     .get(actor_key.as_str())
                     .cloned()
                     .unwrap_or((100, None));
-                let base_scale = if scale.is_finite() && *scale > 0.0 {
-                    *scale
-                } else if *speaking {
-                    SPEAKER_STAGE_SCALE
-                } else {
-                    LISTENER_STAGE_SCALE
-                };
-                let clamped_scale = base_scale * (f32::from(scale_pct) / 100.0);
-                let disguised = disguised_actors.contains(&actor_key.trim().to_ascii_lowercase())
+                let clamped_scale = resolve_figure_scale(*scale, *speaking, scale_pct);
+                let disguised = disguised_actors.contains(&normalize_actor_key(actor_key))
                     || is_actor_disguised(actor_key);
                 figures.push(StagedFigurePlacement {
                     actor_key: actor_key.clone(),
@@ -1877,17 +1912,13 @@ async fn execute_roleplay_commands_with_actors(
                     picture: normalized_picture,
                     mood: mood.trim().to_ascii_lowercase(),
                     speaking: *speaking,
-                    facing: normalized_facing,
-                    x_percent: clamped_x,
-                    y_percent: clamped_y,
+                    facing: normalize_facing(facing),
+                    x_percent: clamp_stage_percent(*x_percent, SINGLE_ACTOR_CENTER_X),
+                    y_percent: clamp_stage_percent(*y_percent, LISTENER_STAGE_Y),
                     scale: clamped_scale,
                     scale_pct,
                     z_index: *z_index,
-                    layer: if layer.eq_ignore_ascii_case("background") {
-                        "background".to_owned()
-                    } else {
-                        "foreground".to_owned()
-                    },
+                    layer: normalize_stage_layer(layer),
                     player_label,
                     disguised,
                 });
@@ -2345,7 +2376,7 @@ pub(super) async fn sync_live_storybook_stage(
         };
         let actor_key = hero_actor_key(info.hero_id);
         if disguised {
-            disguised_actors.insert(actor_key.to_ascii_lowercase());
+            disguised_actors.insert(normalize_actor_key(&actor_key));
         }
         actors.push(StagedActorInput {
             actor_key,
@@ -2541,7 +2572,7 @@ pub(super) async fn sync_live_storybook_stage(
             Some(app.as_ref()),
         );
         for fig in &mut plan.figures {
-            if disguised_actors.contains(&fig.actor_key.trim().to_ascii_lowercase()) {
+            if disguised_actors.contains(&normalize_actor_key(&fig.actor_key)) {
                 fig.disguised = true;
             }
         }

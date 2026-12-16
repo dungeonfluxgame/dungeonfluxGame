@@ -3,6 +3,7 @@
 -- from live-editable tunables in `config.lua`. Pure Lua 5.4, sandbox-safe.
 
 local config = require("config")
+local util = require("util")
 
 local M = {}
 
@@ -10,30 +11,6 @@ local M = {}
 --- default `false` so cutout figures stand cleanly without nameplates under/behind boots).
 function M.show_stage_nameplates()
     return config.show_stage_nameplates == true
-end
-
---- Build a lookup set from an array of ready emotion keys.
-local function build_ready_set(ready_emotions)
-    local set = {}
-    if type(ready_emotions) ~= "table" then
-        return set
-    end
-    for i = 1, #ready_emotions do
-        local key = ready_emotions[i]
-        if type(key) == "string" and key ~= "" then
-            set[key] = true
-        end
-    end
-    return set
-end
-
---- Compute a non-negative integer speech beat for frame indexing.
-local function normalize_beat(speech_beat)
-    local n = tonumber(speech_beat)
-    if n == nil or n < 0 then
-        return 0
-    end
-    return math.floor(n)
 end
 
 --- Distribute `count` actors evenly inside `[min_x, max_x]`.
@@ -62,18 +39,13 @@ local function normalize_scale_pct(raw)
     if n == nil or n <= 0 then
         return 100
     end
-    if n < 50 then
-        return 50
-    elseif n > 120 then
-        return 120
-    end
-    return math.floor(n + 0.5)
+    return math.floor(util.clamp(n, 50, 120) + 0.5)
 end
 
 --- Whether the current scene/POV is framing central focal scenery (so characters step to the
 --- outer edges facing inward instead of obscuring the center of the backdrop).
 local function is_focal_scenery_context(pov_id, fg_npc_count, hero_count)
-    local lower_pov = type(pov_id) == "string" and string.lower(pov_id) or ""
+    local lower_pov = util.lower_str(pov_id)
     if lower_pov == "focal" or lower_pov == "inspect" or lower_pov == "detail" or lower_pov == "board" then
         return true
     end
@@ -89,10 +61,10 @@ end
 function M.resolve_mood(actor)
     local speaking = actor.speaking == true
     local has_talking = actor.has_talking_frames == true
-    local beat = normalize_beat(actor.speech_beat)
+    local beat = util.to_non_negative_int(actor.speech_beat)
     local idle_count = config.idle_frame_count or 3
     local frame_index = beat % idle_count
-    local ready = build_ready_set(actor.ready_emotions)
+    local ready = util.string_set(actor.ready_emotions)
 
     -- Damage pose priority: damaged actors ALWAYS show their injury pose when ready,
     -- and while the injury strip is still generating they fall back to tense/hurt emotions
@@ -123,7 +95,7 @@ function M.resolve_mood(actor)
         return true, "talking", beat % count
     end
 
-    local dominant = type(actor.dominant_emotion) == "string" and string.lower(actor.dominant_emotion) or ""
+    local dominant = util.lower_str(actor.dominant_emotion)
 
     -- Non-speaking actors settle back to a calm idle pose rather than staying frozen in a
     -- celebratory wave (`"joy"` frames 1/2) or stale neutral/trust fallback.
@@ -185,9 +157,7 @@ function M.compose_storybook_stage(input)
     local total = #actors
 
     local location_id = type(input.location_id) == "string" and input.location_id or ""
-    local pov_id = (type(input.pov_id) == "string" and input.pov_id ~= "")
-        and input.pov_id
-        or config.default_pov
+    local pov_id = util.non_empty_or(input.pov_id, config.default_pov)
 
     if total == 0 then
         return {
@@ -416,11 +386,11 @@ end
 function M.build_visible_cast(party, npcs, active_set, active_speaker, speech_beat)
     local actors = {}
     local actor_by_key = {}
-    local has_speaker_override = type(active_speaker) == "string" and active_speaker ~= ""
-    local beat_override = speech_beat ~= nil and normalize_beat(speech_beat) or nil
+    local has_speaker_override = util.non_empty(active_speaker)
+    local beat_override = speech_beat ~= nil and util.to_non_negative_int(speech_beat) or nil
 
     local function push_actor(src, force_hero)
-        if type(src) ~= "table" or type(src.actor_key) ~= "string" or src.actor_key == "" then
+        if type(src) ~= "table" or not util.non_empty(src.actor_key) then
             return
         end
         if actor_by_key[src.actor_key] ~= nil then
@@ -428,7 +398,7 @@ function M.build_visible_cast(party, npcs, active_set, active_speaker, speech_be
         end
 
         local speaking = src.speaking == true
-        local beat = normalize_beat(src.speech_beat)
+        local beat = util.to_non_negative_int(src.speech_beat)
         if has_speaker_override then
             speaking = (src.actor_key == active_speaker)
             if speaking and beat_override ~= nil then

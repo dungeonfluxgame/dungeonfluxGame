@@ -48,6 +48,8 @@ fn sample_stage_input() -> StageComposeInput {
                 ready_emotions: vec!["joy".to_owned()],
                 has_talking_frames: true,
                 fallback_picture: Some("ready-1.png".to_owned()),
+                layer: "foreground".to_owned(),
+                damage_state: "none".to_owned(),
             },
             StageActorInput {
                 actor_key: "npc-barkeep".to_owned(),
@@ -59,6 +61,8 @@ fn sample_stage_input() -> StageComposeInput {
                 ready_emotions: vec!["joy".to_owned()],
                 has_talking_frames: true,
                 fallback_picture: Some("npc-barkeep.png".to_owned()),
+                layer: "foreground".to_owned(),
+                damage_state: "none".to_owned(),
             },
         ],
     }
@@ -147,6 +151,10 @@ fn missing_scripts_directory_degrades_cleanly_without_panicking() {
         speech_beat: 0,
         fallback_picture: Some("npc-barkeep.png".to_owned()),
         is_party_hero: false,
+        layer: "foreground".to_owned(),
+        damage_state: "none".to_owned(),
+        scale_pct: 100,
+        player_label: None,
     }];
     let plan = resolve_storybook_stage_with_lua(
         temp.path(),
@@ -209,6 +217,10 @@ fn live_hot_reload_updates_speaker_scale_and_rolls_back_on_syntax_error() {
         speech_beat: 1,
         fallback_picture: Some("npc-barkeep.png".to_owned()),
         is_party_hero: false,
+        layer: "foreground".to_owned(),
+        damage_state: "none".to_owned(),
+        scale_pct: 100,
+        player_label: None,
     }];
     let live_plan = resolve_storybook_stage_with_lua(
         &players_dir,

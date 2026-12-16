@@ -15,25 +15,13 @@ use crate::dom::{append, element, text_element};
 use crate::lobby::model::{
     LOBBY_EYEBROW, LobbyScreen, seat_focus_id, seat_size_key, title_size_key,
 };
+use crate::view::kit::mark_focus;
 
 /// A slot named `name` holding `content`, put in `layer`.
 fn put(document: &Document, layer: &Element, name: &str, content: &Element) -> Result<(), JsValue> {
     let slot = element(document, "div", &format!("pl-slot pl-slot-{name}"))?;
     append(&slot, content)?;
     append(layer, &slot)
-}
-
-/// Gives the one element whose `data-focus-id` is `id` the focus class. An id the page has no
-/// element for leaves nothing focused; the id was checked to hold no character that needs quoting.
-fn mark_focus(layer: &Element, id: Option<&str>) -> Result<(), JsValue> {
-    let Some(id) = id.filter(|id| crate::home::model::is_focus_id(id)) else {
-        return Ok(());
-    };
-    if let Some(target) = layer.query_selector(&format!("[data-focus-id=\"{id}\"]"))? {
-        let class = target.get_attribute("class").unwrap_or_default();
-        target.set_attribute("class", &format!("{class} hm-focused"))?;
-    }
-    Ok(())
 }
 
 /// The rule with a diamond at its middle, under the subtitle.

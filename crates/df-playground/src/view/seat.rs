@@ -14,13 +14,13 @@ use crate::seat::screen::{
     JoinButton, JoinCard, JoinScreen, RoomBanner, SeatTap, Showcase, TableCard,
 };
 use crate::view::icons::{Icon, icon};
-use crate::view::kit::photo;
+use crate::view::kit::{kit_button, kit_card, kit_icon_button, kit_pill, kit_scrim, photo};
 
 /// The id of the guest's name field, read when Join the table is tapped.
 pub const NAME_FIELD_ID: &str = "ph-join-name";
 
 fn room(document: &Document, banner: &RoomBanner) -> Result<Element, JsValue> {
-    let card = element(document, "section", "ph-glass ph-join-room")?;
+    let card = kit_card(document, "section", "ph-glass ph-join-room", None)?;
     if let Some(image) = photo(
         document,
         "ph-join-room-picture",
@@ -107,22 +107,24 @@ pub fn act_block(
     // attributed).
     if let Some(notice) = &act.notice {
         if let Some((who, media, crop)) = crate::app::pages::resolve_live_portrait(notice) {
-            let row = element(document, "div", "ph-scene-note ph-scene-note-attributed")?;
+            let avatar = crate::phone_kit::draw::talk::mini_avatar(
+                document,
+                Some(&media),
+                crop,
+                &who,
+                false,
+            )?;
             append(
-                &row,
-                &crate::phone_kit::draw::talk::mini_avatar(
+                &block,
+                &kit_pill(
                     document,
-                    Some(&media),
-                    crop,
-                    &who,
-                    false,
+                    "div",
+                    "ph-scene-note ph-scene-note-attributed",
+                    Some(&avatar),
+                    "ph-scene-note-copy",
+                    notice,
                 )?,
             )?;
-            append(
-                &row,
-                &text_element(document, "span", "ph-scene-note-copy", notice)?,
-            )?;
-            append(&block, &row)?;
         } else {
             append(
                 &block,
@@ -170,18 +172,14 @@ fn roll_summary_line(
     document: &Document,
     roll: &crate::fixture::RollView,
 ) -> Result<Element, JsValue> {
-    let line = text_element(
+    let action = crate::phone_kit::nav::page_action(crate::pages::sheet::ROLL_PAGE);
+    kit_button(
         document,
-        "button",
         "ph-roll-summary",
         &crate::pages::sheet::roll_summary(roll),
-    )?;
-    line.set_attribute("type", "button")?;
-    set_action(
-        &line,
-        &crate::phone_kit::nav::page_action(crate::pages::sheet::ROLL_PAGE),
-    )?;
-    Ok(line)
+        Some(&action),
+        false,
+    )
 }
 
 /// Compact single-row called-check card on Act: caller portrait attribution, check title + DC +
@@ -191,7 +189,7 @@ fn roll_call(
     call: &crate::seat::wire::PendingRoll,
     caller_hint: Option<&str>,
 ) -> Result<Element, JsValue> {
-    let card = element(document, "div", "ph-roll-call")?;
+    let card = kit_card(document, "div", "ph-roll-call", None)?;
     let caller = caller_hint.and_then(crate::app::pages::resolve_live_portrait);
     let (caller_name, caller_media, caller_crop, is_narrator) = match caller {
         Some((who, media, crop)) => (who, Some(media), crop, false),
@@ -227,14 +225,14 @@ fn roll_call(
     )?;
     append(&card, &copy)?;
 
-    let button = element(
+    let action = SeatTap::Roll.action();
+    let button = kit_button(
         document,
-        "button",
         "ph-btn ph-btn-primary ph-roll-call-button",
+        "Roll",
+        Some(&action),
+        false,
     )?;
-    button.set_attribute("type", "button")?;
-    button.set_text_content(Some("Roll"));
-    set_action(&button, &SeatTap::Roll.action())?;
     append(&card, &button)?;
     Ok(card)
 }
@@ -295,11 +293,8 @@ fn showcase(document: &Document, hero: &Showcase) -> Result<Element, JsValue> {
     } else {
         "ph-glass ph-showcase"
     };
-    let card = element(document, "figure", class)?;
-    let stage = element(document, "div", "ph-showcase-stage")?;
-    if let Some(action) = &hero.action {
-        set_action(&stage, action)?;
-    }
+    let card = kit_card(document, "figure", class, None)?;
+    let stage = kit_card(document, "div", "ph-showcase-stage", hero.action.as_deref())?;
     match photo(
         document,
         "ph-showcase-image",
@@ -354,10 +349,15 @@ fn showcase(document: &Document, hero: &Showcase) -> Result<Element, JsValue> {
     };
     append(&caption, &kit_shell::pill(document, &pill)?)?;
     if let Some(tap) = hero.inspect {
-        let inspect = text_element(document, "button", "ph-inline-link", "View sheet ›")?;
-        inspect.set_attribute("type", "button")?;
+        let action = tap.action();
+        let inspect = kit_button(
+            document,
+            "ph-inline-link",
+            "View sheet ›",
+            Some(&action),
+            false,
+        )?;
         inspect.set_attribute("aria-label", &format!("Inspect {}", hero.name))?;
-        set_action(&inspect, &tap.action())?;
         append(&caption, &inspect)?;
     }
     append(&card, &caption)?;
@@ -377,17 +377,22 @@ fn table(document: &Document, cards: &[TableCard]) -> Result<Element, JsValue> {
             class.push_str(" ph-table-away");
         }
         let card = if let Some(tap) = player.tap {
-            let button = element(document, "button", &class)?;
-            button.set_attribute("type", "button")?;
-            button.set_attribute("aria-label", &format!("Inspect {}", player.name))?;
+            let action = tap.action();
+            let button = kit_icon_button(
+                document,
+                &class,
+                &format!("Inspect {}", player.name),
+                Some(&action),
+                false,
+                None,
+            )?;
             set_style(
                 &button,
                 "border:0;color:inherit;cursor:pointer;width:100%;font:inherit;",
             )?;
-            set_action(&button, &tap.action())?;
             button
         } else {
-            element(document, "div", &class)?
+            kit_card(document, "div", &class, None)?
         };
         match photo(
             document,
@@ -457,14 +462,18 @@ fn body(document: &Document, screen: &JoinScreen) -> Result<Element, JsValue> {
             if let Some(action) = screen.card_actions.get(index) {
                 let row = element(document, "div", "ph-hero-row")?;
                 append(&row, &card(document, item)?)?;
-                let manage =
-                    text_element(document, "button", "ph-glass ph-hero-manage", &action.label)?;
-                manage.set_attribute("type", "button")?;
+                let tap_action = action.tap.action();
+                let manage = kit_button(
+                    document,
+                    "ph-glass ph-hero-manage",
+                    &action.label,
+                    Some(&tap_action),
+                    false,
+                )?;
                 manage.set_attribute(
                     "aria-label",
                     &format!("{} {}", action.label, item.card.label),
                 )?;
-                set_action(&manage, &action.tap.action())?;
                 append(&row, &manage)?;
                 append(&cards, &row)?;
             } else {
@@ -542,25 +551,24 @@ fn lobby_overflow_menu(
             SeatTap::AskContributePool => "Add credits",
             _ => spec.label.as_str(),
         };
-        let item = text_element(document, "button", "ph-dock-menu-item", label)?;
-        item.set_attribute("type", "button")?;
+        let action = spec.tap.action();
+        let item = kit_button(document, "ph-dock-menu-item", label, Some(&action), false)?;
         item.set_attribute("role", "menuitem")?;
-        set_action(&item, &spec.tap.action())?;
         append(&menu, &item)?;
     }
     if !normal.is_empty() && !danger.is_empty() {
         append(&menu, &element(document, "div", "ph-dock-menu-sep")?)?;
     }
     for spec in &danger {
-        let item = text_element(
+        let action = spec.tap.action();
+        let item = kit_button(
             document,
-            "button",
             "ph-dock-menu-item ph-dock-menu-danger",
             "Leave table",
+            Some(&action),
+            false,
         )?;
-        item.set_attribute("type", "button")?;
         item.set_attribute("role", "menuitem")?;
-        set_action(&item, &spec.tap.action())?;
         append(&menu, &item)?;
     }
     append(&details, &menu)?;
@@ -629,9 +637,10 @@ pub fn build(document: &Document, screen: &JoinScreen) -> Result<Element, JsValu
         append(&drawn, &crate::view::look::viewer(document, open)?)?;
     }
     if let Some(confirm) = screen.confirm {
-        let scrim = element(document, "div", "ph-confirm-scrim")?;
-        set_action(&scrim, &SeatTap::CancelConfirm.action())?;
-        append(&drawn, &scrim)?;
+        append(
+            &drawn,
+            &kit_scrim(document, "ph-confirm-scrim", &SeatTap::CancelConfirm.action())?,
+        )?;
         append(
             &drawn,
             &crate::phone_kit::draw::nav::confirm_sheet(

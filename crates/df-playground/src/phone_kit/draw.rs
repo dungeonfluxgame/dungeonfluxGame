@@ -224,15 +224,13 @@ pub fn body(document: &Document, panels: &PhonePanels) -> Result<Element, JsValu
                         send_spec = Some(spec);
                         continue;
                     }
-                    let btn =
-                        crate::dom::text_element(document, "button", "composer-mic", &spec.label)?;
-                    btn.set_attribute("type", "button")?;
-                    if !spec.enabled {
-                        btn.set_attribute("disabled", "")?;
-                    }
-                    if let Some(action) = &spec.action {
-                        crate::dom::set_action(&btn, action)?;
-                    }
+                    let btn = crate::view::kit::kit_button(
+                        document,
+                        "composer-mic",
+                        &spec.label,
+                        spec.action.as_deref(),
+                        !spec.enabled,
+                    )?;
                     append(&row, &btn)?;
                 }
             }
@@ -247,15 +245,13 @@ pub fn body(document: &Document, panels: &PhonePanels) -> Result<Element, JsValu
             append(&wrap, &input)?;
             append(&row, &wrap)?;
             if let Some(spec) = send_spec {
-                let btn =
-                    crate::dom::text_element(document, "button", "composer-send", &spec.label)?;
-                btn.set_attribute("type", "button")?;
-                if !spec.enabled {
-                    btn.set_attribute("disabled", "")?;
-                }
-                if let Some(action) = &spec.action {
-                    crate::dom::set_action(&btn, action)?;
-                }
+                let btn = crate::view::kit::kit_button(
+                    document,
+                    "composer-send",
+                    &spec.label,
+                    spec.action.as_deref(),
+                    !spec.enabled,
+                )?;
                 append(&row, &btn)?;
             }
             append(&bar, &row)?;

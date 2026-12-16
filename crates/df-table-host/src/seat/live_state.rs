@@ -238,22 +238,20 @@ fn sentences_substantially_overlap_with_ratio(
 }
 
 /// Merges `incoming` evidence onto `existing` clue text without losing previously confirmed
-/// evidence sentences, deduplicating normalized sentences and capping at `max_chars` on a clean
-/// sentence/word boundary (`V-UI03`).
-pub(crate) fn merge_clue_detail_with_limit(
+/// evidence sentences, deduplicating normalized sentences and capping at the policy's character
+/// budget on a clean sentence/word boundary (`V-UI03`) using a hot-reloaded
+/// [`df_roleplay_script::JournalPolicyOutput`].
+pub(crate) fn merge_clue_detail_with_policy(
     existing: &str,
     incoming: &str,
-    max_chars: usize,
+    policy: &df_roleplay_script::JournalPolicyOutput,
 ) -> String {
-    merge_clue_detail_with_limit_and_ratio(existing, incoming, max_chars, 0.75)
-}
-
-fn merge_clue_detail_with_limit_and_ratio(
-    existing: &str,
-    incoming: &str,
-    max_chars: usize,
-    overlap_ratio: f64,
-) -> String {
+    let max_chars = if policy.max_clue_chars == 0 {
+        MAXIMUM_CLUE_DETAIL_CHARS
+    } else {
+        policy.max_clue_chars
+    };
+    let overlap_ratio = policy.dedup_token_overlap_ratio;
     let existing_trimmed = existing.trim();
     let incoming_trimmed = incoming.trim();
     if existing_trimmed.is_empty() {
@@ -264,35 +262,21 @@ fn merge_clue_detail_with_limit_and_ratio(
     }
 
     let mut kept: Vec<(String, String)> = Vec::new();
-    for seg in split_evidence_sentences(existing_trimmed) {
-        let norm = normalize_clue_key(seg);
-        if norm.is_empty() {
-            continue;
-        }
-        if let Some(pos) = kept.iter().position(|(_, kept_norm)| {
-            sentences_substantially_overlap_with_ratio(kept_norm, &norm, overlap_ratio)
-        }) {
-            if norm.len() > kept[pos].1.len() {
-                kept[pos] = (seg.to_owned(), norm);
+    for text in [existing_trimmed, incoming_trimmed] {
+        for seg in split_evidence_sentences(text) {
+            let norm = normalize_clue_key(seg);
+            if norm.is_empty() {
+                continue;
             }
-        } else {
-            kept.push((seg.to_owned(), norm));
-        }
-    }
-
-    for seg in split_evidence_sentences(incoming_trimmed) {
-        let norm = normalize_clue_key(seg);
-        if norm.is_empty() {
-            continue;
-        }
-        if let Some(pos) = kept.iter().position(|(_, kept_norm)| {
-            sentences_substantially_overlap_with_ratio(kept_norm, &norm, overlap_ratio)
-        }) {
-            if norm.len() > kept[pos].1.len() {
-                kept[pos] = (seg.to_owned(), norm);
+            if let Some(pos) = kept.iter().position(|(_, kept_norm)| {
+                sentences_substantially_overlap_with_ratio(kept_norm, &norm, overlap_ratio)
+            }) {
+                if norm.len() > kept[pos].1.len() {
+                    kept[pos] = (seg.to_owned(), norm);
+                }
+            } else {
+                kept.push((seg.to_owned(), norm));
             }
-        } else {
-            kept.push((seg.to_owned(), norm));
         }
     }
 
@@ -313,29 +297,14 @@ fn merge_clue_detail_with_limit_and_ratio(
     truncate_clue_text(&joined, max_chars)
 }
 
-/// Merges `incoming` evidence onto `existing` clue text using a hot-reloaded
+/// Merges `incoming` evidence onto `existing` clue text using the default
 /// [`df_roleplay_script::JournalPolicyOutput`].
-pub(crate) fn merge_clue_detail_with_policy(
-    existing: &str,
-    incoming: &str,
-    policy: &df_roleplay_script::JournalPolicyOutput,
-) -> String {
-    let max_chars = if policy.max_clue_chars == 0 {
-        MAXIMUM_CLUE_DETAIL_CHARS
-    } else {
-        policy.max_clue_chars
-    };
-    merge_clue_detail_with_limit_and_ratio(
+pub(crate) fn merge_clue_detail(existing: &str, incoming: &str) -> String {
+    merge_clue_detail_with_policy(
         existing,
         incoming,
-        max_chars,
-        policy.dedup_token_overlap_ratio,
+        &df_roleplay_script::JournalPolicyOutput::default(),
     )
-}
-
-/// Merges `incoming` evidence onto `existing` clue text using [`MAXIMUM_CLUE_DETAIL_CHARS`].
-pub(crate) fn merge_clue_detail(existing: &str, incoming: &str) -> String {
-    merge_clue_detail_with_limit(existing, incoming, MAXIMUM_CLUE_DETAIL_CHARS)
 }
 
 /// Extracts the short headline portion of a flat `story_leads` string (`"Title: detail"`).
@@ -466,18 +435,13 @@ impl PersistedCluesState {
         }
     }
 
-    /// Inserts `incoming` into `self.notes` only if an existing note matches it via
-    /// [`clue_notes_match`]. When a matching note already exists, merges any new distinct evidence
-    /// sentences and pictures in place without wiping prior evidence or creating a second copy.
-    /// Distinct physical documents/certificates with their own `lead_key` or distinct title are
-    /// kept as separate selectable clue rows with unique ids (`V73–74`). Returns `true` only when
-    /// a brand-new clue was inserted.
-    pub(crate) fn upsert_note(&mut self, incoming: ClueNote) -> bool {
-        self.upsert_note_with_policy(incoming, &df_roleplay_script::JournalPolicyOutput::default())
-    }
-
-    /// Policy-driven variant of [`Self::upsert_note`] governed by hot-reloadable
-    /// `journal_policy.lua`.
+    /// Inserts `incoming` into `self.notes` only if no existing note matches it via
+    /// [`clue_notes_match_with_policy`] under hot-reloadable `journal_policy.lua`. When a matching
+    /// note already exists, merges any new distinct evidence sentences and pictures in place
+    /// without wiping prior evidence or creating a second copy. Distinct physical
+    /// documents/certificates with their own `lead_key` or distinct title are kept as separate
+    /// selectable clue rows with unique ids (`V73–74`). Returns `true` only when a brand-new clue
+    /// was inserted.
     pub(crate) fn upsert_note_with_policy(
         &mut self,
         mut incoming: ClueNote,
@@ -514,18 +478,10 @@ impl PersistedCluesState {
     }
 
     /// Reconciles live board notes against persisted evidence pictures, combined clues, and
-    /// dismissed tombstones, deduplicating via [`clue_notes_match`] so identical clues never
-    /// appear twice while distinct documents/certificates stay separate selectable clue rows
-    /// (`V73–74`). Returns `(reconciled_notes, changed)`.
-    pub(crate) fn reconcile_board_notes(&self, board_notes: &[ClueNote]) -> (Vec<ClueNote>, bool) {
-        self.reconcile_board_notes_with_policy(
-            board_notes,
-            &df_roleplay_script::JournalPolicyOutput::default(),
-        )
-    }
-
-    /// Policy-driven variant of [`Self::reconcile_board_notes`] governed by hot-reloadable
-    /// `journal_policy.lua`.
+    /// dismissed tombstones under hot-reloadable `journal_policy.lua`, deduplicating via
+    /// [`clue_notes_match_with_policy`] so identical clues never appear twice while distinct
+    /// documents/certificates stay separate selectable clue rows (`V73–74`). Returns
+    /// `(reconciled_notes, changed)`.
     pub(crate) fn reconcile_board_notes_with_policy(
         &self,
         board_notes: &[ClueNote],
@@ -654,18 +610,13 @@ fn ensure_unique_clue_id(notes: &[ClueNote], incoming: &mut ClueNote) {
 }
 
 /// Returns `true` when `a` and `b` represent the same clue:
-/// - Matching `id` merges only when the titles are compatible (`V73–74`: a separate document or
+/// - Matching `id` merges unconditionally when `keep_distinct_documents_separate` is `false`, or
+///   only when the titles are compatible when `true` (default; `V73–74`: a separate document or
 ///   certificate with a distinct title is never collapsed into an unrelated warrant/mystery row
 ///   even if the same `lead_key` was reused).
 /// - Distinct explicit `lead_key`s (non-fallback ids) stay separate selectable clue rows.
 /// - When either side uses an empty or `lead-` fallback id, exact normalized title match
 ///   deduplicates flat `story_leads` copies against persisted notes.
-pub(crate) fn clue_notes_match(a: &ClueNote, b: &ClueNote) -> bool {
-    clue_notes_match_with_policy(a, b, true)
-}
-
-/// Policy-driven variant of [`clue_notes_match`]: when `keep_distinct_documents_separate` is
-/// `true` (default), matching `id`s only merge if their titles are compatible (`V73–74`).
 pub(crate) fn clue_notes_match_with_policy(
     a: &ClueNote,
     b: &ClueNote,
@@ -1811,6 +1762,7 @@ mod tests {
 
     #[test]
     fn duplicate_clue_insertion_and_reconciliation_are_clean_noops() {
+        let policy = df_roleplay_script::JournalPolicyOutput::default();
         let mut clues = PersistedCluesState::default();
         let primary = ClueNote {
             id: "road_declared_closed".to_owned(),
@@ -1820,7 +1772,7 @@ mod tests {
             picture: Some("clue-road-1.png".to_owned()),
             pictures: Vec::new(),
         };
-        assert!(clues.upsert_note(primary.clone()));
+        assert!(clues.upsert_note_with_policy(primary.clone(), &policy));
 
         // Re-inserting with different casing, extra whitespace, and a different fallback id
         // must be a clean no-op without duplicating the clue.
@@ -1832,7 +1784,7 @@ mod tests {
             picture: None,
             pictures: Vec::new(),
         };
-        assert!(!clues.upsert_note(duplicate_by_title.clone()));
+        assert!(!clues.upsert_note_with_policy(duplicate_by_title.clone(), &policy));
         assert_eq!(clues.notes.len(), 1);
         assert_eq!(clues.notes[0].id, "road_declared_closed");
 
@@ -1849,7 +1801,7 @@ mod tests {
                 pictures: Vec::new(),
             },
         ];
-        let (reconciled, changed) = clues.reconcile_board_notes(&board_notes);
+        let (reconciled, changed) = clues.reconcile_board_notes_with_policy(&board_notes, &policy);
         assert!(changed);
         assert_eq!(reconciled.len(), 1);
         assert_eq!(reconciled[0].id, "road_declared_closed");
@@ -1879,6 +1831,7 @@ mod tests {
 
     #[test]
     fn clue_updates_preserve_prior_evidence_and_deduplicate_sentences() {
+        let policy = df_roleplay_script::JournalPolicyOutput::default();
         let mut clues = PersistedCluesState::default();
         let initial = ClueNote {
             id: "courier_ledger".to_owned(),
@@ -1888,7 +1841,7 @@ mod tests {
             picture: None,
             pictures: Vec::new(),
         };
-        assert!(clues.upsert_note(initial));
+        assert!(clues.upsert_note_with_policy(initial, &policy));
 
         let updated = ClueNote {
             id: "courier_ledger".to_owned(),
@@ -1899,7 +1852,7 @@ mod tests {
             picture: None,
             pictures: Vec::new(),
         };
-        assert!(!clues.upsert_note(updated));
+        assert!(!clues.upsert_note_with_policy(updated, &policy));
         assert_eq!(
             clues.notes[0].detail,
             "The ledger bears a cracked-tower wax stamp. A woman wearing a red wrist cord met the courier behind the tavern."
@@ -1914,21 +1867,24 @@ mod tests {
             picture: None,
             pictures: Vec::new(),
         };
-        assert!(!clues.upsert_note(duplicate));
+        assert!(!clues.upsert_note_with_policy(duplicate, &policy));
         assert_eq!(
             clues.notes[0].detail,
             "The ledger bears a cracked-tower wax stamp. A woman wearing a red wrist cord met the courier behind the tavern."
         );
 
         // Reconciling a board note with a newer fact preserves all prior saved evidence too.
-        let (reconciled, _) = clues.reconcile_board_notes(&[ClueNote {
-            id: "courier_ledger".to_owned(),
-            name: "Courier Ledger".to_owned(),
-            detail: "The dockmaster signed page four.".to_owned(),
-            worked_out: false,
-            picture: None,
-            pictures: Vec::new(),
-        }]);
+        let (reconciled, _) = clues.reconcile_board_notes_with_policy(
+            &[ClueNote {
+                id: "courier_ledger".to_owned(),
+                name: "Courier Ledger".to_owned(),
+                detail: "The dockmaster signed page four.".to_owned(),
+                worked_out: false,
+                picture: None,
+                pictures: Vec::new(),
+            }],
+            &policy,
+        );
         assert_eq!(reconciled.len(), 1);
         assert!(
             reconciled[0]
@@ -1949,6 +1905,7 @@ mod tests {
 
     #[test]
     fn distinct_physical_documents_stay_separate_selectable_clue_rows() {
+        let policy = df_roleplay_script::JournalPolicyOutput::default();
         let mut clues = PersistedCluesState::default();
         let warrant = ClueNote {
             id: "road_warrant".to_owned(),
@@ -1958,7 +1915,7 @@ mod tests {
             picture: None,
             pictures: Vec::new(),
         };
-        assert!(clues.upsert_note(warrant));
+        assert!(clues.upsert_note_with_policy(warrant, &policy));
 
         // A separate physical certificate reusing the same lead_key but carrying a distinct title
         // must remain its own selectable clue row with a unique id instead of collapsing into the
@@ -1971,7 +1928,7 @@ mod tests {
             picture: None,
             pictures: Vec::new(),
         };
-        assert!(clues.upsert_note(certificate));
+        assert!(clues.upsert_note_with_policy(certificate, &policy));
 
         // A receipt with its own distinct lead_key also stays separate.
         let receipt = ClueNote {
@@ -1982,7 +1939,7 @@ mod tests {
             picture: None,
             pictures: Vec::new(),
         };
-        assert!(clues.upsert_note(receipt));
+        assert!(clues.upsert_note_with_policy(receipt, &policy));
 
         assert_eq!(clues.notes.len(), 3);
         assert_ne!(clues.notes[0].id, clues.notes[1].id);

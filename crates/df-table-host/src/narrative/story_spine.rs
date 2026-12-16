@@ -259,6 +259,32 @@ impl DayPeriod {
             Self::Night | Self::Midnight => "darkness",
         }
     }
+
+    /// Title-cased period label for the TV world-clock badge.
+    #[must_use]
+    const fn title(self) -> &'static str {
+        match self {
+            Self::Dawn => "Dawn",
+            Self::Morning => "Morning",
+            Self::Midday => "Midday",
+            Self::Afternoon => "Afternoon",
+            Self::Dusk => "Dusk",
+            Self::Evening => "Evening",
+            Self::Night => "Night",
+            Self::Midnight => "Midnight",
+        }
+    }
+
+    /// Sky hex color for the TV world-clock badge.
+    #[must_use]
+    const fn badge_sky_color(self) -> &'static str {
+        match self {
+            Self::Dawn => "#a8706a",
+            Self::Morning | Self::Midday | Self::Afternoon => "#5b7fae",
+            Self::Dusk | Self::Evening => "#7a3f3a",
+            Self::Night | Self::Midnight => "#141c36",
+        }
+    }
 }
 
 /// Compact immutable in-world timestamp stamped onto every `ActionRecord` and character sighting.
@@ -280,6 +306,22 @@ impl WorldTimestamp {
             self.hour % 24,
             self.minute % 60
         )
+    }
+
+    /// Absolute elapsed minutes since Day 1 00:00.
+    #[must_use]
+    pub(crate) fn total_minutes(self) -> u64 {
+        let zero_based_day = u64::from(self.day.max(1).saturating_sub(1));
+        zero_based_day
+            .saturating_mul(1_440)
+            .saturating_add(u64::from(self.hour % 24) * 60)
+            .saturating_add(u64::from(self.minute % 60))
+    }
+
+    /// Signed absolute minutes since Day 1 00:00 for dwell/remaining delta arithmetic.
+    #[must_use]
+    fn abs_minutes(self) -> i64 {
+        i64::try_from(self.total_minutes()).unwrap_or(i64::MAX)
     }
 
     /// Returns a new [`WorldTimestamp`] advanced by `minutes`, rolling over hours and days
@@ -338,11 +380,7 @@ impl WorldClock {
     /// Returns absolute elapsed minutes since Day 1 00:00 (matching `df_narrative::engine::WorldClock`).
     #[must_use]
     pub(crate) fn total_minutes(&self) -> u64 {
-        let zero_based_day = u64::from(self.day.max(1).saturating_sub(1));
-        zero_based_day
-            .saturating_mul(1440)
-            .saturating_add(u64::from(self.hour % 24) * 60)
-            .saturating_add(u64::from(self.minute % 60))
+        self.timestamp().total_minutes()
     }
 
     /// Formats `HH:MM` clock display.
@@ -369,6 +407,13 @@ impl WorldClock {
         )
     }
 
+    /// Updates `self.weather` when `weather_update` is non-empty, clamped to [`MAXIMUM_WEATHER_CHARS`].
+    fn apply_weather_update(&mut self, weather_update: Option<&str>) {
+        if let Some(weather) = trimmed_non_empty(weather_update) {
+            self.weather = truncate_chars(weather, MAXIMUM_WEATHER_CHARS);
+        }
+    }
+
     /// Sets an exact clock time (`hour:minute`) for explicit `/admin` directives, advancing the day
     /// if the target time is earlier than the current time of day. Returns `(period_changed, actual_delta_mins)`.
     pub(crate) fn set_clock(
@@ -393,12 +438,7 @@ impl WorldClock {
         self.hour = target_hour;
         self.minute = target_min;
         self.period = DayPeriod::from_hour(self.hour);
-        if let Some(weather) = weather_update
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-        {
-            self.weather = truncate_chars(weather, MAXIMUM_WEATHER_CHARS);
-        }
+        self.apply_weather_update(weather_update);
         (
             self.day != prev_day || self.period != prev_period,
             u16::try_from(delta).unwrap_or(u16::MAX),
@@ -418,12 +458,7 @@ impl WorldClock {
         self.hour = u8::try_from(rem / 60).unwrap_or(0);
         self.minute = u8::try_from(rem % 60).unwrap_or(0);
         self.period = DayPeriod::from_hour(self.hour);
-        if let Some(weather) = weather_update
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-        {
-            self.weather = truncate_chars(weather, MAXIMUM_WEATHER_CHARS);
-        }
+        self.apply_weather_update(weather_update);
         self.day != prev_day || self.period != prev_period
     }
 
@@ -862,13 +897,24 @@ impl CampaignSpine {
             || !self.milestones.is_empty()
     }
 
+    /// Advances `act_phase` monotonically so late merges or turn deltas never regress progress.
+    pub(crate) fn advance_phase(&mut self, candidate: ActPhase) {
+        self.act_phase = self.act_phase.max_phase(candidate);
+    }
+
+    /// Whether the spine is in `ActPhase::Resolution` with every tracked milestone settled.
+    #[must_use]
+    pub(crate) fn is_in_settled_resolution(&self) -> bool {
+        self.act_phase == ActPhase::Resolution
+            && !self.milestones.is_empty()
+            && self.milestones.iter().all(|m| m.status.is_settled())
+    }
+
     /// Whether the active arc is resolved and ready for Season-N rollover.
     #[must_use]
     pub(crate) fn ready_for_arc_rollover(&self) -> bool {
         self.is_seeded()
-            && self.act_phase == ActPhase::Resolution
-            && !self.milestones.is_empty()
-            && self.milestones.iter().all(|m| m.status.is_settled())
+            && self.is_in_settled_resolution()
             && self.epilogue_turns >= EPILOGUE_TURNS_BEFORE_ROLLOVER
     }
 
@@ -969,25 +1015,15 @@ impl NpcCanonEntry {
         if trimmed.is_empty() {
             return false;
         }
-        if self.name.eq_ignore_ascii_case(trimmed)
+        let cand_slug = Speech::npc_voice_slug(trimmed);
+        self.name.eq_ignore_ascii_case(trimmed)
+            || cand_slug
+                .as_deref()
+                .is_some_and(|slug| self.slug.eq_ignore_ascii_case(slug))
             || self
                 .aliases
                 .iter()
-                .any(|alias| alias.eq_ignore_ascii_case(trimmed))
-        {
-            return true;
-        }
-        let Some(cand_slug) = Speech::npc_voice_slug(trimmed) else {
-            return false;
-        };
-        if self.slug.eq_ignore_ascii_case(&cand_slug) {
-            return true;
-        }
-        self.aliases.iter().any(|alias| {
-            Speech::npc_voice_slug(alias)
-                .as_deref()
-                .is_some_and(|alias_slug| alias_slug.eq_ignore_ascii_case(&cand_slug))
-        })
+                .any(|alias| actor_names_match(alias, trimmed, cand_slug.as_deref()))
     }
 }
 
@@ -1071,14 +1107,9 @@ impl ActionRecord {
             return false;
         }
         let target_slug = Speech::npc_voice_slug(trimmed);
-        self.actors.iter().any(|actor| {
-            actor.eq_ignore_ascii_case(trimmed)
-                || target_slug.as_deref().is_some_and(|slug| {
-                    Speech::npc_voice_slug(actor)
-                        .as_deref()
-                        .is_some_and(|actor_slug| actor_slug.eq_ignore_ascii_case(slug))
-                })
-        })
+        self.actors
+            .iter()
+            .any(|actor| actor_names_match(actor, trimmed, target_slug.as_deref()))
     }
 }
 
@@ -1361,16 +1392,19 @@ pub(crate) struct CastScheduleEntry {
 }
 
 impl CastScheduleEntry {
+    /// Returns `false` when both `from` and `until` are present and inverted (`from >= until`).
+    #[must_use]
+    fn has_valid_window(&self) -> bool {
+        !matches!((self.from, self.until), (Some(start), Some(end)) if start >= end)
+    }
+
     /// Whether this schedule entry is active at `now` (`[from, until)`, with `None` open-ended).
     #[allow(dead_code, reason = "used by pre-warmer and tests")]
     #[must_use]
     pub(crate) fn is_active_at(&self, now: WorldTimestamp) -> bool {
-        if let (Some(start), Some(end)) = (self.from, self.until)
-            && start >= end
-        {
-            return false;
-        }
-        self.from.is_none_or(|start| now >= start) && self.until.is_none_or(|end| now < end)
+        self.has_valid_window()
+            && self.from.is_none_or(|start| now >= start)
+            && self.until.is_none_or(|end| now < end)
     }
 
     /// Whether this schedule entry has already departed at `now` (`until <= now`).
@@ -1388,12 +1422,8 @@ impl CastScheduleEntry {
         now: WorldTimestamp,
         lookahead_end: WorldTimestamp,
     ) -> bool {
-        if let (Some(start), Some(end)) = (self.from, self.until)
-            && start >= end
-        {
-            return false;
-        }
-        self.from.is_none_or(|start| start <= lookahead_end)
+        self.has_valid_window()
+            && self.from.is_none_or(|start| start <= lookahead_end)
             && self.until.is_none_or(|end| now < end)
     }
 }
@@ -1803,80 +1833,84 @@ pub(crate) fn campaign_spine_bootstrap_schema() -> Value {
                     }
                 }
             },
-            "location_plans": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": [
-                        "location_id",
-                        "name",
-                        "style_anchor",
-                        "lighting_mode",
-                        "adjacent_locations",
-                        "povs"
-                    ],
-                    "properties": {
-                        "location_id": { "type": "string" },
-                        "name": { "type": "string" },
-                        "style_anchor": { "type": "string" },
-                        "lighting_mode": { "type": "string", "enum": lighting_modes },
-                        "adjacent_locations": { "type": "array", "items": { "type": "string" } },
-                        "povs": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "additionalProperties": false,
-                                "required": ["pov_id", "label", "camera_prompt", "framing_hint"],
-                                "properties": {
-                                    "pov_id": { "type": "string" },
-                                    "label": { "type": "string" },
-                                    "camera_prompt": { "type": "string" },
-                                    "framing_hint": { "type": "string" }
-                                }
-                            }
+            "location_plans": location_plans_schema(&lighting_modes),
+            "cast_schedule": cast_schedule_schema(&cast_roles, optional_timestamp_schema)
+        }
+    })
+}
+
+/// Shared JSON Schema for `location_plans` arrays in bootstrap and town-dossier prompts.
+fn location_plans_schema(lighting_modes: &[&str]) -> Value {
+    json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+                "location_id",
+                "name",
+                "style_anchor",
+                "lighting_mode",
+                "adjacent_locations",
+                "povs"
+            ],
+            "properties": {
+                "location_id": { "type": "string" },
+                "name": { "type": "string" },
+                "style_anchor": { "type": "string" },
+                "lighting_mode": { "type": "string", "enum": lighting_modes },
+                "adjacent_locations": { "type": "array", "items": { "type": "string" } },
+                "povs": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["pov_id", "label", "camera_prompt", "framing_hint"],
+                        "properties": {
+                            "pov_id": { "type": "string" },
+                            "label": { "type": "string" },
+                            "camera_prompt": { "type": "string" },
+                            "framing_hint": { "type": "string" }
                         }
                     }
                 }
-            },
-            "cast_schedule": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": [
-                        "actor_id",
-                        "display_name",
-                        "location_id",
-                        "preferred_pov",
-                        "from",
-                        "until",
-                        "activity",
-                        "departure_condition",
-                        "next_location_id",
-                        "role",
-                        "visual_brief"
-                    ],
-                    "properties": {
-                        "actor_id": { "type": "string" },
-                        "display_name": { "type": "string" },
-                        "location_id": { "type": "string" },
-                        "preferred_pov": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
-                        "from": optional_timestamp_schema.clone(),
-                        "until": optional_timestamp_schema,
-                        "activity": {
-                            "anyOf": [{ "type": "null" }, { "type": "string" }]
-                        },
-                        "departure_condition": {
-                            "anyOf": [{ "type": "null" }, { "type": "string" }]
-                        },
-                        "next_location_id": {
-                            "anyOf": [{ "type": "null" }, { "type": "string" }]
-                        },
-                        "role": { "type": "string", "enum": cast_roles },
-                        "visual_brief": { "type": "string" }
-                    }
-                }
+            }
+        }
+    })
+}
+
+/// Shared JSON Schema for `cast_schedule` arrays in bootstrap and town-dossier prompts.
+fn cast_schedule_schema(cast_roles: &[&str], optional_timestamp_schema: Value) -> Value {
+    json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+                "actor_id",
+                "display_name",
+                "location_id",
+                "preferred_pov",
+                "from",
+                "until",
+                "activity",
+                "departure_condition",
+                "next_location_id",
+                "role",
+                "visual_brief"
+            ],
+            "properties": {
+                "actor_id": { "type": "string" },
+                "display_name": { "type": "string" },
+                "location_id": { "type": "string" },
+                "preferred_pov": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
+                "from": optional_timestamp_schema.clone(),
+                "until": optional_timestamp_schema,
+                "activity": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
+                "departure_condition": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
+                "next_location_id": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
+                "role": { "type": "string", "enum": cast_roles },
+                "visual_brief": { "type": "string" }
             }
         }
     })
@@ -2040,16 +2074,12 @@ impl StorySpineState {
     #[must_use]
     pub(crate) fn from_plotted_story(story: &Story) -> Self {
         let mut state = Self::default();
-        let culprit_name = story
+        let culprit = story
             .characters
             .iter()
-            .find(|c| c.id.eq_ignore_ascii_case(&story.culprit))
-            .map_or_else(|| story.culprit.trim().to_owned(), |c| c.name.clone());
-        let culprit_role = story
-            .characters
-            .iter()
-            .find(|c| c.id.eq_ignore_ascii_case(&story.culprit))
-            .map_or_else(String::new, |c| c.role.clone());
+            .find(|c| c.id.eq_ignore_ascii_case(&story.culprit));
+        let culprit_name = culprit.map_or_else(|| story.culprit.trim().to_owned(), |c| c.name.clone());
+        let culprit_role = culprit.map_or_else(String::new, |c| c.role.clone());
 
         let milestones: Vec<CampaignMilestone> = story
             .beats
@@ -2303,6 +2333,23 @@ impl StorySpineState {
             .find(|plan| plan.location_id.eq_ignore_ascii_case(target))
     }
 
+    /// Filters `cast_schedule` entries stationed at `location_id` matching `predicate`.
+    #[must_use]
+    fn cast_at_matching(
+        &self,
+        location_id: &str,
+        predicate: impl Fn(&CastScheduleEntry) -> bool,
+    ) -> Vec<&CastScheduleEntry> {
+        let target = location_id.trim();
+        if target.is_empty() {
+            return Vec::new();
+        }
+        self.cast_schedule
+            .iter()
+            .filter(|entry| entry.location_id.eq_ignore_ascii_case(target) && predicate(entry))
+            .collect()
+    }
+
     /// Returns all cast schedule entries active at `location_id` at `now` (`[from, until)`,
     /// treating `None` bounds as open-ended).
     #[allow(dead_code, reason = "used by turn loop and tests")]
@@ -2312,16 +2359,7 @@ impl StorySpineState {
         location_id: &str,
         now: WorldTimestamp,
     ) -> Vec<&CastScheduleEntry> {
-        let target = location_id.trim();
-        if target.is_empty() {
-            return Vec::new();
-        }
-        self.cast_schedule
-            .iter()
-            .filter(|entry| {
-                entry.location_id.eq_ignore_ascii_case(target) && entry.is_active_at(now)
-            })
-            .collect()
+        self.cast_at_matching(location_id, |entry| entry.is_active_at(now))
     }
 
     /// Returns all cast schedule entries for `location_id` whose scheduled window has already
@@ -2334,16 +2372,7 @@ impl StorySpineState {
         location_id: &str,
         now: WorldTimestamp,
     ) -> Vec<&CastScheduleEntry> {
-        let target = location_id.trim();
-        if target.is_empty() {
-            return Vec::new();
-        }
-        self.cast_schedule
-            .iter()
-            .filter(|entry| {
-                entry.location_id.eq_ignore_ascii_case(target) && entry.is_departed_at(now)
-            })
-            .collect()
+        self.cast_at_matching(location_id, |entry| entry.is_departed_at(now))
     }
 
     /// Computes a deterministic spatial + temporal pre-warm plan from `current_location_id` at
@@ -2404,35 +2433,35 @@ impl StorySpineState {
         let lookahead_end = now.plus_minutes(PREWARM_LOOKAHEAD_MINUTES);
         let mut scheduled_actors = Vec::new();
         let mut seen_actors = BTreeSet::new();
+        let push_unique_actor =
+            |entry: &CastScheduleEntry,
+             seen: &mut BTreeSet<String>,
+             out: &mut Vec<CastScheduleEntry>| {
+                let actor_key = entry.actor_id.trim().to_ascii_lowercase();
+                if !actor_key.is_empty() && seen.insert(actor_key) {
+                    out.push(entry.clone());
+                }
+            };
 
         // Priority 1: active right now in current_location_id.
         for entry in &self.cast_schedule {
             let loc_key = entry.location_id.trim().to_ascii_lowercase();
             if loc_key == current_key && entry.is_active_at(now) {
-                let actor_key = entry.actor_id.trim().to_ascii_lowercase();
-                if !actor_key.is_empty() && seen_actors.insert(actor_key) {
-                    scheduled_actors.push(entry.clone());
-                }
+                push_unique_actor(entry, &mut seen_actors, &mut scheduled_actors);
             }
         }
         // Priority 2: active right now in 1-hop adjacent locations.
         for entry in &self.cast_schedule {
             let loc_key = entry.location_id.trim().to_ascii_lowercase();
             if loc_key != current_key && one_hop_ids.contains(&loc_key) && entry.is_active_at(now) {
-                let actor_key = entry.actor_id.trim().to_ascii_lowercase();
-                if !actor_key.is_empty() && seen_actors.insert(actor_key) {
-                    scheduled_actors.push(entry.clone());
-                }
+                push_unique_actor(entry, &mut seen_actors, &mut scheduled_actors);
             }
         }
         // Priority 3: arriving within the next 2 hours in current or 1-hop adjacent locations.
         for entry in &self.cast_schedule {
             let loc_key = entry.location_id.trim().to_ascii_lowercase();
             if one_hop_ids.contains(&loc_key) && entry.is_active_within(now, lookahead_end) {
-                let actor_key = entry.actor_id.trim().to_ascii_lowercase();
-                if !actor_key.is_empty() && seen_actors.insert(actor_key) {
-                    scheduled_actors.push(entry.clone());
-                }
+                push_unique_actor(entry, &mut seen_actors, &mut scheduled_actors);
             }
         }
 
@@ -2443,18 +2472,13 @@ impl StorySpineState {
                 continue;
             }
             let loc_key = entry.location_id.trim().to_ascii_lowercase();
-            if !two_hop_ids.contains(&loc_key) || entry.is_departed_at(now) {
-                continue;
-            }
-            if let (Some(start), Some(end)) = (entry.from, entry.until)
-                && start >= end
+            if !two_hop_ids.contains(&loc_key)
+                || entry.is_departed_at(now)
+                || !entry.has_valid_window()
             {
                 continue;
             }
-            let actor_key = entry.actor_id.trim().to_ascii_lowercase();
-            if !actor_key.is_empty() && seen_bosses.insert(actor_key) {
-                upcoming_boss_actors.push(entry.clone());
-            }
+            push_unique_actor(entry, &mut seen_bosses, &mut upcoming_boss_actors);
         }
 
         PrewarmPlan {
@@ -2560,7 +2584,7 @@ pub(crate) fn apply_spine_turn_updates(
     let ts = state.world_clock.timestamp();
 
     if let Some(phase) = delta.act_phase {
-        state.spine.act_phase = state.spine.act_phase.max_phase(phase);
+        state.spine.advance_phase(phase);
     }
     if delta.antagonist_clock_delta != 0 {
         let next = i16::from(state.spine.antagonist.clock_progress)
@@ -2569,13 +2593,60 @@ pub(crate) fn apply_spine_turn_updates(
             u8::try_from(next.clamp(0, i16::from(MAXIMUM_ANTAGONIST_CLOCK))).unwrap_or(0);
     }
 
-    for update in &delta.milestone_updates {
+    report.milestones_changed =
+        apply_milestone_updates(&mut state.spine, &delta.milestone_updates, turn_number, ts);
+    if state.spine.is_in_settled_resolution() {
+        state.spine.epilogue_turns = state.spine.epilogue_turns.saturating_add(1);
+    }
+
+    for update in &delta.npc_updates {
+        apply_npc_canon_update(
+            state,
+            update,
+            turn_number,
+            ts,
+            place_id,
+            place_name,
+            &mut report,
+        );
+    }
+
+    for update in &delta.hero_updates {
+        if let Some(hero_name) = hero_names_by_seat.get(&update.seat)
+            && apply_hero_ledger_update(&mut state.characters.heroes, update, hero_name, turn_number)
+        {
+            report.hero_updates_applied += 1;
+        }
+    }
+
+    if let Some(draft) = &delta.action_record {
+        report.action_logged = log_action_draft(
+            &mut state.action_chronicle,
+            draft,
+            turn_number,
+            ts,
+            place_id,
+            place_name,
+        );
+    }
+
+    report
+}
+
+/// Applies milestone status transitions, stamping completion turn/time when settled.
+fn apply_milestone_updates(
+    spine: &mut CampaignSpine,
+    updates: &[MilestoneUpdate],
+    turn_number: u64,
+    ts: WorldTimestamp,
+) -> usize {
+    let mut changed = 0_usize;
+    for update in updates {
         let target_id = update.id.trim();
         if target_id.is_empty() {
             continue;
         }
-        if let Some(milestone) = state
-            .spine
+        if let Some(milestone) = spine
             .milestones
             .iter_mut()
             .find(|m| m.id.eq_ignore_ascii_case(target_id))
@@ -2586,283 +2657,242 @@ pub(crate) fn apply_spine_turn_updates(
                 milestone.completed_turn = Some(turn_number);
                 milestone.completed_time = Some(ts);
             }
-            report.milestones_changed += 1;
+            changed += 1;
         }
     }
+    changed
+}
 
-    if state.spine.act_phase == ActPhase::Resolution
-        && !state.spine.milestones.is_empty()
-        && state.spine.milestones.iter().all(|m| m.status.is_settled())
-    {
-        state.spine.epilogue_turns = state.spine.epilogue_turns.saturating_add(1);
+/// Whether transitioning an NPC from `from` to `to` requires an explicit `transition_reason`
+/// under the Anti-Retcon Guard.
+#[must_use]
+const fn requires_anti_retcon_guard(from: NpcCanonStatus, to: NpcCanonStatus) -> bool {
+    matches!(
+        (from, to),
+        (NpcCanonStatus::Rescued, NpcCanonStatus::Captured)
+            | (NpcCanonStatus::Dead, NpcCanonStatus::Alive)
+            | (NpcCanonStatus::Dead, NpcCanonStatus::Rescued)
+            | (NpcCanonStatus::Dead, NpcCanonStatus::Hostile)
+    )
+}
+
+/// Merges one [`NpcCanonUpdate`] into `state.characters.npcs`, enforcing the Anti-Retcon Guard.
+fn apply_npc_canon_update(
+    state: &mut StorySpineState,
+    update: &NpcCanonUpdate,
+    turn_number: u64,
+    ts: WorldTimestamp,
+    place_id: &str,
+    place_name: &str,
+    report: &mut SpineUpdateReport,
+) {
+    let trimmed_name = update.name.trim();
+    if trimmed_name.is_empty() {
+        return;
     }
+    let Some(new_slug) = Speech::npc_voice_slug(trimmed_name) else {
+        return;
+    };
+    let replaces = trimmed_non_empty(update.replaces_name.as_deref())
+        .filter(|old| !old.eq_ignore_ascii_case(trimmed_name));
+    let existing_index = state.characters.npcs.iter().position(|entry| {
+        entry.matches_name(trimmed_name) || replaces.is_some_and(|old| entry.matches_name(old))
+    });
+    let seen_place = trimmed_non_empty(Some(&update.last_seen_place)).unwrap_or(place_name.trim());
+    let transition_reason = trimmed_non_empty(update.transition_reason.as_deref());
 
-    for update in &delta.npc_updates {
-        let trimmed_name = update.name.trim();
-        if trimmed_name.is_empty() {
-            continue;
-        }
-        let Some(new_slug) = Speech::npc_voice_slug(trimmed_name) else {
-            continue;
-        };
-        let replaces = update
-            .replaces_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|old| !old.is_empty() && !old.eq_ignore_ascii_case(trimmed_name));
-        let existing_index = state.characters.npcs.iter().position(|entry| {
-            entry.matches_name(trimmed_name) || replaces.is_some_and(|old| entry.matches_name(old))
-        });
-        let seen_place = if update.last_seen_place.trim().is_empty() {
-            place_name.trim()
-        } else {
-            update.last_seen_place.trim()
-        };
-        let transition_reason = update
-            .transition_reason
-            .as_deref()
-            .map(str::trim)
-            .filter(|reason| !reason.is_empty());
-
-        if let Some(idx) = existing_index {
-            let entry = &mut state.characters.npcs[idx];
-            if let Some(old_name) = replaces {
-                if !entry.name.eq_ignore_ascii_case(trimmed_name) {
-                    push_unique_bounded(&mut entry.aliases, &entry.name, 6);
-                }
-                push_unique_bounded(&mut entry.aliases, old_name, 6);
-                entry.name = trimmed_name.to_owned();
-                entry.slug = new_slug;
+    if let Some(idx) = existing_index {
+        let entry = &mut state.characters.npcs[idx];
+        if let Some(old_name) = replaces {
+            if !entry.name.eq_ignore_ascii_case(trimmed_name) {
+                push_unique_bounded(&mut entry.aliases, &entry.name, 6);
             }
-            let requires_guard = matches!(
-                (entry.status, update.status),
-                (NpcCanonStatus::Rescued, NpcCanonStatus::Captured)
-                    | (NpcCanonStatus::Dead, NpcCanonStatus::Alive)
-                    | (NpcCanonStatus::Dead, NpcCanonStatus::Rescued)
-                    | (NpcCanonStatus::Dead, NpcCanonStatus::Hostile)
-            );
-            if requires_guard {
-                if let Some(reason) = transition_reason {
-                    let from = entry.status;
-                    entry.status = update.status;
-                    report.guarded_transitions.push(GuardedNpcTransition {
-                        name: entry.name.clone(),
-                        from,
-                        to: update.status,
-                        reason: Some(reason.to_owned()),
-                        accepted: true,
-                    });
-                    push_action_record(
-                        &mut state.action_chronicle,
-                        ActionRecord {
-                            turn: turn_number,
-                            world_time: ts,
-                            place_id: place_id.to_owned(),
-                            place_name: seen_place.to_owned(),
-                            actors: vec![entry.name.clone()],
-                            summary: truncate_chars(
-                                &format!(
-                                    "{} status changed {} -> {}: {reason}",
-                                    entry.name,
-                                    from.key(),
-                                    update.status.key()
-                                ),
-                                MAXIMUM_CANON_SUMMARY_CHARS,
-                            ),
-                            outcome: ActionOutcome::Mixed,
-                            tags: vec![ActionTag::VillainMove],
-                            pinned: true,
-                        },
-                    );
-                } else {
-                    // Anti-Retcon Guard: reject unexplained Rescued->Captured / Dead->Alive.
-                    report.guarded_transitions.push(GuardedNpcTransition {
-                        name: entry.name.clone(),
-                        from: entry.status,
-                        to: update.status,
-                        reason: None,
-                        accepted: false,
-                    });
-                }
-            } else {
+            push_unique_bounded(&mut entry.aliases, old_name, 6);
+            entry.name = trimmed_name.to_owned();
+            entry.slug = new_slug;
+        }
+        if requires_anti_retcon_guard(entry.status, update.status) {
+            if let Some(reason) = transition_reason {
+                let from = entry.status;
                 entry.status = update.status;
-            }
-
-            if let Some(role) = update
-                .role
-                .as_deref()
-                .map(str::trim)
-                .filter(|r| !r.is_empty())
-            {
-                entry.role = truncate_chars(role, 64);
-            }
-            entry.last_seen_place_id = place_id.to_owned();
-            entry.last_seen_place_name = truncate_chars(seen_place, 64);
-            entry.last_seen_time = ts;
-            entry.attitude_toward_party = update.attitude_toward_party;
-            if let Some(promise) = update
-                .add_promise_or_debt
-                .as_deref()
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-            {
-                push_unique_bounded(
-                    &mut entry.promises_or_debts,
-                    &truncate_chars(promise, MAXIMUM_CANON_SUMMARY_CHARS),
-                    MAXIMUM_PROMISES_PER_CHAR,
+                report.guarded_transitions.push(GuardedNpcTransition {
+                    name: entry.name.clone(),
+                    from,
+                    to: update.status,
+                    reason: Some(reason.to_owned()),
+                    accepted: true,
+                });
+                push_action_record(
+                    &mut state.action_chronicle,
+                    ActionRecord {
+                        turn: turn_number,
+                        world_time: ts,
+                        place_id: place_id.to_owned(),
+                        place_name: seen_place.to_owned(),
+                        actors: vec![entry.name.clone()],
+                        summary: truncate_chars(
+                            &format!(
+                                "{} status changed {} -> {}: {reason}",
+                                entry.name,
+                                from.key(),
+                                update.status.key()
+                            ),
+                            MAXIMUM_CANON_SUMMARY_CHARS,
+                        ),
+                        outcome: ActionOutcome::Mixed,
+                        tags: vec![ActionTag::VillainMove],
+                        pinned: true,
+                    },
                 );
+            } else {
+                // Anti-Retcon Guard: reject unexplained Rescued->Captured / Dead->Alive.
+                report.guarded_transitions.push(GuardedNpcTransition {
+                    name: entry.name.clone(),
+                    from: entry.status,
+                    to: update.status,
+                    reason: None,
+                    accepted: false,
+                });
             }
-            if let Some(deed) = update
-                .add_deed
-                .as_deref()
-                .map(str::trim)
-                .filter(|d| !d.is_empty())
-            {
-                push_unique_bounded(
-                    &mut entry.notable_deeds,
-                    &truncate_chars(deed, MAXIMUM_CANON_SUMMARY_CHARS),
-                    MAXIMUM_PROMISES_PER_CHAR,
-                );
-            }
-            if !update.key_fact.trim().is_empty() {
-                entry.key_fact =
-                    truncate_chars(update.key_fact.trim(), MAXIMUM_CANON_SUMMARY_CHARS);
-            }
-            entry.last_updated_turn = turn_number;
         } else {
-            let mut promises = Vec::new();
-            if let Some(promise) = update
-                .add_promise_or_debt
-                .as_deref()
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-            {
-                promises.push(truncate_chars(promise, MAXIMUM_CANON_SUMMARY_CHARS));
-            }
-            let mut deeds = Vec::new();
-            if let Some(deed) = update
-                .add_deed
-                .as_deref()
-                .map(str::trim)
-                .filter(|d| !d.is_empty())
-            {
-                deeds.push(truncate_chars(deed, MAXIMUM_CANON_SUMMARY_CHARS));
-            }
-            state.characters.npcs.push(NpcCanonEntry {
-                slug: new_slug,
-                name: trimmed_name.to_owned(),
-                aliases: replaces.map(|old| vec![old.to_owned()]).unwrap_or_default(),
-                role: update
-                    .role
-                    .as_deref()
-                    .map(str::trim)
-                    .map(|r| truncate_chars(r, 64))
-                    .unwrap_or_default(),
-                status: update.status,
-                last_seen_place_id: place_id.to_owned(),
-                last_seen_place_name: truncate_chars(seen_place, 64),
-                last_seen_time: ts,
-                attitude_toward_party: update.attitude_toward_party,
-                promises_or_debts: promises,
-                notable_deeds: deeds,
-                key_fact: truncate_chars(update.key_fact.trim(), MAXIMUM_CANON_SUMMARY_CHARS),
-                last_updated_turn: turn_number,
-            });
-            enforce_npc_canon_cap(&mut state.characters.npcs);
+            entry.status = update.status;
         }
-        report.npc_updates_applied += 1;
-    }
 
-    for update in &delta.hero_updates {
-        let Some(hero_name) = hero_names_by_seat.get(&update.seat) else {
-            continue;
-        };
-        let entry = state
-            .characters
-            .heroes
-            .entry(update.seat)
-            .or_insert_with(|| HeroLedgerEntry {
-                seat: update.seat,
-                name: hero_name.clone(),
-                ..HeroLedgerEntry::default()
-            });
-        entry.name = hero_name.clone();
-        let mut touched = false;
-        if let Some(deed) = update
-            .add_deed
-            .as_deref()
-            .map(str::trim)
-            .filter(|d| !d.is_empty())
-        {
-            push_unique_bounded(
-                &mut entry.notable_deeds,
-                &truncate_chars(deed, MAXIMUM_CANON_SUMMARY_CHARS),
-                MAXIMUM_HERO_DEEDS,
-            );
-            touched = true;
+        if let Some(role) = trimmed_non_empty(update.role.as_deref()) {
+            entry.role = truncate_chars(role, 64);
         }
-        if let Some(promise) = update
-            .add_promise_or_debt
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-        {
+        entry.last_seen_place_id = place_id.to_owned();
+        entry.last_seen_place_name = truncate_chars(seen_place, 64);
+        entry.last_seen_time = ts;
+        entry.attitude_toward_party = update.attitude_toward_party;
+        if let Some(promise) = trimmed_non_empty(update.add_promise_or_debt.as_deref()) {
             push_unique_bounded(
                 &mut entry.promises_or_debts,
                 &truncate_chars(promise, MAXIMUM_CANON_SUMMARY_CHARS),
                 MAXIMUM_PROMISES_PER_CHAR,
             );
-            touched = true;
         }
-        if let Some(tag) = update
-            .add_reputation_tag
-            .as_deref()
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-        {
+        if let Some(deed) = trimmed_non_empty(update.add_deed.as_deref()) {
             push_unique_bounded(
-                &mut entry.reputation_tags,
-                &truncate_chars(tag, 48),
-                MAXIMUM_REPUTATION_TAGS,
+                &mut entry.notable_deeds,
+                &truncate_chars(deed, MAXIMUM_CANON_SUMMARY_CHARS),
+                MAXIMUM_PROMISES_PER_CHAR,
             );
-            touched = true;
         }
-        if touched {
-            entry.last_updated_turn = turn_number;
-            report.hero_updates_applied += 1;
+        if !update.key_fact.trim().is_empty() {
+            entry.key_fact = truncate_chars(update.key_fact.trim(), MAXIMUM_CANON_SUMMARY_CHARS);
         }
+        entry.last_updated_turn = turn_number;
+    } else {
+        let promises =
+            truncate_opt(update.add_promise_or_debt.as_deref(), MAXIMUM_CANON_SUMMARY_CHARS)
+                .into_iter()
+                .collect();
+        let deeds = truncate_opt(update.add_deed.as_deref(), MAXIMUM_CANON_SUMMARY_CHARS)
+            .into_iter()
+            .collect();
+        state.characters.npcs.push(NpcCanonEntry {
+            slug: new_slug,
+            name: trimmed_name.to_owned(),
+            aliases: replaces.map(|old| vec![old.to_owned()]).unwrap_or_default(),
+            role: truncate_opt(update.role.as_deref(), 64).unwrap_or_default(),
+            status: update.status,
+            last_seen_place_id: place_id.to_owned(),
+            last_seen_place_name: truncate_chars(seen_place, 64),
+            last_seen_time: ts,
+            attitude_toward_party: update.attitude_toward_party,
+            promises_or_debts: promises,
+            notable_deeds: deeds,
+            key_fact: truncate_chars(update.key_fact.trim(), MAXIMUM_CANON_SUMMARY_CHARS),
+            last_updated_turn: turn_number,
+        });
+        enforce_npc_canon_cap(&mut state.characters.npcs);
     }
+    report.npc_updates_applied += 1;
+}
 
-    if let Some(draft) = &delta.action_record {
-        let summary = truncate_chars(draft.summary.trim(), MAXIMUM_CANON_SUMMARY_CHARS);
-        if !summary.is_empty() {
-            let pinned = draft.pinned || draft.tags.iter().any(|tag| tag.auto_pins());
-            push_action_record(
-                &mut state.action_chronicle,
-                ActionRecord {
-                    turn: turn_number,
-                    world_time: ts,
-                    place_id: place_id.to_owned(),
-                    place_name: truncate_chars(place_name.trim(), 64),
-                    actors: draft
-                        .actors
-                        .iter()
-                        .map(|actor| actor.trim())
-                        .filter(|actor| !actor.is_empty())
-                        .take(8)
-                        .map(str::to_owned)
-                        .collect(),
-                    summary,
-                    outcome: draft.outcome,
-                    tags: draft.tags.clone(),
-                    pinned,
-                },
-            );
-            report.action_logged = true;
-        }
+/// Applies one seated hero deed/promise/reputation delta, returning `true` when modified.
+fn apply_hero_ledger_update(
+    heroes: &mut BTreeMap<u64, HeroLedgerEntry>,
+    update: &HeroLedgerUpdate,
+    hero_name: &str,
+    turn_number: u64,
+) -> bool {
+    let entry = heroes
+        .entry(update.seat)
+        .or_insert_with(|| HeroLedgerEntry {
+            seat: update.seat,
+            name: hero_name.to_owned(),
+            ..HeroLedgerEntry::default()
+        });
+    entry.name = hero_name.to_owned();
+    let mut touched = false;
+    if let Some(deed) = trimmed_non_empty(update.add_deed.as_deref()) {
+        push_unique_bounded(
+            &mut entry.notable_deeds,
+            &truncate_chars(deed, MAXIMUM_CANON_SUMMARY_CHARS),
+            MAXIMUM_HERO_DEEDS,
+        );
+        touched = true;
     }
+    if let Some(promise) = trimmed_non_empty(update.add_promise_or_debt.as_deref()) {
+        push_unique_bounded(
+            &mut entry.promises_or_debts,
+            &truncate_chars(promise, MAXIMUM_CANON_SUMMARY_CHARS),
+            MAXIMUM_PROMISES_PER_CHAR,
+        );
+        touched = true;
+    }
+    if let Some(tag) = trimmed_non_empty(update.add_reputation_tag.as_deref()) {
+        push_unique_bounded(
+            &mut entry.reputation_tags,
+            &truncate_chars(tag, 48),
+            MAXIMUM_REPUTATION_TAGS,
+        );
+        touched = true;
+    }
+    if touched {
+        entry.last_updated_turn = turn_number;
+    }
+    touched
+}
 
-    report
+/// Appends one validated [`ActionRecordDraft`] to `chronicle`, returning `true` when logged.
+fn log_action_draft(
+    chronicle: &mut Vec<ActionRecord>,
+    draft: &ActionRecordDraft,
+    turn_number: u64,
+    ts: WorldTimestamp,
+    place_id: &str,
+    place_name: &str,
+) -> bool {
+    let summary = truncate_chars(draft.summary.trim(), MAXIMUM_CANON_SUMMARY_CHARS);
+    if summary.is_empty() {
+        return false;
+    }
+    let pinned = draft.pinned || draft.tags.iter().any(|tag| tag.auto_pins());
+    push_action_record(
+        chronicle,
+        ActionRecord {
+            turn: turn_number,
+            world_time: ts,
+            place_id: place_id.to_owned(),
+            place_name: truncate_chars(place_name.trim(), 64),
+            actors: draft
+                .actors
+                .iter()
+                .map(|actor| actor.trim())
+                .filter(|actor| !actor.is_empty())
+                .take(8)
+                .map(str::to_owned)
+                .collect(),
+            summary,
+            outcome: draft.outcome,
+            tags: draft.tags.clone(),
+            pinned,
+        },
+    );
+    true
 }
 
 /// Deterministic NPC canon relevance selector (zero extra LLM calls, zero keyword matching):
@@ -3107,6 +3137,33 @@ pub(crate) fn clear_story_spine(state: &AppState) {
     }
 }
 
+/// Serializes [`SessionZeroConstraints`] into the canonical `session_zero` prompt JSON block.
+#[must_use]
+pub(super) fn session_zero_json(constraints: &SessionZeroConstraints) -> Value {
+    json!({
+        "humour": constraints.humour,
+        "violence": constraints.violence,
+        "novice_help": constraints.novice_help,
+        "lines": constraints.lines,
+        "veils": constraints.veils,
+    })
+}
+
+fn log_spine_bootstrap_ready(app: &AppState, state: &StorySpineState) {
+    app.record_line_and_echo(format!(
+        "NARRATIVE spine_bootstrap_ready arc={} title={:?} genre={} milestones={} npcs={} \
+         actions={} locations={} schedule={}",
+        state.spine.arc_number,
+        state.spine.campaign_title,
+        state.spine.genre.key(),
+        state.spine.milestones.len(),
+        state.characters.npcs.len(),
+        state.action_chronicle.len(),
+        state.location_plans.len(),
+        state.cast_schedule.len()
+    ));
+}
+
 /// Bootstraps a fresh Free Roam hidden Campaign Spine in the background using the Storyteller
 /// route. Returns `Ok(StorySpineState)` on success or a closed failure reason string on failure.
 pub(super) async fn bootstrap_campaign_spine(
@@ -3146,13 +3203,7 @@ pub(super) async fn bootstrap_campaign_spine(
         "party_heroes": hero_summaries,
         "world_atlas": atlas.render_storyteller_context(),
         "sequel_handoff": sequel_handoff,
-        "session_zero": {
-            "humour": constraints.humour,
-            "violence": constraints.violence,
-            "novice_help": constraints.novice_help,
-            "lines": constraints.lines,
-            "veils": constraints.veils,
-        },
+        "session_zero": session_zero_json(constraints),
     });
     let answer = ask_spine_bootstrap(&route, facts).await?;
     let mut state = StorySpineState::default();
@@ -3162,18 +3213,7 @@ pub(super) async fn bootstrap_campaign_spine(
     } else {
         state.apply_bootstrap(answer, arc_number, false);
     }
-    app.record_line_and_echo(format!(
-        "NARRATIVE spine_bootstrap_ready arc={} title={:?} genre={} milestones={} npcs={} \
-         actions={} locations={} schedule={}",
-        state.spine.arc_number,
-        state.spine.campaign_title,
-        state.spine.genre.key(),
-        state.spine.milestones.len(),
-        state.characters.npcs.len(),
-        state.action_chronicle.len(),
-        state.location_plans.len(),
-        state.cast_schedule.len()
-    ));
+    log_spine_bootstrap_ready(app, &state);
     Ok(state)
 }
 
@@ -3205,29 +3245,12 @@ pub(super) async fn bootstrap_retroactive_spine(
         "recent_transcript": &recent_transcript[tail_start..],
         "established_leads": story_leads,
         "present_npcs": scene_npc_names,
-        "session_zero": {
-            "humour": constraints.humour,
-            "violence": constraints.violence,
-            "novice_help": constraints.novice_help,
-            "lines": constraints.lines,
-            "veils": constraints.veils,
-        },
+        "session_zero": session_zero_json(constraints),
     });
     let answer = ask_spine_bootstrap(&route, facts).await?;
     let mut state = StorySpineState::default();
     state.apply_bootstrap(answer, 1, false);
-    app.record_line_and_echo(format!(
-        "NARRATIVE spine_bootstrap_ready arc={} title={:?} genre={} milestones={} npcs={} \
-         actions={} locations={} schedule={}",
-        state.spine.arc_number,
-        state.spine.campaign_title,
-        state.spine.genre.key(),
-        state.spine.milestones.len(),
-        state.characters.npcs.len(),
-        state.action_chronicle.len(),
-        state.location_plans.len(),
-        state.cast_schedule.len()
-    ));
+    log_spine_bootstrap_ready(app, &state);
     Ok(state)
 }
 
@@ -3246,7 +3269,7 @@ async fn ask_spine_bootstrap(
         facts,
         output_name: SPINE_BOOTSTRAP_OUTPUT_NAME.to_owned(),
         output_schema: campaign_spine_bootstrap_schema(),
-        deadline: std::time::Duration::from_secs(180),
+        deadline: Duration::from_secs(180),
         images: Vec::new(),
     };
     match route.ask(&key, &request, parse_spine_bootstrap).await {
@@ -3414,18 +3437,11 @@ fn sanitize_cast_schedule(drafts: Vec<BootstrapCastScheduleDraft>) -> Vec<CastSc
                 .and_then(normalize_obstacle_key),
             from: draft.from.map(BootstrapTimestampDraft::into_timestamp),
             until: draft.until.map(BootstrapTimestampDraft::into_timestamp),
-            activity: draft
-                .activity
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| truncate_chars(s, MAXIMUM_CANON_SUMMARY_CHARS)),
-            departure_condition: draft
-                .departure_condition
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| truncate_chars(s, MAXIMUM_CANON_SUMMARY_CHARS)),
+            activity: truncate_opt(draft.activity.as_deref(), MAXIMUM_CANON_SUMMARY_CHARS),
+            departure_condition: truncate_opt(
+                draft.departure_condition.as_deref(),
+                MAXIMUM_CANON_SUMMARY_CHARS,
+            ),
             next_location_id: draft
                 .next_location_id
                 .as_deref()
@@ -3435,6 +3451,40 @@ fn sanitize_cast_schedule(drafts: Vec<BootstrapCastScheduleDraft>) -> Vec<CastSc
         });
     }
     schedule
+}
+
+/// Returns `Some(trimmed)` when `raw` contains non-whitespace characters.
+#[must_use]
+pub(super) fn trimmed_non_empty(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|text| !text.is_empty())
+}
+
+/// Returns `primary.trim()` when non-empty, otherwise `fallback`.
+#[must_use]
+pub(super) fn non_empty_or(primary: &str, fallback: &str) -> String {
+    let trimmed = primary.trim();
+    if trimmed.is_empty() {
+        fallback.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Trims an optional string and clamps it via [`truncate_chars`], returning `None` when blank.
+#[must_use]
+fn truncate_opt(raw: Option<&str>, max_chars: usize) -> Option<String> {
+    trimmed_non_empty(raw).map(|text| truncate_chars(text, max_chars))
+}
+
+/// Returns `true` when `lhs` matches `rhs_trimmed` case-insensitively or shares `rhs_slug`.
+#[must_use]
+fn actor_names_match(lhs: &str, rhs_trimmed: &str, rhs_slug: Option<&str>) -> bool {
+    lhs.eq_ignore_ascii_case(rhs_trimmed)
+        || rhs_slug.is_some_and(|slug| {
+            Speech::npc_voice_slug(lhs)
+                .as_deref()
+                .is_some_and(|lhs_slug| lhs_slug.eq_ignore_ascii_case(slug))
+        })
 }
 
 /// Normalizes a snake_case obstacle/milestone key cleanly for deterministic equality comparison.
@@ -3510,9 +3560,55 @@ pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
     format!("{prefix}…")
 }
 
-fn timestamp_to_abs_minutes(ts: WorldTimestamp) -> i64 {
-    let day = i64::from(ts.day.max(1).saturating_sub(1));
-    day * 1440 + i64::from(ts.hour % 24) * 60 + i64::from(ts.minute % 60)
+/// Enforces referential integrity on `location_plans`: strips dangling adjacency links,
+/// ensures every adjacency link is bidirectional, and connects any isolated sub-location back
+/// to the primary location so the town graph is always navigable.
+fn enforce_bidirectional_location_graph(
+    location_plans: &mut [LocationPlan],
+    valid_location_ids: &BTreeSet<String>,
+) {
+    for plan in location_plans.iter_mut() {
+        plan.adjacent_locations
+            .retain(|adj| valid_location_ids.contains(&adj.to_ascii_lowercase()));
+    }
+    let mut reverse_edges: Vec<(String, String)> = Vec::new();
+    for plan in location_plans.iter() {
+        for adj in &plan.adjacent_locations {
+            reverse_edges.push((adj.clone(), plan.location_id.clone()));
+        }
+    }
+    for (target_id, source_id) in reverse_edges {
+        if let Some(target_plan) = location_plans
+            .iter_mut()
+            .find(|p| p.location_id.eq_ignore_ascii_case(&target_id))
+            && !target_plan
+                .adjacent_locations
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(&source_id))
+        {
+            target_plan.adjacent_locations.push(source_id);
+        }
+    }
+    if let Some(root_id) = location_plans.first().map(|p| p.location_id.clone()) {
+        let mut isolated: Vec<String> = Vec::new();
+        for plan in location_plans.iter_mut().skip(1) {
+            if plan.adjacent_locations.is_empty() {
+                plan.adjacent_locations.push(root_id.clone());
+                isolated.push(plan.location_id.clone());
+            }
+        }
+        if let Some(root) = location_plans.first_mut() {
+            for iso in isolated {
+                if !root
+                    .adjacent_locations
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(&iso))
+                {
+                    root.adjacent_locations.push(iso);
+                }
+            }
+        }
+    }
 }
 
 impl StorySpineState {
@@ -3623,52 +3719,7 @@ impl StorySpineState {
             .iter()
             .map(|p| p.location_id.to_ascii_lowercase())
             .collect();
-        // Enforce referential integrity on adjacent_locations (P1-2): strip dangling links,
-        // make every adjacency link bidirectional, and connect any isolated sub-location back to
-        // the primary location so the town graph is always navigable (R5 P1-3).
-        for plan in &mut self.location_plans {
-            plan.adjacent_locations
-                .retain(|adj| valid_location_ids.contains(&adj.to_ascii_lowercase()));
-        }
-        let mut reverse_edges: Vec<(String, String)> = Vec::new();
-        for plan in &self.location_plans {
-            for adj in &plan.adjacent_locations {
-                reverse_edges.push((adj.clone(), plan.location_id.clone()));
-            }
-        }
-        for (target_id, source_id) in reverse_edges {
-            if let Some(target_plan) = self
-                .location_plans
-                .iter_mut()
-                .find(|p| p.location_id.eq_ignore_ascii_case(&target_id))
-                && !target_plan
-                    .adjacent_locations
-                    .iter()
-                    .any(|a| a.eq_ignore_ascii_case(&source_id))
-            {
-                target_plan.adjacent_locations.push(source_id);
-            }
-        }
-        if let Some(root_id) = self.location_plans.first().map(|p| p.location_id.clone()) {
-            let mut isolated: Vec<String> = Vec::new();
-            for plan in self.location_plans.iter_mut().skip(1) {
-                if plan.adjacent_locations.is_empty() {
-                    plan.adjacent_locations.push(root_id.clone());
-                    isolated.push(plan.location_id.clone());
-                }
-            }
-            if let Some(root) = self.location_plans.first_mut() {
-                for iso in isolated {
-                    if !root
-                        .adjacent_locations
-                        .iter()
-                        .any(|a| a.eq_ignore_ascii_case(&iso))
-                    {
-                        root.adjacent_locations.push(iso);
-                    }
-                }
-            }
-        }
+        enforce_bidirectional_location_graph(&mut self.location_plans, &valid_location_ids);
         let now = self.world_clock.timestamp();
         let mut added_schedule = 0usize;
         for entry in schedule {
@@ -3712,7 +3763,7 @@ impl StorySpineState {
     #[must_use]
     pub(crate) fn build_town_roster_dm_only_json(&self) -> Value {
         let now = self.world_clock.timestamp();
-        let now_abs = timestamp_to_abs_minutes(now);
+        let now_abs = now.abs_minutes();
         let locations: Vec<Value> = self
             .location_plans
             .iter()
@@ -3740,14 +3791,14 @@ impl StorySpineState {
                 };
                 let dwell_minutes = match (entry.from, entry.until) {
                     (Some(from), Some(until)) => {
-                        let delta = timestamp_to_abs_minutes(until) - timestamp_to_abs_minutes(from);
+                        let delta = until.abs_minutes() - from.abs_minutes();
                         (delta > 0).then_some(delta)
                     }
                     _ => None,
                 };
-                let minutes_remaining = entry.until.map(|until| {
-                    (timestamp_to_abs_minutes(until) - now_abs).max(0)
-                });
+                let minutes_remaining = entry
+                    .until
+                    .map(|until| (until.abs_minutes() - now_abs).max(0));
                 json!({
                     "actor_id": entry.actor_id,
                     "display_name": entry.display_name,
@@ -3830,75 +3881,8 @@ fn location_town_dossier_schema() -> Value {
         "additionalProperties": false,
         "required": ["location_plans", "cast_schedule"],
         "properties": {
-            "location_plans": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": [
-                        "location_id",
-                        "name",
-                        "style_anchor",
-                        "lighting_mode",
-                        "adjacent_locations",
-                        "povs"
-                    ],
-                    "properties": {
-                        "location_id": { "type": "string" },
-                        "name": { "type": "string" },
-                        "style_anchor": { "type": "string" },
-                        "lighting_mode": { "type": "string", "enum": lighting_modes },
-                        "adjacent_locations": { "type": "array", "items": { "type": "string" } },
-                        "povs": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "additionalProperties": false,
-                                "required": ["pov_id", "label", "camera_prompt", "framing_hint"],
-                                "properties": {
-                                    "pov_id": { "type": "string" },
-                                    "label": { "type": "string" },
-                                    "camera_prompt": { "type": "string" },
-                                    "framing_hint": { "type": "string" }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            "cast_schedule": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": [
-                        "actor_id",
-                        "display_name",
-                        "location_id",
-                        "preferred_pov",
-                        "from",
-                        "until",
-                        "activity",
-                        "departure_condition",
-                        "next_location_id",
-                        "role",
-                        "visual_brief"
-                    ],
-                    "properties": {
-                        "actor_id": { "type": "string" },
-                        "display_name": { "type": "string" },
-                        "location_id": { "type": "string" },
-                        "preferred_pov": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
-                        "from": optional_timestamp_schema.clone(),
-                        "until": optional_timestamp_schema,
-                        "activity": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
-                        "departure_condition": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
-                        "next_location_id": { "anyOf": [{ "type": "null" }, { "type": "string" }] },
-                        "role": { "type": "string", "enum": cast_roles },
-                        "visual_brief": { "type": "string" }
-                    }
-                }
-            }
+            "location_plans": location_plans_schema(&lighting_modes),
+            "cast_schedule": cast_schedule_schema(&cast_roles, optional_timestamp_schema)
         }
     })
 }
@@ -3926,30 +3910,17 @@ pub(crate) fn set_world_clock_badge(app: &AppState, clock: Option<&WorldClock>) 
             %3Ccircle cx='20' cy='20' r='.85' fill='%235e4116'/%3E\
             %3C/svg%3E\")"
         );
-        let sky = match clock.period {
-            DayPeriod::Dawn => "#a8706a",
-            DayPeriod::Morning | DayPeriod::Midday | DayPeriod::Afternoon => "#5b7fae",
-            DayPeriod::Dusk | DayPeriod::Evening => "#7a3f3a",
-            DayPeriod::Night | DayPeriod::Midnight => "#141c36",
-        };
-        let period_title = match clock.period {
-            DayPeriod::Dawn => "Dawn",
-            DayPeriod::Morning => "Morning",
-            DayPeriod::Midday => "Midday",
-            DayPeriod::Afternoon => "Afternoon",
-            DayPeriod::Dusk => "Dusk",
-            DayPeriod::Evening => "Evening",
-            DayPeriod::Night => "Night",
-            DayPeriod::Midnight => "Midnight",
-        };
-        let meta = format!("\"Day {} · {period_title}\"", clock.day.max(1));
-        let mut styles = std::collections::BTreeMap::new();
+        let meta = format!("\"Day {} · {}\"", clock.day.max(1), clock.period.title());
+        let mut styles = BTreeMap::new();
         styles.insert("--df-clock-deg".to_owned(), clock_deg);
         styles.insert("--df-clock-hour-deg".to_owned(), format!("{hour_deg:.2}deg"));
         styles.insert("--df-clock-min-deg".to_owned(), format!("{min_deg:.2}deg"));
         styles.insert("--df-clock-hands".to_owned(), clock_hands);
         styles.insert("--df-clock-meta".to_owned(), meta);
-        styles.insert("--df-clock-sky".to_owned(), sky.to_owned());
+        styles.insert(
+            "--df-clock-sky".to_owned(),
+            clock.period.badge_sky_color().to_owned(),
+        );
         styles.insert("--df-clock-sun".to_owned(), "#ffd58a".to_owned());
         styles.insert("--df-clock-moon".to_owned(), "#e6ebf5".to_owned());
         let _ = app
@@ -4113,7 +4084,7 @@ pub(crate) async fn generate_location_town_dossier(
         facts,
         output_name: TOWN_DOSSIER_OUTPUT_NAME.to_owned(),
         output_schema: location_town_dossier_schema(),
-        deadline: std::time::Duration::from_secs(180),
+        deadline: Duration::from_secs(180),
         images: Vec::new(),
     };
     let ask_result = route.ask(&key, &request, parse_town_dossier).await;

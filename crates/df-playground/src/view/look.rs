@@ -5,12 +5,14 @@
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
-use crate::dom::{append, element, set_action, text_element};
+use crate::dom::{append, element, text_element};
 use crate::look::studio::{LookScreen, LookTap, LookViewer};
 use crate::phone_kit::draw::{glyph, page, regions, set_scene, shell};
 use crate::phone_kit::glyph::PhoneGlyph;
 use crate::phone_kit::shell::PhoneHeader;
-use crate::view::kit::photo;
+use crate::view::kit::{
+    kit_button, kit_dialog, kit_icon_button, kit_scrim, kit_text_notice, photo,
+};
 
 /// The class of the viewer's frame, which a double tap zooms (`ZOOMED_CLASS`) and a swipe steps.
 pub const VIEWER_FRAME_CLASS: &str = "ph-viewer-frame";
@@ -24,26 +26,22 @@ fn control(
     label: &str,
     tap: Option<&str>,
 ) -> Result<Element, JsValue> {
-    let button = element(document, "button", &format!("ph-viewer-control {class}"))?;
-    button.set_attribute("type", "button")?;
-    button.set_attribute("aria-label", label)?;
-    match tap {
-        Some(action) => set_action(&button, action)?,
-        None => button.set_attribute("disabled", "")?,
-    }
-    Ok(button)
+    kit_icon_button(
+        document,
+        &format!("ph-viewer-control {class}"),
+        label,
+        tap,
+        tap.is_none(),
+        None,
+    )
 }
 
 /// The full-screen viewer over the page: the picture fitted whole, its label and place among the
 /// pictures, the steps, the close, and what can be done with the picture.
 pub fn viewer(document: &Document, viewer: &LookViewer) -> Result<Element, JsValue> {
-    let overlay = element(document, "div", "ph-viewer")?;
-    overlay.set_attribute("role", "dialog")?;
-    overlay.set_attribute("aria-label", &viewer.item.label)?;
+    let overlay = kit_dialog(document, "div", "ph-viewer", Some(&viewer.item.label), false)?;
     let close = viewer.close.clone();
-    let scrim = element(document, "div", "ph-viewer-scrim")?;
-    set_action(&scrim, &close)?;
-    append(&overlay, &scrim)?;
+    append(&overlay, &kit_scrim(document, "ph-viewer-scrim", &close)?)?;
     let frame = element(document, "figure", VIEWER_FRAME_CLASS)?;
     if let Some(image) = photo(
         document,
@@ -120,8 +118,8 @@ fn actions_toggle(
         (false, false) => "Options",
         (false, true) => "Close",
     };
-    let button = text_element(document, "button", class, label)?;
-    button.set_attribute("type", "button")?;
+    let action = LookTap::ToggleActions.action();
+    let button = kit_button(document, class, label, Some(&action), false)?;
     button.set_attribute("aria-expanded", if open { "true" } else { "false" })?;
     button.set_attribute("aria-controls", DRAWER_ID)?;
     button.set_attribute(
@@ -132,7 +130,6 @@ fn actions_toggle(
             "Show extra actions"
         },
     )?;
-    set_action(&button, &LookTap::ToggleActions.action())?;
     Ok(button)
 }
 
@@ -157,11 +154,15 @@ pub fn build(
             Some(portrait),
             "Current portrait",
         )? {
-            let open = element(document, "button", "ph-look-pinned-btn")?;
-            open.set_attribute("type", "button")?;
-            open.set_attribute("aria-label", "View current portrait full screen")?;
-            set_action(&open, &LookTap::View(portrait.to_owned()).action())?;
-            append(&open, &thumb)?;
+            let action = LookTap::View(portrait.to_owned()).action();
+            let open = kit_icon_button(
+                document,
+                "ph-look-pinned-btn",
+                "View current portrait full screen",
+                Some(&action),
+                false,
+                Some(&thumb),
+            )?;
             append(&pinned, &open)?;
         }
         let meta = element(document, "div", "ph-look-pinned-meta")?;
@@ -202,13 +203,13 @@ pub fn build(
     };
     let dock = element(document, "div", dock_class)?;
     if let Some(notice) = screen.dock_notice.as_deref().filter(|t| !t.trim().is_empty()) {
-        let banner = text_element(
+        let banner = kit_text_notice(
             document,
             "div",
             "ph-notice ph-notice-warn ph-dock-notice",
+            "alert",
             notice,
         )?;
-        banner.set_attribute("role", "alert")?;
         append(&dock, &banner)?;
     }
     if drawer_open {
@@ -247,9 +248,12 @@ pub fn build(
         &dock,
     )?;
     if drawer_open {
-        let scrim = element(document, "div", "ph-look-drawer-scrim")?;
+        let scrim = kit_scrim(
+            document,
+            "ph-look-drawer-scrim",
+            &LookTap::ToggleActions.action(),
+        )?;
         scrim.set_attribute("aria-hidden", "true")?;
-        set_action(&scrim, &LookTap::ToggleActions.action())?;
         append(&drawn, &scrim)?;
     }
     if let Some(open) = &screen.viewer {

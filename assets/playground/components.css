@@ -12,6 +12,11 @@
    - Never add reduced-motion media overrides (owner decision: full motion).
    - Never stack double borders on cards or buttons (one outer hairline or
      one accent rule, never nested bordered boxes).
+   - Runtime cascade order: `theme.css` (`:root` tokens + live TV/stage rules) ->
+     `kit.css` (TV glass kit) -> `phone.css` (Phone touch kit) -> Lua `rp_ui`.
+     Keep this file strictly scoped to reusable `.df-*` primitives without
+     duplicating live `.sb-*` / `.tv-*` / `.ph-*` selectors from `theme.css`
+     or `phone.css`.
    - Documentation & Lua `rp_ui` hooks: `planning/ui-component-library.md`.
    ============================================================================ */
 
@@ -68,7 +73,7 @@
   row-gap: 0.22cqw;
   padding: 0.65cqw 1.45cqw 0.6cqw 0.85cqw;
   border: 1px solid var(--df-brass);
-  border-radius: var(--ui-r-tile, 0.7cqw);
+  border-radius: var(--ui-r-tile);
   background:
     radial-gradient(120% 90% at 50% 0%, rgba(243, 216, 146, 0.14), transparent 60%),
     var(--df-obsidian-surface);
@@ -147,13 +152,13 @@
   gap: 0.65cqw;
   min-width: 0;
   width: fit-content;
-  max-width: var(--df-status-badge-max-w, 24cqw);
-  min-height: var(--df-status-badge-height, 2.6cqw);
+  max-width: var(--df-status-badge-max-w);
+  min-height: var(--df-status-badge-height);
   padding: 0.35cqw 1.6cqw 0.35cqw 1cqw;
   border: 0;
   border-radius: 0;
-  background: var(--df-status-badge-bg, var(--df-obsidian-banner));
-  color: var(--df-brass-text, var(--ui-text-strong));
+  background: var(--df-status-badge-bg);
+  color: var(--df-brass-text);
   font: 600 1.15cqw/1.2 var(--kit-body, var(--ui-font));
   letter-spacing: 0.02em;
   text-shadow: 0 0.1cqw 0.35cqw rgba(0, 0, 0, 0.85);
@@ -182,7 +187,7 @@
   border: 0.16cqw solid var(--df-banner-accent);
   border-left-color: transparent;
   background: transparent;
-  filter: drop-shadow(0 0 0.3cqw var(--df-gold-glow-mid, rgba(243, 216, 146, 0.42)));
+  filter: drop-shadow(0 0 0.3cqw var(--df-gold-glow-mid));
   animation: df-spin 1.2s linear infinite;
 }
 
@@ -239,7 +244,7 @@
   width: 54%;
   height: 5.2%;
   transform: translateX(-50%);
-  background: var(--stage-contact-shadow, radial-gradient(ellipse closest-side, rgba(4, 6, 14, 0.78) 0%, rgba(4, 6, 14, 0.42) 48%, rgba(4, 6, 14, 0.12) 76%, transparent 100%));
+  background: var(--stage-contact-shadow);
   filter: blur(0.45cqw);
   z-index: var(--z-behind);
   pointer-events: none;
@@ -284,39 +289,28 @@
 }
 
 /* Stage figure nameplates stay hidden by default on TV figures unless explicitly enabled by a
-   Lua UI override (`[data-show-stage-nameplates="true"]`). */
-.sb-nameplate,
-.sb-figure .figure-label,
+   Lua UI override (`[data-show-stage-nameplates="true"]`). Live `.sb-*` selectors live in `theme.css`. */
 .df-layer-fg .figure-label,
 .df-layer-bg .figure-label {
   display: none;
 }
 
-[data-show-stage-nameplates="true"] .sb-nameplate,
-[data-show-stage-nameplates="true"] .sb-figure .figure-label,
 [data-show-stage-nameplates="true"] .df-layer-fg .figure-label,
 [data-show-stage-nameplates="true"] .df-layer-bg .figure-label {
   display: inline-block;
 }
 
-/* Subtle arcane shimmer & sigil badge for disguised TV figures (`Disguise Self` / illusion art). */
-@keyframes df-disguise-shimmer {
-  0%, 100% {
-    filter: var(--df-figure-filter, var(--stage-light-filter) var(--stage-fg-drop-shadow))
-      drop-shadow(0 0 0.55cqw rgba(168, 130, 255, 0.48));
-  }
-  50% {
-    filter: var(--df-figure-filter, var(--stage-light-filter) var(--stage-fg-drop-shadow))
-      drop-shadow(0 0 1.15cqw rgba(196, 162, 255, 0.78));
-  }
-}
-
-.sb-figure[data-disguised="true"] > img,
-.sb-figure[data-disguised="true"] .figure-portrait {
+/* Subtle arcane shimmer & sigil badge for disguised `.df-layer-*` figures (reuses `@keyframes df-disguise-shimmer`
+   and `--df-disguise-*` tokens from `theme.css`). */
+.df-layer-fg[data-disguised="true"] > img,
+.df-layer-fg[data-disguised="true"] .figure-portrait,
+.df-layer-bg[data-disguised="true"] > img,
+.df-layer-bg[data-disguised="true"] .figure-portrait {
   animation: df-disguise-shimmer 3.2s ease-in-out infinite;
 }
 
-.sb-figure[data-disguised="true"]::before {
+.df-layer-fg[data-disguised="true"]::before,
+.df-layer-bg[data-disguised="true"]::before {
   content: "\2726  Disguised";
   position: absolute;
   top: 4%;
@@ -324,15 +318,15 @@
   transform: translateX(-50%);
   z-index: var(--z-local-glint);
   padding: 0.25cqw 0.85cqw;
-  border-radius: 999px;
-  border: 1px solid rgba(196, 162, 255, 0.68);
-  background: linear-gradient(180deg, rgba(28, 18, 52, 0.88), rgba(14, 10, 30, 0.94));
-  color: #e9dcff;
-  font: 600 0.95cqw/1.2 var(--ui-font, sans-serif);
+  border-radius: var(--ui-r-chip);
+  border: 1px solid var(--df-disguise-rim);
+  background: var(--df-disguise-bg);
+  color: var(--df-disguise-text);
+  font: 600 0.95cqw/1.2 var(--ui-font);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   white-space: nowrap;
-  box-shadow: 0 0.3cqw 1cqw rgba(12, 6, 28, 0.72), 0 0 0.9cqw rgba(168, 130, 255, 0.4);
+  box-shadow: 0 0.3cqw 1cqw rgba(12, 6, 28, 0.72), 0 0 0.9cqw var(--df-disguise-glow);
   pointer-events: none;
 }
 
@@ -350,10 +344,10 @@
   gap: var(--ui-space-1);
   width: fit-content;
   max-width: 34cqw;
-  max-height: calc(100% - var(--df-clock-safe-top, 10.5cqw) - 2cqw);
+  max-height: calc(100% - var(--df-clock-safe-top) - 2cqw);
   padding: var(--ui-space-2) var(--ui-space-3);
   border: 1.5px solid color-mix(in srgb, var(--df-bubble-rim) 82%, transparent);
-  border-radius: var(--ui-cut, 0.9cqw);
+  border-radius: var(--ui-cut);
   background: var(--df-obsidian-surface);
   box-shadow:
     0 0.5cqw 1.6cqw rgba(0, 0, 0, 0.72),
@@ -367,7 +361,7 @@
 }
 
 .df-bubble__speaker {
-  font: 600 var(--ui-t-small, 1.2cqw)/1.15 var(--ui-font);
+  font: 600 var(--ui-t-small)/1.15 var(--ui-font);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--df-bubble-rim);
@@ -407,13 +401,13 @@
   max-width: 28cqw;
   padding: var(--ui-space-2) var(--ui-space-4);
   border: 1.5px solid color-mix(in srgb, var(--df-thought-rim) 72%, transparent);
-  border-radius: var(--ui-r-chip, 99px);
+  border-radius: var(--ui-r-chip);
   background: var(--df-obsidian-surface);
   box-shadow:
     0 0.45cqw 1.4cqw rgba(0, 0, 0, 0.68),
     0 0 0.9cqw var(--df-brass-glow);
   color: var(--ui-text);
-  font: italic 400 var(--ui-t-body, 1.5cqw)/1.3 var(--kit-body, var(--ui-font));
+  font: italic 400 var(--ui-t-body)/1.3 var(--kit-body, var(--ui-font));
   text-shadow: var(--kit-text-shadow, 0 0.1cqw 0.4cqw #000c);
   pointer-events: none;
   animation: df-bubble-pop 320ms var(--df-ease-pop) both;
@@ -467,7 +461,7 @@
 .df-action-card {
   display: flex;
   align-items: center;
-  gap: var(--df-phone-card-gap, 10px);
+  gap: var(--df-phone-card-gap);
   width: 100%;
   min-height: 58px;
   padding: 11px 14px;
@@ -707,11 +701,11 @@
   max-width: 40cqw;
   padding: 0.55cqw 1.2cqw;
   border: 1px solid var(--df-brass-rim-fade);
-  border-radius: var(--ui-r-chip, 99px);
+  border-radius: var(--ui-r-chip);
   background: var(--df-obsidian-surface);
   box-shadow: 0 0.4cqw 1.2cqw rgba(0, 0, 0, 0.55);
   color: var(--ui-text-strong);
-  font: 600 var(--ui-t-small, 1.2cqw)/1.2 var(--ui-font);
+  font: 600 var(--ui-t-small)/1.2 var(--ui-font);
   pointer-events: none;
 }
 
@@ -730,7 +724,7 @@
   position: relative;
   width: 18cqw;
   height: 0.55cqw;
-  border-radius: var(--ui-r-chip, 99px);
+  border-radius: var(--ui-r-chip);
   background: rgba(5, 7, 15, 0.78);
   border: 1px solid var(--df-brass-rim-fade);
   overflow: hidden;
@@ -739,7 +733,7 @@
 .df-progress-pill__fill {
   height: 100%;
   width: var(--df-progress, 0%);
-  border-radius: var(--ui-r-chip, 99px);
+  border-radius: var(--ui-r-chip);
   background: linear-gradient(90deg, var(--df-brass), var(--df-brass-hi));
   box-shadow: 0 0 0.6cqw var(--df-brass-glow);
   transition: width 360ms var(--df-ease-out-quart);

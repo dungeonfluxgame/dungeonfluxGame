@@ -95,6 +95,36 @@ fn is_self_contained_scene_check(test: &CheckTest) -> bool {
         )
 }
 
+/// Evaluates the hot-reloadable turn policy's `roll_needs_intent_template` for `phrase`,
+/// returning `None` when Lua is unavailable or the template is blank.
+fn roll_needs_intent_guidance(app: &AppState, phrase: &str) -> Option<String> {
+    app.narrative()
+        .lua_runtime()
+        .eval_turn_policy(Some(app), &df_roleplay_script::TurnPolicyInput::default())
+        .map(|policy| policy.roll_needs_intent_template.trim().to_owned())
+        .filter(|template| !template.is_empty())
+        .map(|template| template.replace("{check}", phrase))
+}
+
+/// Records a `PERSONA refused verb=seat_roll ...` audit line for any refusal on `PLAY_SEAT_ROLL`.
+fn record_seat_roll_refused(app: &AppState, seat: Option<u64>, error_key: &str, detail: &str) {
+    let seat_label = seat.map_or_else(|| "-".to_owned(), |seat| seat.to_string());
+    app.record_line(format!(
+        "PERSONA refused verb=seat_roll seat={seat_label} error={error_key} detail={detail:?}"
+    ));
+}
+
+/// Drops timestamps older than `SEAT_ROLL_RATE_WINDOW` from the front of a rate-limit bucket.
+fn prune_expired_hits(hits: &mut VecDeque<Instant>, now: Instant) {
+    while let Some(&oldest) = hits.front() {
+        if now.saturating_duration_since(oldest) >= SEAT_ROLL_RATE_WINDOW {
+            hits.pop_front();
+        } else {
+            break;
+        }
+    }
+}
+
 /// Plain-English label for `test` used in player-facing refusal guidance.
 fn check_phrase(test: &CheckTest) -> String {
     match (test.kind, test.skill, test.ability) {
@@ -198,16 +228,7 @@ pub(super) async fn roll_for_seat<P: Pacer>(
             "SEAT roll_skipped seat={seat} check={check} reason={reason_key}"
         ));
         if reason == CheckReason::IntentUnsuitable {
-            let guidance = app
-                .narrative()
-                .lua_runtime()
-                .eval_turn_policy(
-                    Some(app.as_ref()),
-                    &df_roleplay_script::TurnPolicyInput::default(),
-                )
-                .map(|policy| policy.roll_needs_intent_template.trim().to_owned())
-                .filter(|template| !template.is_empty())
-                .map(|template| template.replace("{check}", &phrase));
+            let guidance = roll_needs_intent_guidance(app.as_ref(), &phrase);
             return Err(refused(CheckError::SeatRollNeedsIntent {
                 check: phrase,
                 guidance,
@@ -259,24 +280,12 @@ fn allow_seat_roll(app_id: usize, seat: u64) -> Result<(), u64> {
     let mut guard = BUCKETS.lock().unwrap_or_else(|poison| poison.into_inner());
     if guard.len() > SEAT_ROLL_BUCKET_PRUNE_THRESHOLD {
         guard.retain(|_, hits| {
-            while let Some(&oldest) = hits.front() {
-                if now.saturating_duration_since(oldest) >= SEAT_ROLL_RATE_WINDOW {
-                    hits.pop_front();
-                } else {
-                    break;
-                }
-            }
+            prune_expired_hits(hits, now);
             !hits.is_empty()
         });
     }
     let hits = guard.entry((app_id, seat)).or_default();
-    while let Some(&oldest) = hits.front() {
-        if now.saturating_duration_since(oldest) >= SEAT_ROLL_RATE_WINDOW {
-            hits.pop_front();
-        } else {
-            break;
-        }
-    }
+    prune_expired_hits(hits, now);
     if hits.len() >= MAX_SEAT_ROLLS_PER_WINDOW {
         let retry_after = hits
             .front()
@@ -333,13 +342,8 @@ async fn post_seat_roll(
         .await
     }
     .await;
-    let seat_label = resolved_seat.map_or_else(|| "-".to_owned(), |seat| seat.to_string());
     if let Some(error) = withheld_refusal {
-        app.record_line(format!(
-            "PERSONA refused verb=seat_roll seat={seat_label} error={} detail={:?}",
-            error.key(),
-            error.to_string()
-        ));
+        record_seat_roll_refused(&app, resolved_seat, error.key(), &error.to_string());
         return reply::<SeatRolled, crate::seat::request::SeatError>(Err(error));
     }
     if let Some(retry_after_s) = rate_limited {
@@ -357,11 +361,7 @@ async fn post_seat_roll(
         return response;
     }
     if let Err(error) = &result {
-        app.record_line(format!(
-            "PERSONA refused verb=seat_roll seat={seat_label} error={} detail={:?}",
-            error.key(),
-            error.to_string()
-        ));
+        record_seat_roll_refused(&app, resolved_seat, error.key(), &error.to_string());
     }
     reply(result)
 }

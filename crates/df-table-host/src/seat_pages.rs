@@ -1107,8 +1107,9 @@ pub(crate) fn multi_hop_via_names(
         .collect()
 }
 
-/// Projects the active [`crate::world::atlas::WorldAtlas`] through strict server-side fog-of-war
-/// (`WorldAtlas::project_for_player`) into phone map nodes and canonical edges.
+/// Test-only default-prefix convenience wrapper over [`atlas_places_and_edges_with_prefix`]
+/// used by `seat_pages_tests.rs`.
+#[cfg(test)]
 pub(crate) fn atlas_places_and_edges(
     atlas: &crate::world::atlas::WorldAtlas,
     shown_backdrop: Option<&str>,
@@ -1116,8 +1117,9 @@ pub(crate) fn atlas_places_and_edges(
     atlas_places_and_edges_with_prefix(atlas, shown_backdrop, "Via ")
 }
 
-/// Like [`atlas_places_and_edges`], using a hot-reloaded `multi_hop_via_prefix` from
-/// `journal_policy.lua` (default `"Via "`).
+/// Projects the active [`crate::world::atlas::WorldAtlas`] through strict server-side fog-of-war
+/// (`WorldAtlas::project_for_player`) into phone map nodes and canonical edges, using the
+/// hot-reloaded `multi_hop_via_prefix` from `journal_policy.lua` (default `"Via "`).
 pub(crate) fn atlas_places_and_edges_with_prefix(
     atlas: &crate::world::atlas::WorldAtlas,
     shown_backdrop: Option<&str>,
@@ -1974,8 +1976,7 @@ mod snapshot_tests;
 
 #[cfg(all(test, feature = "dev-surfaces"))]
 mod custody_tests {
-    use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Arc;
+    use std::sync::Arc;
 
     use axum::extract::State;
     use axum::http::{HeaderMap, HeaderValue, StatusCode};

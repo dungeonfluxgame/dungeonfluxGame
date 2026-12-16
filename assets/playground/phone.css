@@ -184,6 +184,7 @@
   padding: 16px; display: flex; flex-direction: column; gap: 14px;
 }
 .ph-dock {
+  position: relative; z-index: var(--z-ph-dock);
   flex: 0 0 auto; display: flex; flex-direction: column;
   background: linear-gradient(180deg, #05070f00, #05070fd9 22px); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
 }
@@ -213,7 +214,7 @@
 /* Action choices: clean 12px-radius obsidian cards with a brass left rule and 14px inner inset
    (zero horizontal hexagon waste; single-line titles at 390px; upright sans body copy). */
 .ph-choices { display: flex; flex-direction: column; gap: 10px; }
-.ph-cards { display: flex; flex-direction: column; gap: 10px; }
+.ph-cards { display: flex; flex-direction: column; gap: var(--df-phone-card-gap); }
 .ph-card {
   display: flex; align-items: center; gap: 10px; width: 100%; min-height: 58px;
   padding: 11px 14px; border-radius: 12px;
@@ -524,7 +525,7 @@
 .ph-address::after { transform: scaleX(-1); }
 .ph-thread { display: flex; flex-direction: column; gap: 10px; }
 .ph-turn {
-  flex: 0 0 auto; --tone: var(--ui-tone-npc); padding: 4px 0 4px 12px; border: 0; border-left: 2.5px solid var(--tone);
+  flex: 0 0 auto; --tone: var(--ui-tone-npc); padding: 4px 0 4px 14px; border: 0; border-left: 2px solid var(--tone);
   border-radius: 0; background: none; box-shadow: none;
 }
 .ph-voice-hero { --tone: var(--ui-tone-hero); }
@@ -781,11 +782,6 @@
   background: #0c1220; border: 1px solid color-mix(in srgb, var(--ui-brass) 55%, transparent); box-shadow: 0 6px 20px #00000080;
 }
 .ph-stage-image { width: 100%; height: 100%; object-fit: cover; object-position: 50% 15%; display: block; }
-.ph-stage-expand {
-  position: absolute; top: 8px; right: 8px; width: 36px; height: 36px; display: grid; place-items: center;
-  border-radius: 10px; border: 1px solid color-mix(in srgb, var(--ui-brass) 55%, transparent);
-  background: #070b14d9; color: var(--ui-text-strong); cursor: pointer;
-}
 .ph-stage-silhouette { width: 46%; color: #a9c6f044; }
 .ph-stage-words { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px; text-align: center; }
 .ph-stage-initial { display: grid; place-items: center; width: 96px; height: 96px; border: 1px solid var(--ui-gold-base, #c9a45c); border-radius: 12px; font: 600 48px/1 var(--ui-font); color: var(--ui-gold-base, #c9a45c); background: #ffffff0d; }
@@ -904,9 +900,6 @@
   display: block; width: 100%; height: 100%; object-fit: cover; object-position: 50% 14%;
 }
 .ph-token-art .ph-art-initial { font-size: 14px; }
-
-/* Talk as a transcript: clean left-accent lines without heavy bubbles. */
-.ph-turn { padding: 4px 0 4px 14px; border: 0; border-left: 2px solid var(--tone); border-radius: 0; background: none; box-shadow: none; }
 
 /* The join screens: the whole phone until it holds a seat (the page under them is hidden), in the
    screen's regions: the header pinned top, one scrolling body, the buttons pinned low. */
@@ -1169,7 +1162,6 @@
    open page decides which pieces of the one body show. */
 .ph-demo-root { height: 100dvh; background: var(--ui-ink); }
 .ph-demo-root .ph-screen { height: 100%; }
-.ph-dock { position: relative; z-index: var(--z-ph-dock); }
 .ph-more-scrim { position: absolute; inset: 0; z-index: var(--z-ph-scrim); background: var(--df-obsidian-scrim); }
 .ph-more-link:not(.ph-more-danger) { color: var(--ui-text-strong); }
 .ph-live[data-page="story"] [data-part="phone-choices"],
@@ -1430,7 +1422,7 @@
    strip (smaller, on Act) and the handout (full, on Story). The clue board is the Clues page's
    own list of cards. */
 .ph-mirror-party { position: relative; container-type: inline-size; width: 100%; }
-.ph-mirror-party .tv-party { position: relative; inset: auto; width: 100%; transform: none; }
+.ph-mirror-party .tv-party { position: relative; inset: auto; width: 100%; max-width: 100%; margin-inline: 0; transform: none; }
 .ph-act-live { display: flex; flex-direction: column; gap: 10px; margin-top: auto; }
 .ph-handout { width: 100%; height: auto; object-fit: contain; border-radius: 12px; }
 
@@ -1460,7 +1452,6 @@
    square headshot beside them, the name and the hit points wrapping instead of being cut, and the
    cards wrapping onto more rows. The strip hugs its cards. The TV keeps its own fixed cards. */
 /* Compact single-row horizontal party strip on Act (<= 64px tall) so prompt & action cards sit above the fold. */
-.ph-mirror-party .tv-party { width: 100%; max-width: 100%; margin-inline: 0; }
 .ph-mirror-party .tv-party-bar {
   --ui-cut: 10px; --ui-edge: 1px;
   flex-wrap: nowrap; justify-content: flex-start; gap: 6px; padding: 6px;
@@ -3004,25 +2995,28 @@ button.ph-cr-skill-row {
   min-height: 52px;
   padding: 0 10px;
   border-radius: 12px;
-  border: 1px solid color-mix(in srgb, var(--ui-brass) 38%, #8fb4e042);
-  background: linear-gradient(180deg, #161f36f5, #0b1120fa);
-  color: var(--ui-text-strong, #f3ecdc);
-  font: 600 14px/1 var(--ui-font-sans, system-ui, sans-serif);
+  border: 1px solid color-mix(in srgb, var(--ui-brass) 38%, rgba(143, 180, 224, 0.26));
+  background: var(--df-obsidian-surface);
+  color: var(--ui-text-strong);
+  font: 600 14px/1 var(--ui-font-sans);
   cursor: pointer;
   user-select: none;
   white-space: nowrap;
-  transition: border-color 160ms ease, background 160ms ease, transform 120ms ease;
+  transition:
+    border-color 160ms var(--df-ease-in-out-std),
+    background 160ms var(--df-ease-in-out-std),
+    transform 120ms var(--df-ease-out-quart);
 }
 .ph-dock-overflow-trigger::-webkit-details-marker { display: none; }
 .ph-dock-overflow-trigger::after {
   content: "⋯";
   font-size: 16px;
   line-height: 1;
-  color: var(--ui-brass-hi, #f0c97a);
+  color: var(--ui-brass-hi);
 }
 .ph-dock-overflow[open] .ph-dock-overflow-trigger {
-  border-color: color-mix(in srgb, var(--ui-brass) 75%, #fff2c6);
-  background: linear-gradient(180deg, #1d2948f8, #10182cfa);
+  border-color: color-mix(in srgb, var(--ui-brass-hi) 80%, transparent);
+  background: linear-gradient(180deg, var(--ui-glass-navy-hi), var(--df-obsidian-mid));
 }
 .ph-dock-overflow-menu {
   position: absolute;
@@ -3031,8 +3025,8 @@ button.ph-cr-skill-row {
   min-width: 188px;
   padding: 6px;
   border-radius: 14px;
-  border: 1px solid color-mix(in srgb, var(--ui-brass) 48%, #8fb4e042);
-  background: linear-gradient(180deg, #121a2efa, #090e1cfa);
+  border: 1px solid color-mix(in srgb, var(--ui-brass) 48%, rgba(143, 180, 224, 0.26));
+  background: var(--df-obsidian-surface);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 224, 150, 0.08) inset;
   display: flex;
   flex-direction: column;
@@ -3051,11 +3045,11 @@ button.ph-cr-skill-row {
   border: 0;
   border-radius: 10px;
   background: transparent;
-  color: var(--ui-text-strong, #f3ecdc);
-  font: 600 14.5px/1.2 var(--ui-font-sans, system-ui, sans-serif);
+  color: var(--ui-text-strong);
+  font: 600 14.5px/1.2 var(--ui-font-sans);
   text-align: left;
   cursor: pointer;
-  transition: background 140ms ease, color 140ms ease;
+  transition: background 140ms var(--df-ease-in-out-std), color 140ms var(--df-ease-in-out-std);
 }
 .ph-dock-menu-item:hover,
 .ph-dock-menu-item:focus-visible {
@@ -3065,21 +3059,21 @@ button.ph-cr-skill-row {
 .ph-dock-menu-sep {
   height: 1px;
   margin: 2px 6px;
-  background: linear-gradient(90deg, transparent, rgba(212, 175, 110, 0.32), transparent);
+  background: linear-gradient(90deg, transparent, var(--df-brass-rim-fade), transparent);
 }
 .ph-dock-menu-danger {
-  color: #ff6b6b;
+  color: var(--ui-danger);
 }
 .ph-dock-menu-danger:hover,
 .ph-dock-menu-danger:focus-visible {
-  background: rgba(255, 86, 86, 0.16);
-  color: #ff8c8c;
+  background: color-mix(in srgb, var(--ui-danger) 16%, transparent);
+  color: var(--ph-danger-soft-ink);
 }
 
 /* === Story Note & Action Card Hierarchy Polish (Claude Code Design Critique) === */
 .ph-scene-note.ph-scene-note-warn {
-  color: color-mix(in srgb, var(--ui-text, #f2ebd9) 80%, transparent);
-  border-left-color: color-mix(in srgb, var(--ui-brass, #d4a657) 55%, transparent);
+  color: color-mix(in srgb, var(--ui-text) 80%, transparent);
+  border-left-color: color-mix(in srgb, var(--ui-brass) 55%, transparent);
   background: linear-gradient(180deg, rgba(16, 22, 38, 0.72), rgba(10, 15, 28, 0.82));
   font-size: 14px;
   line-height: 1.48;
@@ -3089,12 +3083,11 @@ button.ph-cr-skill-row {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.ph-cards,
 .ph-suggested {
-  gap: var(--df-phone-card-gap, 10px);
+  gap: var(--df-phone-card-gap);
 }
 .ph-card {
-  border-color: color-mix(in srgb, var(--ui-brass, #d4a657) 14%, transparent);
+  border-color: color-mix(in srgb, var(--ui-brass) 14%, transparent);
 }
 .ph-card-title {
   font-weight: 600;

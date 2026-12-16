@@ -13,7 +13,7 @@ use crate::fixture::TvScene;
 use crate::lobby::model::{TopBar, party_text, session_text};
 use crate::overlay::Glyph;
 use crate::view::icons::{Icon, icon};
-use crate::view::kit::glyph;
+use crate::view::kit::{glyph, kit_pill};
 
 /// The top bar of `scene`, or `None` when it has neither pills nor a room code to display.
 pub fn build(
@@ -53,13 +53,14 @@ fn pill(
     words: &str,
     class: &str,
 ) -> Result<Element, JsValue> {
-    let pill = element(document, "div", &format!("tb-pill {class}"))?;
-    append(&pill, &picture)?;
-    append(
-        &pill,
-        &text_element(document, "span", "tb-pill-text", words)?,
-    )?;
-    Ok(pill)
+    kit_pill(
+        document,
+        "div",
+        &format!("tb-pill {class}"),
+        Some(&picture),
+        "tb-pill-text",
+        words,
+    )
 }
 
 /// A prominent room-code pill for the TV top bar when a table code is active and not already

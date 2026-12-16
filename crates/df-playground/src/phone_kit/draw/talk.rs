@@ -4,13 +4,13 @@
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
-use crate::dom::{append, element, set_action, set_style, text_element};
+use crate::dom::{append, element, text_element};
 use crate::lobby::model::BubbleTone;
 use crate::phone_kit::draw::glyph;
 use crate::phone_kit::glyph::PhoneGlyph;
 use crate::phone_kit::talk::{CastMember, TalkPanel, ThreadLine};
 use crate::speaker_card::PortraitCrop;
-use crate::view::kit::portrait;
+use crate::view::kit::{cropped_photo, kit_card, kit_recipient_chip, portrait};
 
 /// Shared compact portrait avatar (26px) for every speaker/character attribution across Talk,
 /// Story, Act, Wait strip, and the `"To"` selector: cropped room-plate face when `crop` is given,
@@ -34,15 +34,10 @@ pub fn mini_avatar(
     if let (Some(media), Some(crop)) = (media, crop) {
         let outer = element(document, "span", "ph-attr-avatar ph-attr-cut")?;
         outer.set_attribute("aria-hidden", "true")?;
-        let image = element(document, "img", "ph-art-cut-image")?;
-        image.set_attribute("src", &crate::path::media_file(media))?;
-        image.set_attribute("alt", "")?;
-        let (width, height, left, top) = crop.frame();
-        set_style(
-            &image,
-            &format!("width:{width:.2}%;height:{height:.2}%;left:{left:.2}%;top:{top:.2}%;"),
+        append(
+            &outer,
+            &cropped_photo(document, "ph-art-cut-image", media, crop, "")?,
         )?;
-        append(&outer, &image)?;
         return Ok(outer);
     }
     if let Some(media) = media {
@@ -83,17 +78,35 @@ fn cast_cut_avatar(
 ) -> Result<Element, JsValue> {
     let outer = element(document, "span", "ph-cast-portrait ph-cast-cut")?;
     let frame = element(document, "span", "ph-cast-cut-frame")?;
-    let image = element(document, "img", "ph-art-cut-image")?;
-    image.set_attribute("src", &crate::path::media_file(media))?;
-    image.set_attribute("alt", name)?;
-    let (width, height, left, top) = crop.frame();
-    set_style(
-        &image,
-        &format!("width:{width:.2}%;height:{height:.2}%;left:{left:.2}%;top:{top:.2}%;"),
+    append(
+        &frame,
+        &cropped_photo(document, "ph-art-cut-image", media, crop, name)?,
     )?;
-    append(&frame, &image)?;
     append(&outer, &frame)?;
     Ok(outer)
+}
+
+/// The shared room icon portrait used on the "Everyone" recipient chip across Talk and Composer.
+pub fn room_portrait(document: &Document) -> Result<Element, JsValue> {
+    let room_face = element(document, "span", "ph-cast-portrait ph-cast-room")?;
+    append(
+        &room_face,
+        &glyph(document, PhoneGlyph::Talk, "ph-cast-glyph")?,
+    )?;
+    Ok(room_face)
+}
+
+/// A selectable recipient chip (`<button class="ph-cast-chip [ph-cast-on]">`) shared by the Talk
+/// cast strip and the Composer `"To"` picker.
+pub fn recipient_chip(
+    document: &Document,
+    label: &str,
+    title: &str,
+    active: bool,
+    action: Option<&str>,
+    avatar: &Element,
+) -> Result<Element, JsValue> {
+    kit_recipient_chip(document, label, title, active, action, avatar)
 }
 
 /// The people here, by the name the hero has learned, as a compact single-row scrollable strip
@@ -105,59 +118,59 @@ pub fn cast_strip(document: &Document, panel: &TalkPanel) -> Result<Element, JsV
 
     let strip = element(document, "div", "ph-cast")?;
     let room_on = panel.is_room_addressed();
-    let room = element(
+    let room_face = room_portrait(document)?;
+    let room = recipient_chip(
         document,
-        "button",
-        if room_on {
-            "ph-cast-chip ph-cast-on"
-        } else {
-            "ph-cast-chip"
-        },
-    )?;
-    room.set_attribute("type", "button")?;
-    room.set_attribute("aria-pressed", if room_on { "true" } else { "false" })?;
-    room.set_attribute("title", "Everyone in the room")?;
-    if let Some(action) = &panel.room_action {
-        set_action(&room, action)?;
-    }
-    let room_face = element(document, "span", "ph-cast-portrait ph-cast-room")?;
-    append(
+        "Everyone",
+        "Everyone in the room",
+        room_on,
+        panel.room_action.as_deref(),
         &room_face,
-        &glyph(document, PhoneGlyph::Talk, "ph-cast-glyph")?,
-    )?;
-    append(&room, &room_face)?;
-    append(
-        &room,
-        &text_element(document, "span", "ph-cast-name", "Everyone")?,
     )?;
     append(&strip, &room)?;
 
     for member in &panel.cast {
         let on = panel.is_member_addressed(member);
-        let chip = element(
+        let avatar = cast_avatar(document, member)?;
+        let chip = recipient_chip(
             document,
-            "button",
-            if on {
-                "ph-cast-chip ph-cast-on"
-            } else {
-                "ph-cast-chip"
-            },
-        )?;
-        chip.set_attribute("type", "button")?;
-        chip.set_attribute("aria-pressed", if on { "true" } else { "false" })?;
-        chip.set_attribute("title", &member.name)?;
-        if let Some(action) = &member.action {
-            set_action(&chip, action)?;
-        }
-        append(&chip, &cast_avatar(document, member)?)?;
-        append(
-            &chip,
-            &text_element(document, "span", "ph-cast-name", &member.name)?,
+            &member.name,
+            &member.name,
+            on,
+            member.action.as_deref(),
+            &avatar,
         )?;
         append(&strip, &chip)?;
     }
     append(&wrap, &strip)?;
     Ok(wrap)
+}
+
+/// Attribution header row (`<div class="ph-speaker-row">`) holding a speaker's compact avatar
+/// beside their name.
+fn speaker_row(
+    document: &Document,
+    media: Option<&str>,
+    crop: Option<PortraitCrop>,
+    speaker: &str,
+    voice: BubbleTone,
+) -> Result<Element, JsValue> {
+    let header = element(document, "div", "ph-speaker-row")?;
+    append(
+        &header,
+        &mini_avatar(
+            document,
+            media,
+            crop,
+            speaker,
+            voice == BubbleTone::Narrator,
+        )?,
+    )?;
+    append(
+        &header,
+        &text_element(document, "div", "ph-speaker", speaker)?,
+    )?;
+    Ok(header)
 }
 
 /// The conversation: each turn has the speaker's portrait and name once, then the lines.
@@ -170,22 +183,10 @@ pub fn thread(document: &Document, panel: &TalkPanel) -> Result<Element, JsValue
             "div",
             &format!("ph-turn ph-voice-{}", turn.voice.key()),
         )?;
-        let header = element(document, "div", "ph-speaker-row")?;
         append(
-            &header,
-            &mini_avatar(
-                document,
-                turn.portrait,
-                turn.crop,
-                turn.speaker,
-                turn.voice == BubbleTone::Narrator,
-            )?,
+            &block,
+            &speaker_row(document, turn.portrait, turn.crop, turn.speaker, turn.voice)?,
         )?;
-        append(
-            &header,
-            &text_element(document, "div", "ph-speaker", turn.speaker)?,
-        )?;
-        append(&block, &header)?;
         for line in turn.lines {
             append(&block, &text_element(document, "p", "ph-said", line)?)?;
         }
@@ -209,27 +210,22 @@ pub fn feed_lines(document: &Document, lines: &[ThreadLine]) -> Result<Element, 
         {
             end += 1;
         }
-        let card = element(
+        let card = kit_card(
             document,
             "article",
             &format!("ph-feed-entry ph-voice-{}", first.voice.key()),
+            None,
         )?;
-        let header = element(document, "div", "ph-speaker-row")?;
         append(
-            &header,
-            &mini_avatar(
+            &card,
+            &speaker_row(
                 document,
                 first.portrait.as_deref(),
                 first.crop,
                 &first.speaker,
-                first.voice == BubbleTone::Narrator,
+                first.voice,
             )?,
         )?;
-        append(
-            &header,
-            &text_element(document, "div", "ph-speaker", &first.speaker)?,
-        )?;
-        append(&card, &header)?;
         for line in &lines[idx..end] {
             append(&card, &text_element(document, "p", "ph-said", &line.text)?)?;
         }

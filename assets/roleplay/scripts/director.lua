@@ -3,6 +3,7 @@
 -- and lifecycle hooks from live-editable Lua 5.4 scripts. Pure deterministic Lua; sandbox-safe.
 
 local config = require("config")
+local util = require("util")
 local staging = require("staging")
 local pacing = require("pacing")
 local schedule = require("schedule")
@@ -16,39 +17,17 @@ local M = {}
 
 --- Normalize strategy override strings into canonical mode identifiers.
 local function resolve_strategy_name(configured_override)
-    local raw = configured_override
-    if type(raw) ~= "string" or raw == "" then
-        raw = config.visual_strategy
-    end
-    if type(raw) == "string" then
-        local lower = string.lower(raw)
-        if lower == "full_screen_reference" or lower == "full_screen" or lower == "b" then
-            return "full_screen_reference"
-        end
+    local raw = util.non_empty_or(configured_override, config.visual_strategy)
+    local lower = util.lower_str(raw)
+    if lower == "full_screen_reference" or lower == "full_screen" or lower == "b" then
+        return "full_screen_reference"
     end
     return "composition"
 end
 
 --- Derive a lighting band ("dawn" | "day" | "dusk" | "night") from an in-world minute.
 local function lighting_band_for_minute(world_minute)
-    local m = tonumber(world_minute)
-    if m == nil then
-        return nil
-    end
-    local minute_of_day = math.floor(m) % 1440
-    if minute_of_day < 0 then
-        minute_of_day = minute_of_day + 1440
-    end
-
-    if minute_of_day >= config.night_start_minute or minute_of_day < config.dawn_start_minute then
-        return "night"
-    elseif minute_of_day >= config.dusk_start_minute then
-        return "dusk"
-    elseif minute_of_day >= config.day_start_minute then
-        return "day"
-    else
-        return "dawn"
-    end
+    return util.lighting_band_for_minute(world_minute, config)
 end
 
 --- 1. Decide visual rendering strategy and whether a new background plate/frame is needed.
@@ -73,13 +52,9 @@ function M.decide_visual_strategy(input)
         should_render_plate = room_changed or pov_changed or lighting_changed or room_dirty
     end
 
-    local selected_pov = (type(input.pov_id) == "string" and input.pov_id ~= "")
-        and input.pov_id
-        or config.default_pov
+    local selected_pov = util.non_empty_or(input.pov_id, config.default_pov)
 
-    local lighting_band = (type(input.lighting_band) == "string" and input.lighting_band ~= "")
-        and input.lighting_band
-        or config.default_lighting_band
+    local lighting_band = util.non_empty_or(input.lighting_band, config.default_lighting_band)
 
     return {
         strategy = strategy,
@@ -118,7 +93,7 @@ function M.on_hook(kind, input)
     local notes = {}
 
     if kind == "scene_open" then
-        if type(input.pov_id) ~= "string" or input.pov_id == "" then
+        if not util.non_empty(input.pov_id) then
             pov_override = config.default_pov
             notes[#notes + 1] = "scene_open: defaulted POV to " .. config.default_pov
         end
@@ -212,10 +187,10 @@ end
 
 --- Resolve the active location ID from `rp.location()` with fallback to `event.location_id`.
 local function resolve_location_id(loc, event)
-    if type(loc) == "table" and type(loc.location_id) == "string" and loc.location_id ~= "" then
+    if type(loc) == "table" and util.non_empty(loc.location_id) then
         return loc.location_id
     end
-    if type(event) == "table" and type(event.location_id) == "string" and event.location_id ~= "" then
+    if type(event) == "table" and util.non_empty(event.location_id) then
         return event.location_id
     end
     return ""
@@ -271,7 +246,7 @@ local function resolve_lighting_band(loc, clock, minute_override)
             return from_min
         end
     end
-    if type(clock) == "table" and type(clock.period) == "string" and clock.period ~= "" then
+    if type(clock) == "table" and util.non_empty(clock.period) then
         return clock.period
     end
     local from_clock = type(clock) == "table" and lighting_band_for_minute(clock.total_minutes) or nil
@@ -290,12 +265,9 @@ end
 local function resolve_figure_picture(fig, actor)
     local beat = 0
     if type(actor) == "table" and actor.speech_beat ~= nil then
-        beat = math.floor(tonumber(actor.speech_beat) or 0)
+        beat = util.to_non_negative_int(actor.speech_beat)
     elseif fig.frame_index ~= nil then
-        beat = math.floor(tonumber(fig.frame_index) or 0)
-    end
-    if beat < 0 then
-        beat = 0
+        beat = util.to_non_negative_int(fig.frame_index)
     end
 
     local picture = nil
@@ -305,18 +277,16 @@ local function resolve_figure_picture(fig, actor)
         else
             picture = rp.pose(fig.actor_key, fig.mood_key, false, beat)
         end
-        if (type(picture) ~= "string" or picture == "") and fig.use_talking then
+        if not util.non_empty(picture) and fig.use_talking then
             -- Fall back to emotional idle pose if talking frames are missing for this actor.
-            local fallback_mood = (
-                type(actor) == "table"
-                and type(actor.dominant_emotion) == "string"
-                and actor.dominant_emotion ~= ""
-            ) and actor.dominant_emotion or config.default_emotion
+            local fallback_mood = (type(actor) == "table" and util.non_empty(actor.dominant_emotion))
+                and actor.dominant_emotion
+                or config.default_emotion
             picture = rp.pose(fig.actor_key, fallback_mood, false, 0)
         end
     end
 
-    if type(picture) ~= "string" or picture == "" then
+    if not util.non_empty(picture) then
         if type(actor) == "table" and type(actor.fallback_picture) == "string" then
             picture = actor.fallback_picture
         else
@@ -389,14 +359,9 @@ local function handle_scene_open(event)
     local boss_active = schedule.has_active_boss(npcs, active_set)
 
     -- Pick POV: boss presence forces dramatic framing; otherwise event override or establishing.
-    local pov_id
-    if boss_active then
-        pov_id = config.boss_entry_pov
-    elseif type(event.pov_id) == "string" and event.pov_id ~= "" then
-        pov_id = event.pov_id
-    else
-        pov_id = config.default_pov
-    end
+    local pov_id = boss_active
+        and config.boss_entry_pov
+        or util.non_empty_or(event.pov_id, config.default_pov)
 
     local lighting_band = resolve_lighting_band(loc, clock)
     local strategy = resolve_strategy_name(rp.strategy_override())
@@ -506,8 +471,8 @@ local function handle_turn(event)
     local intimate_dialogue = event_field(event, "intimate_dialogue") == true
 
     -- 3. Decide POV, lighting, and visual strategy.
-    local current_pov = (type(loc.pov_id) == "string" and loc.pov_id ~= "") and loc.pov_id or config.default_pov
-    local target_pov = (type(event.pov_id) == "string" and event.pov_id ~= "") and event.pov_id or current_pov
+    local current_pov = util.non_empty_or(loc.pov_id, config.default_pov)
+    local target_pov = util.non_empty_or(event.pov_id, current_pov)
     local pov_changed = event.pov_changed == true
 
     if boss_arrived then
@@ -628,7 +593,7 @@ local function handle_dialogue_beat(event)
         cast = npcs,
     })
     local active_set = schedule.to_actor_set(sched.active_actors)
-    local pov_id = (type(loc.pov_id) == "string" and loc.pov_id ~= "") and loc.pov_id or config.default_pov
+    local pov_id = util.non_empty_or(loc.pov_id, config.default_pov)
     local speaker = event.active_speaker or event_field(event, "speaker")
     local beat = event_field(event, "speech_beat")
     if beat == nil then
@@ -656,7 +621,7 @@ local function handle_clock_tick(event)
         cast = npcs,
     })
 
-    local pov_id = (type(loc.pov_id) == "string" and loc.pov_id ~= "") and loc.pov_id or config.default_pov
+    local pov_id = util.non_empty_or(loc.pov_id, config.default_pov)
 
     if #sched.departed_actors > 0 then
         local active_set = schedule.to_actor_set(sched.active_actors)
@@ -665,11 +630,11 @@ local function handle_clock_tick(event)
 
     local lighting_band = resolve_lighting_band(loc, clock)
     local prev_band = event_field(event, "previous_lighting_band")
-    if (type(prev_band) ~= "string" or prev_band == "") and event_field(event, "previous_minute") ~= nil then
+    if not util.non_empty(prev_band) and event_field(event, "previous_minute") ~= nil then
         prev_band = lighting_band_for_minute(event_field(event, "previous_minute"))
     end
     local lighting_changed = (event.lighting_changed == true)
-        or (type(prev_band) == "string" and prev_band ~= "" and prev_band ~= lighting_band)
+        or (util.non_empty(prev_band) and prev_band ~= lighting_band)
 
     if loc_id ~= "" and loc.lighting_mode == config.outdoor_lighting_mode and lighting_changed then
         local strategy = resolve_strategy_name(rp.strategy_override())
@@ -713,16 +678,9 @@ local function handle_cast_change(event)
         or schedule.has_active_boss(npcs, active_set)
 
     local lighting_band = resolve_lighting_band(loc, clock)
-    local pov_id
-    if boss_present then
-        pov_id = config.boss_entry_pov
-    elseif type(event.pov_id) == "string" and event.pov_id ~= "" then
-        pov_id = event.pov_id
-    elseif type(loc.pov_id) == "string" and loc.pov_id ~= "" then
-        pov_id = loc.pov_id
-    else
-        pov_id = config.default_pov
-    end
+    local pov_id = boss_present
+        and config.boss_entry_pov
+        or util.non_empty_or(event.pov_id, util.non_empty_or(loc.pov_id, config.default_pov))
 
     if boss_present then
         if loc_id ~= "" then

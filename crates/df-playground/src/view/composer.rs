@@ -10,9 +10,11 @@ use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Document, Element, HtmlInputElement};
 
 use crate::composer::{ComposerState, ComposerView, MicLook};
-use crate::dom::{append, button, document, element, set_action, text_element};
+use crate::dom::{append, document, element, text_element};
 use crate::phone_kit::draw::glyph;
+use crate::phone_kit::draw::talk::{mini_avatar, room_portrait};
 use crate::phone_kit::glyph::PhoneGlyph;
+use crate::view::kit::{kit_button, kit_recipient_chip};
 
 const MAXIMUM_LEVEL_PERMILLE: u16 = 1_000;
 
@@ -44,7 +46,7 @@ fn marked_button(
     label: &str,
     action: &str,
 ) -> Result<Element, JsValue> {
-    let control = button(document, class, label, action)?;
+    let control = kit_button(document, class, label, Some(action), false)?;
     mark(&control, name)?;
     Ok(control)
 }
@@ -265,24 +267,12 @@ fn apply(bar: &Element, view: &ComposerView) -> Result<(), JsValue> {
         if let Some((person_name, media, crop)) = resolved {
             append(
                 &avatar_slot,
-                &crate::phone_kit::draw::talk::mini_avatar(
-                    &document,
-                    Some(&media),
-                    crop,
-                    &person_name,
-                    false,
-                )?,
+                &mini_avatar(&document, Some(&media), crop, &person_name, false)?,
             )?;
         } else if let Some(target) = selected_target.filter(|t| !t.id.is_empty()) {
             append(
                 &avatar_slot,
-                &crate::phone_kit::draw::talk::mini_avatar(
-                    &document,
-                    None,
-                    None,
-                    &target.name,
-                    false,
-                )?,
+                &mini_avatar(&document, None, None, &target.name, false)?,
             )?;
         } else {
             let badge = element(&document, "span", "ph-attr-avatar ph-attr-room")?;
@@ -309,31 +299,13 @@ fn apply(bar: &Element, view: &ComposerView) -> Result<(), JsValue> {
             strip.set_text_content(None);
             for target in &view.targets {
                 let on = selected_id == Some(target.id.as_str());
-                let chip = element(
-                    &document,
-                    "button",
-                    if on {
-                        "ph-cast-chip ph-cast-on"
-                    } else {
-                        "ph-cast-chip"
-                    },
-                )?;
-                chip.set_attribute("type", "button")?;
-                chip.set_attribute("aria-pressed", if on { "true" } else { "false" })?;
                 let display_name = if target.id.is_empty() {
                     "Everyone"
                 } else {
                     target.name.as_str()
                 };
-                chip.set_attribute("title", display_name)?;
-                set_action(&chip, &format!("talk-pick:{}", target.id))?;
-                if target.id.is_empty() {
-                    let room_face = element(&document, "span", "ph-cast-portrait ph-cast-room")?;
-                    append(
-                        &room_face,
-                        &glyph(&document, PhoneGlyph::Talk, "ph-cast-glyph")?,
-                    )?;
-                    append(&chip, &room_face)?;
+                let avatar = if target.id.is_empty() {
+                    room_portrait(&document)?
                 } else {
                     let resolved = crate::app::pages::resolve_live_portrait(&target.id)
                         .or_else(|| crate::app::pages::resolve_live_portrait(&target.name));
@@ -344,19 +316,18 @@ fn apply(bar: &Element, view: &ComposerView) -> Result<(), JsValue> {
                     let face = element(&document, "span", "ph-cast-portrait")?;
                     append(
                         &face,
-                        &crate::phone_kit::draw::talk::mini_avatar(
-                            &document,
-                            media.as_deref(),
-                            crop,
-                            display_name,
-                            false,
-                        )?,
+                        &mini_avatar(&document, media.as_deref(), crop, display_name, false)?,
                     )?;
-                    append(&chip, &face)?;
-                }
-                append(
-                    &chip,
-                    &text_element(&document, "span", "ph-cast-name", display_name)?,
+                    face
+                };
+                let action = format!("talk-pick:{}", target.id);
+                let chip = kit_recipient_chip(
+                    &document,
+                    display_name,
+                    display_name,
+                    on,
+                    Some(&action),
+                    &avatar,
                 )?;
                 append(&strip, &chip)?;
             }

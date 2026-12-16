@@ -4,12 +4,14 @@
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
-use crate::dom::{append, element, set_action, text_element};
+use crate::dom::{append, element, text_element};
 use crate::fixture::RollMode;
 use crate::kit::roll_card::{RollCard, Tone, outcome_word};
-use crate::phone_kit::draw::glyph;
+use crate::phone_kit::draw::{glyph, shell};
 use crate::phone_kit::glyph::PhoneGlyph;
 use crate::phone_kit::roll::{InitiativeCard, RollPanel, RollState, kept_text, sum_text};
+use crate::phone_kit::shell::PillTone;
+use crate::view::kit::{kit_badge, kit_button, kit_card, kit_text_notice};
 
 fn die(document: &Document, state: &RollState) -> Result<Element, JsValue> {
     let wrap = element(document, "div", "ph-result")?;
@@ -30,8 +32,13 @@ fn die(document: &Document, state: &RollState) -> Result<Element, JsValue> {
     append(&wrap, &shape)?;
     if let RollState::Done(result) = state {
         let words = element(document, "div", "ph-result-words")?;
-        let total = text_element(document, "p", "ph-total", &format!("You rolled {face}"))?;
-        total.set_attribute("role", "status")?;
+        let total = kit_text_notice(
+            document,
+            "p",
+            "ph-total",
+            "status",
+            &format!("You rolled {face}"),
+        )?;
         append(&words, &total)?;
         append(
             &words,
@@ -48,12 +55,7 @@ fn die(document: &Document, state: &RollState) -> Result<Element, JsValue> {
             };
             append(
                 &words,
-                &text_element(
-                    document,
-                    "span",
-                    &format!("ph-pill ph-outcome ph-pill-{class}"),
-                    word,
-                )?,
+                &kit_badge(document, &format!("ph-pill ph-outcome ph-pill-{class}"), word)?,
             )?;
         }
         append(&wrap, &words)?;
@@ -64,7 +66,7 @@ fn die(document: &Document, state: &RollState) -> Result<Element, JsValue> {
 /// The panel for the check that was called.
 pub fn panel(document: &Document, panel: &RollPanel) -> Result<Element, JsValue> {
     let section = element(document, "section", "ph-roll")?;
-    let card = element(document, "div", "ph-glass ph-roll-card")?;
+    let card = kit_card(document, "div", "ph-glass ph-roll-card", None)?;
     let title = element(document, "div", "ph-roll-title")?;
     append(&title, &glyph(document, PhoneGlyph::Roll, "ph-roll-glyph")?)?;
     append(
@@ -86,7 +88,7 @@ pub fn panel(document: &Document, panel: &RollPanel) -> Result<Element, JsValue>
         };
         append(
             &card,
-            &text_element(document, "span", &format!("ph-pill ph-pill-{tone}"), &words)?,
+            &kit_badge(document, &format!("ph-pill ph-pill-{tone}"), &words)?,
         )?;
     }
     if let Some(reason) = &panel.mode_reason {
@@ -97,16 +99,13 @@ pub fn panel(document: &Document, panel: &RollPanel) -> Result<Element, JsValue>
     }
     append(&section, &card)?;
     append(&section, &die(document, &panel.state)?)?;
-    let roll = text_element(
+    let roll = kit_button(
         document,
-        "button",
         "ph-btn ph-btn-primary ph-btn-big",
         &panel.button_label(),
+        None,
+        !panel.can_roll(),
     )?;
-    roll.set_attribute("type", "button")?;
-    if !panel.can_roll() {
-        roll.set_attribute("disabled", "")?;
-    }
     append(&section, &roll)?;
     Ok(section)
 }
@@ -115,20 +114,20 @@ pub fn panel(document: &Document, panel: &RollPanel) -> Result<Element, JsValue>
 /// at the top of the live Roll panel (`ALPHA-129`).
 pub fn initiative_card(document: &Document, card: &InitiativeCard) -> Result<Element, JsValue> {
     if card.in_battle {
-        let banner = element(
+        return shell::notice(
             document,
-            "div",
-            "ph-notice ph-notice-accent ph-initiative-active",
-        )?;
-        banner.set_attribute("role", "status")?;
-        append(
-            &banner,
-            &glyph(document, PhoneGlyph::Roll, "ph-notice-glyph")?,
-        )?;
-        append(&banner, &text_element(document, "span", "", card.title)?)?;
-        return Ok(banner);
+            PillTone::Accent,
+            "ph-initiative-active",
+            Some(PhoneGlyph::Roll),
+            card.title,
+        );
     }
-    let section = element(document, "section", "ph-glass ph-lit ph-initiative-card")?;
+    let section = kit_card(
+        document,
+        "section",
+        "ph-glass ph-lit ph-initiative-card",
+        None,
+    )?;
     let head = element(document, "div", "ph-initiative-head")?;
     append(
         &head,
@@ -146,34 +145,26 @@ pub fn initiative_card(document: &Document, card: &InitiativeCard) -> Result<Ele
     append(&head, &copy)?;
     append(&section, &head)?;
 
-    let button = text_element(
+    let button = kit_button(
         document,
-        "button",
         "ph-btn ph-btn-primary ph-initiative-btn",
         card.button_label,
+        card.action,
+        !card.enabled,
     )?;
-    button.set_attribute("type", "button")?;
-    if let Some(action) = card.action {
-        set_action(&button, action)?;
-    }
-    if !card.enabled {
-        button.set_attribute("disabled", "")?;
-    }
     append(&section, &button)?;
 
     if let Some(status) = &card.status {
-        let notice = element(
-            document,
-            "div",
-            "ph-notice ph-notice-warn ph-initiative-status",
-        )?;
-        notice.set_attribute("role", "status")?;
         append(
-            &notice,
-            &glyph(document, PhoneGlyph::Warning, "ph-notice-glyph")?,
+            &section,
+            &shell::notice(
+                document,
+                PillTone::Warn,
+                "ph-initiative-status",
+                Some(PhoneGlyph::Warning),
+                status,
+            )?,
         )?;
-        append(&notice, &text_element(document, "span", "", status)?)?;
-        append(&section, &notice)?;
     }
     Ok(section)
 }

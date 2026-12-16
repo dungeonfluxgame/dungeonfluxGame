@@ -14,11 +14,11 @@ use df_table::canvas::Canvas;
 use df_table::kind::KindRegistry;
 
 use super::turn_loop::{
-    ArrivalMode, DmLoopState, INSUFFICIENT_POOL_NOTICE, IncomingAction, MAXIMUM_NPC_EXCHANGE_BEATS,
-    NPC_DIALOGUE_INSTRUCTION, NpcEpistemicContext, NpcSpeech, POST_ROLL_SETTLE_DELAY,
-    PartyHeroSnapshot, STORYTELLER_TURN_INSTRUCTION, SceneNpc, TurnFactsContext, TurnFailure,
-    VoiceAge, VoiceDelivery, VoiceGender, ask_storyteller_turn, asking_from_turn,
-    build_npc_epistemic_facts, build_post_roll_action_text, build_turn_facts,
+    ArrivalMode, DamageState, DmLoopState, INSUFFICIENT_POOL_NOTICE, IncomingAction,
+    MAXIMUM_NPC_EXCHANGE_BEATS, NPC_DIALOGUE_INSTRUCTION, NpcEpistemicContext, NpcSpeech,
+    POST_ROLL_SETTLE_DELAY, PartyHeroSnapshot, STORYTELLER_TURN_INSTRUCTION, SceneNpc, StageLayer,
+    TurnFactsContext, TurnFailure, VoiceAge, VoiceDelivery, VoiceGender, ask_storyteller_turn,
+    asking_from_turn, build_npc_epistemic_facts, build_post_roll_action_text, build_turn_facts,
     collect_party_snapshot, enforce_arrival_staging, hero_presentation_and_pronouns,
     npc_dialogue_schema, parse_npc_dialogue_reply, parse_turn_response, present_npc_speech,
     present_player_speech, record_story_lead, resolve_exchange_target, resolve_thinking_region,
@@ -1346,12 +1346,16 @@ async fn free_roam_scene_npcs_populate_identify_candidates_and_match_speaker_reg
             look: "warm tavern keeper in a linen apron with braided dark hair".to_owned(),
             voice_gender: VoiceGender::Female,
             voice_age: VoiceAge::Adult,
+            stage_layer: StageLayer::Foreground,
+            damage_state: DamageState::None,
         },
         SceneNpc {
             name: "Old Garrick".to_owned(),
             look: "grizzled smith nursing a mug".to_owned(),
             voice_gender: VoiceGender::Male,
             voice_age: VoiceAge::Adult,
+            stage_layer: StageLayer::Foreground,
+            damage_state: DamageState::None,
         },
     ];
 
@@ -3100,6 +3104,8 @@ fn room_plate_and_sam_candidates_enforce_npc_gender_presentation_matching_voice_
             look: "weathered dock-watch courier in wool cloak".to_owned(),
             voice_gender: VoiceGender::Female,
             voice_age: VoiceAge::Adult,
+            stage_layer: StageLayer::Foreground,
+            damage_state: DamageState::None,
         }],
     );
     let sela = candidates
@@ -3955,12 +3961,16 @@ fn npc_dialogue_schema_and_exchange_target_validation_for_alpha_114() {
             look: "tall lantern-maker in scorched leather apron".to_owned(),
             voice_gender: VoiceGender::Male,
             voice_age: VoiceAge::Adult,
+            stage_layer: StageLayer::Foreground,
+            damage_state: DamageState::None,
         },
         SceneNpc {
             name: "Darren".to_owned(),
             look: "stocky cooper leaning on a cedar barrel".to_owned(),
             voice_gender: VoiceGender::Male,
             voice_age: VoiceAge::Adult,
+            stage_layer: StageLayer::Foreground,
+            damage_state: DamageState::None,
         },
     ];
     let party = vec![PartyHeroSnapshot {
@@ -4038,6 +4048,8 @@ fn npc_dialogue_schema_and_exchange_target_validation_for_alpha_114() {
         look: "elf ranger".to_owned(),
         voice_gender: VoiceGender::Female,
         voice_age: VoiceAge::Adult,
+        stage_layer: StageLayer::Foreground,
+        damage_state: DamageState::None,
     });
     assert!(
         resolve_exchange_target(Some("Aria"), "Corin", &npcs_with_hero, &party, 3).is_none(),
@@ -5301,6 +5313,7 @@ async fn alpha_133_female_hero_emits_she_her_in_turn_and_npc_epistemic_facts() {
         witnessed_beats: Vec::new(),
         story_leads: Vec::new(),
         last_camera_shot: None,
+        last_music_mood: MusicMood::Exploration,
         last_npc_speaker: None,
         last_activity_at: std::time::Instant::now(),
         last_clock_refresh_at: None,
@@ -5678,6 +5691,8 @@ async fn alpha_113_new_npc_generates_metered_portrait_once_caches_in_atlas_and_s
         look: "weathered lantern-keeper in an oilskin coat".to_owned(),
         voice_gender: VoiceGender::Male,
         voice_age: VoiceAge::Adult,
+        stage_layer: StageLayer::Foreground,
+        damage_state: DamageState::None,
     }];
 
     // First spawn generates once; second immediate call for the same NPC is deduplicated (0).
@@ -5736,18 +5751,24 @@ async fn alpha_113_new_npc_generates_metered_portrait_once_caches_in_atlas_and_s
             look: "cloak".to_owned(),
             voice_gender: VoiceGender::Female,
             voice_age: VoiceAge::Adult,
+            stage_layer: StageLayer::Foreground,
+            damage_state: DamageState::None,
         },
         SceneNpc {
             name: "Npc Two".to_owned(),
             look: "vest".to_owned(),
             voice_gender: VoiceGender::Male,
             voice_age: VoiceAge::Elder,
+            stage_layer: StageLayer::Foreground,
+            damage_state: DamageState::None,
         },
         SceneNpc {
             name: "Npc Three".to_owned(),
             look: "cap".to_owned(),
             voice_gender: VoiceGender::Neutral,
             voice_age: VoiceAge::Child,
+            stage_layer: StageLayer::Foreground,
+            damage_state: DamageState::None,
         },
     ];
     let burst_spawned =
@@ -6242,10 +6263,13 @@ async fn alpha_144_and_145_npc_rename_reconciles_state_atlas_voice_alias_and_sam
             look: "shaking woman under the stall".to_owned(),
             voice_gender: VoiceGender::Female,
             voice_age: VoiceAge::Adult,
+            stage_layer: StageLayer::Foreground,
+            damage_state: DamageState::None,
         }],
         witnessed_beats: Vec::new(),
         story_leads: Vec::new(),
         last_camera_shot: None,
+        last_music_mood: MusicMood::Exploration,
         last_npc_speaker: Some("Woman Beneath the Stall".to_owned()),
         last_activity_at: std::time::Instant::now(),
         last_clock_refresh_at: None,
@@ -6374,6 +6398,7 @@ fn alpha_141_persistent_visual_conditions_update_clear_and_inject_into_plate_pro
         witnessed_beats: Vec::new(),
         story_leads: Vec::new(),
         last_camera_shot: None,
+        last_music_mood: MusicMood::Exploration,
         last_npc_speaker: None,
         last_activity_at: std::time::Instant::now(),
         last_clock_refresh_at: None,
@@ -6766,6 +6791,7 @@ async fn alpha_163_active_battle_suppresses_turn_and_clock_scene_plate_renders()
         witnessed_beats: Vec::new(),
         story_leads: Vec::new(),
         last_camera_shot: None,
+        last_music_mood: MusicMood::Exploration,
         last_npc_speaker: None,
         last_activity_at: std::time::Instant::now(),
         last_clock_refresh_at: None,
@@ -7113,6 +7139,7 @@ fn alpha_158_turn_schema_has_magic_action_and_facts_surface_hero_magic() {
         witnessed_beats: Vec::new(),
         story_leads: Vec::new(),
         last_camera_shot: None,
+        last_music_mood: MusicMood::Exploration,
         last_npc_speaker: None,
         last_activity_at: std::time::Instant::now(),
         last_clock_refresh_at: None,
@@ -7287,6 +7314,8 @@ fn beat_inset_refs_stay_bounded_to_two_focal_subjects_and_zero_for_prop_inserts(
         look: "weathered innkeeper".to_owned(),
         voice_gender: crate::speech::VoiceGender::Male,
         voice_age: crate::speech::VoiceAge::Adult,
+        stage_layer: StageLayer::Foreground,
+        damage_state: DamageState::None,
     }];
 
     // Speaker-less DetailInsert prop close-up attaches 0 character refs.
@@ -7656,6 +7685,7 @@ async fn env_var_max_exchange_beats_above_three_and_stall_turns_world_move_on_ze
         witnessed_beats: Vec::new(),
         story_leads: Vec::new(),
         last_camera_shot: None,
+        last_music_mood: MusicMood::Exploration,
         last_npc_speaker: None,
         last_activity_at: std::time::Instant::now(),
         last_clock_refresh_at: None,

@@ -40,7 +40,10 @@ use df_narrative::engine::{
 };
 use df_providers::{VoiceDelivery, VoiceExpression, has_v3_audio_tags, strip_v3_audio_tags};
 
-use super::story_spine::{storyteller_route, storyteller_route_with_override};
+use super::story_spine::{
+    non_empty_or, session_zero_json, storyteller_route, storyteller_route_with_override,
+    trimmed_non_empty, truncate_chars,
+};
 use super::{MusicMood, SessionZeroConstraints, StoryBrief, clean_phrase, sanitize_atlas_id};
 use crate::atomic_file::write_atomically;
 use crate::persona::story::{Story, StoryCharacter};
@@ -407,18 +410,23 @@ pub fn infer_character_scene_id(story: &Story, character_id: &str) -> String {
     fallback_first
 }
 
+/// Generates a deduplicated `WorldAtlas` place id from `raw_id`, appending `_{index + 1}` on collision.
+fn dedup_atlas_id(raw_id: &str, index: usize, fallback_prefix: &str, used: &[String]) -> String {
+    let fallback_id = format!("{fallback_prefix}_{}", index + 1);
+    let base_id = sanitize_atlas_id(raw_id, &fallback_id);
+    if used.contains(&base_id) {
+        format!("{}_{}", &base_id[..base_id.len().min(54)], index + 1)
+    } else {
+        base_id
+    }
+}
+
 /// Maps a raw `StoryScene.id` to its canonical `WorldAtlas` place id.
 #[must_use]
 pub fn story_scene_atlas_id(story: &Story, raw_scene_id: &str) -> String {
     let mut used = Vec::with_capacity(story.scenes.len());
     for (index, scene) in story.scenes.iter().enumerate() {
-        let fallback_id = format!("scene_{}", index + 1);
-        let base_id = sanitize_atlas_id(&scene.id, &fallback_id);
-        let id = if used.contains(&base_id) {
-            format!("{}_{}", &base_id[..base_id.len().min(54)], index + 1)
-        } else {
-            base_id
-        };
+        let id = dedup_atlas_id(&scene.id, index, "scene", &used);
         if scene.id.eq_ignore_ascii_case(raw_scene_id) {
             return id;
         }
@@ -1349,13 +1357,7 @@ pub fn build_dynamic_world_forge_prompt(
             "forge_places_max": cfg.forge_places_max,
         },
         "story_brief": brief_json,
-        "session_zero": {
-            "humour": constraints.humour,
-            "violence": constraints.violence,
-            "novice_help": constraints.novice_help,
-            "lines": constraints.lines,
-            "veils": constraints.veils,
-        },
+        "session_zero": session_zero_json(constraints),
         "party_heroes": heroes_json,
         "sequel_handoff": sequel_handoff,
     });
@@ -1389,13 +1391,7 @@ pub fn build_atlas_from_forged_world(forged: &ForgedWorldOutput) -> WorldAtlas {
     let mut id_map: BTreeMap<String, String> = BTreeMap::new();
     let mut normalized_ids: Vec<String> = Vec::with_capacity(forged.places.len());
     for (idx, place) in forged.places.iter().enumerate() {
-        let fallback = format!("place_{}", idx + 1);
-        let base = sanitize_atlas_id(&place.id, &fallback);
-        let canonical = if normalized_ids.contains(&base) {
-            format!("{}_{}", &base[..base.len().min(54)], idx + 1)
-        } else {
-            base
-        };
+        let canonical = dedup_atlas_id(&place.id, idx, "place", &normalized_ids);
         id_map.insert(normalize_entity_id(&place.id), canonical.clone());
         normalized_ids.push(canonical);
     }
@@ -1507,20 +1503,8 @@ pub fn build_atlas_from_forged_world(forged: &ForgedWorldOutput) -> WorldAtlas {
                 .as_deref()
                 .and_then(&resolve_place)
                 .unwrap_or_else(|| normalized_ids[0].clone());
-            if let Some(node) = region.nodes.get_mut(&target_pid)
-                && !node
-                    .npcs
-                    .iter()
-                    .any(|existing| existing.name.eq_ignore_ascii_case(&card.display_name))
-            {
-                node.npcs.push(AtlasNpc {
-                    name: card.display_name.clone(),
-                    look: card.look.clone().unwrap_or_default(),
-                    voice_gender: card.voice.as_ref().and_then(|v| v.voice_gender.clone()),
-                    voice_age: card.voice.as_ref().and_then(|v| v.voice_age.clone()),
-                    portrait_media: None,
-                    visual_condition: card.visual_condition.clone(),
-                });
+            if let Some(node) = region.nodes.get_mut(&target_pid) {
+                insert_atlas_npc_if_absent(&mut node.npcs, card);
             }
         }
     }
@@ -2335,7 +2319,7 @@ pub async fn forge_world_with_route(
     let is_codex = route.profile().as_str().starts_with("codex");
     let max_attempts = if is_codex { 1_u8 } else { 2_u8 };
     let forge_deadline = if is_codex {
-        std::time::Duration::from_secs(25)
+        Duration::from_secs(25)
     } else {
         TEXT_DEADLINE
     };
@@ -2552,13 +2536,7 @@ pub(crate) fn build_pass1_v2_facts(
     // Prefix-stable static/slow-changing blocks FIRST for prompt-cache hits.
     root.insert(
         "session_zero".to_owned(),
-        json!({
-            "humour": input.constraints.humour,
-            "violence": input.constraints.violence,
-            "novice_help": input.constraints.novice_help,
-            "lines": input.constraints.lines,
-            "veils": input.constraints.veils,
-        }),
+        session_zero_json(input.constraints),
     );
     root.insert(
         "world_charter_and_fronts".to_owned(),
@@ -2814,19 +2792,15 @@ pub fn sanitize_narration_for_npc(text: &str) -> String {
     let mut idx = 0_usize;
 
     while idx < chars.len() {
-        // Strip parenthetical segments containing dice/DC/AC/roll math, e.g. "(d20+4 = 18 vs DC 15)".
-        if chars[idx] == '('
-            && let Some(rel_close) = chars[idx..].iter().position(|&c| c == ')')
-        {
-            let inner: String = chars[idx + 1..idx + rel_close].iter().collect();
-            if looks_like_roll_math(&inner) {
-                idx += rel_close + 1;
-                continue;
-            }
-        }
-        // Strip bracketed mechanical roll tags, e.g. "[Roll: Athletics 18 vs DC 15]".
-        if chars[idx] == '['
-            && let Some(rel_close) = chars[idx..].iter().position(|&c| c == ']')
+        // Strip parenthetical or bracketed mechanical roll tags, e.g. "(d20+4 = 18 vs DC 15)"
+        // or "[Roll: Athletics 18 vs DC 15]".
+        let closing = match chars[idx] {
+            '(' => Some(')'),
+            '[' => Some(']'),
+            _ => None,
+        };
+        if let Some(close_ch) = closing
+            && let Some(rel_close) = chars[idx..].iter().position(|&c| c == close_ch)
         {
             let inner: String = chars[idx + 1..idx + rel_close].iter().collect();
             if looks_like_roll_math(&inner) {
@@ -3378,6 +3352,102 @@ pub fn ensure_npc_entity_from_scene(
     )
 }
 
+fn voice_profile_from_hints(gender: Option<&str>, age: Option<&str>) -> MemoryVoiceProfile {
+    MemoryVoiceProfile {
+        rhythm: String::new(),
+        diction: String::new(),
+        verbal_tics: Vec::new(),
+        voice_pack: None,
+        voice_gender: gender.map(str::to_owned),
+        voice_age: age.map(str::to_owned),
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared canonical NPC merge helper for both bootstrap and authoritative scene sync"
+)]
+fn merge_existing_npc_card(
+    mut updated: EntityCard,
+    trimmed_name: &str,
+    role_trimmed: &str,
+    look_trimmed: Option<&str>,
+    location: Option<String>,
+    gender_trimmed: Option<&str>,
+    age_trimmed: Option<&str>,
+    authoritative_location: bool,
+) -> Option<EntityCard> {
+    let established = updated.created_turn > 0
+        || updated.updated_turn > 0
+        || updated.emotional_state.last_shift_turn > 0;
+    let mut changed = false;
+    if let Some(loc) = location {
+        let should_set_location = if authoritative_location || !established {
+            updated.location_id.as_deref() != Some(loc.as_str())
+        } else {
+            updated
+                .location_id
+                .as_deref()
+                .is_none_or(|id| id.trim().is_empty())
+        };
+        if should_set_location {
+            updated.location_id = Some(loc);
+            changed = true;
+        }
+    }
+    if updated.summary.trim().is_empty() && !role_trimmed.is_empty() {
+        updated.summary = role_trimmed.to_owned();
+        changed = true;
+    }
+    if updated
+        .look
+        .as_deref()
+        .is_none_or(|text| text.trim().is_empty())
+        && let Some(scene_look) = look_trimmed
+    {
+        updated.look = Some(scene_look.to_owned());
+        changed = true;
+    }
+    if gender_trimmed.is_some() || age_trimmed.is_some() {
+        match &mut updated.voice {
+            Some(voice) => {
+                if voice
+                    .voice_gender
+                    .as_deref()
+                    .is_none_or(|g| g.trim().is_empty())
+                    && let Some(g) = gender_trimmed
+                {
+                    voice.voice_gender = Some(g.to_owned());
+                    changed = true;
+                }
+                if voice
+                    .voice_age
+                    .as_deref()
+                    .is_none_or(|a| a.trim().is_empty())
+                    && let Some(a) = age_trimmed
+                {
+                    voice.voice_age = Some(a.to_owned());
+                    changed = true;
+                }
+            }
+            None => {
+                updated.voice = Some(voice_profile_from_hints(gender_trimmed, age_trimmed));
+                changed = true;
+            }
+        }
+    }
+    if !updated.display_name.eq_ignore_ascii_case(trimmed_name)
+        && !updated
+            .aliases
+            .iter()
+            .any(|alias| alias.eq_ignore_ascii_case(trimmed_name))
+    {
+        updated.aliases.push(trimmed_name.to_owned());
+        changed = true;
+    }
+    changed.then_some(updated)
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "shared canonical NPC upsert for both bootstrap and authoritative scene sync"
@@ -3396,96 +3466,26 @@ fn ensure_npc_entity_inner(
     if trimmed_name.is_empty() {
         return None;
     }
-    let location = location_id
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned);
+    let location = trimmed_non_empty(location_id).map(str::to_owned);
     let role_trimmed = role.trim();
-    let look_trimmed = look.map(str::trim).filter(|s| !s.is_empty());
-    let gender_trimmed = voice_gender.map(str::trim).filter(|s| !s.is_empty());
-    let age_trimmed = voice_age.map(str::trim).filter(|s| !s.is_empty());
+    let look_trimmed = trimmed_non_empty(look);
+    let gender_trimmed = trimmed_non_empty(voice_gender);
+    let age_trimmed = trimmed_non_empty(voice_age);
 
     if let Some(existing_id) = resolve_existing_entity_id(memory.graph(), trimmed_name) {
-        if let Some(existing) = memory.graph().entity(&existing_id).cloned() {
-            let established = existing.created_turn > 0
-                || existing.updated_turn > 0
-                || existing.emotional_state.last_shift_turn > 0;
-            let mut updated = existing;
-            let mut changed = false;
-            if let Some(loc) = location {
-                let should_set_location = if authoritative_location || !established {
-                    updated.location_id.as_deref() != Some(loc.as_str())
-                } else {
-                    updated
-                        .location_id
-                        .as_deref()
-                        .is_none_or(|id| id.trim().is_empty())
-                };
-                if should_set_location {
-                    updated.location_id = Some(loc);
-                    changed = true;
-                }
-            }
-            if updated.summary.trim().is_empty() && !role_trimmed.is_empty() {
-                updated.summary = role_trimmed.to_owned();
-                changed = true;
-            }
-            if updated
-                .look
-                .as_deref()
-                .is_none_or(|text| text.trim().is_empty())
-                && let Some(scene_look) = look_trimmed
-            {
-                updated.look = Some(scene_look.to_owned());
-                changed = true;
-            }
-            if gender_trimmed.is_some() || age_trimmed.is_some() {
-                match &mut updated.voice {
-                    Some(voice) => {
-                        if voice
-                            .voice_gender
-                            .as_deref()
-                            .is_none_or(|g| g.trim().is_empty())
-                            && let Some(g) = gender_trimmed
-                        {
-                            voice.voice_gender = Some(g.to_owned());
-                            changed = true;
-                        }
-                        if voice
-                            .voice_age
-                            .as_deref()
-                            .is_none_or(|a| a.trim().is_empty())
-                            && let Some(a) = age_trimmed
-                        {
-                            voice.voice_age = Some(a.to_owned());
-                            changed = true;
-                        }
-                    }
-                    None => {
-                        updated.voice = Some(MemoryVoiceProfile {
-                            rhythm: String::new(),
-                            diction: String::new(),
-                            verbal_tics: Vec::new(),
-                            voice_pack: None,
-                            voice_gender: gender_trimmed.map(str::to_owned),
-                            voice_age: age_trimmed.map(str::to_owned),
-                        });
-                        changed = true;
-                    }
-                }
-            }
-            if !updated.display_name.eq_ignore_ascii_case(trimmed_name)
-                && !updated
-                    .aliases
-                    .iter()
-                    .any(|alias| alias.eq_ignore_ascii_case(trimmed_name))
-            {
-                updated.aliases.push(trimmed_name.to_owned());
-                changed = true;
-            }
-            if changed {
-                let _ = memory.apply_delta(FactDelta::UpsertEntity(updated));
-            }
+        if let Some(existing) = memory.graph().entity(&existing_id).cloned()
+            && let Some(updated) = merge_existing_npc_card(
+                existing,
+                trimmed_name,
+                role_trimmed,
+                look_trimmed,
+                location,
+                gender_trimmed,
+                age_trimmed,
+                authoritative_location,
+            )
+        {
+            let _ = memory.apply_delta(FactDelta::UpsertEntity(updated));
         }
         return Some(existing_id);
     }
@@ -3495,14 +3495,8 @@ fn ensure_npc_entity_inner(
         return None;
     }
     let id = format!("npc:{slug}");
-    let voice = (gender_trimmed.is_some() || age_trimmed.is_some()).then(|| MemoryVoiceProfile {
-        rhythm: String::new(),
-        diction: String::new(),
-        verbal_tics: Vec::new(),
-        voice_pack: None,
-        voice_gender: gender_trimmed.map(str::to_owned),
-        voice_age: age_trimmed.map(str::to_owned),
-    });
+    let voice = (gender_trimmed.is_some() || age_trimmed.is_some())
+        .then(|| voice_profile_from_hints(gender_trimmed, age_trimmed));
     let card = EntityCard {
         id: id.clone(),
         kind: EntityKind::Npc,
@@ -3673,19 +3667,25 @@ pub fn commit_harvested_facts(
     let committed = v2.memory.apply_deltas(deltas)?;
     if let Some(atlas_ref) = atlas {
         for (place_id, feature) in room_features {
-            if !atlas_ref.append_room_feature(&place_id, feature.clone())
-                && let Some(region) = atlas_ref.active_region_mut()
-                && let Some(node) = region.nodes.get_mut(&place_id)
-                && !node
-                    .open_hooks
-                    .iter()
-                    .any(|existing| existing.eq_ignore_ascii_case(&feature))
-            {
-                node.open_hooks.push(feature);
-            }
+            append_room_feature_or_hook(atlas_ref, &place_id, feature);
         }
     }
     Ok(committed)
+}
+
+/// Appends a discovered `feature` to `place_id`'s room blueprint, falling back to a case-insensitive
+/// deduplicated `open_hooks` entry when the room has no blueprint yet.
+fn append_room_feature_or_hook(atlas: &mut WorldAtlas, place_id: &str, feature: String) {
+    if !atlas.append_room_feature(place_id, feature.clone())
+        && let Some(region) = atlas.active_region_mut()
+        && let Some(node) = region.nodes.get_mut(place_id)
+        && !node
+            .open_hooks
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&feature))
+    {
+        node.open_hooks.push(feature);
+    }
 }
 
 /// Deterministically compacts rolling [`EntityDossier`] records for every entity exceeding
@@ -3763,11 +3763,7 @@ pub fn compact_due_dossiers_deterministic(
             if summary.is_empty()
                 && let Some(first) = matching.first()
             {
-                summary = first
-                    .text
-                    .chars()
-                    .take(MAXIMUM_DOSSIER_SUMMARY_CHARS)
-                    .collect();
+                summary = truncate_chars(&first.text, MAXIMUM_DOSSIER_SUMMARY_CHARS);
             }
 
             v2.memory.upsert_dossier(EntityDossier {
@@ -4250,16 +4246,8 @@ pub fn apply_battle_aftermath(
             .unwrap_or_else(|| place_id.clone());
         for change in &aftermath.room_state_changes {
             let trimmed = change.trim();
-            if !trimmed.is_empty()
-                && !atlas.append_room_feature(&atlas_place_id, trimmed.to_owned())
-                && let Some(region) = atlas.active_region_mut()
-                && let Some(node) = region.nodes.get_mut(&atlas_place_id)
-                && !node
-                    .open_hooks
-                    .iter()
-                    .any(|existing| existing.eq_ignore_ascii_case(trimmed))
-            {
-                node.open_hooks.push(trimmed.to_owned());
+            if !trimmed.is_empty() {
+                append_room_feature_or_hook(atlas, &atlas_place_id, trimmed.to_owned());
             }
         }
         if !aftermath.room_state_changes.is_empty() {
@@ -4276,6 +4264,24 @@ pub fn apply_battle_aftermath(
     }
 
     Ok(created_ids)
+}
+
+/// Appends an [`AtlasNpc`] built from `card` into `npcs` if no matching name is already present.
+fn insert_atlas_npc_if_absent(npcs: &mut Vec<AtlasNpc>, card: &EntityCard) {
+    if npcs
+        .iter()
+        .any(|existing| existing.name.eq_ignore_ascii_case(&card.display_name))
+    {
+        return;
+    }
+    npcs.push(AtlasNpc {
+        name: card.display_name.clone(),
+        look: card.look.clone().unwrap_or_default(),
+        voice_gender: card.voice.as_ref().and_then(|v| v.voice_gender.clone()),
+        voice_age: card.voice.as_ref().and_then(|v| v.voice_age.clone()),
+        portrait_media: None,
+        visual_condition: card.visual_condition.clone(),
+    });
 }
 
 /// Synchronizes off-screen NPC schedule moves from [`StoryRuntimeState::tick_world_time`] into
@@ -4299,20 +4305,8 @@ pub fn sync_schedule_moves_to_atlas(
                 .npcs
                 .retain(|npc| !npc.name.eq_ignore_ascii_case(&card.display_name));
         }
-        if let Some(to_node) = region.nodes.get_mut(&mv.to_place_id)
-            && !to_node
-                .npcs
-                .iter()
-                .any(|npc| npc.name.eq_ignore_ascii_case(&card.display_name))
-        {
-            to_node.npcs.push(AtlasNpc {
-                name: card.display_name.clone(),
-                look: card.look.clone().unwrap_or_default(),
-                voice_gender: card.voice.as_ref().and_then(|v| v.voice_gender.clone()),
-                voice_age: card.voice.as_ref().and_then(|v| v.voice_age.clone()),
-                portrait_media: None,
-                visual_condition: card.visual_condition.clone(),
-            });
+        if let Some(to_node) = region.nodes.get_mut(&mv.to_place_id) {
+            insert_atlas_npc_if_absent(&mut to_node.npcs, card);
         }
     }
 }
@@ -4396,6 +4390,26 @@ fn compact_entity_json(card: &EntityCard) -> Value {
 /// `eleven_v3` uses Creative stability (`0.0`).
 const HIGH_DRAMA_DELIVERY_INTENSITY_FLOOR: u8 = 65;
 
+/// Strips inline `[v3_audio_tags]` from `primary`, falling back to stripped `performance` when empty.
+#[must_use]
+fn clean_display_text(primary: &str, performance: Option<&str>) -> String {
+    let stripped = strip_v3_audio_tags(primary);
+    if stripped.is_empty() {
+        performance.map(strip_v3_audio_tags).unwrap_or_default()
+    } else {
+        stripped
+    }
+}
+
+/// Builds a [`VoiceExpression`] from `delivery` and an optional intensity level.
+#[must_use]
+fn voice_expression_for(delivery: VoiceDelivery, intensity: Option<u8>) -> VoiceExpression {
+    match intensity {
+        Some(level) => VoiceExpression::with_intensity(delivery, level),
+        None => VoiceExpression::from_delivery(delivery),
+    }
+}
+
 /// Resolves `(clean_display_line, tts_text, voice_expression)` for an NPC line.
 ///
 /// Guarantees `clean_display_line` never contains inline `[v3_audio_tags]`. When expressive TTS is
@@ -4409,14 +4423,7 @@ pub(crate) fn resolve_npc_tts_expression(
     emotional_state: Option<&EmotionalState>,
     expressive_tts_enabled: bool,
 ) -> (String, String, VoiceExpression) {
-    let stripped_clean = strip_v3_audio_tags(clean_line);
-    let clean_display_line = if stripped_clean.is_empty() {
-        spoken_performance
-            .map(strip_v3_audio_tags)
-            .unwrap_or_default()
-    } else {
-        stripped_clean
-    };
+    let clean_display_line = clean_display_text(clean_line, spoken_performance);
     if !expressive_tts_enabled {
         return (
             clean_display_line.clone(),
@@ -4450,7 +4457,7 @@ pub(crate) fn resolve_npc_tts_expression(
         base_intensity
     };
 
-    let tts_text = if let Some(perf) = spoken_performance.map(str::trim).filter(|s| !s.is_empty()) {
+    let tts_text = if let Some(perf) = trimmed_non_empty(spoken_performance) {
         perf.to_owned()
     } else if let Some(state) = emotional_state
         && let Some(cue) = state
@@ -4464,10 +4471,7 @@ pub(crate) fn resolve_npc_tts_expression(
         clean_display_line.clone()
     };
 
-    let expression = match intensity {
-        Some(level) => VoiceExpression::with_intensity(effective_delivery, level),
-        None => VoiceExpression::from_delivery(effective_delivery),
-    };
+    let expression = voice_expression_for(effective_delivery, intensity);
     (clean_display_line, tts_text, expression)
 }
 
@@ -4484,14 +4488,7 @@ pub(crate) fn resolve_narration_tts_expression(
     mood: MusicMood,
     expressive_tts_enabled: bool,
 ) -> (String, String, VoiceExpression) {
-    let stripped = strip_v3_audio_tags(narration);
-    let clean_display_narration = if stripped.is_empty() {
-        narration_performance
-            .map(strip_v3_audio_tags)
-            .unwrap_or_default()
-    } else {
-        stripped
-    };
+    let clean_display_narration = clean_display_text(narration, narration_performance);
     if !expressive_tts_enabled {
         return (
             clean_display_narration.clone(),
@@ -4534,20 +4531,8 @@ pub(crate) fn resolve_narration_tts_expression(
         })
         .map_or_else(|| clean_display_narration.clone(), str::to_owned);
 
-    let expression = match intensity {
-        Some(level) => VoiceExpression::with_intensity(effective_delivery, level),
-        None => VoiceExpression::from_delivery(effective_delivery),
-    };
+    let expression = voice_expression_for(effective_delivery, intensity);
     (clean_display_narration, tts_text, expression)
-}
-
-fn non_empty_or(primary: &str, fallback: &str) -> String {
-    let trimmed = primary.trim();
-    if trimmed.is_empty() {
-        fallback.to_owned()
-    } else {
-        trimmed.to_owned()
-    }
 }
 
 fn forged_world_output_schema() -> Value {

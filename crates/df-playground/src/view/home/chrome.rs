@@ -15,6 +15,7 @@ use crate::home::glyph::HomeGlyph;
 use crate::home::nav::NavRail;
 use crate::view::home::kit::{diamond_rule, icon, page_glyph};
 use crate::view::icons::{Icon, icon as compass_icon};
+use crate::view::kit::kit_badge;
 
 /// The logo: the compass star over the wordmark, or the big wordmark alone.
 pub fn brand(document: &Document, brand: &BrandMark) -> Result<Element, JsValue> {
@@ -76,10 +77,7 @@ pub fn nav(document: &Document, rail: &NavRail) -> Result<Element, JsValue> {
             &text_element(document, "span", "hm-nav-label", &item.label)?,
         )?;
         if let Some(badge) = &item.badge {
-            append(
-                &row,
-                &text_element(document, "span", "hm-nav-badge", badge)?,
-            )?;
+            append(&row, &kit_badge(document, "hm-nav-badge", badge)?)?;
         }
         append(&panel, &row)?;
     }
@@ -97,10 +95,7 @@ fn bell(document: &Document, top: &HomeTopBar) -> Result<Element, JsValue> {
         &page_glyph(document, HomeGlyph::Bell, "hm-bell-icon")?,
     )?;
     if let Some(count) = unread_text(top.unread) {
-        append(
-            &root,
-            &text_element(document, "span", "hm-bell-count", &count)?,
-        )?;
+        append(&root, &kit_badge(document, "hm-bell-count", &count)?)?;
     }
     Ok(root)
 }

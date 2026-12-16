@@ -56,6 +56,10 @@ fn actor_input(
         speech_beat,
         fallback_picture: fallback_picture.map(ToOwned::to_owned),
         is_party_hero,
+        layer: "foreground".to_owned(),
+        damage_state: "none".to_owned(),
+        scale_pct: 100,
+        player_label: None,
     }
 }
 

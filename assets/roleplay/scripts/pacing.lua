@@ -3,16 +3,9 @@
 -- clamping time advances, and settling stale emotions. Pure Lua 5.4, sandbox-safe.
 
 local config = require("config")
+local util = require("util")
 
 local M = {}
-
-local function to_non_negative_int(value)
-    local n = tonumber(value)
-    if n == nil or n < 0 then
-        return 0
-    end
-    return math.floor(n)
-end
 
 --- Evaluate pacing triggers and clamps for the current roleplay turn.
 ---
@@ -21,12 +14,12 @@ end
 function M.evaluate_pacing(input)
     input = input or {}
 
-    local turns_in_room = to_non_negative_int(input.turns_in_room)
-    local obstacle_checks = to_non_negative_int(input.obstacle_checks)
-    local obstacle_turns = to_non_negative_int(input.obstacle_turns)
-    local turns_since_world_move = to_non_negative_int(input.turns_since_world_move)
-    local requested_time = to_non_negative_int(input.requested_time_advance_min)
-    local turns_since_emotion_shift = to_non_negative_int(input.turns_since_emotion_shift)
+    local turns_in_room = util.to_non_negative_int(input.turns_in_room)
+    local obstacle_checks = util.to_non_negative_int(input.obstacle_checks)
+    local obstacle_turns = util.to_non_negative_int(input.obstacle_turns)
+    local turns_since_world_move = util.to_non_negative_int(input.turns_since_world_move)
+    local requested_time = util.to_non_negative_int(input.requested_time_advance_min)
+    local turns_since_emotion_shift = util.to_non_negative_int(input.turns_since_emotion_shift)
 
     local force_obstacle_resolution = (obstacle_checks >= config.obstacle_max_checks)
         or (obstacle_turns >= config.obstacle_max_turns)
@@ -34,11 +27,8 @@ function M.evaluate_pacing(input)
     local inject_world_move = (turns_in_room >= config.room_stall_turns)
         and (turns_since_world_move >= config.world_move_cooldown_turns)
 
-    local max_advance = to_non_negative_int(config.max_time_advance_min)
-    local clamped_time_advance_min = requested_time
-    if clamped_time_advance_min > max_advance then
-        clamped_time_advance_min = max_advance
-    end
+    local max_advance = util.to_non_negative_int(config.max_time_advance_min)
+    local clamped_time_advance_min = util.clamp(requested_time, 0, max_advance)
 
     local settle_emotions = turns_since_emotion_shift >= config.emotion_decay_turns
 
@@ -66,7 +56,7 @@ function M.select_emotions_to_settle(npcs, active_set)
 
     for i = 1, #npcs do
         local npc = npcs[i]
-        if type(npc) == "table" and type(npc.actor_key) == "string" and npc.actor_key ~= "" then
+        if type(npc) == "table" and util.non_empty(npc.actor_key) then
             if active_set == nil or active_set[npc.actor_key] == true then
                 local current = type(npc.dominant_emotion) == "string" and npc.dominant_emotion or ""
                 if current ~= "" and current ~= target and skip[current] ~= true then

@@ -14,7 +14,7 @@ use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
 use crate::closeup::{CloseUp, scene_closeup};
-use crate::dom::{append, element, set_style, text_element};
+use crate::dom::{append, element, set_style};
 use crate::fixture::TvScene;
 use crate::home::glyph::HomeIcon;
 use crate::image_layout::{
@@ -28,7 +28,7 @@ use crate::kit::title_card::TitleCard;
 use crate::lobby::model::{Bubble, BubbleTone, RoleplayScene, tail_of};
 use crate::plate_fit::PlateFit;
 use crate::speaker_card::{SpeakerCard, bubble_name, scene_card as speaker_card, scene_twin};
-use crate::view::kit::glyph;
+use crate::view::kit::{glyph, kit_pill};
 
 /// The roleplay card of `scene`, or `None` when it has none.
 pub fn build(document: &Document, scene: &TvScene) -> Result<Option<Element>, JsValue> {
@@ -136,17 +136,21 @@ pub fn anchored(document: &Document, scene: &TvScene) -> Result<Option<Element>,
         let Some((x, y)) = marker_place(marker, Some(layout)) else {
             continue;
         };
-        let chip = element(document, "div", "rp-marker")?;
+        let mark_el = marker
+            .glyph
+            .map(|mark| glyph(document, mark, "rp-marker-glyph"))
+            .transpose()?;
+        let chip = kit_pill(
+            document,
+            "div",
+            "rp-marker",
+            mark_el.as_ref(),
+            "rp-marker-text",
+            &marker.text,
+        )?;
         set_style(
             &chip,
             &format!("left:{}%;top:{}%;", percent_text(x), percent_text(y)),
-        )?;
-        if let Some(mark) = marker.glyph {
-            append(&chip, &glyph(document, mark, "rp-marker-glyph")?)?;
-        }
-        append(
-            &chip,
-            &text_element(document, "span", "rp-marker-text", &marker.text)?,
         )?;
         append(&root, &chip)?;
         any = true;

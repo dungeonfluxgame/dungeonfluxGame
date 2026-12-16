@@ -4,6 +4,7 @@
 -- Pure deterministic Lua 5.4; sandbox-safe (no io/os/debug).
 
 local config = require("config")
+local util = require("util")
 
 local M = {}
 
@@ -241,11 +242,9 @@ M.slots = {
 
 --- Return the deterministic Tier-2 -> Tier-1 fallback mood key for any emotion key.
 function M.fallback_for(key)
-    if type(key) == "string" then
-        local lower = string.lower(key)
-        if type(M.fallbacks[lower]) == "string" and M.fallbacks[lower] ~= "" then
-            return M.fallbacks[lower]
-        end
+    local lower = util.lower_str(key)
+    if lower ~= "" and util.non_empty(M.fallbacks[lower]) then
+        return M.fallbacks[lower]
     end
     return config.default_emotion or "joy"
 end
@@ -257,10 +256,7 @@ function M.plan_expressions()
     local slots = {}
     for i = 1, #M.slots do
         local src = M.slots[i]
-        local fallback = src.fallback_key
-        if type(fallback) ~= "string" or fallback == "" then
-            fallback = M.fallback_for(src.key)
-        end
+        local fallback = util.non_empty(src.fallback_key) and src.fallback_key or M.fallback_for(src.key)
         slots[i] = {
             key = src.key,
             label = src.label,

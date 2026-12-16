@@ -17,11 +17,11 @@ use web_sys::{Document, Element};
 
 use crate::dom::{append, element, text_element};
 use crate::home::campaigns::{CampaignCard, CampaignsData, card_focus_id};
-use crate::view::kit::photo;
+use crate::view::kit::{kit_card, photo};
 
 /// The campaigns component, or an error when the page cannot be built.
 pub fn build(document: &Document, data: &CampaignsData) -> Result<Element, JsValue> {
-    let panel = element(document, "div", "ui-lit-quiet hc-panel")?;
+    let panel = kit_card(document, "div", "ui-lit-quiet hc-panel", None)?;
     panel.set_attribute("data-component", "home-campaigns")?;
     panel.set_attribute("role", "region")?;
     panel.set_attribute("aria-label", &data.title)?;
@@ -34,7 +34,7 @@ pub fn build(document: &Document, data: &CampaignsData) -> Result<Element, JsVal
 }
 
 fn campaign(document: &Document, card: &CampaignCard, number: usize) -> Result<Element, JsValue> {
-    let item = element(
+    let item = kit_card(
         document,
         "li",
         if card.selected {
@@ -42,6 +42,7 @@ fn campaign(document: &Document, card: &CampaignCard, number: usize) -> Result<E
         } else {
             "hc-card"
         },
+        None,
     )?;
     item.set_attribute("data-focus-id", &card_focus_id(number))?;
     if card.selected {

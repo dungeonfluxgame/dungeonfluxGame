@@ -4,30 +4,27 @@
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
-use crate::dom::{append, element, set_action, set_style, text_element};
+use crate::dom::{append, element, set_style, text_element};
 use crate::phone_kit::draw::glyph;
 use crate::phone_kit::glyph::PhoneGlyph;
 use crate::phone_kit::nav::{MORE_ACTION, page_action};
+use crate::phone_kit::page::Mark;
 use crate::phone_kit::shell::{
     ButtonSpec, EmptyState, HpBar, LoadingState, MoreLink, MoreSection, MoreState, PhoneHeader,
     Pill, PillTone, TabBar, TabKey, Toast,
 };
-use crate::view::kit::portrait;
+use crate::view::kit::{
+    kit_badge, kit_button, kit_button_box, kit_dialog, kit_empty_state, kit_icon_button,
+    kit_live_notice, kit_notice, kit_pill, kit_toggle_button, portrait,
+};
 
 const OFF_TAB_WORDS: &str = "Not open yet";
 
 /// The line that says the link to the host is down. It sits in the column above the header, so it
 /// pushes the screen down and never covers the hero's name.
 pub fn link_bar(document: &Document, words: &str) -> Result<Element, JsValue> {
-    let bar = element(document, "div", "ph-link")?;
-    bar.set_attribute("role", "status")?;
-    bar.set_attribute("aria-live", "polite")?;
-    append(&bar, &glyph(document, PhoneGlyph::Wifi, "ph-link-glyph")?)?;
-    append(
-        &bar,
-        &text_element(document, "span", "ph-link-words", words)?,
-    )?;
-    Ok(bar)
+    let icon = glyph(document, PhoneGlyph::Wifi, "ph-link-glyph")?;
+    kit_live_notice(document, "ph-link", Some(&icon), "ph-link-words", words)
 }
 
 /// A health bar with its words under it.
@@ -94,16 +91,56 @@ pub fn header(document: &Document, header: &PhoneHeader) -> Result<Element, JsVa
 
 /// A small rounded mark.
 pub fn pill(document: &Document, pill: &Pill) -> Result<Element, JsValue> {
-    let mark = element(document, "span", &pill_class(pill.tone))?;
-    if let Some(drawing) = pill.glyph {
-        append(&mark, &glyph(document, drawing, "ph-pill-glyph")?)?;
-    }
-    append(&mark, &text_element(document, "span", "", &pill.text)?)?;
-    Ok(mark)
+    let icon = pill
+        .glyph
+        .map(|drawing| glyph(document, drawing, "ph-pill-glyph"))
+        .transpose()?;
+    kit_pill(
+        document,
+        "span",
+        &pill_class(pill.tone),
+        icon.as_ref(),
+        "",
+        &pill.text,
+    )
 }
 
 fn pill_class(tone: PillTone) -> String {
     format!("ph-pill ph-pill-{}", tone.key())
+}
+
+/// A small rounded pill built from a `Mark`.
+pub fn mark_pill(document: &Document, mark: &Mark) -> Result<Element, JsValue> {
+    pill(
+        document,
+        &Pill {
+            text: mark.text.clone(),
+            tone: mark.tone,
+            glyph: None,
+        },
+    )
+}
+
+/// A live-region phone notice banner with a tone-matched glyph (or explicit `icon`) and optional
+/// extra class names.
+pub fn notice(
+    document: &Document,
+    tone: PillTone,
+    extra_class: &str,
+    icon: Option<PhoneGlyph>,
+    text: &str,
+) -> Result<Element, JsValue> {
+    let class = if extra_class.is_empty() {
+        format!("ph-notice ph-notice-{}", tone.key())
+    } else {
+        format!("ph-notice ph-notice-{} {extra_class}", tone.key())
+    };
+    let drawing = icon.unwrap_or(match tone {
+        PillTone::Warn | PillTone::Danger => PhoneGlyph::Warning,
+        _ => PhoneGlyph::Inbox,
+    });
+    let glyph_el = glyph(document, drawing, "ph-notice-glyph")?;
+    kit_notice(document, &class, "status", Some(&glyph_el), text)
 }
 
 /// The status row under the header: one pill, on its own line.
@@ -117,19 +154,13 @@ pub fn status(document: &Document, status: &Pill) -> Result<Element, JsValue> {
 /// A button of the kit; off, it says why under itself.
 pub fn button(document: &Document, spec: &ButtonSpec) -> Result<Element, JsValue> {
     let wrap = element(document, "div", "ph-button-wrap")?;
-    let control = text_element(
+    let control = kit_button(
         document,
-        "button",
         &format!("ph-btn ph-btn-{}", spec.kind.key()),
         &spec.label,
+        spec.action.as_deref(),
+        !spec.enabled,
     )?;
-    control.set_attribute("type", "button")?;
-    if let Some(action) = &spec.action {
-        set_action(&control, action)?;
-    }
-    if !spec.enabled {
-        control.set_attribute("disabled", "")?;
-    }
     append(&wrap, &control)?;
     if let Some(reason) = spec.reason.as_ref().filter(|_| !spec.enabled) {
         append(&wrap, &text_element(document, "p", "ph-reason", reason)?)?;
@@ -155,20 +186,22 @@ pub fn toast(document: &Document, toast: &Toast) -> Result<Element, JsValue> {
         &text_element(document, "div", "ph-toast-line", &toast.text)?,
     )?;
     append(&card, &text)?;
-    let keep = text_element(
+    let keep = kit_button(
         document,
-        "button",
         "ph-btn ph-btn-primary ph-btn-small",
         &toast.keep_label,
+        None,
+        false,
     )?;
-    keep.set_attribute("type", "button")?;
     append(&card, &keep)?;
-    let close = element(document, "button", "ph-icon-btn")?;
-    close.set_attribute("type", "button")?;
-    close.set_attribute("aria-label", "Dismiss")?;
-    append(
-        &close,
-        &glyph(document, PhoneGlyph::Close, "ph-icon-glyph")?,
+    let close_icon = glyph(document, PhoneGlyph::Close, "ph-icon-glyph")?;
+    let close = kit_icon_button(
+        document,
+        "ph-icon-btn",
+        "Dismiss",
+        None,
+        false,
+        Some(&close_icon),
     )?;
     append(&card, &close)?;
     Ok(card)
@@ -176,7 +209,6 @@ pub fn toast(document: &Document, toast: &Toast) -> Result<Element, JsValue> {
 
 /// What a panel shows when it has nothing yet.
 pub fn empty(document: &Document, state: &EmptyState) -> Result<Element, JsValue> {
-    let wrap = element(document, "div", "ph-empty")?;
     let medallion = element(document, "div", "ph-medallion")?;
     append(
         &medallion,
@@ -186,16 +218,15 @@ pub fn empty(document: &Document, state: &EmptyState) -> Result<Element, JsValue
             "ph-medallion-glyph",
         )?,
     )?;
-    append(&wrap, &medallion)?;
-    append(
-        &wrap,
-        &text_element(document, "h2", "ph-empty-title", &state.title)?,
-    )?;
-    append(
-        &wrap,
-        &text_element(document, "p", "ph-empty-text", &state.text)?,
-    )?;
-    Ok(wrap)
+    kit_empty_state(
+        document,
+        "ph-empty",
+        Some(&medallion),
+        "ph-empty-title",
+        &state.title,
+        "ph-empty-text",
+        &state.text,
+    )
 }
 
 /// A turning ring over the hero's silhouette, for whatever the host is making.
@@ -252,10 +283,13 @@ fn tab_button(
     } else {
         ""
     };
-    let button = element(document, "button", &format!("{class}{center}{active_cls}"))?;
-    button.set_attribute("type", "button")?;
+    let action = page_action(tab.page_key());
+    let button = kit_button_box(
+        document,
+        &format!("{class}{center}{active_cls}"),
+        Some(&action),
+    )?;
     button.set_attribute("data-tab", tab.key())?;
-    set_action(&button, &page_action(tab.page_key()))?;
     if active {
         button.set_attribute("aria-current", "page")?;
     }
@@ -273,10 +307,7 @@ fn tab_button(
         dot.set_attribute("aria-label", "Waiting for you")?;
         append(&button, &dot)?;
     } else if let Some(count) = bar.badge(tab) {
-        append(
-            &button,
-            &text_element(document, "span", "ph-badge", &count.to_string())?,
-        )?;
+        append(&button, &kit_badge(document, "ph-badge", &count.to_string())?)?;
     }
     Ok(button)
 }
@@ -287,9 +318,7 @@ fn more_link_row(document: &Document, link: &MoreLink) -> Result<Element, JsValu
     } else {
         "ph-more-item ph-more-link"
     };
-    let item = element(document, "button", class)?;
-    item.set_attribute("type", "button")?;
-    set_action(&item, &link.action)?;
+    let item = kit_button_box(document, class, Some(&link.action))?;
     append(
         &item,
         &glyph(
@@ -308,7 +337,7 @@ fn more_link_row(document: &Document, link: &MoreLink) -> Result<Element, JsValu
             MoreState::Off => ("ph-more-state", "Off"),
             MoreState::Text(text) => ("ph-more-state", text.as_str()),
         };
-        append(&item, &text_element(document, "span", state_cls, text)?)?;
+        append(&item, &kit_badge(document, state_cls, text)?)?;
     }
     Ok(item)
 }
@@ -347,9 +376,7 @@ pub fn tab_bar(document: &Document, bar: &TabBar) -> Result<Element, JsValue> {
     let layout = bar.layout();
     let has_more = !layout.more.is_empty() || !bar.links.is_empty() || !bar.more_groups.is_empty();
     if bar.more_open && has_more {
-        let sheet = element(document, "div", "ph-more-sheet")?;
-        sheet.set_attribute("role", "dialog")?;
-        sheet.set_attribute("aria-label", "More menu")?;
+        let sheet = kit_dialog(document, "div", "ph-more-sheet", Some("More menu"), false)?;
 
         let account_links: Vec<&MoreLink> = bar
             .links
@@ -396,18 +423,14 @@ pub fn tab_bar(document: &Document, bar: &TabBar) -> Result<Element, JsValue> {
                 segmented.set_attribute("role", "group")?;
                 segmented.set_attribute("aria-label", &group.label)?;
                 for option in &group.options {
-                    let class = if option.active {
-                        "ph-seg-pill ph-seg-pill-active"
-                    } else {
-                        "ph-seg-pill"
-                    };
-                    let pill = text_element(document, "button", class, &option.label)?;
-                    pill.set_attribute("type", "button")?;
-                    pill.set_attribute(
-                        "aria-pressed",
-                        if option.active { "true" } else { "false" },
+                    let pill = kit_toggle_button(
+                        document,
+                        "ph-seg-pill",
+                        "ph-seg-pill ph-seg-pill-active",
+                        &option.label,
+                        option.active,
+                        Some(&option.action),
                     )?;
-                    set_action(&pill, &option.action)?;
                     append(&segmented, &pill)?;
                 }
                 append(&box_el, &segmented)?;
@@ -432,9 +455,7 @@ pub fn tab_bar(document: &Document, bar: &TabBar) -> Result<Element, JsValue> {
                 )?;
             }
             for link in &page_links {
-                let tile = element(document, "button", "ph-more-tile")?;
-                tile.set_attribute("type", "button")?;
-                set_action(&tile, &link.action)?;
+                let tile = kit_button_box(document, "ph-more-tile", Some(&link.action))?;
                 append(
                     &tile,
                     &glyph(
@@ -460,17 +481,15 @@ pub fn tab_bar(document: &Document, bar: &TabBar) -> Result<Element, JsValue> {
         append(&nav, &tab_button(document, bar, *tab, "ph-tab", true)?)?;
     }
     if has_more {
-        let more = element(
+        let more = kit_button_box(
             document,
-            "button",
             if bar.more_is_active() {
                 "ph-tab ph-tab-more ph-tab-active"
             } else {
                 "ph-tab ph-tab-more"
             },
+            Some(MORE_ACTION),
         )?;
-        more.set_attribute("type", "button")?;
-        set_action(&more, MORE_ACTION)?;
         if !has_more_that_works(bar, &layout.more) {
             more.set_attribute("disabled", "")?;
             more.set_attribute("title", OFF_TAB_WORDS)?;

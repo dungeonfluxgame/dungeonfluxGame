@@ -6,7 +6,7 @@
 use wasm_bindgen::JsValue;
 use web_sys::{Document, Element};
 
-use crate::dom::{append, element, set_action, set_style, text_element};
+use crate::dom::{append, element, set_style, text_element};
 use crate::pages::build::{
     AbilityBadge, AbilityBarMode, AbilityBonusControls, AbilityRow, BACKSTORY_DETAILS_FIELD_ID,
     BACKSTORY_PROMPT_FIELD_ID, BACKSTORY_QUICK_FIELD_ID, BackstoryStudioView, CreatorBlock,
@@ -15,7 +15,11 @@ use crate::pages::build::{
 use crate::phone_kit::draw::{glyph, shell};
 use crate::phone_kit::glyph::PhoneGlyph;
 use crate::phone_kit::page::{Mark, bar_share};
-use crate::phone_kit::shell::{ButtonSpec, Pill, PillTone};
+use crate::phone_kit::shell::{ButtonSpec, PillTone};
+use crate::view::kit::{
+    kit_badge, kit_button, kit_button_box, kit_card, kit_dialog, kit_icon_button,
+    kit_labeled_section, kit_notice, kit_scrim, kit_toggle_box, kit_toggle_button,
+};
 
 /// Renders the persistent 4-step character creation progress bar (`1. Concept -> 2. Look ->
 /// 3. Build -> 4. Lobby`) with `Step N of 4` and active/completed states.
@@ -114,17 +118,6 @@ pub fn block(document: &Document, block: &CreatorBlock) -> Result<Element, JsVal
     }
 }
 
-fn mark_pill(document: &Document, mark: &Mark) -> Result<Element, JsValue> {
-    shell::pill(
-        document,
-        &Pill {
-            text: mark.text.clone(),
-            tone: mark.tone,
-            glyph: None,
-        },
-    )
-}
-
 fn vitals_bar(document: &Document, items: &[VitalCell]) -> Result<Element, JsValue> {
     let grid = element(document, "div", "ph-cr-vitals")?;
     for item in items {
@@ -156,11 +149,13 @@ fn incomplete_bar(
     if !jumps.is_empty() {
         let row = element(document, "div", "ph-cr-jump-row")?;
         for chip in jumps {
-            let btn = text_element(document, "button", "ph-cr-jump-chip", &chip.label)?;
-            btn.set_attribute("type", "button")?;
-            if let Some(action) = &chip.action {
-                set_action(&btn, action)?;
-            }
+            let btn = kit_button(
+                document,
+                "ph-cr-jump-chip",
+                &chip.label,
+                chip.action.as_deref(),
+                false,
+            )?;
             append(&row, &btn)?;
         }
         append(&wrap, &row)?;
@@ -188,7 +183,7 @@ fn section_head(
         &text_element(document, "h3", "ph-cr-sec-title", title)?,
     )?;
     if let Some(badge) = badge {
-        append(&top, &mark_pill(document, badge)?)?;
+        append(&top, &shell::mark_pill(document, badge)?)?;
     }
     append(&wrap, &top)?;
     if let Some(percent) = progress_percent {
@@ -222,17 +217,14 @@ fn segment_bar(
         bar.set_attribute("aria-label", label)?;
     }
     for opt in options {
-        let cls = if opt.active {
-            "ph-cr-seg-btn ph-cr-seg-btn-on"
-        } else {
-            "ph-cr-seg-btn"
-        };
-        let btn = text_element(document, "button", cls, &opt.label)?;
-        btn.set_attribute("type", "button")?;
-        btn.set_attribute("aria-pressed", if opt.active { "true" } else { "false" })?;
-        if let Some(action) = &opt.action {
-            set_action(&btn, action)?;
-        }
+        let btn = kit_toggle_button(
+            document,
+            "ph-cr-seg-btn",
+            "ph-cr-seg-btn ph-cr-seg-btn-on",
+            &opt.label,
+            opt.active,
+            opt.action.as_deref(),
+        )?;
         append(&bar, &btn)?;
     }
     append(&wrap, &bar)?;
@@ -242,9 +234,7 @@ fn segment_bar(
 fn review_list(document: &Document, items: &[ReviewItem]) -> Result<Element, JsValue> {
     let list = element(document, "div", "ph-cr-review-list")?;
     for item in items {
-        let btn = element(document, "button", "ph-cr-review-row")?;
-        btn.set_attribute("type", "button")?;
-        set_action(&btn, &item.action)?;
+        let btn = kit_button_box(document, "ph-cr-review-row", Some(&item.action))?;
 
         let main = element(document, "div", "ph-cr-review-main")?;
         let head = element(document, "div", "ph-cr-review-head")?;
@@ -253,7 +243,7 @@ fn review_list(document: &Document, items: &[ReviewItem]) -> Result<Element, JsV
             &text_element(document, "span", "ph-cr-review-title", &item.title)?,
         )?;
         if let Some(badge) = &item.badge {
-            append(&head, &mark_pill(document, badge)?)?;
+            append(&head, &shell::mark_pill(document, badge)?)?;
         }
         append(&main, &head)?;
 
@@ -308,18 +298,16 @@ fn drawer_toggle(
     open: bool,
     action: &str,
 ) -> Result<Element, JsValue> {
-    let btn = element(
+    let btn = kit_button_box(
         document,
-        "button",
         if open {
             "ph-cr-drawer-toggle ph-cr-drawer-open"
         } else {
             "ph-cr-drawer-toggle"
         },
+        Some(action),
     )?;
-    btn.set_attribute("type", "button")?;
     btn.set_attribute("aria-expanded", if open { "true" } else { "false" })?;
-    set_action(&btn, action)?;
     let copy = element(document, "div", "ph-cr-drawer-copy")?;
     append(
         &copy,
@@ -348,12 +336,8 @@ fn hero_menu_sheet(
     close_action: &str,
 ) -> Result<Element, JsValue> {
     let wrap = element(document, "div", "ph-cr-sheet-wrap")?;
-    let scrim = element(document, "div", "ph-cr-sheet-scrim")?;
-    set_action(&scrim, close_action)?;
-    append(&wrap, &scrim)?;
-    let sheet = element(document, "section", "ph-cr-sheet")?;
-    sheet.set_attribute("role", "dialog")?;
-    sheet.set_attribute("aria-label", "Hero menu")?;
+    append(&wrap, &kit_scrim(document, "ph-cr-sheet-scrim", close_action)?)?;
+    let sheet = kit_dialog(document, "section", "ph-cr-sheet", Some("Hero menu"), false)?;
     append(
         &sheet,
         &text_element(document, "div", "ph-cr-sheet-title", "Hero options")?,
@@ -393,7 +377,7 @@ fn ability_bar(
                 &head,
                 &text_element(document, "span", "ph-cr-ab-bar-title", &text)?,
             )?;
-            append(&head, &mark_pill(document, status)?)?;
+            append(&head, &shell::mark_pill(document, status)?)?;
             append(&wrap, &head)?;
             let track = element(document, "div", "ph-cr-progress")?;
             let fill_cls = if *remaining < 0 {
@@ -425,7 +409,7 @@ fn ability_bar(
             if let Some(note) = swap_note {
                 append(
                     &head,
-                    &mark_pill(
+                    &shell::mark_pill(
                         document,
                         &Mark {
                             text: note.to_owned(),
@@ -442,11 +426,8 @@ fn ability_bar(
                 } else {
                     "ph-cr-pool-chip"
                 };
-                let btn = element(document, "button", cls)?;
-                btn.set_attribute("type", "button")?;
-                if let Some(action) = &chip.action {
-                    set_action(&btn, action)?;
-                } else {
+                let btn = kit_button_box(document, cls, chip.action.as_deref())?;
+                if chip.action.is_none() {
                     btn.set_attribute("aria-current", "true")?;
                 }
                 append(
@@ -481,11 +462,14 @@ fn ability_matrix(document: &Document, rows: &[AbilityRow]) -> Result<Element, J
 
         // Left identity & live host-derived Base -> +Bonus -> Final (Mod).
         let info = if let Some(action) = &row.focus_action {
-            let btn = element(document, "button", "ph-cr-ab-info ph-cr-ab-info-tap")?;
-            btn.set_attribute("type", "button")?;
-            btn.set_attribute("aria-label", &format!("Focus {}", row.name))?;
-            set_action(&btn, action)?;
-            btn
+            kit_icon_button(
+                document,
+                "ph-cr-ab-info ph-cr-ab-info-tap",
+                &format!("Focus {}", row.name),
+                Some(action),
+                false,
+                None,
+            )?
         } else {
             element(document, "div", "ph-cr-ab-info")?
         };
@@ -500,10 +484,7 @@ fn ability_matrix(document: &Document, rows: &[AbilityRow]) -> Result<Element, J
             &text_element(document, "span", "ph-cr-ab-name", display_name)?,
         )?;
         if row.key_for_class {
-            append(
-                &name_row,
-                &text_element(document, "span", "ph-cr-key-tag", "KEY")?,
-            )?;
+            append(&name_row, &kit_badge(document, "ph-cr-key-tag", "KEY")?)?;
         }
         append(&info, &name_row)?;
         append(
@@ -519,14 +500,14 @@ fn ability_matrix(document: &Document, rows: &[AbilityRow]) -> Result<Element, J
 
         // Right stepper controls (- [base] +) with >= 44x44 targets.
         let stepper = element(document, "div", "ph-cr-stepper")?;
-        let dec = element(document, "button", "ph-cr-step-btn")?;
-        dec.set_attribute("type", "button")?;
-        dec.set_attribute("aria-label", &format!("Lower {}", row.name))?;
-        if let Some(action) = &row.dec_action {
-            set_action(&dec, action)?;
-        } else {
-            dec.set_attribute("disabled", "")?;
-        }
+        let dec = kit_icon_button(
+            document,
+            "ph-cr-step-btn",
+            &format!("Lower {}", row.name),
+            row.dec_action.as_deref(),
+            row.dec_action.is_none(),
+            None,
+        )?;
         append(
             &dec,
             &text_element(document, "span", "ph-cr-step-sym", "−")?,
@@ -538,14 +519,14 @@ fn ability_matrix(document: &Document, rows: &[AbilityRow]) -> Result<Element, J
             &text_element(document, "span", "ph-cr-step-val", &row.base_score)?,
         )?;
 
-        let inc = element(document, "button", "ph-cr-step-btn")?;
-        inc.set_attribute("type", "button")?;
-        inc.set_attribute("aria-label", &format!("Raise {}", row.name))?;
-        if let Some(action) = &row.inc_action {
-            set_action(&inc, action)?;
-        } else {
-            inc.set_attribute("disabled", "")?;
-        }
+        let inc = kit_icon_button(
+            document,
+            "ph-cr-step-btn",
+            &format!("Raise {}", row.name),
+            row.inc_action.as_deref(),
+            row.inc_action.is_none(),
+            None,
+        )?;
         append(
             &inc,
             &text_element(document, "span", "ph-cr-step-sym", "+")?,
@@ -571,31 +552,25 @@ fn bonus_controls(
 ) -> Result<Element, JsValue> {
     let wrap = element(document, "div", "ph-cr-bonus-group")?;
     if bonus.static_one {
-        append(
-            &wrap,
-            &text_element(document, "span", "ph-cr-bonus-static", "+1")?,
-        )?;
+        append(&wrap, &kit_badge(document, "ph-cr-bonus-static", "+1")?)?;
         return Ok(wrap);
     }
     for (label, active, action) in [
         ("+2", bonus.two_active, bonus.two_action.as_deref()),
         ("+1", bonus.one_active, bonus.one_action.as_deref()),
     ] {
-        let cls = if active {
-            "ph-cr-bonus-btn ph-cr-bonus-on"
-        } else {
-            "ph-cr-bonus-btn"
-        };
-        let btn = text_element(document, "button", cls, label)?;
-        btn.set_attribute("type", "button")?;
-        btn.set_attribute("aria-pressed", if active { "true" } else { "false" })?;
+        let btn = kit_toggle_button(
+            document,
+            "ph-cr-bonus-btn",
+            "ph-cr-bonus-btn ph-cr-bonus-on",
+            label,
+            active,
+            action,
+        )?;
         btn.set_attribute(
             "aria-label",
             &format!("{label} background bonus for {ability_name}"),
         )?;
-        if let Some(action) = action {
-            set_action(&btn, action)?;
-        }
         append(&wrap, &btn)?;
     }
     Ok(wrap)
@@ -617,18 +592,13 @@ fn skill_list(document: &Document, rows: &[SkillRow]) -> Result<Element, JsValue
             format!("ph-cr-skill-row {state_cls}")
         };
         let line = if let Some(action) = &row.action {
-            let btn = element(document, "button", &cls)?;
-            btn.set_attribute("type", "button")?;
-            btn.set_attribute(
-                "aria-pressed",
-                if row.state == SkillRowState::Picked {
-                    "true"
-                } else {
-                    "false"
-                },
-            )?;
-            set_action(&btn, action)?;
-            btn
+            kit_toggle_box(
+                document,
+                &cls,
+                &cls,
+                row.state == SkillRowState::Picked,
+                Some(action),
+            )?
         } else {
             element(document, "div", &cls)?
         };
@@ -640,10 +610,7 @@ fn skill_list(document: &Document, rows: &[SkillRow]) -> Result<Element, JsValue
             &text_element(document, "span", "ph-cr-skill-title", &row.title)?,
         )?;
         if let Some(ability) = &row.ability {
-            append(
-                &head,
-                &text_element(document, "span", "ph-cr-skill-ab", ability)?,
-            )?;
+            append(&head, &kit_badge(document, "ph-cr-skill-ab", ability)?)?;
         }
         append(&left, &head)?;
         if let Some(detail) = &row.detail {
@@ -665,7 +632,7 @@ fn skill_list(document: &Document, rows: &[SkillRow]) -> Result<Element, JsValue
             append(&right, &text_element(document, "span", mod_cls, modifier)?)?;
         }
         if let Some(badge) = &row.badge {
-            append(&right, &mark_pill(document, badge)?)?;
+            append(&right, &shell::mark_pill(document, badge)?)?;
         }
         append(&line, &right)?;
         append(&list, &line)?;
@@ -676,24 +643,20 @@ fn skill_list(document: &Document, rows: &[SkillRow]) -> Result<Element, JsValue
 fn option_cards(document: &Document, cards: &[CreatorOptionCard]) -> Result<Element, JsValue> {
     let list = element(document, "div", "ph-cr-opts")?;
     for card in cards {
-        let cls = if card.selected {
-            "ph-cr-opt ph-cr-opt-on"
-        } else {
-            "ph-cr-opt"
-        };
-        let btn = element(document, "button", cls)?;
-        btn.set_attribute("type", "button")?;
-        btn.set_attribute("aria-pressed", if card.selected { "true" } else { "false" })?;
-        if let Some(action) = &card.action {
-            set_action(&btn, action)?;
-        }
+        let btn = kit_toggle_box(
+            document,
+            "ph-cr-opt",
+            "ph-cr-opt ph-cr-opt-on",
+            card.selected,
+            card.action.as_deref(),
+        )?;
         let head = element(document, "div", "ph-cr-opt-head")?;
         append(
             &head,
             &text_element(document, "span", "ph-cr-opt-title", &card.title)?,
         )?;
         if let Some(badge) = &card.badge {
-            append(&head, &mark_pill(document, badge)?)?;
+            append(&head, &shell::mark_pill(document, badge)?)?;
         }
         append(&btn, &head)?;
         if let Some(body) = &card.body {
@@ -702,7 +665,7 @@ fn option_cards(document: &Document, cards: &[CreatorOptionCard]) -> Result<Elem
         if !card.tags.is_empty() {
             let tags = element(document, "div", "ph-cr-opt-tags")?;
             for tag in &card.tags {
-                append(&tags, &text_element(document, "span", "ph-cr-tag", tag)?)?;
+                append(&tags, &kit_badge(document, "ph-cr-tag", tag)?)?;
             }
             append(&btn, &tags)?;
         }
@@ -717,15 +680,19 @@ fn background_story(
     story: &str,
     backstory_action: &str,
 ) -> Result<Element, JsValue> {
-    let card = element(document, "section", "ph-cr-bg-story")?;
+    let card = kit_card(document, "section", "ph-cr-bg-story", None)?;
     let head = element(document, "div", "ph-cr-bg-story-head")?;
     append(
         &head,
         &text_element(document, "h3", "ph-cr-sec-title", title)?,
     )?;
-    let link = text_element(document, "button", "ph-cr-inline-btn", "Write backstory ›")?;
-    link.set_attribute("type", "button")?;
-    set_action(&link, backstory_action)?;
+    let link = kit_button(
+        document,
+        "ph-cr-inline-btn",
+        "Write backstory ›",
+        Some(backstory_action),
+        false,
+    )?;
     append(&head, &link)?;
     append(&card, &head)?;
     append(
@@ -760,12 +727,12 @@ fn backstory_studio(document: &Document, studio: &BackstoryStudioView) -> Result
     if studio.background_chip.is_some() || studio.unsaved || studio.saved {
         let meta = element(document, "div", "ph-cr-bs-meta")?;
         if let Some(chip) = &studio.background_chip {
-            append(&meta, &text_element(document, "span", "ph-cr-bs-bg", chip)?)?;
+            append(&meta, &kit_badge(document, "ph-cr-bs-bg", chip)?)?;
         }
         if studio.unsaved {
             append(
                 &meta,
-                &mark_pill(
+                &shell::mark_pill(
                     document,
                     &Mark {
                         text: "Unsaved".to_owned(),
@@ -776,7 +743,7 @@ fn backstory_studio(document: &Document, studio: &BackstoryStudioView) -> Result
         } else if studio.saved {
             append(
                 &meta,
-                &mark_pill(
+                &shell::mark_pill(
                     document,
                     &Mark {
                         text: "Saved".to_owned(),
@@ -789,23 +756,19 @@ fn backstory_studio(document: &Document, studio: &BackstoryStudioView) -> Result
     }
 
     // Layer 1: Quick-Hit Summary + inline Generate/Reroll + 1-tap inspiration sparks.
-    let quick_card = element(document, "section", "ph-cr-bs-card")?;
+    let quick_card = kit_card(document, "section", "ph-cr-bs-card", None)?;
     let quick_head = element(document, "div", "ph-cr-bs-card-head")?;
     append(
         &quick_head,
         &text_element(document, "h3", "ph-cr-sec-title", "Quick-hit intro")?,
     )?;
-    let gen_btn = text_element(
+    let gen_btn = kit_button(
         document,
-        "button",
         "ph-cr-inline-btn",
         &studio.generate_label,
+        Some(&studio.generate_action),
+        !studio.generate_enabled,
     )?;
-    gen_btn.set_attribute("type", "button")?;
-    set_action(&gen_btn, &studio.generate_action)?;
-    if !studio.generate_enabled {
-        gen_btn.set_attribute("disabled", "")?;
-    }
     append(&quick_head, &gen_btn)?;
     append(&quick_card, &quick_head)?;
 
@@ -830,11 +793,13 @@ fn backstory_studio(document: &Document, studio: &BackstoryStudioView) -> Result
             } else {
                 "ph-cr-mini-chip"
             };
-            let btn = text_element(document, "button", cls, &spark.label)?;
-            btn.set_attribute("type", "button")?;
-            if let Some(action) = &spark.action {
-                set_action(&btn, action)?;
-            }
+            let btn = kit_button(
+                document,
+                cls,
+                &spark.label,
+                spark.action.as_deref(),
+                false,
+            )?;
             append(&sparks_row, &btn)?;
         }
         append(&quick_card, &sparks_row)?;
@@ -850,11 +815,7 @@ fn backstory_studio(document: &Document, studio: &BackstoryStudioView) -> Result
     append(&wrap, &quick_card)?;
 
     // Layer 2: Full Backstory Notes with persistent Origin / Bond / Flaw / Goal cue chips.
-    let notes_card = element(document, "section", "ph-cr-bs-card")?;
-    append(
-        &notes_card,
-        &text_element(document, "h3", "ph-cr-sec-title", "Full notes")?,
-    )?;
+    let notes_card = kit_labeled_section(document, "ph-cr-bs-card", "ph-cr-sec-title", "Full notes")?;
     let cues_row = element(document, "div", "ph-cr-cue-row")?;
     for cue in &studio.cues {
         let cls = if cue.active {
@@ -862,11 +823,7 @@ fn backstory_studio(document: &Document, studio: &BackstoryStudioView) -> Result
         } else {
             "ph-cr-cue-chip"
         };
-        let btn = text_element(document, "button", cls, &cue.label)?;
-        btn.set_attribute("type", "button")?;
-        if let Some(action) = &cue.action {
-            set_action(&btn, action)?;
-        }
+        let btn = kit_button(document, cls, &cue.label, cue.action.as_deref(), false)?;
         append(&cues_row, &btn)?;
     }
     append(&notes_card, &cues_row)?;
@@ -882,7 +839,7 @@ fn backstory_studio(document: &Document, studio: &BackstoryStudioView) -> Result
 
     // Compact campaign diff strip (when campaign edits differ from base hero).
     if let Some(diff) = &studio.campaign_diff {
-        let card = element(document, "section", "ph-cr-diff")?;
+        let card = kit_card(document, "section", "ph-cr-diff", None)?;
         append(
             &card,
             &text_element(document, "div", "ph-cr-diff-text", &diff.summary)?,
@@ -892,17 +849,13 @@ fn backstory_studio(document: &Document, studio: &BackstoryStudioView) -> Result
             ("Reset to base", &diff.reset_action),
             ("Keep as base", &diff.promote_action),
         ] {
-            let btn = text_element(
+            let btn = kit_button(
                 document,
-                "button",
                 "ph-btn ph-btn-secondary ph-cr-diff-btn",
                 label,
+                Some(action),
+                !diff.enabled,
             )?;
-            btn.set_attribute("type", "button")?;
-            set_action(&btn, action)?;
-            if !diff.enabled {
-                btn.set_attribute("disabled", "")?;
-            }
             append(&actions, &btn)?;
         }
         append(&card, &actions)?;
@@ -913,12 +866,11 @@ fn backstory_studio(document: &Document, studio: &BackstoryStudioView) -> Result
 }
 
 fn banner(document: &Document, tone: PillTone, text: &str) -> Result<Element, JsValue> {
-    let wrap = element(
+    kit_notice(
         document,
-        "div",
         &format!("ph-cr-banner ph-cr-banner-{}", tone.key()),
-    )?;
-    wrap.set_attribute("role", "status")?;
-    append(&wrap, &text_element(document, "span", "", text)?)?;
-    Ok(wrap)
+        "status",
+        None,
+        text,
+    )
 }

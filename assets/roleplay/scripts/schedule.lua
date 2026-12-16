@@ -3,19 +3,9 @@
 -- and 2-hop upcoming boss/antagonist alerts. Pure Lua 5.4, sandbox-safe.
 
 local config = require("config")
+local util = require("util")
 
 local M = {}
-
---- Append `value` to `list` only if non-empty and not already recorded in `seen`.
-local function push_unique(list, seen, value)
-    if type(value) ~= "string" or value == "" then
-        return
-    end
-    if not seen[value] then
-        seen[value] = true
-        list[#list + 1] = value
-    end
-end
 
 --- Build a map of `location_id -> adjacent_locations[]` from `locations`.
 local function build_adjacency(locations)
@@ -25,12 +15,12 @@ local function build_adjacency(locations)
     end
     for i = 1, #locations do
         local loc = locations[i]
-        if type(loc) == "table" and type(loc.location_id) == "string" and loc.location_id ~= "" then
+        if type(loc) == "table" and util.non_empty(loc.location_id) then
             local neighbors = {}
             if type(loc.adjacent_locations) == "table" then
                 for j = 1, #loc.adjacent_locations do
                     local adj = loc.adjacent_locations[j]
-                    if type(adj) == "string" and adj ~= "" then
+                    if util.non_empty(adj) then
                         neighbors[#neighbors + 1] = adj
                     end
                 end
@@ -45,11 +35,11 @@ end
 local function collect_within_hops(start_id, adjacency, max_hops)
     local ordered = {}
     local seen = {}
-    if type(start_id) ~= "string" or start_id == "" then
+    if not util.non_empty(start_id) then
         return ordered, seen
     end
 
-    push_unique(ordered, seen, start_id)
+    util.push_unique(ordered, seen, start_id)
     local queue = { { id = start_id, depth = 0 } }
     local head = 1
 
@@ -63,7 +53,7 @@ local function collect_within_hops(start_id, adjacency, max_hops)
                 for i = 1, #neighbors do
                     local next_id = neighbors[i]
                     if not seen[next_id] then
-                        push_unique(ordered, seen, next_id)
+                        util.push_unique(ordered, seen, next_id)
                         queue[#queue + 1] = { id = next_id, depth = current.depth + 1 }
                     end
                 end
@@ -133,25 +123,25 @@ function M.evaluate_cast_schedule(input)
 
     for i = 1, #cast do
         local member = cast[i]
-        if type(member) == "table" and type(member.actor_key) == "string" and member.actor_key ~= "" then
+        if type(member) == "table" and util.non_empty(member.actor_key) then
             local loc_id = member.location_id
             local actor_key = member.actor_key
 
             if loc_id == current_loc then
                 if is_active_at(member, now_minute) then
-                    push_unique(active_actors, active_seen, actor_key)
+                    util.push_unique(active_actors, active_seen, actor_key)
                 end
                 if member.until_minute ~= nil and now_minute >= member.until_minute then
-                    push_unique(departed_actors, departed_seen, actor_key)
+                    util.push_unique(departed_actors, departed_seen, actor_key)
                 end
             end
 
             if prewarm_loc_set[loc_id] and is_active_within_lookahead(member, now_minute, lookahead) then
-                push_unique(prewarm_actors, prewarm_actor_seen, actor_key)
+                util.push_unique(prewarm_actors, prewarm_actor_seen, actor_key)
             end
 
             if boss_loc_set[loc_id] and is_boss_role(member.role) then
-                push_unique(upcoming_bosses, boss_seen, actor_key)
+                util.push_unique(upcoming_bosses, boss_seen, actor_key)
             end
         end
     end
@@ -172,17 +162,7 @@ end
 
 --- Convert an array of actor keys into a fast `{ [actor_key] = true }` lookup set.
 function M.to_actor_set(actor_keys)
-    local set = {}
-    if type(actor_keys) ~= "table" then
-        return set
-    end
-    for i = 1, #actor_keys do
-        local key = actor_keys[i]
-        if type(key) == "string" and key ~= "" then
-            set[key] = true
-        end
-    end
-    return set
+    return util.string_set(actor_keys)
 end
 
 --- Return true if any NPC in `active_set` has a configured boss/antagonist role.
@@ -211,7 +191,7 @@ function M.diff_active_cast(before_active, after_active)
     if type(after_active) == "table" then
         for i = 1, #after_active do
             local key = after_active[i]
-            if type(key) == "string" and key ~= "" and not before_set[key] then
+            if util.non_empty(key) and not before_set[key] then
                 arrived[#arrived + 1] = key
             end
         end
@@ -220,7 +200,7 @@ function M.diff_active_cast(before_active, after_active)
     if type(before_active) == "table" then
         for i = 1, #before_active do
             local key = before_active[i]
-            if type(key) == "string" and key ~= "" and not after_set[key] then
+            if util.non_empty(key) and not after_set[key] then
                 departed[#departed + 1] = key
             end
         end

@@ -19,7 +19,7 @@ use crate::fixture::TvScene;
 use crate::lobby::model::{LOADING_LABEL, LoadingScreen, READY_WORD, bar_percent};
 use crate::overlay::Glyph;
 use crate::view::icons::{Icon, icon};
-use crate::view::kit::{glass, glyph, photo};
+use crate::view::kit::{glass, glyph, kit_pill, photo};
 
 /// The lobby or the loading screen of `scene`, or `None` when it has neither.
 pub fn build(document: &Document, scene: &TvScene) -> Result<Option<Element>, JsValue> {
@@ -134,10 +134,18 @@ fn loading_screen(document: &Document, loading: &LoadingScreen) -> Result<Elemen
         let words = element(document, "div", "lb-chip-words")?;
         append(&words, &text(document, "div", "lb-chip-name", &chip.name)?)?;
         if chip.ready {
-            let ready = element(document, "div", "lb-chip-ready-word")?;
-            append(&ready, &glyph(document, Glyph::Check, "lb-badge-glyph")?)?;
-            append(&ready, &text(document, "span", "", READY_WORD)?)?;
-            append(&words, &ready)?;
+            let check = glyph(document, Glyph::Check, "lb-badge-glyph")?;
+            append(
+                &words,
+                &kit_pill(
+                    document,
+                    "div",
+                    "lb-chip-ready-word",
+                    Some(&check),
+                    "",
+                    READY_WORD,
+                )?,
+            )?;
         }
         append(&panel, &words)?;
         append(&chips, &wrapper)?;

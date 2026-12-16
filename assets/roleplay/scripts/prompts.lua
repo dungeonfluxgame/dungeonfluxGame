@@ -1,29 +1,16 @@
 -- Hot-reloadable narrative craft, NPC dialogue, scene-plate, and combat escalation directives.
 -- Pure Lua 5.4, sandbox-safe (no io/os/debug). Edits take effect live with zero Rust recompile.
 
+local util = require("util")
+
 local M = {}
-
-local function trim(value)
-    if type(value) ~= "string" then
-        return ""
-    end
-    return (string.gsub(value, "^%s*(.-)%s*$", "%1"))
-end
-
-local function is_danger_mood(mood)
-    if type(mood) ~= "string" then
-        return false
-    end
-    local lower = string.lower(trim(mood))
-    return lower == "danger" or lower == "combat_start"
-end
 
 --- Build the Storyteller craft addendum layered onto `STORYTELLER_TURN_INSTRUCTION`.
 ---
 --- @param ctx table|nil Optional `{ location_id, location_name, lighting_band, weather, is_indoor, is_admin, music_mood, active_speaker, departed_npcs, is_continuing_beat }`
 --- @return string
 function M.storyteller_craft_addendum(ctx)
-    ctx = type(ctx) == "table" and ctx or {}
+    ctx = util.as_table(ctx)
 
     local rules = {
         "NARRATIVE CRAFT & CONTINUITY GUARDRAILS (hot-reloaded from prompts.lua):",
@@ -51,7 +38,7 @@ function M.storyteller_craft_addendum(ctx)
     if type(ctx.departed_npcs) == "table" and #ctx.departed_npcs > 0 then
         local names = {}
         for i = 1, #ctx.departed_npcs do
-            local name = trim(ctx.departed_npcs[i])
+            local name = util.trim(ctx.departed_npcs[i])
             if name ~= "" then
                 names[#names + 1] = name
             end
@@ -71,7 +58,7 @@ end
 --- @param ctx table|nil Optional `{ location_id, location_name, lighting_band, weather, is_indoor, is_admin, music_mood, active_speaker, departed_npcs, is_continuing_beat }`
 --- @return string
 function M.npc_dialogue_craft_addendum(ctx)
-    ctx = type(ctx) == "table" and ctx or {}
+    ctx = util.as_table(ctx)
 
     local rules = {
         "NPC DIALOGUE CRAFT & AGENCY RULES (hot-reloaded from prompts.lua):",
@@ -85,7 +72,7 @@ function M.npc_dialogue_craft_addendum(ctx)
         "- Proposed clue disclosure check (V-DM03): Before disclosing a guarded clue or secret, verify that the player earned it through leverage, trust, presented evidence, or a roll outcome; if unearned, signal what would pry it loose instead of leaking it for free.",
     }
 
-    if is_danger_mood(ctx.music_mood) then
+    if util.is_danger_mood(ctx.music_mood) then
         rules[#rules + 1] = "- Active danger/combat beat: Keep dialogue terse under pressure and enforce the 3-card combat agency split (1: physical escalation, 2: tactical brawl move, 3: disengage)."
     end
 
@@ -97,7 +84,7 @@ end
 --- @param ctx table|nil Optional `{ location_id, location_name, lighting_band, weather, is_indoor, ... }`
 --- @return table `{ direction = string, avoid_terms = string[] }`
 function M.scene_plate_direction(ctx)
-    ctx = type(ctx) == "table" and ctx or {}
+    ctx = util.as_table(ctx)
 
     local parts = {
         "Eye-level human-scale architectural perspective (roughly 1.6m camera height) framed as an empty theatrical stage plate ready for foreground character cutouts.",
@@ -106,12 +93,12 @@ function M.scene_plate_direction(ctx)
         "Clear, grounded floor plane and unobstructed mid-ground standing area so staged figures sit naturally in the room without floating.",
     }
 
-    local lighting = trim(ctx.lighting_band)
+    local lighting = util.trim(ctx.lighting_band)
     if lighting ~= "" then
         parts[#parts + 1] = "Consistent " .. lighting .. " lighting across walls, floor, and bounce shadows."
     end
 
-    local weather = trim(ctx.weather)
+    local weather = util.trim(ctx.weather)
     if weather ~= "" and ctx.is_indoor ~= true then
         parts[#parts + 1] = "Subtle exterior " .. weather .. " atmosphere integrated into the background without obscuring the standing stage."
     end
@@ -153,8 +140,8 @@ end
 --- @param ctx table|nil Optional `{ music_mood, location_name, active_speaker, ... }`
 --- @return string
 function M.exchange_escalation_directive(ctx)
-    ctx = type(ctx) == "table" and ctx or {}
-    local mood = trim(ctx.music_mood)
+    ctx = util.as_table(ctx)
+    local mood = util.trim(ctx.music_mood)
     local mood_tag = mood ~= "" and mood or "danger"
 
     return "ACTIVE "

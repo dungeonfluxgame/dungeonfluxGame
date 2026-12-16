@@ -25,11 +25,10 @@
   --studio-text-title: 18px;
   /* The toolbar, the scenario strip and the gutters, for the height cap of the screen alone. */
   --studio-chrome-h: 140px;
-}
-/* Concept tokens (2026-11-02): sampled from assets/concept-art with Pillow, documented in
-   planning/client-presentation.md. Every size is in cqw, so the screen scales like a television.
-   Components read these; they never hard-code a colour, radius or size. */
-:root {
+
+  /* Concept tokens (2026-11-02): sampled from assets/concept-art with Pillow, documented in
+     planning/client-presentation.md. Every size is in cqw, so the screen scales like a television.
+     Components read these; they never hard-code a colour, radius or size. */
   /* Ink and glass: the navy glass of the lobby and settings, the warm glass of the merchant,
      the narrator and the speech bubbles. */
   --ui-ink: #09131d;
@@ -108,11 +107,10 @@
   --ui-t-display: 3.7cqw;
   --ui-font: "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;
   --ui-font-sans: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
-}
-/* Phone tokens (2026-11-15): the phone kit's own colours and px scale, beside the concept tokens.
-   The phone is read at arm's length, so its sizes are px, not cqw. Every text pair is checked to
-   WCAG AA by contrast_tests.rs. */
-:root {
+
+  /* Phone tokens (2026-11-15): the phone kit's own colours and px scale, beside the concept tokens.
+     The phone is read at arm's length, so its sizes are px, not cqw. Every text pair is checked to
+     WCAG AA by contrast_tests.rs. */
   --ph-screen-top: #0b141d;
   --ph-screen-bottom: #120d0a;
   --ph-bar-fill: #0a1017;
@@ -139,14 +137,13 @@
   --ph-t-body: 17px;
   --ph-t-lead: 20px;
   --ph-t-title: 25px;
-}
+  --df-phone-card-gap: 10px;
 
-/* ============================================================================
-   Authoritative Design Token Registry (TV + Phone + Multi-Layer Staging)
-   Single source of truth for z-index layering, depth staging, brass/obsidian
-   palette, and motion curves. Zero hardcoded magic numbers below this block.
-   ============================================================================ */
-:root {
+  /* ============================================================================
+     Authoritative Design Token Registry (TV + Phone + Multi-Layer Staging)
+     Single source of truth for z-index layering, depth staging, brass/obsidian
+     palette, and motion curves. Zero hardcoded magic numbers below this block.
+     ============================================================================ */
   /* --- Z-index layering scale (strictly ordered, zero magic numbers) --- */
   /* Local stacking-context sub-layers (inside `isolation: isolate` components) */
   --z-behind-deep: -2;
@@ -244,6 +241,13 @@
   --df-clock-tone-dawn: #e7b3a0;
   --df-clock-tone-dusk: #e79a5e;
   --df-clock-tone-night: #aebbe0;
+
+  /* --- Disguise Self / arcane illusion shimmer & badge palette --- */
+  --df-disguise-rim: rgba(196, 162, 255, 0.68);
+  --df-disguise-glow: rgba(168, 130, 255, 0.48);
+  --df-disguise-glow-hi: rgba(196, 162, 255, 0.78);
+  --df-disguise-bg: linear-gradient(180deg, rgba(28, 18, 52, 0.88), rgba(14, 10, 30, 0.94));
+  --df-disguise-text: #e9dcff;
 
   /* --- Motion & easing curves --- */
   --df-ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
@@ -699,6 +703,8 @@ body:has(.tv-role) {
   container-type: inline-size;
 }
 .tv-stage {
+  --ui-reserved-bottom: 24%;
+  container-type: inline-size;
   position: relative; aspect-ratio: 16 / 9; max-width: 100%; overflow: hidden;
   transform-origin: var(--stage-camera-origin);
   border: 1px solid var(--line); border-radius: 6px;
@@ -1050,7 +1056,7 @@ body:has(.tv-role) {
    world layer can stay one size on the screen while the world grows (`.tv-anchors`). */
 @property --cam-scale { syntax: "<number>"; inherits: true; initial-value: 1; }
 @keyframes camera-move { from { transform: var(--cam-from); --cam-scale: var(--cam-scale-from); } to { transform: var(--cam-to); --cam-scale: var(--cam-scale-to); } }
-.tv-anchors { position: absolute; inset: 0; pointer-events: none; z-index: var(--z-tv-anchors); }
+.tv-anchors { position: absolute; inset: 0; pointer-events: none; z-index: var(--z-tv-anchors); transition: opacity 300ms ease-in-out; }
 .tv-anchors .rp-bubble {
   transform-origin: var(--tail-tip) 100%;
   transform: scale(calc(1 / var(--cam-scale, 1)));
@@ -1101,7 +1107,6 @@ body:has(.tv-role) {
 /* === component: overlay-layer === */
 /* One slot above the world layer, outside the camera. A panel lays itself out inside .ui-safe-area,
    which stops above the caption and the party strip, so a panel is never drawn over them. */
-.tv-stage { --ui-reserved-bottom: 24%; container-type: inline-size; }
 .tv-stage:not(:has(.tv-party)) { --ui-reserved-bottom: 12%; }
 .tv-stage:not(:has(.tv-party)):not(:has(.tv-caption)) { --ui-reserved-bottom: 0%; }
 .tv-panels { position: absolute; inset: 0; pointer-events: none; }
@@ -1169,10 +1174,9 @@ body:has(.tv-role) {
 .lb-chip { height: 100%; --ui-glow: #2fe0b033; }
 .lb-chip-panel { height: 100%; --ui-cut: 1cqw; --ui-edge: .13cqw; --ui-rim: linear-gradient(135deg, #7fd8e8, #2a6f86 50%, #7fd8e8); --ui-fill: linear-gradient(90deg, #0b2230f2, #0a2a30f2); display: flex; align-items: center; gap: .7cqw; }
 .lb-chip-ready .lb-chip-panel { --ui-fill: linear-gradient(90deg, #0b2a30f2, #0f4834f2); --ui-rim: linear-gradient(135deg, #7ffff0, #1fbfae 50%, #7ffff0); }
-.lb-chip-face { flex: 0 0 3.9cqw; align-self: stretch; overflow: hidden; background: #0b1b2a; }
+.lb-chip-face { position: relative; flex: 0 0 3.9cqw; align-self: stretch; overflow: hidden; background: #0b1b2a; }
 .lb-chip-face .lb-photo { object-fit: cover; object-position: 50% 14%; }
 .lb-chip-face .lb-silhouette { width: 75%; bottom: -4%; color: #0b2230; filter: drop-shadow(0 0 .35cqw var(--df-gold-glow-mid)); }
-.lb-chip-face { position: relative; }
 .lb-chip-words { min-width: 0; }
 .lb-chip-name { font: 500 1.3cqw/1.2 var(--ui-lobby-text); color: #f6efe0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lb-chip-ready-word { display: flex; align-items: center; gap: .4cqw; font: 600 1cqw/1.2 var(--ui-lobby-text); letter-spacing: .06em; text-transform: uppercase; color: #86f8d3; }
@@ -1233,7 +1237,6 @@ body:has(.tv-role) {
 @keyframes rp-card-out { from { opacity: 1; } to { opacity: 0; } }
 /* While a plate change is under way the stage is `tv-fading` (`view::plate_fade`): the bubbles over the figures give way to the
    hidden twin of the speaker's line, the same band, so the plates stay clean; the bubbles come back when the fade ends. */
-.tv-anchors { transition: opacity 300ms ease-in-out; }
 .tv-stage.tv-fading .tv-anchors, .tv-anchors[data-stale] { opacity: 0; }
 .kit-speaker-twin { visibility: hidden; transition: visibility 0s linear 300ms; }
 .tv-stage.tv-fading .kit-speaker-twin { visibility: visible; transition: none; }
@@ -2084,6 +2087,11 @@ body:has(.tv-role) {
    joins the box's flow and its stack and vignette stay out of it. */
 .tv-caption.tv-narration {
   bottom: 13.8cqw; width: fit-content; max-width: var(--df-narration-max-w); padding: 0; border: 0; background: none; text-align: left;
+  will-change: transform, left, bottom;
+  transition:
+    bottom 560ms var(--df-ease-out-quart),
+    left 560ms var(--df-ease-out-quart),
+    transform 560ms var(--df-ease-out-quart);
 }
 .tv-stage:not(:has(.tv-party)) .tv-caption.tv-narration { bottom: 2.8cqw; }
 .tv-caption.tv-narration-right { left: 27.2cqw; transform: none; }
@@ -2103,13 +2111,17 @@ body:has(.tv-role) {
   --kit-tint: rgba(243, 216, 146, 0.06);
   --kit-rim: var(--df-gold-rim);
   --kit-halo: var(--df-gold-halo);
+  transition: width 560ms var(--df-ease-out-quart);
 }
 .tv-caption.tv-narration .kit-pane {
   padding: var(--df-narration-pad);
   gap: 1cqw;
+  transition:
+    padding 560ms var(--df-ease-out-quart),
+    gap 560ms var(--df-ease-out-quart);
 }
 .tv-caption.tv-narration .kit-nar-head { margin-bottom: 0.25cqw; }
-.tv-caption.tv-narration .kit-nar-line { font-size: 1.48cqw; line-height: 1.35; }
+.tv-caption.tv-narration .kit-nar-line { font-size: 1.48cqw; line-height: 1.35; transition: font-size 420ms var(--df-ease-out-quart); }
 .tv-caption.tv-narration .kit-medal { width: 3.2cqw; height: 3.2cqw; }
 
 /* === component: seats === */
@@ -2118,7 +2130,7 @@ body:has(.tv-role) {
    class line, hit points and a bar along the foot; open seats are dim glass with a bright plus ring.
    The bar hugs its cards, centred: it grows with each card up to the screen's width, and then the cards
    share that width. */
-.tv-party { --ui-glow: var(--df-gold-glow-soft); position: absolute; left: 1.5cqw; right: 1.2cqw; bottom: 1.6cqw; width: fit-content; max-width: calc(100cqw - 2.7cqw); margin-inline: auto; }
+.tv-party { --ui-glow: var(--df-gold-glow-soft); position: absolute; left: 1.5cqw; right: 1.2cqw; bottom: 1.6cqw; width: fit-content; max-width: calc(100cqw - 2.7cqw); margin-inline: auto; transition: opacity 400ms ease, transform 280ms ease; }
 .tv-party-bar {
   --ui-cut: 1.2cqw; --ui-edge: .18cqw;
   --ui-rim: var(--df-gold-rim);
@@ -2915,6 +2927,8 @@ body:has(.tv-role) {
   width: fit-content;
   max-width: var(--df-clue-dock-max-w);
   z-index: var(--z-tv-heading);
+  transition: opacity 400ms ease;
+  will-change: opacity;
 }
 .tv-stage:has(.tv-storyboard[data-mode="collage_strip"]) .tv-clues {
   left: calc(65cqw - 4.6cqw);
@@ -2956,7 +2970,6 @@ body:has(.tv-role) {
 :is(.tv-clues.clue-shut, .tv-stage:has(.kit-tc) .tv-clues) .kit-note-solved .kit-note-picture { outline: .15cqw solid var(--kit-verdigris); }
 /* The board and its folded strip stay under the logo. When they would cover a person, the narration or the caption bar
    (`view::bubble_layout`), the board or strip fades out (clue-hidden) until it is clear. */
-.tv-clues { transition: opacity 400ms ease; will-change: opacity; }
 .tv-clues.clue-hidden { opacity: 0; }
 @keyframes clue-hold { from { outline-color: transparent; } to { outline-color: transparent; } }
 /* === end component: clue-board === */
@@ -3067,30 +3080,9 @@ body:has(.tv-role) {
 .tv-stage:has(.tv-roll:not(.roll-left)) :is(.tv-clues, .tv-story, .tv-party) {
   opacity: 0;
 }
-.tv-party {
-  transition: opacity 400ms ease, transform 280ms ease;
-}
 .tv-party.party-dodge-left { transform: translateX(-28cqw); }
 .tv-party.party-dodge-right { transform: translateX(28cqw); }
 .tv-party.party-dodge-hide { opacity: 0; pointer-events: none; transform: translateY(2cqw); }
-.tv-caption.tv-narration {
-  will-change: transform, left, bottom;
-  transition:
-    bottom 560ms var(--df-ease-out-quart),
-    left 560ms var(--df-ease-out-quart),
-    transform 560ms var(--df-ease-out-quart);
-}
-.tv-caption.tv-narration .kit-narration {
-  transition: width 560ms var(--df-ease-out-quart);
-}
-.tv-caption.tv-narration .kit-pane {
-  transition:
-    padding 560ms var(--df-ease-out-quart),
-    gap 560ms var(--df-ease-out-quart);
-}
-.tv-caption.tv-narration .kit-nar-line {
-  transition: font-size 420ms var(--df-ease-out-quart);
-}
 .tv-stage:has(.tv-roll:not(.roll-left)) .tv-caption.tv-narration {
   bottom: 1.4cqw;
   left: 50%;
@@ -3759,22 +3751,6 @@ body:has(.tv-role) {
   100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); filter: brightness(1); }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .scene-leaving:has(.hm),
-  .scene-leaving:has(.hm) .tv-backdrop-image,
-  .scene-leaving:has(.hm) .hm-slot-actions,
-  .pl::after,
-  .pl-ambient,
-  .pl-slot-title,
-  .pl-title .pl-rule,
-  .pl-seat,
-  .pl-slot-join,
-  .pl-slot-party,
-  .pl-slot-begin {
-    animation: none !important;
-  }
-}
-
 /* === Epic Session Lobby Closing -> Live Adventure Opening Transition === */
 .scene-leaving:has(.pl) {
   animation: pl-to-game-leave 1150ms var(--df-ease-out-quart) forwards;
@@ -3863,22 +3839,6 @@ body:has(.tv-role) {
 @keyframes game-figure-stage-in {
   0%   { opacity: 0; translate: 0 2cqw; scale: 0.96; }
   100% { opacity: 1; translate: 0 0; scale: 1; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .scene-leaving:has(.pl),
-  .scene-leaving:has(.pl)::after,
-  .scene-leaving:has(.pl) .tv-backdrop-image,
-  .scene-leaving:has(.pl) .pl-slot-title,
-  .scene-leaving:has(.pl) .pl-seat,
-  .scene-leaving:has(.pl) .pl-slot-join,
-  .scene-leaving:has(.pl) .pl-slot-party,
-  .scene-leaving:has(.pl) .pl-slot-begin,
-  .tv-stage:not(:has(.hm)):not(:has(.pl)) .tv-backdrop-image,
-  .tv-stage:not(:has(.hm)):not(:has(.pl)) .tv-place,
-  .tv-stage:not(:has(.hm)):not(:has(.pl)) .tv-figures .figure {
-    animation: none !important;
-  }
 }
 
 /* === Storybook Composition Full-Body Staged Figures (sb_*) === */
@@ -3972,11 +3932,11 @@ body:has(.tv-role) {
   bottom: 2.4cqw !important;
   left: 50% !important;
   padding: 0.4cqw 1.3cqw;
-  border-radius: 999px;
-  border: 1px solid rgba(228, 186, 108, 0.52);
-  background: linear-gradient(180deg, rgba(12, 18, 34, 0.9), rgba(6, 10, 20, 0.96));
-  color: #f6eedc;
-  font: 600 1.25cqw/1.2 var(--pl-text, Georgia, serif);
+  border-radius: var(--ui-r-chip);
+  border: 1px solid var(--df-brass-rim-soft);
+  background: var(--df-obsidian-surface);
+  color: var(--df-brass-text);
+  font: 600 1.25cqw/1.2 var(--pl-text, var(--ui-font));
   letter-spacing: 0.04em;
   white-space: nowrap;
   box-shadow: 0 0.6cqw 1.6cqw rgba(0, 0, 0, 0.7);
@@ -3985,11 +3945,11 @@ body:has(.tv-role) {
 @keyframes df-disguise-shimmer {
   0%, 100% {
     filter: var(--df-figure-filter, var(--stage-light-filter) var(--stage-fg-drop-shadow))
-      drop-shadow(0 0 0.55cqw rgba(168, 130, 255, 0.48));
+      drop-shadow(0 0 0.55cqw var(--df-disguise-glow));
   }
   50% {
     filter: var(--df-figure-filter, var(--stage-light-filter) var(--stage-fg-drop-shadow))
-      drop-shadow(0 0 1.15cqw rgba(196, 162, 255, 0.78));
+      drop-shadow(0 0 1.15cqw var(--df-disguise-glow-hi));
   }
 }
 .sb-figure[data-disguised="true"] .figure-portrait,
@@ -4005,15 +3965,15 @@ body:has(.tv-role) {
   transform: translateX(-50%);
   z-index: var(--z-local-glint);
   padding: 0.25cqw 0.85cqw;
-  border-radius: 999px;
-  border: 1px solid rgba(196, 162, 255, 0.68);
-  background: linear-gradient(180deg, rgba(28, 18, 52, 0.88), rgba(14, 10, 30, 0.94));
-  color: #e9dcff;
-  font: 600 0.95cqw/1.2 var(--ui-font, sans-serif);
+  border-radius: var(--ui-r-chip);
+  border: 1px solid var(--df-disguise-rim);
+  background: var(--df-disguise-bg);
+  color: var(--df-disguise-text);
+  font: 600 0.95cqw/1.2 var(--ui-font);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   white-space: nowrap;
-  box-shadow: 0 0.3cqw 1cqw rgba(12, 6, 28, 0.72), 0 0 0.9cqw rgba(168, 130, 255, 0.4);
+  box-shadow: 0 0.3cqw 1cqw rgba(12, 6, 28, 0.72), 0 0 0.9cqw var(--df-disguise-glow);
   pointer-events: none;
 }
 /* Bouncing fire-spirit wisp for staged characters while their reference sheet & emotional poses render */
@@ -4324,8 +4284,4 @@ body:has(.tv-role) {
 @keyframes df-world-badge-in {
   from { opacity: 0; translate: 0 -0.4cqw; }
   to   { opacity: 1; translate: 0 0; }
-}
-@keyframes df-world-dot-pulse {
-  0%, 100% { opacity: 0.45; transform: scale(0.85); }
-  50%      { opacity: 1; transform: scale(1.18); }
 }

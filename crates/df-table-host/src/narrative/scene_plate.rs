@@ -2333,49 +2333,39 @@ fn format_house_closing(style: &BriefStyle, has_cast_sheet: bool) -> String {
     closing
 }
 
+fn push_unique_term(avoid: &mut Vec<String>, term: &str) {
+    let cleaned = term.trim();
+    if !cleaned.is_empty() && !avoid.iter().any(|item| item == cleaned) {
+        avoid.push(cleaned.to_owned());
+    }
+}
+
 fn house_avoid_terms(with_cast_sheet: bool) -> Vec<String> {
-    house_avoid_terms_for_strategy(with_cast_sheet, SceneVisualStrategy::FullScreenReference)
+    house_avoid_terms_for_strategy(with_cast_sheet, SceneVisualStrategy::FullScreenReference, None)
 }
 
 fn house_avoid_terms_for_strategy(
-    with_cast_sheet: bool,
-    strategy: SceneVisualStrategy,
-) -> Vec<String> {
-    house_avoid_terms_for_strategy_with_lua(with_cast_sheet, strategy, None)
-}
-
-fn house_avoid_terms_for_strategy_with_lua(
     with_cast_sheet: bool,
     strategy: SceneVisualStrategy,
     lua_avoid_terms: Option<&[String]>,
 ) -> Vec<String> {
     let mut avoid = BriefStyle::default().avoid;
     for extra in ["watermarks", "explicit content"] {
-        if !avoid.iter().any(|item| item == extra) {
-            avoid.push(extra.to_owned());
-        }
+        push_unique_term(&mut avoid, extra);
     }
     if with_cast_sheet {
         for term in CAST_SHEET_AVOID_TERMS {
-            if !avoid.iter().any(|item| item == term) {
-                avoid.push(term.to_owned());
-            }
+            push_unique_term(&mut avoid, term);
         }
     }
     if strategy.is_composition() {
-        let custom_terms = lua_avoid_terms.filter(|terms| !terms.is_empty());
-        if let Some(terms) = custom_terms {
+        if let Some(terms) = lua_avoid_terms.filter(|terms| !terms.is_empty()) {
             for term in terms {
-                let cleaned = term.trim();
-                if !cleaned.is_empty() && !avoid.iter().any(|item| item == cleaned) {
-                    avoid.push(cleaned.to_owned());
-                }
+                push_unique_term(&mut avoid, term);
             }
         } else {
             for term in COMPOSITION_AVOID_TERMS {
-                if !avoid.iter().any(|item| item == term) {
-                    avoid.push((*term).to_owned());
-                }
+                push_unique_term(&mut avoid, term);
             }
         }
     }
@@ -3413,7 +3403,7 @@ pub(super) fn spawn_scene_plate_render_for_strategy(
         } else {
             None
         };
-        let avoid = house_avoid_terms_for_strategy_with_lua(
+        let avoid = house_avoid_terms_for_strategy(
             used_cast_sheet,
             strategy,
             lua_avoid_terms.as_deref(),
@@ -4474,7 +4464,7 @@ mod scene_plate_p0_tests {
         build_room_plate_prompt_with_context, build_turn_plate_prompt_with_context,
         camera_shot_from_prompt, cast_sheet_options_for_shot,
     };
-    use crate::narrative::turn_loop::SceneNpc;
+    use crate::narrative::turn_loop::{DamageState, SceneNpc, StageLayer};
     use crate::persona::story::{Story, story_path, write_story};
     use crate::seat::live_state::{LiveSessionCheckpoint, save_checkpoint};
     use crate::speech::{VoiceAge, VoiceGender};
@@ -4539,6 +4529,8 @@ mod scene_plate_p0_tests {
             look: "broad-shouldered tavern keeper in a wool apron".to_owned(),
             voice_gender: VoiceGender::Female,
             voice_age: VoiceAge::Adult,
+            stage_layer: StageLayer::Foreground,
+            damage_state: DamageState::None,
         };
 
         // Free Roam mode must NOT leak `stale_merchant` from leftover `story.json`.
@@ -4613,12 +4605,16 @@ mod scene_plate_p0_tests {
                 look: "wiry harbor watchman in a salt-stained oilskin coat".to_owned(),
                 voice_gender: VoiceGender::Male,
                 voice_age: VoiceAge::Elder,
+                stage_layer: StageLayer::Foreground,
+                damage_state: DamageState::None,
             },
             SceneNpc {
                 name: "Unnamed Shadow".to_owned(),
                 look: "   ".to_owned(),
                 voice_gender: VoiceGender::Neutral,
                 voice_age: VoiceAge::Adult,
+                stage_layer: StageLayer::Foreground,
+                damage_state: DamageState::None,
             },
         ];
         let prompt = build_turn_plate_prompt_with_context(TurnPlatePromptInput {
@@ -4915,7 +4911,8 @@ mod scene_visual_strategy_tests {
         assert!(comp_plan.fallback_attached_refs.is_empty());
         assert!(comp_plan.fallback_dropped_refs.is_empty());
         assert!(!comp_plan.run_sam3_scan);
-        let comp_avoid = house_avoid_terms_for_strategy(false, SceneVisualStrategy::Composition);
+        let comp_avoid =
+            house_avoid_terms_for_strategy(false, SceneVisualStrategy::Composition, None);
         assert!(comp_avoid.iter().any(|term| term == "people"));
         assert!(comp_avoid.iter().any(|term| term == "heroes"));
         assert!(
@@ -4940,8 +4937,11 @@ mod scene_visual_strategy_tests {
         );
         assert!(full_plan.fallback_dropped_refs.is_empty());
         assert!(full_plan.run_sam3_scan);
-        let full_avoid =
-            house_avoid_terms_for_strategy(false, SceneVisualStrategy::FullScreenReference);
+        let full_avoid = house_avoid_terms_for_strategy(
+            false,
+            SceneVisualStrategy::FullScreenReference,
+            None,
+        );
         assert!(!full_avoid.iter().any(|term| term == "people"));
     }
 }

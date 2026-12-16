@@ -25,7 +25,7 @@ use crate::kit::clue_board::KitClues;
 use crate::limits::CLUE_BOARD_OPEN_MS;
 use crate::page_log::{now_ms, with_log};
 use crate::timeline::{EndReason, TimelineKind};
-use crate::view::kit::photo;
+use crate::view::kit::{kit_button, kit_dialog, photo};
 
 /// The page's memory of the board between draws, and the timeline record that follows it (its
 /// expanded stretch, then its shut one).
@@ -172,9 +172,7 @@ pub fn shown(
     let Some(note) = clues.zip(effective).and_then(|(board, id)| board.note(id)) else {
         return Ok(None);
     };
-    let layer = element(document, "div", "tv-shown-clue")?;
-    layer.set_attribute("role", "dialog")?;
-    layer.set_attribute("aria-label", &note.name)?;
+    let layer = kit_dialog(document, "div", "tv-shown-clue", Some(&note.name), false)?;
     layer.set_attribute("data-clue-id", &note.id)?;
     if is_local {
         layer.set_attribute("data-action", "tv-clue:close")?;
@@ -224,9 +222,13 @@ pub fn shown(
         )?;
     }
     if is_local {
-        let close = text_element(document, "button", "tv-shown-clue-close", "Close")?;
-        close.set_attribute("type", "button")?;
-        close.set_attribute("data-action", "tv-clue:close")?;
+        let close = kit_button(
+            document,
+            "tv-shown-clue-close",
+            "Close",
+            Some("tv-clue:close"),
+            false,
+        )?;
         close.set_attribute("aria-label", "Close clue details")?;
         append(&words, &close)?;
     }
