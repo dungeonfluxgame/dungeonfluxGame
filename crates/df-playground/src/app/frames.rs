@@ -109,6 +109,7 @@ pub fn apply_controls(reply: ControlsReply) -> ControlsUpdate {
     #[cfg(feature = "studio")]
     if update.changed {
         super::toolbar::refresh_plate();
+        sync_studio_url();
     }
     if update.boot_changed && following {
         // The host restarted: mark old media links stale (do not wipe them before fresh signed
@@ -126,6 +127,34 @@ pub fn apply_controls(reply: ControlsReply) -> ControlsUpdate {
         take_host_prefs(prefs);
     }
     update
+}
+
+#[cfg(feature = "studio")]
+/// Mirrors the active Playground Studio controls into the browser URL's query parameters via
+/// `history.replaceState` without affecting `/tv` or `/play` routes.
+fn sync_studio_url() {
+    let controls = with_app(|app| {
+        (app.role == crate::role::PageRole::Playground).then(|| app.controls.clone())
+    });
+    let Some(controls) = controls else {
+        return;
+    };
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let location = window.location();
+    let Ok(pathname) = location.pathname() else {
+        return;
+    };
+    let search = location.search().unwrap_or_default();
+    let hash = location.hash().unwrap_or_default();
+    let current = format!("{pathname}{search}{hash}");
+    let next = crate::controls::sync_controls_query(&pathname, &search, &hash, &controls);
+    if next != current
+        && let Ok(history) = window.history()
+    {
+        let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&next));
+    }
 }
 
 /// Takes a canvas as the page's own when it is newer than the one it has, from the run of the

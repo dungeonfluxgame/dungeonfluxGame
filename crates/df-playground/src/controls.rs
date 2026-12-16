@@ -689,3 +689,270 @@ impl Controls {
         Ok(())
     }
 }
+
+/// Query parameter keys owned by Playground Studio controls (canonical names and aliases).
+pub const PLAYGROUND_QUERY_KEYS: [&str; 21] = [
+    "fixture",
+    "scenario",
+    "device",
+    "view",
+    "pace",
+    "status",
+    "transition",
+    "transition_ms",
+    "zoom",
+    "aspect",
+    "aspect_16_9",
+    "res",
+    "resolution",
+    "grid",
+    "sam",
+    "unavailable",
+    "tts",
+    "stt",
+    "sound",
+    "music",
+    "volume",
+];
+
+fn parse_query_bool(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" | "yes" => Some(true),
+        "0" | "false" | "off" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_query_aspect(raw: &str) -> Option<bool> {
+    let lower = raw.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "16:9" | "16%3a9" | "16x9" | "locked" => Some(true),
+        "free" | "auto" | "unlocked" | "none" => Some(false),
+        _ => parse_query_bool(&lower),
+    }
+}
+
+fn parse_query_resolution(raw: &str) -> Option<StageResolution> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "720p" | "720" | "hd720" => Some(StageResolution::Hd720),
+        "1080p" | "1080" | "hd1080" => Some(StageResolution::Hd1080),
+        _ => None,
+    }
+}
+
+fn is_safe_query_fixture(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && !trimmed.starts_with('.')
+        && !trimmed.contains("..")
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+/// Parses Playground Studio control parameters from a URL query string (with or without a leading
+/// `?`) into typed [`ControlsChange`] updates. Unknown keys and malformed values are ignored.
+pub fn parse_controls_query(query: &str) -> Vec<ControlsChange> {
+    let mut changes = Vec::new();
+    let mut deferred_aspect_off = false;
+    for pair in query.trim_start_matches('?').split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let Some((raw_key, raw_value)) = pair.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim().to_ascii_lowercase();
+        let value = raw_value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        match key.as_str() {
+            "fixture" | "scenario" => {
+                if is_safe_query_fixture(value) {
+                    changes.push(ControlsChange::Fixture(value.to_owned()));
+                }
+            }
+            "device" | "view" => {
+                if let Some(device) = Device::from_key(&value.to_ascii_lowercase()) {
+                    changes.push(ControlsChange::Device(device));
+                }
+            }
+            "pace" => {
+                if let Some(pace) = ReadingPace::from_key(&value.to_ascii_lowercase()) {
+                    changes.push(ControlsChange::Pace(pace));
+                }
+            }
+            "status" => {
+                let lower = value.to_ascii_lowercase();
+                if lower == FIXTURE_STATUS_KEY || status_from_key(&lower).is_some() {
+                    changes.push(ControlsChange::Status(lower));
+                }
+            }
+            "transition" => {
+                if let Some(style) = TransitionStyle::from_key(&value.to_ascii_lowercase()) {
+                    changes.push(ControlsChange::TransitionStyle(style));
+                }
+            }
+            "transition_ms" => {
+                if let Ok(ms) = value.parse::<u64>()
+                    && ms <= MAXIMUM_TRANSITION_MS
+                {
+                    changes.push(ControlsChange::TransitionMs(ms));
+                }
+            }
+            "zoom" => {
+                if let Some(limit) = ZoomLimit::from_key(&value.to_ascii_lowercase()) {
+                    changes.push(ControlsChange::ZoomLimit(limit));
+                }
+            }
+            "aspect" | "aspect_16_9" => {
+                if let Some(on) = parse_query_aspect(value) {
+                    if on {
+                        deferred_aspect_off = false;
+                        changes.push(ControlsChange::MaintainAspect16x9(true));
+                    } else {
+                        deferred_aspect_off = true;
+                    }
+                }
+            }
+            "res" | "resolution" => {
+                if let Some(resolution) = parse_query_resolution(value) {
+                    changes.push(ControlsChange::StageResolution(resolution));
+                }
+            }
+            "grid" => {
+                if let Some(on) = parse_query_bool(value) {
+                    changes.push(ControlsChange::ShowGrid(on));
+                }
+            }
+            "sam" => {
+                if let Some(on) = parse_query_bool(value) {
+                    changes.push(ControlsChange::ShowSam(on));
+                }
+            }
+            "unavailable" => {
+                if let Some(on) = parse_query_bool(value) {
+                    changes.push(ControlsChange::ShowUnavailable(on));
+                }
+            }
+            "tts" => {
+                if let Some(on) = parse_query_bool(value) {
+                    changes.push(ControlsChange::Tts(on));
+                }
+            }
+            "stt" => {
+                if let Some(on) = parse_query_bool(value) {
+                    changes.push(ControlsChange::Stt(on));
+                }
+            }
+            "sound" => {
+                if let Some(on) = parse_query_bool(value) {
+                    changes.push(ControlsChange::Sound(on));
+                }
+            }
+            "music" => {
+                if let Some(on) = parse_query_bool(value) {
+                    changes.push(ControlsChange::Music(on));
+                }
+            }
+            "volume" => {
+                if let Ok(percent) = value.parse::<u8>()
+                    && percent <= MAXIMUM_VOLUME_PERCENT
+                {
+                    changes.push(ControlsChange::Volume(percent));
+                }
+            }
+            _ => {}
+        }
+    }
+    if deferred_aspect_off {
+        changes.push(ControlsChange::MaintainAspect16x9(false));
+    }
+    changes
+}
+
+fn is_playground_query_key(key: &str) -> bool {
+    PLAYGROUND_QUERY_KEYS
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(key))
+}
+
+/// Builds the canonical Playground Studio URL carrying the current [`Controls`] as request query
+/// parameters while preserving any unrelated query parameters and `#hash`.
+pub fn sync_controls_query(
+    pathname: &str,
+    current_search: &str,
+    hash: &str,
+    controls: &Controls,
+) -> String {
+    let mut pairs: Vec<String> = Vec::new();
+    for pair in current_search.trim_start_matches('?').split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let key = pair.split_once('=').map_or(pair, |(k, _)| k);
+        if !is_playground_query_key(key.trim()) {
+            pairs.push(pair.to_owned());
+        }
+    }
+    if let Some(fixture) = controls.fixture.as_deref()
+        && !fixture.is_empty()
+    {
+        let stem = fixture.strip_suffix(".json").unwrap_or(fixture);
+        pairs.push(format!("fixture={stem}"));
+    }
+    pairs.push(format!("device={}", controls.device.key()));
+    if controls.pace != ReadingPace::Normal {
+        pairs.push(format!("pace={}", controls.pace.key()));
+    }
+    if controls.status_key != FIXTURE_STATUS_KEY {
+        pairs.push(format!("status={}", controls.status_key));
+    }
+    if controls.transition.style != TransitionStyle::Fade {
+        pairs.push(format!("transition={}", controls.transition.style.key()));
+    }
+    if controls.transition.duration_ms != DEFAULT_TRANSITION_MS {
+        pairs.push(format!("transition_ms={}", controls.transition.duration_ms));
+    }
+    if controls.zoom_limit != ZoomLimit::Model {
+        pairs.push(format!("zoom={}", controls.zoom_limit.key()));
+    }
+    if controls.maintain_aspect_16_9 {
+        pairs.push("aspect=16:9".to_owned());
+        pairs.push(format!("res={}", controls.stage_resolution.key()));
+    }
+    if controls.show_grid {
+        pairs.push("grid=1".to_owned());
+    }
+    if controls.show_sam {
+        pairs.push("sam=1".to_owned());
+    }
+    if controls.show_unavailable {
+        pairs.push("unavailable=1".to_owned());
+    }
+    if controls.tts_on {
+        pairs.push("tts=1".to_owned());
+    }
+    if controls.stt_on {
+        pairs.push("stt=1".to_owned());
+    }
+    let default_audio = AudioPrefs::default();
+    if controls.audio.sound_on != default_audio.sound_on {
+        pairs.push(format!("sound={}", u8::from(controls.audio.sound_on)));
+    }
+    if controls.audio.music_on != default_audio.music_on {
+        pairs.push(format!("music={}", u8::from(controls.audio.music_on)));
+    }
+    if controls.audio.volume_percent != default_audio.volume_percent {
+        pairs.push(format!("volume={}", controls.audio.volume_percent));
+    }
+
+    let mut out = String::from(pathname);
+    if !pairs.is_empty() {
+        out.push('?');
+        out.push_str(&pairs.join("&"));
+    }
+    out.push_str(hash);
+    out
+}

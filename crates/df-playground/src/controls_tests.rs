@@ -623,3 +623,62 @@ fn stage_aspect_and_resolution_default_toggle_and_read_from_older_records() {
     assert!(!parsed.maintain_aspect_16_9);
     assert_eq!(parsed.stage_resolution, StageResolution::Hd1080);
 }
+
+#[test]
+fn playground_query_params_parse_all_controls_and_round_trip() {
+    use crate::controls::{parse_controls_query, sync_controls_query};
+
+    let query = concat!(
+        "?scenario=battle_scene&view=tv&pace=fast&status=reconnecting",
+        "&transition=cut&transition_ms=450&zoom=pixels",
+        "&aspect=16%3A9&resolution=720p",
+        "&grid=1&sam=true&unavailable=on&tts=1&stt=1&sound=0&music=1&volume=40",
+        "&unknown=ignored&fixture=../escape"
+    );
+    let changes = parse_controls_query(query);
+    let mut controls = Controls::default();
+    for change in changes {
+        controls.apply(change).expect("query change applies");
+    }
+    assert_eq!(controls.fixture.as_deref(), Some("battle_scene"));
+    assert_eq!(controls.device, Device::Tv);
+    assert_eq!(controls.pace, ReadingPace::Fast);
+    assert_eq!(controls.status_key, "reconnecting");
+    assert_eq!(controls.transition.style, TransitionStyle::Cut);
+    assert_eq!(controls.transition.duration_ms, 450);
+    assert_eq!(controls.zoom_limit, ZoomLimit::Pixels);
+    assert!(controls.maintain_aspect_16_9);
+    assert_eq!(controls.stage_resolution, StageResolution::Hd720);
+    assert!(controls.show_grid);
+    assert!(controls.show_sam);
+    assert!(controls.show_unavailable);
+    assert!(controls.tts_on);
+    assert!(controls.stt_on);
+    assert!(!controls.audio.sound_on);
+    assert!(controls.audio.music_on);
+    assert_eq!(controls.audio.volume_percent, 40);
+
+    // Explicit aspect=false overrides StageResolution's auto-lock regardless of parameter order.
+    let mut unlocked = Controls::default();
+    for change in parse_controls_query("?aspect=false&res=720p") {
+        unlocked.apply(change).expect("applies");
+    }
+    assert!(!unlocked.maintain_aspect_16_9);
+    assert_eq!(unlocked.stage_resolution, StageResolution::Hd720);
+
+    // Round-trip sync preserves unrelated params & hash while replacing old control aliases.
+    let synced = sync_controls_query(
+        "/playground",
+        "?kit=2&scenario=old&view=phone&aspect_16_9=0",
+        "#stage",
+        &controls,
+    );
+    assert!(synced.starts_with("/playground?kit=2&"));
+    assert!(synced.ends_with("#stage"));
+    let query_part = synced.split_once('?').unwrap().1.split_once('#').unwrap().0;
+    let mut reparsed = Controls::default();
+    for change in parse_controls_query(query_part) {
+        reparsed.apply(change).expect("round-trip applies");
+    }
+    assert_eq!(reparsed, controls);
+}

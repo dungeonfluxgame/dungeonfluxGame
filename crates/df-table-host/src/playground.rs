@@ -828,6 +828,32 @@ pub fn router(state: Arc<AppState>) -> Router {
 }
 
 #[cfg(feature = "dev-surfaces")]
+/// Serves `GET /playground` after applying any recognized Playground Studio control query
+/// parameters (`?fixture=...&device=...&aspect=16:9&res=1080p&...`). Malformed or unknown
+/// parameter values never block loading the page.
+async fn playground_page(State(state): State<Arc<AppState>>, uri: axum::http::Uri) -> Response {
+    if let Some(query) = uri.query()
+        && !query.is_empty()
+    {
+        let changes = df_playground::controls::parse_controls_query(query);
+        if !changes.is_empty() {
+            let origin = ChangeOrigin::default();
+            if apply_controls(&state, &origin, changes.clone())
+                .await
+                .is_err()
+            {
+                // Apply each valid parameter individually so one invalid fixture name cannot block
+                // other valid query parameters on the same URL.
+                for change in changes {
+                    let _ = apply_controls(&state, &origin, vec![change]).await;
+                }
+            }
+        }
+    }
+    files::page(State(state)).await
+}
+
+#[cfg(feature = "dev-surfaces")]
 /// Like [`router`], with the `/playground` dev studio page toggled by `dev_playground`.
 pub fn router_with_playground(state: Arc<AppState>, dev_playground: bool) -> Router {
     let routes = Router::new()
@@ -858,8 +884,8 @@ pub fn router_with_playground(state: Arc<AppState>, dev_playground: bool) -> Rou
         .route(path::DEV_FIXTURE_REMOVE, post(remove_fixture));
     let routes = if dev_playground {
         routes
-            .route(path::PLAYGROUND, get(files::page))
-            .route(path::PLAYGROUND_SLASH, get(files::page))
+            .route(path::PLAYGROUND, get(playground_page))
+            .route(path::PLAYGROUND_SLASH, get(playground_page))
     } else {
         routes
     };
