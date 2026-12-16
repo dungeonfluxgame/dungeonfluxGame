@@ -981,6 +981,20 @@ impl HeroExpressionPipeline {
     }
 }
 
+fn resolve_variation_cues(app: &AppState, mood_key: &str) -> [String; STRIP_VARIATIONS] {
+    let normalized = mood_key.trim().to_ascii_lowercase();
+    if let Some(plan) = app.narrative().lua_runtime().plan_expressions(Some(app))
+        && let Some(slot) = plan
+            .slots
+            .into_iter()
+            .find(|slot| slot.key.trim().eq_ignore_ascii_case(&normalized))
+        && slot.cues.iter().all(|cue| !cue.trim().is_empty())
+    {
+        return slot.cues;
+    }
+    variation_cues_for(mood_key).map(str::to_owned)
+}
+
 #[allow(clippy::too_many_arguments, reason = "internal helper")]
 async fn generate_and_slice_strip(
     generator: &Arc<ImageGenerator>,
@@ -993,8 +1007,9 @@ async fn generate_and_slice_strip(
     mood_key: &str,
     strip_options: ExpressionStripOptions,
 ) -> Result<Vec<String>, String> {
-    let prompt =
-        build_expression_strip_prompt(character_summary, mood_key, variation_cues_for(mood_key));
+    let cues = resolve_variation_cues(app.as_ref(), mood_key);
+    let cue_refs = [cues[0].as_str(), cues[1].as_str(), cues[2].as_str()];
+    let prompt = build_expression_strip_prompt(character_summary, mood_key, cue_refs);
     let strip_name = strip_media_name(actor_key, mood_key);
 
     let mut request = ImageRequest::new(
@@ -1034,6 +1049,7 @@ async fn generate_and_slice_strip(
     };
 
     let strip_path = media_dir.join(&media_file);
+    let media_dir = media_dir.to_path_buf();
     let players_dir = players_dir.to_path_buf();
     let actor_key = actor_key.to_owned();
     let mood = mood_key.to_owned();
@@ -1049,7 +1065,10 @@ async fn generate_and_slice_strip(
             let file_name = expression_frame_file_name(&mood, number);
             write_atomically(&out_dir, &file_name, &frame.png_bytes)
                 .map_err(|_| "frame_write_failed".to_owned())?;
-            frame_paths.push(expression_frame_relative_path(&actor_key, &mood, number));
+            let flat_media_name = format!("expr-{actor_key}-{mood}-{number}.png");
+            write_atomically(&media_dir, &flat_media_name, &frame.png_bytes)
+                .map_err(|_| "media_frame_write_failed".to_owned())?;
+            frame_paths.push(flat_media_name);
         }
         Ok(frame_paths)
     })

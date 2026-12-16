@@ -696,7 +696,19 @@ pub fn router_with(
     text: Arc<TextRuntime>,
     generator: Arc<ImageGenerator>,
 ) -> Router {
-    app.set_look(Arc::new(LookStudio::new(generator, text)));
+    let model_3d = Arc::new(
+        HeroModelPipeline::from_environment(Arc::clone(&generator)).with_rig_advisor(
+            crate::creation::rig_fit::rig_fit_advisor_from_environment(Arc::clone(&text)),
+        ),
+    );
+    let expressions = Arc::new(HeroExpressionPipeline::from_environment(Arc::clone(
+        &generator,
+    )));
+    app.set_look(Arc::new(
+        LookStudio::new(generator, text)
+            .with_model_3d(model_3d)
+            .with_expressions(expressions),
+    ));
     Router::new()
         .route(path::POSES, get(poses))
         .route(path::POSE_CANDIDATES, post(pose_candidates))

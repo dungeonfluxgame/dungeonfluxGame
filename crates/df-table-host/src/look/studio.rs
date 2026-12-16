@@ -471,15 +471,28 @@ impl LookStudio {
     /// Reads the persisted expression manifest for `hero`, if present.
     pub(crate) async fn expressions_manifest(
         &self,
-        app: &AppState,
+        app: &Arc<AppState>,
         hero: u64,
     ) -> Option<ExpressionManifest> {
         let players_dir = app.players_dir().to_path_buf();
         let actor_key = hero_actor_key(hero);
-        tokio::task::spawn_blocking(move || load_expression_manifest(&players_dir, &actor_key))
+        let existing =
+            tokio::task::spawn_blocking(move || load_expression_manifest(&players_dir, &actor_key))
+                .await
+                .ok()
+                .flatten();
+        if existing.is_none() {
+            let _ = self.expressions.trigger_for_hero(app, hero).await;
+            let players_dir = app.players_dir().to_path_buf();
+            let actor_key = hero_actor_key(hero);
+            return tokio::task::spawn_blocking(move || {
+                load_expression_manifest(&players_dir, &actor_key)
+            })
             .await
             .ok()
-            .flatten()
+            .flatten();
+        }
+        existing
     }
 
     /// Reads the persisted 3D hero model pipeline status sidecar for `hero_id`, if present.

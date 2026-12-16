@@ -296,6 +296,23 @@ fn model_block(studio: &LookStudioView, free: bool) -> Vec<Block> {
     blocks
 }
 
+const EXPRESSION_SLOT_ORDER: [&str; 14] = [
+    "talking",
+    "joy",
+    "irritation",
+    "fear",
+    "sadness",
+    "surprise",
+    "trust",
+    "pride",
+    "amusement",
+    "attraction",
+    "disgust",
+    "embarrassment",
+    "affection",
+    "jealousy",
+];
+
 fn expression_label(key: &str) -> String {
     let mut chars = key.chars();
     match chars.next() {
@@ -304,24 +321,70 @@ fn expression_label(key: &str) -> String {
     }
 }
 
-fn ready_expression_entries(manifest: &ExpressionManifestView) -> Vec<&ExpressionSetEntryView> {
-    let mut entries: Vec<&ExpressionSetEntryView> = manifest
-        .sets
-        .values()
-        .filter(|entry| entry.status == ExpressionSetStatusView::Ready && !entry.frames.is_empty())
-        .collect();
+fn expression_slot_rank(key: &str) -> (usize, &str) {
+    let rank = EXPRESSION_SLOT_ORDER
+        .iter()
+        .position(|&slot| slot == key)
+        .unwrap_or(EXPRESSION_SLOT_ORDER.len());
+    (rank, key)
+}
+
+fn ordered_expression_entries(manifest: &ExpressionManifestView) -> Vec<&ExpressionSetEntryView> {
+    let mut entries: Vec<&ExpressionSetEntryView> = manifest.sets.values().collect();
     entries.sort_by(|left, right| {
-        (left.key != "talking", left.tier, left.key.as_str()).cmp(&(
-            right.key != "talking",
-            right.tier,
-            right.key.as_str(),
-        ))
+        (expression_slot_rank(&left.key), left.tier)
+            .cmp(&(expression_slot_rank(&right.key), right.tier))
     });
     entries
 }
 
-/// Live progress and ready pose previews for a locked hero's expression & talking pack; empty when
-/// no manifest is present or no sets are scheduled.
+fn ready_expression_entries(manifest: &ExpressionManifestView) -> Vec<&ExpressionSetEntryView> {
+    ordered_expression_entries(manifest)
+        .into_iter()
+        .filter(|entry| entry.status == ExpressionSetStatusView::Ready && !entry.frames.is_empty())
+        .collect()
+}
+
+fn expression_strip_item(entry: &ExpressionSetEntryView) -> StripItem {
+    let name = expression_label(&entry.key);
+    match entry.status {
+        ExpressionSetStatusView::Ready => match entry.frames.first().cloned() {
+            Some(frame) => StripItem {
+                label: name,
+                action: Some(LookTap::View(frame.clone()).action()),
+                picture: Some(frame),
+                selected: false,
+            },
+            None => StripItem {
+                label: format!("{name} · Queued"),
+                action: None,
+                picture: None,
+                selected: false,
+            },
+        },
+        ExpressionSetStatusView::Generating => StripItem {
+            label: format!("{name} · Rendering..."),
+            action: None,
+            picture: None,
+            selected: true,
+        },
+        ExpressionSetStatusView::Pending => StripItem {
+            label: format!("{name} · Queued"),
+            action: None,
+            picture: None,
+            selected: false,
+        },
+        ExpressionSetStatusView::Failed => StripItem {
+            label: format!("{name} · Retry"),
+            action: None,
+            picture: None,
+            selected: false,
+        },
+    }
+}
+
+/// Live progress and full expression grid for a locked hero's expression & talking pack; empty
+/// when no manifest is present or no sets are scheduled.
 fn expressions_block(expressions: Option<&ExpressionManifestView>) -> Vec<Block> {
     let Some(manifest) = expressions else {
         return Vec::new();
@@ -330,7 +393,8 @@ fn expressions_block(expressions: Option<&ExpressionManifestView>) -> Vec<Block>
     if total == 0 {
         return Vec::new();
     }
-    let summary = if manifest.tier1_complete && manifest.tier2_complete {
+    let complete = manifest.tier1_complete && manifest.tier2_complete;
+    let summary = if complete {
         let poses: usize = manifest
             .sets
             .values()
@@ -346,26 +410,25 @@ fn expressions_block(expressions: Option<&ExpressionManifestView>) -> Vec<Block>
     } else {
         format!("Expressions & Talking Pack: {ready}/{total} sets ready (Tier 1 core + talking)")
     };
-    let mut blocks = vec![Block::Paragraph { text: summary }];
-    let items: Vec<StripItem> = ready_expression_entries(manifest)
+    let caption = if complete {
+        "Tap any pose to inspect full screen."
+    } else {
+        "Renders in the background — you can skip ahead anytime while this finishes."
+    };
+    let items: Vec<StripItem> = ordered_expression_entries(manifest)
         .into_iter()
-        .filter_map(|entry| {
-            let frame = entry.frames.first()?.clone();
-            Some(StripItem {
-                label: expression_label(&entry.key),
-                action: Some(LookTap::View(frame.clone()).action()),
-                picture: Some(frame),
-                selected: false,
-            })
-        })
+        .map(expression_strip_item)
         .collect();
-    if !items.is_empty() {
-        blocks.push(Block::Strip {
+    vec![
+        Block::Heading {
+            text: summary,
+            caption: Some(caption.to_owned()),
+        },
+        Block::Strip {
             label: "Expression poses".to_owned(),
             items,
-        });
-    }
-    blocks
+        },
+    ]
 }
 
 /// Why a picture button is off, in a few words: the host decided no picture can be made.

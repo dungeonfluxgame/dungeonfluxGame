@@ -734,6 +734,17 @@
 .ph-strip-art { width: 56px; height: 56px; border: 1px solid #a9c6f088; border-radius: 10px; }
 .ph-strip-on .ph-strip-art { border-color: var(--ui-tone-narrator); box-shadow: 0 0 12px #f1c46aaa; }
 .ph-strip-label { font: 13px/1.2 var(--ui-font); text-align: center; overflow-wrap: anywhere; }
+.ph-strip-item:not([data-action]) { cursor: default; }
+.ph-strip-art:has(.ph-art-initial) { border-style: dashed; opacity: .74; }
+.ph-strip-on .ph-strip-art:has(.ph-art-initial) {
+  border-style: solid;
+  opacity: 1;
+  animation: ph-strip-pulse 1.8s ease-in-out infinite;
+}
+@keyframes ph-strip-pulse {
+  0%, 100% { box-shadow: 0 0 8px #f1c46a66; opacity: .82; }
+  50% { box-shadow: 0 0 14px #f1c46acc; opacity: 1; }
+}
 
 /* Notices: a refused tap, an opportunity attack. */
 .ph-notice {

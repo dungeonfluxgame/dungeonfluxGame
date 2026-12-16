@@ -7,9 +7,10 @@ use df_roleplay_script::{
 };
 use tempfile::TempDir;
 
-const REAL_SCRIPT_FILES: [&str; 6] = [
+const REAL_SCRIPT_FILES: [&str; 7] = [
     "config.lua",
     "director.lua",
+    "expressions.lua",
     "pacing.lua",
     "schedule.lua",
     "staging.lua",
@@ -355,6 +356,55 @@ fn real_assets_roleplay_scripts_load_and_run_all_five_entrypoints() {
     assert_eq!(cast_change.pov_override.as_deref(), Some("dramatic"));
     assert_eq!(cast_change.tempo_hint.as_deref(), Some("tense"));
     assert!(!cast_change.notes.is_empty());
+
+    // 6. Character expression & talking strip schedule (14 slots, 3 cues each, Tier 1 + Tier 2).
+    let expressions = engine.plan_expressions().expect("plan_expressions");
+    assert_eq!(expressions.slots.len(), 14);
+    let tier1_count = expressions
+        .slots
+        .iter()
+        .filter(|slot| slot.tier == 1)
+        .count();
+    let tier2_count = expressions
+        .slots
+        .iter()
+        .filter(|slot| slot.tier == 2)
+        .count();
+    assert_eq!(tier1_count, 6);
+    assert_eq!(tier2_count, 8);
+    for slot in &expressions.slots {
+        assert!(!slot.key.trim().is_empty(), "slot key must be non-empty");
+        assert!(
+            !slot.label.trim().is_empty(),
+            "slot label must be non-empty"
+        );
+        assert!(
+            !slot.fallback_key.trim().is_empty(),
+            "slot fallback_key must be non-empty"
+        );
+        assert_eq!(slot.cues.len(), 3);
+        for cue in &slot.cues {
+            assert!(
+                !cue.trim().is_empty(),
+                "cue for {} must be non-empty",
+                slot.key
+            );
+        }
+    }
+    let disgust = expressions
+        .slots
+        .iter()
+        .find(|slot| slot.key == "disgust")
+        .expect("disgust slot");
+    assert_eq!(disgust.tier, 2);
+    assert_eq!(disgust.fallback_key, "irritation");
+    let embarrassment = expressions
+        .slots
+        .iter()
+        .find(|slot| slot.key == "embarrassment")
+        .expect("embarrassment slot");
+    assert_eq!(embarrassment.tier, 2);
+    assert_eq!(embarrassment.fallback_key, "fear");
 }
 
 #[test]

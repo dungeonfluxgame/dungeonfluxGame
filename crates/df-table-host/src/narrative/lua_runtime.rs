@@ -17,11 +17,11 @@ use std::thread::{self, JoinHandle};
 use serde::Deserialize;
 
 use df_roleplay_script::{
-    DirectorHookInput, DirectorHookKind, DirectorHookOutput, PacingDecision, PacingInput,
-    RoleplayCommand, RoleplayDispatchResult, RoleplayEvent, RoleplayHostSnapshot,
-    RoleplayLuaEngine, RoleplayLuaError, RoleplayLuaStatus, ScheduleDecision, ScheduleInput,
-    StageComposeInput, StageComposeOutput, UiContextInput, UiCustomBlock, UiNodeOverride,
-    UiPatchDocument, UiStyleRule, VisualStrategyDecision, VisualStrategyInput,
+    DirectorHookInput, DirectorHookKind, DirectorHookOutput, ExpressionSchedulePlan,
+    PacingDecision, PacingInput, RoleplayCommand, RoleplayDispatchResult, RoleplayEvent,
+    RoleplayHostSnapshot, RoleplayLuaEngine, RoleplayLuaError, RoleplayLuaStatus, ScheduleDecision,
+    ScheduleInput, StageComposeInput, StageComposeOutput, UiContextInput, UiCustomBlock,
+    UiNodeOverride, UiPatchDocument, UiStyleRule, VisualStrategyDecision, VisualStrategyInput,
 };
 
 use crate::state::AppState;
@@ -296,6 +296,7 @@ enum Command {
         reply: Sender<CallOutcome<RoleplayDispatchResult>>,
     },
     ComposeUi(UiContextInput, Sender<CallOutcome<UiPatchDocument>>),
+    PlanExpressions(Sender<CallOutcome<ExpressionSchedulePlan>>),
 }
 
 struct RoleplayLuaWorker {
@@ -523,6 +524,19 @@ impl RoleplayLuaRuntime {
             .ok()?;
         let outcome = reply_rx.recv().ok()?;
         finish_call(app, "evaluate_cast_schedule", outcome)
+    }
+
+    /// Calls `director.plan_expressions()`, auto-reloading modified scripts first.
+    #[must_use]
+    pub(crate) fn plan_expressions(
+        &self,
+        app: Option<&AppState>,
+    ) -> Option<ExpressionSchedulePlan> {
+        let tx = self.sender()?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(Command::PlanExpressions(reply_tx)).ok()?;
+        let outcome = reply_rx.recv().ok()?;
+        finish_call(app, "plan_expressions", outcome)
     }
 
     /// Calls `director.run_director_hook`, auto-reloading modified scripts first.
@@ -753,6 +767,14 @@ fn handle_command(engine: &mut RoleplayLuaEngine, command: Command) {
         Command::ComposeUi(input, reply) => {
             let reload_event = poll_reload_event(engine);
             let result = engine.compose_ui(&input);
+            let _ = reply.send(CallOutcome {
+                result,
+                reload_event,
+            });
+        }
+        Command::PlanExpressions(reply) => {
+            let reload_event = poll_reload_event(engine);
+            let result = engine.plan_expressions();
             let _ = reply.send(CallOutcome {
                 result,
                 reload_event,

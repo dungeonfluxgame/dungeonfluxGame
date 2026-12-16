@@ -381,3 +381,22 @@ pub struct RoleplayDispatchResult {
     pub commands: Vec<RoleplayCommand>,
     pub logs: Vec<(String, String)>,
 }
+
+/// One scheduled character expression or talking strip slot returned by
+/// `director.plan_expressions()`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExpressionSlotPlan {
+    pub key: String,
+    pub label: String,
+    pub tier: u8,
+    pub cues: [String; 3],
+    pub fallback_key: String,
+}
+
+/// Full 14-slot character expression schedule returned by `director.plan_expressions()`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExpressionSchedulePlan {
+    pub slots: Vec<ExpressionSlotPlan>,
+}

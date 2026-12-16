@@ -872,155 +872,7 @@ mod studio_page {
             HeroModelStage, LockState, LookLock,
         };
 
-        let mut locked = page(None, Vec::new());
-        locked.studio.as_mut().expect("a studio").lock = Some(LookLock {
-            hero: 1,
-            state: LockState::Locked {
-                portrait: Some("portrait-1.png".to_owned()),
-                sheet: None,
-            },
-        });
-        locked.studio.as_mut().expect("a studio").model = Some(HeroModelStage::Generating);
-
-        // When expressions is None, locked_screen stays clean (no expression paragraph or strip).
-        let clean = locked.screen();
-        let clean_paragraphs: Vec<&str> = clean
-            .blocks
-            .iter()
-            .filter_map(|block| match block {
-                Block::Paragraph { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            clean_paragraphs,
-            vec!["Making your hero's 3D figure for battle..."]
-        );
-        assert!(
-            !clean
-                .blocks
-                .iter()
-                .any(|block| matches!(block, Block::Strip { .. }))
-        );
-
-        // In-progress manifest: progress paragraph appears right below model_block, followed by
-        // ready pose previews ordered with "talking" first, then Tier 1, then Tier 2.
-        let mut sets = BTreeMap::new();
-        sets.insert(
-            "joy".to_owned(),
-            ExpressionSetEntryView {
-                key: "joy".to_owned(),
-                tier: 1,
-                status: ExpressionSetStatusView::Ready,
-                frames: vec![
-                    "expressions/hero-1/joy-1.png".to_owned(),
-                    "expressions/hero-1/joy-2.png".to_owned(),
-                    "expressions/hero-1/joy-3.png".to_owned(),
-                ],
-            },
-        );
-        sets.insert(
-            "talking".to_owned(),
-            ExpressionSetEntryView {
-                key: "talking".to_owned(),
-                tier: 1,
-                status: ExpressionSetStatusView::Ready,
-                frames: vec![
-                    "expressions/hero-1/talking-1.png".to_owned(),
-                    "expressions/hero-1/talking-2.png".to_owned(),
-                    "expressions/hero-1/talking-3.png".to_owned(),
-                ],
-            },
-        );
-        sets.insert(
-            "fear".to_owned(),
-            ExpressionSetEntryView {
-                key: "fear".to_owned(),
-                tier: 1,
-                status: ExpressionSetStatusView::Generating,
-                frames: Vec::new(),
-            },
-        );
-        sets.insert(
-            "trust".to_owned(),
-            ExpressionSetEntryView {
-                key: "trust".to_owned(),
-                tier: 2,
-                status: ExpressionSetStatusView::Pending,
-                frames: Vec::new(),
-            },
-        );
-        locked.expressions = Some(ExpressionManifestView {
-            schema_version: 1,
-            actor_key: "hero-1".to_owned(),
-            portrait_revision: "rev123".to_owned(),
-            tier1_complete: false,
-            tier2_complete: false,
-            sets,
-        });
-
-        let in_progress = locked.screen();
-        let paragraphs: Vec<&str> = in_progress
-            .blocks
-            .iter()
-            .filter_map(|block| match block {
-                Block::Paragraph { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            paragraphs,
-            vec![
-                "Making your hero's 3D figure for battle...",
-                "Expressions & Talking Pack: 2/4 sets ready (Tier 1 core + talking)",
-            ]
-        );
-        let strip_items: Vec<(&str, Option<&str>, Option<&str>)> = in_progress
-            .blocks
-            .iter()
-            .find_map(|block| match block {
-                Block::Strip { label, items } if label == "Expression poses" => Some(
-                    items
-                        .iter()
-                        .map(|item| {
-                            (
-                                item.label.as_str(),
-                                item.picture.as_deref(),
-                                item.action.as_deref(),
-                            )
-                        })
-                        .collect(),
-                ),
-                _ => None,
-            })
-            .expect("expression poses strip rendered");
-        assert_eq!(
-            strip_items,
-            vec![
-                (
-                    "Talking",
-                    Some("expressions/hero-1/talking-1.png"),
-                    Some("look:view:expressions/hero-1/talking-1.png"),
-                ),
-                (
-                    "Joy",
-                    Some("expressions/hero-1/joy-1.png"),
-                    Some("look:view:expressions/hero-1/joy-1.png"),
-                ),
-            ]
-        );
-
-        // Tapping a ready expression pose opens it in the full-screen viewer.
-        assert!(locked.apply_local(&LookTap::View(
-            "expressions/hero-1/talking-1.png".to_owned()
-        )));
-        let viewer = locked.screen().viewer.expect("expression pose viewer open");
-        assert_eq!(viewer.item.label, "Talking");
-        assert_eq!(viewer.item.picture, "expressions/hero-1/talking-1.png");
-
-        // Fully complete manifest renders the ready summary with total full-body pose count.
-        let mut full_sets = BTreeMap::new();
-        for (index, key) in [
+        const SLOTS: [&str; 14] = [
             "talking",
             "joy",
             "irritation",
@@ -1035,35 +887,85 @@ mod studio_page {
             "embarrassment",
             "affection",
             "jealousy",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let tier = if index < 6 { 1 } else { 2 };
-            full_sets.insert(
-                key.to_owned(),
-                ExpressionSetEntryView {
-                    key: key.to_owned(),
-                    tier,
-                    status: ExpressionSetStatusView::Ready,
-                    frames: vec![
+        ];
+
+        let make_manifest = |status_of: &dyn Fn(&str) -> ExpressionSetStatusView,
+                             tier1_complete: bool,
+                             tier2_complete: bool| {
+            let mut sets = BTreeMap::new();
+            for (index, key) in SLOTS.into_iter().enumerate() {
+                let tier = if index < 6 { 1 } else { 2 };
+                let status = status_of(key);
+                let frames = if status == ExpressionSetStatusView::Ready {
+                    vec![
                         format!("expressions/hero-1/{key}-1.png"),
                         format!("expressions/hero-1/{key}-2.png"),
                         format!("expressions/hero-1/{key}-3.png"),
-                    ],
-                },
-            );
-        }
-        locked.expressions = Some(ExpressionManifestView {
-            schema_version: 1,
-            actor_key: "hero-1".to_owned(),
-            portrait_revision: "rev123".to_owned(),
-            tier1_complete: true,
-            tier2_complete: true,
-            sets: full_sets,
+                    ]
+                } else {
+                    Vec::new()
+                };
+                sets.insert(
+                    key.to_owned(),
+                    ExpressionSetEntryView {
+                        key: key.to_owned(),
+                        tier,
+                        status,
+                        frames,
+                    },
+                );
+            }
+            ExpressionManifestView {
+                schema_version: 1,
+                actor_key: "hero-1".to_owned(),
+                portrait_revision: "rev123".to_owned(),
+                tier1_complete,
+                tier2_complete,
+                sets,
+            }
+        };
+
+        let find_heading = |blocks: &[Block]| -> Option<(String, Option<String>)> {
+            blocks.iter().find_map(|block| match block {
+                Block::Heading { text, caption } => Some((text.clone(), caption.clone())),
+                _ => None,
+            })
+        };
+        let find_strip = |blocks: &[Block]| -> Vec<(String, Option<String>, Option<String>, bool)> {
+            blocks
+                .iter()
+                .find_map(|block| match block {
+                    Block::Strip { label, items } if label == "Expression poses" => Some(
+                        items
+                            .iter()
+                            .map(|item| {
+                                (
+                                    item.label.clone(),
+                                    item.picture.clone(),
+                                    item.action.clone(),
+                                    item.selected,
+                                )
+                            })
+                            .collect(),
+                    ),
+                    _ => None,
+                })
+                .expect("expression poses strip rendered")
+        };
+
+        let mut locked = page(None, Vec::new());
+        locked.studio.as_mut().expect("a studio").lock = Some(LookLock {
+            hero: 1,
+            state: LockState::Locked {
+                portrait: Some("portrait-1.png".to_owned()),
+                sheet: None,
+            },
         });
-        let done_screen = locked.screen();
-        let done_paragraphs: Vec<&str> = done_screen
+        locked.studio.as_mut().expect("a studio").model = Some(HeroModelStage::Generating);
+
+        // When expressions is None, locked_screen stays clean (no expression heading or strip).
+        let clean = locked.screen();
+        let clean_paragraphs: Vec<&str> = clean
             .blocks
             .iter()
             .filter_map(|block| match block {
@@ -1071,9 +973,143 @@ mod studio_page {
                 _ => None,
             })
             .collect();
+        assert_eq!(
+            clean_paragraphs,
+            vec!["Making your hero's 3D figure for battle..."]
+        );
+        assert!(find_heading(&clean.blocks).is_none());
         assert!(
-            done_paragraphs
-                .contains(&"Expressions & Talking Pack ready (14/14 sets — 42 full-body poses)")
+            !clean
+                .blocks
+                .iter()
+                .any(|block| matches!(block, Block::Strip { .. }))
+        );
+
+        // 0/14 ready: all 14 slots render immediately in canonical order with Rendering/Queued.
+        locked.expressions = Some(make_manifest(
+            &|key| {
+                if key == "talking" {
+                    ExpressionSetStatusView::Generating
+                } else {
+                    ExpressionSetStatusView::Pending
+                }
+            },
+            false,
+            false,
+        ));
+        let zero_ready = locked.screen();
+        assert_eq!(
+            find_heading(&zero_ready.blocks),
+            Some((
+                "Expressions & Talking Pack: 0/14 sets ready (Tier 1 core + talking)".to_owned(),
+                Some(
+                    "Renders in the background — you can skip ahead anytime while this finishes."
+                        .to_owned()
+                ),
+            ))
+        );
+        let zero_items = find_strip(&zero_ready.blocks);
+        assert_eq!(zero_items.len(), 14);
+        assert_eq!(
+            zero_items[0],
+            ("Talking · Rendering...".to_owned(), None, None, true)
+        );
+        assert_eq!(
+            zero_items[1],
+            ("Joy · Queued".to_owned(), None, None, false)
+        );
+        assert_eq!(
+            zero_items[13],
+            ("Jealousy · Queued".to_owned(), None, None, false)
+        );
+
+        // 2/14 ready: ready slots are clickable thumbnails, others show Rendering/Retry/Queued.
+        locked.expressions = Some(make_manifest(
+            &|key| match key {
+                "talking" | "joy" => ExpressionSetStatusView::Ready,
+                "irritation" => ExpressionSetStatusView::Generating,
+                "fear" => ExpressionSetStatusView::Failed,
+                _ => ExpressionSetStatusView::Pending,
+            },
+            false,
+            false,
+        ));
+        let in_progress = locked.screen();
+        assert_eq!(
+            find_heading(&in_progress.blocks),
+            Some((
+                "Expressions & Talking Pack: 2/14 sets ready (Tier 1 core + talking)".to_owned(),
+                Some(
+                    "Renders in the background — you can skip ahead anytime while this finishes."
+                        .to_owned()
+                ),
+            ))
+        );
+        let strip_items = find_strip(&in_progress.blocks);
+        assert_eq!(strip_items.len(), 14);
+        assert_eq!(
+            strip_items[0],
+            (
+                "Talking".to_owned(),
+                Some("expressions/hero-1/talking-1.png".to_owned()),
+                Some("look:view:expressions/hero-1/talking-1.png".to_owned()),
+                false,
+            )
+        );
+        assert_eq!(
+            strip_items[1],
+            (
+                "Joy".to_owned(),
+                Some("expressions/hero-1/joy-1.png".to_owned()),
+                Some("look:view:expressions/hero-1/joy-1.png".to_owned()),
+                false,
+            )
+        );
+        assert_eq!(
+            strip_items[2],
+            ("Irritation · Rendering...".to_owned(), None, None, true)
+        );
+        assert_eq!(
+            strip_items[3],
+            ("Fear · Retry".to_owned(), None, None, false)
+        );
+        assert_eq!(
+            strip_items[4],
+            ("Sadness · Queued".to_owned(), None, None, false)
+        );
+        assert_eq!(
+            strip_items[6],
+            ("Trust · Queued".to_owned(), None, None, false)
+        );
+
+        // Tapping a ready expression pose opens it in the full-screen viewer.
+        assert!(locked.apply_local(&LookTap::View(
+            "expressions/hero-1/talking-1.png".to_owned()
+        )));
+        let viewer = locked.screen().viewer.expect("expression pose viewer open");
+        assert_eq!(viewer.item.label, "Talking");
+        assert_eq!(viewer.item.picture, "expressions/hero-1/talking-1.png");
+
+        // Fully complete manifest renders the ready summary with total full-body pose count.
+        locked.expressions = Some(make_manifest(
+            &|_| ExpressionSetStatusView::Ready,
+            true,
+            true,
+        ));
+        let done_screen = locked.screen();
+        assert_eq!(
+            find_heading(&done_screen.blocks),
+            Some((
+                "Expressions & Talking Pack ready (14/14 sets — 42 full-body poses)".to_owned(),
+                Some("Tap any pose to inspect full screen.".to_owned()),
+            ))
+        );
+        let done_items = find_strip(&done_screen.blocks);
+        assert_eq!(done_items.len(), 14);
+        assert!(
+            done_items
+                .iter()
+                .all(|(_, pic, act, sel)| pic.is_some() && act.is_some() && !sel)
         );
     }
 }

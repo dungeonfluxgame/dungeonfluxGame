@@ -12,10 +12,10 @@ use crate::{
     host_api::{install_rp_api, uninstall_rp_api},
     sandbox::{SandboxedVm, map_lua_error},
     types::{
-        DirectorHookInput, DirectorHookKind, DirectorHookOutput, PacingDecision, PacingInput,
-        RoleplayCommand, RoleplayDispatchResult, RoleplayEvent, RoleplayHostSnapshot,
-        RoleplayLuaError, RoleplayLuaStatus, ScheduleDecision, ScheduleInput, StageComposeInput,
-        StageComposeOutput, VisualStrategyDecision, VisualStrategyInput,
+        DirectorHookInput, DirectorHookKind, DirectorHookOutput, ExpressionSchedulePlan,
+        PacingDecision, PacingInput, RoleplayCommand, RoleplayDispatchResult, RoleplayEvent,
+        RoleplayHostSnapshot, RoleplayLuaError, RoleplayLuaStatus, ScheduleDecision, ScheduleInput,
+        StageComposeInput, StageComposeOutput, VisualStrategyDecision, VisualStrategyInput,
     },
     ui_api::{UiCrudState, install_ui_api, uninstall_ui_api},
     ui_types::{UiContextInput, UiPatchDocument},
@@ -175,6 +175,21 @@ impl RoleplayLuaEngine {
     ) -> Result<ScheduleDecision, RoleplayLuaError> {
         let _ = self.reload_if_changed();
         self.call_unary("evaluate_cast_schedule", input)
+    }
+
+    /// Calls `director.plan_expressions()` after checking for live script edits.
+    pub fn plan_expressions(&mut self) -> Result<ExpressionSchedulePlan, RoleplayLuaError> {
+        let _ = self.reload_if_changed();
+        self.active.vm.reset_budget();
+        let func = self.lookup_director_fn("plan_expressions")?;
+        let lua = self.active.vm.lua();
+        let result = func.call::<Value>(()).map_err(map_lua_error)?;
+        lua.from_value::<ExpressionSchedulePlan>(result)
+            .map_err(|err| {
+                RoleplayLuaError::InvalidOutput(format!(
+                    "director.plan_expressions returned invalid output: {err}"
+                ))
+            })
     }
 
     /// Calls `director.run_director_hook(hook_name, input)` after checking for live script edits.
