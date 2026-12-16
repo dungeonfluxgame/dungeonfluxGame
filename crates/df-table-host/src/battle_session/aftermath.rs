@@ -142,6 +142,9 @@ pub async fn finish_battle(
     };
     let _ =
         crate::playground::apply_scene_changes(app, vec![SceneChange::ClearActiveBattle {}]).await;
+    if app.playground().snapshot().controls.fixture.as_deref() == Some("battle_scene.json") {
+        let _ = crate::playground::go_fixture(app, "painters_day.json").await;
+    }
     if let Some(result) = completed_summary {
         let seat_actors = active_for_spend
             .as_ref()

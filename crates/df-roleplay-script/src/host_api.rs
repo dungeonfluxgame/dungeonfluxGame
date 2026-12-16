@@ -514,7 +514,10 @@ fn read_battle_view_spec(tbl: &Table) -> mlua::Result<BattleViewSpec> {
     let seek_step = tbl
         .get::<Option<i64>>("seek_step")?
         .and_then(|v| u32::try_from(v).ok());
-    let resume_live = tbl.get::<Option<bool>>("resume_live")?.unwrap_or(false);
+    let review_only = tbl.get::<Option<bool>>("review_only")?.unwrap_or(false);
+    let resume_live = tbl
+        .get::<Option<bool>>("resume_live")?
+        .unwrap_or(!review_only && paused != Some(true));
     let round_cap = tbl
         .get::<Option<i64>>("round_cap")?
         .and_then(|v| u32::try_from(v).ok())
@@ -547,6 +550,7 @@ fn read_battle_view_spec(tbl: &Table) -> mlua::Result<BattleViewSpec> {
         paused,
         seek_step,
         resume_live,
+        review_only,
         round_cap,
         transition_style,
         transition_ms,

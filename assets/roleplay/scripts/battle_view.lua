@@ -9,18 +9,20 @@ local util = require("util")
 local M = {}
 
 --- Default 3D battle scene configuration (hot-reloadable with zero Rust recompile).
---- Loads the saved Church battle replay by default while opening dev scene controls so
---- any map, replay, preset, round cap, or combatant change can be applied immediately.
+--- Loads the latest Hollywood R41 Slufter Meadow warband replay by default in clean cinema
+--- presentation (`dev_tools = false`, preserving all `body:not(.dev-panels)` TV HUD rules; press
+--- `D` or pass `dev_tools = true` via Lua/HTTP/MCP whenever raw dev panels are desired) and
+--- resumes live so seated phone controllers immediately claim and command heroes.
 M.defaults = {
-    level = "34eb266d",
-    title = "Church Battle",
-    replay_id = "34eb266d-1797311560805-47",
-    preset = "bandit_captain",
+    level = "74a03f36",
+    title = "Slufter Warband Battle",
+    replay_id = "74a03f36-1797360705498-8",
+    preset = "warband",
     actor_id = "hero_fighter",
-    encounter_id = "playground_church_battle",
+    encounter_id = "playground_slufter_warband",
     fixture = "battle_scene.json",
     tabletop_fixture = "painters_day.json",
-    dev_tools = true,
+    dev_tools = false,
     paused = false,
     transition_style = "fade",
     transition_ms = 600,
@@ -30,6 +32,12 @@ M.defaults = {
 
 --- Friendly arena aliases -> CounterSplat level id, default title, and default saved replay id.
 M.arenas = {
+    slufter = {
+        level = "74a03f36",
+        title = "Slufter Warband Battle",
+        replay_id = "74a03f36-1797360705498-8",
+        preset = "warband",
+    },
     church = {
         level = "34eb266d",
         title = "Church Battle",
@@ -45,12 +53,6 @@ M.arenas = {
     ghost_town = {
         level = "fb3b5ed5",
         title = "Ghost Town Skirmish",
-        replay_id = "latest",
-        preset = "bandit_captain",
-    },
-    slufter = {
-        level = "74a03f36",
-        title = "Slufter Dunes Battle",
         replay_id = "latest",
         preset = "bandit_captain",
     },
@@ -156,6 +158,12 @@ function M.resolve(input)
         round_cap = math.floor(input.round_cap)
     end
 
+    local review_only = input.review_only == true
+    local resume_live = input.resume_live == true
+    if input.resume_live == nil and not review_only and paused ~= true then
+        resume_live = true
+    end
+
     return {
         level = level,
         title = util.non_empty_or(input.title, default_title),
@@ -167,7 +175,8 @@ function M.resolve(input)
         dev_tools = dev_tools,
         paused = paused,
         seek_step = seek_step,
-        resume_live = input.resume_live == true,
+        resume_live = resume_live,
+        review_only = review_only,
         round_cap = round_cap,
         transition_style = normalize_transition_style(input.transition_style),
         transition_ms = transition_ms,

@@ -423,6 +423,35 @@ impl BattleSession {
         guard.test_upstream_url.clone()
     }
 
+    /// Attaches a live view-backed battle session (such as the Playground `battle_scene.json` or
+    /// a Lua `battle_view.spawn` call) so every seated player's phone receives `active_battle`,
+    /// mounts the `df-battle-hand` controller, and passes per-seat hero ownership checks.
+    pub fn attach_view_session(
+        &self,
+        battle: ActiveBattle,
+        upstream_url: String,
+        seat_actors: BTreeMap<u64, String>,
+    ) {
+        let (billed_spend_ids, _) = self.spend_cursor_for_level(&battle.level);
+        let mut guard = self.lock_inner();
+        guard.active = Some(ActiveSession {
+            battle,
+            upstream_url,
+            seat_actors,
+            billed_spend_ids,
+        });
+    }
+
+    /// Detaches an active view-backed battle session so every connected phone returns cleanly to
+    /// tabletop controls. Returns `true` if a session was active.
+    pub fn detach_view_session(&self) -> bool {
+        let mut guard = self.lock_inner();
+        if let Some(handle) = guard.watcher.take() {
+            handle.abort();
+        }
+        guard.active.take().is_some()
+    }
+
     /// Installs an active battle session with `seat_actors` for unit tests.
     #[cfg(test)]
     pub(crate) fn set_test_active(&self, seat_actors: BTreeMap<u64, String>) {

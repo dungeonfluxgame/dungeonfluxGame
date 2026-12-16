@@ -576,13 +576,27 @@ fn real_battle_view_lua_resolves_default_saved_replay_and_emits_spawn_transition
     let default_spec = engine
         .resolve_battle_view(&BattleViewInput::default())
         .expect("resolve default battle view");
-    assert_eq!(default_spec.level, "34eb266d");
+    assert_eq!(default_spec.level, "74a03f36");
     assert_eq!(
         default_spec.replay_id.as_deref(),
-        Some("34eb266d-1797311560805-47")
+        Some("74a03f36-1797360705498-8")
     );
-    assert!(default_spec.dev_tools);
+    assert_eq!(default_spec.preset, "warband");
+    assert!(!default_spec.dev_tools);
+    assert!(default_spec.resume_live);
+    assert!(!default_spec.review_only);
     assert_eq!(default_spec.transition_style, "fade");
+
+    let review_spec = engine
+        .resolve_battle_view(&BattleViewInput {
+            review_only: true,
+            dev_tools: Some(true),
+            ..Default::default()
+        })
+        .expect("resolve review-only battle view");
+    assert!(review_spec.review_only);
+    assert!(!review_spec.resume_live);
+    assert!(review_spec.dev_tools);
 
     let barn_spec = engine
         .resolve_battle_view(&BattleViewInput {
@@ -600,6 +614,7 @@ fn real_battle_view_lua_resolves_default_saved_replay_and_emits_spawn_transition
     assert_eq!(barn_spec.transition_ms, 900);
     assert_eq!(barn_spec.paused, Some(true));
     assert_eq!(barn_spec.seek_step, Some(4));
+    assert!(!barn_spec.resume_live);
 
     // Verify Lua scripts can emit spawn, transition, and configure battle view commands via rp.cmd.
     let temp = TempDir::new().expect("tempdir");

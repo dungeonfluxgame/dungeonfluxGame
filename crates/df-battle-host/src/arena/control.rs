@@ -246,6 +246,7 @@ impl Arena {
     pub async fn resume(&self) -> Result<TimelineView, ArenaError> {
         self.with_timeline(|runtime, timeline| timeline.resume(runtime))
             .await?;
+        self.end_opening(HoldEnd::Step);
         self.set_paused(Some(false));
         self.mark_active_for_ticks();
         self.notify();

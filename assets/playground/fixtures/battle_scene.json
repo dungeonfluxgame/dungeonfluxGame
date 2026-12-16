@@ -1,8 +1,8 @@
 {
   "name": "3D Battle scene",
-  "description": "Live 3D tactical battle scene (Church arena) embedded in the shared TV with tactical combat choices on the phone.",
+  "description": "Live 3D tactical battle scene (Slufter Meadow R41 warband) embedded in the shared TV with live tactical phone controls.",
   "tv": {
-    "place": "Church of the Holy Apostles",
+    "place": "Slufter Meadow",
     "status": {
       "kind": "ok"
     },
@@ -21,24 +21,24 @@
     },
     "elements": [],
     "active_battle": {
-      "level": "34eb266d",
-      "title": "Church Battle",
+      "level": "74a03f36",
+      "title": "Slufter Warband Battle",
       "battle_url": "",
       "actor_id": "hero_fighter",
-      "encounter_id": "playground_church_battle",
-      "replay_id": "34eb266d-1797311560805-47",
-      "preset": "bandit_captain",
-      "dev_tools": true
+      "encounter_id": "playground_slufter_warband",
+      "replay_id": "74a03f36-1797360705498-8",
+      "preset": "warband",
+      "dev_tools": false
     }
   },
   "phone": {
     "hero": "Vesper Quill",
-    "goal": "Hold the nave and break the ambush",
+    "goal": "Break the enemy warband across the sunlit meadow",
     "status": {
       "kind": "ok"
     },
     "narration": [
-      "Steel rings under the stone vaults of the Church of the Holy Apostles. Choose your move on the 3D battlefield."
+      "Steel flashes across the sunlit grass of Slufter Meadow. Command your hero from your phone."
     ],
     "suggested": [
       {

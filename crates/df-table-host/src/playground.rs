@@ -277,7 +277,7 @@ async fn apply_controls(
     if before.fixture != reply.controls.fixture
         && let Some(fixture_name) = reply.controls.fixture.clone()
     {
-        spawn_default_battle_replay_preload(Arc::clone(state), fixture_name);
+        spawn_fixture_battle_controller_sync(Arc::clone(state), fixture_name);
     }
     // The page takes this answer as its controls, as it takes a frame's: the party's heroes carry
     // the same numbers and pictures (a switch of the devices must not draw a bare card).
@@ -285,25 +285,24 @@ async fn apply_controls(
 }
 
 #[cfg(feature = "dev-surfaces")]
-fn spawn_default_battle_replay_preload(state: Arc<AppState>, fixture_name: String) {
+async fn sync_fixture_battle_controller(state: &Arc<AppState>, fixture_name: String) {
+    let Ok(fixture) = read_fixture(state.playground().files(), fixture_name).await else {
+        return;
+    };
+    if let Some(battle) = fixture.tv.active_battle {
+        let _ = crate::battle_session::view_control::activate_battle_view_session(
+            state, &battle, true, false,
+        )
+        .await;
+    } else if state.battle_session().status().active {
+        crate::battle_session::view_control::deactivate_battle_view_session(state).await;
+    }
+}
+
+#[cfg(feature = "dev-surfaces")]
+fn spawn_fixture_battle_controller_sync(state: Arc<AppState>, fixture_name: String) {
     tokio::spawn(async move {
-        let Ok(fixture) = read_fixture(state.playground().files(), fixture_name).await else {
-            return;
-        };
-        let Some(battle) = fixture.tv.active_battle else {
-            return;
-        };
-        if let Some(replay_id) = battle.replay_id.as_deref()
-            && !replay_id.is_empty()
-        {
-            let _ = crate::battle_session::view_control::ensure_saved_replay_loaded(
-                &state,
-                &battle.level,
-                replay_id,
-                false,
-            )
-            .await;
-        }
+        sync_fixture_battle_controller(&state, fixture_name).await;
     });
 }
 
@@ -889,16 +888,43 @@ async fn playground_page(State(state): State<Arc<AppState>>, uri: axum::http::Ur
         }
     }
     if let Some(fixture_name) = state.playground().snapshot().controls.fixture {
-        spawn_default_battle_replay_preload(Arc::clone(&state), fixture_name);
+        sync_fixture_battle_controller(&state, fixture_name).await;
     }
-    files::page(State(state)).await
+    let display_cookie = format!(
+        "{}={}; Path=/; HttpOnly; SameSite=Strict",
+        crate::state::DISPLAY_TOKEN_COOKIE,
+        state.display_token()
+    );
+    let mut response = files::page(State(state)).await;
+    if let Ok(value) = axum::http::HeaderValue::from_str(&display_cookie) {
+        response
+            .headers_mut()
+            .append(axum::http::header::SET_COOKIE, value);
+    }
+    response
+}
+
+#[cfg(feature = "dev-surfaces")]
+async fn dev_tv_page(State(state): State<Arc<AppState>>) -> Response {
+    let display_cookie = format!(
+        "{}={}; Path=/; HttpOnly; SameSite=Strict",
+        crate::state::DISPLAY_TOKEN_COOKIE,
+        state.display_token()
+    );
+    let mut response = files::page(State(state)).await;
+    if let Ok(value) = axum::http::HeaderValue::from_str(&display_cookie) {
+        response
+            .headers_mut()
+            .append(axum::http::header::SET_COOKIE, value);
+    }
+    response
 }
 
 #[cfg(feature = "dev-surfaces")]
 /// Like [`router`], with the `/playground` dev studio page toggled by `dev_playground`.
 pub fn router_with_playground(state: Arc<AppState>, dev_playground: bool) -> Router {
     let routes = Router::new()
-        .route(df_playground::path::TV, get(files::page))
+        .route(df_playground::path::TV, get(dev_tv_page))
         .route(df_playground::path::PLAY, get(files::page))
         .route(path::PLAYGROUND_THEME, get(files::theme))
         .route(path::PLAYGROUND_BOOT, get(files::boot))
