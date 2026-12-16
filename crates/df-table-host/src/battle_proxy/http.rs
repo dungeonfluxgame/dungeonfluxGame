@@ -24,7 +24,8 @@ use super::auth::{
 };
 use super::{
     MAX_UPGRADE_HEAD_BYTES, PROXY_TIMEOUT, append_forwarded_headers, bad_gateway_response,
-    gateway_timeout_response, inactive_battle_response, resolve_upstream_addr,
+    dev_playground_battle_level, gateway_timeout_response, inactive_battle_response,
+    resolve_upstream_addr,
 };
 
 pub(super) const MAX_REQUEST_BODY_BYTES: usize = 256 * 1024;
@@ -219,7 +220,13 @@ pub(super) async fn forward_http(state: &AppState, request: Request, target: Str
         }
     }
 
-    if !state.battle_session().status().active {
+    let session_active = state.battle_session().status().active;
+    let preview_level = if session_active {
+        None
+    } else {
+        dev_playground_battle_level(state)
+    };
+    if !session_active && preview_level.is_none() {
         return inactive_battle_response();
     }
 
@@ -239,11 +246,19 @@ pub(super) async fn forward_http(state: &AppState, request: Request, target: Str
         authorized_seat_hero = resolve_seated_battle_hero(state, &headers).await;
     }
     let seat_grant = if let Some((seat, hero)) = authorized_seat_hero {
-        let Some(grant) =
-            state
-                .battle_session()
-                .mint_seat_grant(seat, &hero, HTTP_SEAT_GRANT_TTL_MS)
-        else {
+        let grant = state
+            .battle_session()
+            .mint_seat_grant(seat, &hero, HTTP_SEAT_GRANT_TTL_MS)
+            .or_else(|| {
+                let level = preview_level.as_deref()?;
+                state.battle_session().mint_seat_grant_for_level(
+                    seat,
+                    &hero,
+                    level,
+                    HTTP_SEAT_GRANT_TTL_MS,
+                )
+            });
+        let Some(grant) = grant else {
             return inactive_battle_response();
         };
         Some(grant)

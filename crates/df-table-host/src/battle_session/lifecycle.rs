@@ -347,8 +347,21 @@ impl BattleSession {
             let guard = self.inner.lock().ok()?;
             guard.active.as_ref()?.battle.level.clone()
         };
+        self.mint_seat_grant_for_level(seat, hero, &level, ttl_ms)
+    }
+
+    /// Mints a signed `x-dungeonflux-battle-seat-grant` token valid for `ttl_ms` milliseconds,
+    /// bound to an explicit battle `level` (used by active sessions and dev Playground battle
+    /// fixture previews).
+    pub fn mint_seat_grant_for_level(
+        &self,
+        seat: u64,
+        hero: &str,
+        level: &str,
+        ttl_ms: u64,
+    ) -> Option<String> {
         let exp_ms = now_epoch_ms().saturating_add(ttl_ms);
-        mint_battle_seat_grant(self.seat_secret.as_str(), seat, hero, &level, exp_ms)
+        mint_battle_seat_grant(self.seat_secret.as_str(), seat, hero, level, exp_ms)
     }
 
     /// Returns the active battle tailored for `seat` (with its assigned hero `actor_id`), if any.

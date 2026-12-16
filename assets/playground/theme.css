@@ -1062,6 +1062,12 @@ body:has(.tv-role) {
   border-radius: 8px;
   box-shadow: var(--studio-bezel-shadow);
 }
+.studio .tv-stage .tv-battle-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
 .studio .studio-stage:not([data-table]) {
   justify-content: safe center;
 }

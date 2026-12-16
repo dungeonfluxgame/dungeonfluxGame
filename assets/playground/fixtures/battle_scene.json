@@ -1,0 +1,101 @@
+{
+  "name": "3D Battle scene",
+  "description": "Live 3D tactical battle scene (Church arena) embedded in the shared TV with tactical combat choices on the phone.",
+  "tv": {
+    "place": "Church of the Holy Apostles",
+    "status": {
+      "kind": "ok"
+    },
+    "caption": null,
+    "backdrop": null,
+    "card": null,
+    "pills": {
+      "logo": "inline"
+    },
+    "party": [],
+    "seats": null,
+    "roleplay": {
+      "title": null,
+      "bubbles": [],
+      "caption": null
+    },
+    "elements": [],
+    "active_battle": {
+      "level": "34eb266d",
+      "title": "Church Battle",
+      "battle_url": "",
+      "actor_id": "hero_fighter",
+      "encounter_id": "playground_church_battle"
+    }
+  },
+  "phone": {
+    "hero": "Vesper Quill",
+    "goal": "Hold the nave and break the ambush",
+    "status": {
+      "kind": "ok"
+    },
+    "narration": [
+      "Steel rings under the stone vaults of the Church of the Holy Apostles. Choose your move on the 3D battlefield."
+    ],
+    "suggested": [
+      {
+        "label": "Strike the nearest foe",
+        "explain": "Melee attack, 5 ft reach"
+      },
+      {
+        "label": "Duck behind pillar",
+        "explain": "Half cover (+2 AC)"
+      },
+      {
+        "label": "Ready a spell",
+        "explain": "Hold action until an enemy advances"
+      }
+    ],
+    "groups": [
+      {
+        "name": "Attack",
+        "choices": [
+          {
+            "label": "Weapon strike"
+          },
+          {
+            "label": "Off-hand attack"
+          }
+        ]
+      },
+      {
+        "name": "Cast",
+        "choices": [
+          {
+            "label": "Ray of Frost"
+          },
+          {
+            "label": "Sacred Flame"
+          }
+        ]
+      },
+      {
+        "name": "Move",
+        "choices": [
+          {
+            "label": "Dash"
+          },
+          {
+            "label": "Disengage"
+          }
+        ]
+      },
+      {
+        "name": "Use",
+        "choices": [
+          {
+            "label": "Healing potion"
+          }
+        ]
+      }
+    ],
+    "unavailable": [],
+    "note": null,
+    "image": null
+  }
+}

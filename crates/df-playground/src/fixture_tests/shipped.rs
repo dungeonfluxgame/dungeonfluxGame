@@ -167,6 +167,17 @@ fn the_shipped_demo_fixtures_exist_and_differ_in_role() {
             .map(|(_, fixture)| fixture.clone())
             .unwrap_or_else(|| panic!("{wanted} is missing"))
     };
-    let (painters, home) = (find("painters_day.json"), find("ui_home.json"));
+    let (painters, home, battle) = (
+        find("painters_day.json"),
+        find("ui_home.json"),
+        find("battle_scene.json"),
+    );
     assert_ne!(painters.name, home.name);
+    let active = battle
+        .tv
+        .active_battle
+        .as_ref()
+        .expect("battle_scene.json must define tv.active_battle");
+    crate::scene_apply::validate_active_battle(active)
+        .expect("battle_scene.json active_battle must be valid");
 }

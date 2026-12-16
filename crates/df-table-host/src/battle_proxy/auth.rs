@@ -539,7 +539,12 @@ pub(super) async fn authorize_battle_ws(
 ) -> Result<(BattleWsAuth, (u64, String), String), Box<Response>> {
     let status = state.battle_session().status();
     if state.has_valid_display_token(headers) {
-        let Some(active_level) = status.battle.as_ref().map(|b| b.level.clone()) else {
+        let Some(active_level) = status
+            .battle
+            .as_ref()
+            .map(|b| b.level.clone())
+            .or_else(|| super::dev_playground_battle_level(state))
+        else {
             return Err(Box::new(inactive_battle_response()));
         };
         let ip = crate::guard::client_ip_for_peer(peer_ip, headers)
@@ -592,18 +597,26 @@ pub(super) async fn authorize_battle_ws(
 
 pub(super) async fn is_battle_ws_still_authorized(state: &AppState, auth: &BattleWsAuth) -> bool {
     let status = state.battle_session().status();
-    let Some(active_level) = status.battle.as_ref().map(|b| b.level.as_str()) else {
+    let active_level = status
+        .battle
+        .as_ref()
+        .map(|b| b.level.clone())
+        .or_else(|| match auth {
+            BattleWsAuth::Display { .. } => super::dev_playground_battle_level(state),
+            BattleWsAuth::Seat { .. } => None,
+        });
+    let Some(active_level) = active_level else {
         return false;
     };
     match auth {
-        BattleWsAuth::Display { level } => active_level == level.as_str(),
+        BattleWsAuth::Display { level } => active_level == *level,
         BattleWsAuth::Seat {
             seat,
             key_hash,
             mapped_hero,
             level,
         } => {
-            if active_level != level.as_str() {
+            if active_level != *level {
                 return false;
             }
             let Ok(mut open) = state.seats().open().await else {

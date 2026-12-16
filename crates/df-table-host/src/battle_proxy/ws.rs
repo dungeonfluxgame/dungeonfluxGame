@@ -145,10 +145,21 @@ pub(super) async fn proxy_grpc_websocket(
     };
     let target = rewrite_target(request.uri().path(), request.uri().query(), false);
 
-    let Some(seat_grant) =
-        state
-            .battle_session()
-            .mint_seat_grant(grant_seat, &grant_role, WS_SEAT_GRANT_TTL_MS)
+    let grant_level = match &ws_auth {
+        super::auth::BattleWsAuth::Display { level }
+        | super::auth::BattleWsAuth::Seat { level, .. } => level.as_str(),
+    };
+    let Some(seat_grant) = state
+        .battle_session()
+        .mint_seat_grant(grant_seat, &grant_role, WS_SEAT_GRANT_TTL_MS)
+        .or_else(|| {
+            state.battle_session().mint_seat_grant_for_level(
+                grant_seat,
+                &grant_role,
+                grant_level,
+                WS_SEAT_GRANT_TTL_MS,
+            )
+        })
     else {
         return inactive_battle_response();
     };

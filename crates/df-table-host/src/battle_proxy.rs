@@ -75,6 +75,39 @@ fn inactive_battle_response() -> Response {
     (StatusCode::CONFLICT, "no active battle session is running").into_response()
 }
 
+/// In dev builds (`dev-surfaces`), returns the battle level id declared by the Playground's
+/// currently selected fixture (e.g. `battle_scene.json`) so the Studio TV preview can embed the
+/// same-origin `/battle` view without launching a tabletop combat session. Always `None` in
+/// production builds and whenever a non-battle fixture is selected.
+#[cfg(feature = "dev-surfaces")]
+pub(super) fn dev_playground_battle_level(state: &AppState) -> Option<String> {
+    let fixture_name = state.playground().snapshot().controls.fixture?;
+    if !fixture_name.ends_with(".json")
+        || fixture_name.starts_with('.')
+        || fixture_name.contains("..")
+        || !fixture_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return None;
+    }
+    let path = state
+        .playground()
+        .files()
+        .assets()
+        .join("fixtures")
+        .join(fixture_name);
+    let text = std::fs::read_to_string(path).ok()?;
+    let fixture = df_playground::fixture::Fixture::parse(&text).ok()?;
+    let battle = fixture.tv.active_battle?;
+    (!battle.level.is_empty()).then_some(battle.level)
+}
+
+#[cfg(not(feature = "dev-surfaces"))]
+pub(super) fn dev_playground_battle_level(_state: &AppState) -> Option<String> {
+    None
+}
+
 fn resolve_upstream_addr(state: &AppState, route: &str) -> Result<String, Response> {
     let upstream_url = state.battle_session().upstream_url();
     let Ok((host, port)) = parse_http_host_port(&upstream_url) else {
