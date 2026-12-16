@@ -416,6 +416,12 @@ pub enum RoleplayCommand {
         lighting_hint: Option<String>,
         note: Option<String>,
     },
+    SpawnBattleView(BattleViewSpec),
+    TransitionBattleView {
+        to: String,
+        spec: BattleViewSpec,
+    },
+    ConfigureBattleView(BattleViewSpec),
     Log {
         level: String,
         message: String,
@@ -740,6 +746,76 @@ impl Default for EncounterRouteOutput {
             level_id: "34eb266d".to_owned(),
             preset: "bandit_captain".to_owned(),
             fallback_brawl_ac: 10,
+        }
+    }
+}
+
+/// Optional overrides passed to `director.resolve_battle_view` (`assets/roleplay/scripts/battle_view.lua`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BattleViewInput {
+    pub arena: Option<String>,
+    pub level: Option<String>,
+    pub title: Option<String>,
+    pub replay_id: Option<String>,
+    pub live_only: bool,
+    pub preset: Option<String>,
+    pub actor_id: Option<String>,
+    pub encounter_id: Option<String>,
+    pub fixture: Option<String>,
+    pub dev_tools: Option<bool>,
+    pub paused: Option<bool>,
+    pub seek_step: Option<u32>,
+    pub resume_live: bool,
+    pub round_cap: Option<u32>,
+    pub transition_style: Option<String>,
+    pub transition_ms: Option<u64>,
+    pub aspect_16_9: Option<bool>,
+    pub resolution: Option<String>,
+}
+
+/// Resolved 3D battle scene view specification returned by `director.resolve_battle_view` and
+/// carried by `rp.cmd.spawn_battle_view` / `transition_battle_view` / `configure_battle_view`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BattleViewSpec {
+    pub level: String,
+    pub title: String,
+    pub replay_id: Option<String>,
+    pub preset: String,
+    pub actor_id: Option<String>,
+    pub encounter_id: Option<String>,
+    pub fixture: String,
+    pub dev_tools: bool,
+    pub paused: Option<bool>,
+    pub seek_step: Option<u32>,
+    pub resume_live: bool,
+    pub round_cap: Option<u32>,
+    pub transition_style: String,
+    pub transition_ms: u64,
+    pub aspect_16_9: Option<bool>,
+    pub resolution: Option<String>,
+}
+
+impl Default for BattleViewSpec {
+    fn default() -> Self {
+        Self {
+            level: "34eb266d".to_owned(),
+            title: "Church Battle".to_owned(),
+            replay_id: Some("34eb266d-1797311560805-47".to_owned()),
+            preset: "bandit_captain".to_owned(),
+            actor_id: Some("hero_fighter".to_owned()),
+            encounter_id: Some("playground_church_battle".to_owned()),
+            fixture: "battle_scene.json".to_owned(),
+            dev_tools: true,
+            paused: None,
+            seek_step: None,
+            resume_live: false,
+            round_cap: None,
+            transition_style: "fade".to_owned(),
+            transition_ms: 600,
+            aspect_16_9: None,
+            resolution: None,
         }
     }
 }

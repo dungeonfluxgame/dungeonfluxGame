@@ -117,4 +117,47 @@ function M.set_paused(paused)
     return push_host_request({ kind = "set_paused", paused = not not paused })
 end
 
+--- Configure the active 3D battle scene in one declarative Lua call: optional map switch,
+--- saved replay load, encounter preset switch, round cap, pause/resume, and combatant edits.
+function M.configure_scene(opts)
+    assert(type(opts) == "table", "configure_scene needs an options table")
+    local applied = {}
+    if type(opts.level) == "string" and opts.level ~= "" then
+        applied.switch_map = M.switch_map(opts.level, opts.preset)
+    elseif type(opts.preset) == "string" and opts.preset ~= "" then
+        applied.preset = M.switch_preset(opts.preset)
+    end
+    if type(opts.replay_id) == "string" and opts.replay_id ~= "" then
+        applied.replay = M.load_replay(opts.replay_id, opts.level)
+    end
+    if type(opts.round_cap) == "number" and opts.round_cap >= 1 then
+        applied.round_cap = M.set_round_cap(opts.round_cap)
+    end
+    if type(opts.remove_ids) == "table" then
+        for _, id in ipairs(opts.remove_ids) do
+            M.remove_combatant(id)
+        end
+    end
+    if type(opts.add_heroes) == "table" then
+        for _, entry in ipairs(opts.add_heroes) do
+            M.add_player(entry)
+        end
+    end
+    if type(opts.add_enemies) == "table" then
+        for _, entry in ipairs(opts.add_enemies) do
+            M.add_enemy(entry)
+        end
+    end
+    if type(opts.paused) == "boolean" then
+        applied.paused = M.set_paused(opts.paused)
+    end
+    return applied
+end
+
+--- Transition the 3D battle arena to a target map/preset or saved replay.
+function M.transition_scene(opts)
+    assert(type(opts) == "table", "transition_scene needs an options table")
+    return M.configure_scene(opts)
+end
+
 return M

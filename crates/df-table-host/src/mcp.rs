@@ -995,7 +995,7 @@ async fn handle_mcp(State(state): State<Arc<AppState>>, body: Bytes) -> Response
         }
         "tools/call" => {
             let id = request.id.unwrap_or(Value::Null);
-            let response = dispatch_tool_call(&state, id, &request.params);
+            let response = dispatch_tool_call(&state, id, &request.params).await;
             Json(response).into_response()
         }
         other => {
@@ -1231,6 +1231,38 @@ fn tool_definitions() -> Value {
                 "required": ["op"],
                 "additionalProperties": true
             }
+        },
+        {
+            "name": "roleplay_lua_battle_view",
+            "description": "Spawn, transition, configure, close, or resolve the 3D battle scene view via hot-reloadable battle_view.lua (defaults to the saved Church battle replay with live scene configuration).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["spawn", "transition", "configure", "close", "resolve"]
+                    },
+                    "to": { "type": "string", "enum": ["battle", "tabletop"] },
+                    "arena": { "type": "string" },
+                    "level": { "type": "string" },
+                    "title": { "type": "string" },
+                    "replay_id": { "type": "string" },
+                    "live_only": { "type": "boolean" },
+                    "preset": { "type": "string" },
+                    "dev_tools": { "type": "boolean" },
+                    "paused": { "type": "boolean" },
+                    "seek_step": { "type": "integer", "minimum": 0 },
+                    "resume_live": { "type": "boolean" },
+                    "round_cap": { "type": "integer", "minimum": 1 },
+                    "transition_style": { "type": "string", "enum": ["cut", "fade", "wipe"] },
+                    "transition_ms": { "type": "integer", "minimum": 0, "maximum": 10000 },
+                    "aspect_16_9": { "type": "boolean" },
+                    "resolution": { "type": "string", "enum": ["720p", "1080p"] },
+                    "fixture": { "type": "string" }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -1355,10 +1387,11 @@ fn is_mutating_tool(name: &str) -> bool {
             | "roleplay_lua_delete"
             | "roleplay_lua_reload"
             | "roleplay_lua_ui_crud"
+            | "roleplay_lua_battle_view"
     )
 }
 
-fn dispatch_tool_call(state: &AppState, id: Value, params: &Value) -> JsonRpcResponse {
+async fn dispatch_tool_call(state: &Arc<AppState>, id: Value, params: &Value) -> JsonRpcResponse {
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         return JsonRpcResponse::err(id, -32602, "invalid params: missing tool 'name'");
     };
@@ -1367,7 +1400,7 @@ fn dispatch_tool_call(state: &AppState, id: Value, params: &Value) -> JsonRpcRes
         .cloned()
         .unwrap_or_else(|| json!({}));
 
-    let response = execute_tool_call(state, id, name, arguments);
+    let response = execute_tool_call(state, id, name, arguments).await;
     if is_mutating_tool(name) {
         let mut ok = response.error.is_none()
             && response
@@ -1389,7 +1422,12 @@ fn dispatch_tool_call(state: &AppState, id: Value, params: &Value) -> JsonRpcRes
     response
 }
 
-fn execute_tool_call(state: &AppState, id: Value, name: &str, arguments: Value) -> JsonRpcResponse {
+async fn execute_tool_call(
+    state: &Arc<AppState>,
+    id: Value,
+    name: &str,
+    arguments: Value,
+) -> JsonRpcResponse {
     match name {
         "toggle_list" => {
             let args: ToggleListArgs = match serde_json::from_value(arguments) {
@@ -1710,6 +1748,36 @@ fn execute_tool_call(state: &AppState, id: Value, name: &str, arguments: Value) 
                 };
             let doc = state.narrative().lua_runtime().apply_ui_crud(op);
             JsonRpcResponse::ok(id, tool_ok(json!(doc)))
+        }
+        "roleplay_lua_battle_view" => {
+            #[derive(Deserialize)]
+            struct BattleViewToolArgs {
+                action: String,
+                #[serde(default)]
+                to: Option<String>,
+                #[serde(flatten)]
+                input: df_roleplay_script::BattleViewInput,
+            }
+            let args: BattleViewToolArgs = match serde_json::from_value(arguments) {
+                Ok(args) => args,
+                Err(error) => {
+                    return JsonRpcResponse::ok(
+                        id,
+                        tool_error("invalid_argument", error.to_string()),
+                    );
+                }
+            };
+            match crate::battle_session::view_control::apply_battle_view_action(
+                state,
+                &args.action,
+                args.to.as_deref(),
+                args.input,
+            )
+            .await
+            {
+                Ok(result) => JsonRpcResponse::ok(id, tool_ok(result)),
+                Err(message) => JsonRpcResponse::ok(id, tool_error("battle_view_failed", message)),
+            }
         }
         other => JsonRpcResponse::err(id, -32602, format!("unknown tool: {other}")),
     }

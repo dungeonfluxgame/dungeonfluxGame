@@ -8,7 +8,9 @@ use std::{
 
 use mlua::{Lua, LuaSerdeExt, SerializeOptions, Table, Value};
 
-use crate::types::{RoleplayActorView, RoleplayCommand, RoleplayHostSnapshot, RoleplayLuaError};
+use crate::types::{
+    BattleViewSpec, RoleplayActorView, RoleplayCommand, RoleplayHostSnapshot, RoleplayLuaError,
+};
 
 /// Maximum number of host commands a single Lua event dispatch may enqueue.
 pub(crate) const MAX_COMMANDS_PER_DISPATCH: usize = 128;
@@ -439,9 +441,118 @@ fn install_command_api(
             .map_err(|err| sandbox_err("rp.cmd.cue_tempo", err))?;
     }
 
+    {
+        let cmds = Arc::clone(&commands);
+        let f = lua
+            .create_function(move |_, tbl: Table| {
+                let spec = read_battle_view_spec(&tbl)?;
+                push_command(&cmds, RoleplayCommand::SpawnBattleView(spec))
+            })
+            .map_err(|err| sandbox_err("rp.cmd.spawn_battle_view", err))?;
+        cmd.set("spawn_battle_view", f)
+            .map_err(|err| sandbox_err("rp.cmd.spawn_battle_view", err))?;
+    }
+
+    {
+        let cmds = Arc::clone(&commands);
+        let f = lua
+            .create_function(move |_, tbl: Table| {
+                let to = match optional_string(&tbl, "to", 32)?
+                    .as_deref()
+                    .map(str::to_ascii_lowercase)
+                    .as_deref()
+                {
+                    Some("tabletop") => "tabletop".to_owned(),
+                    _ => "battle".to_owned(),
+                };
+                let spec = read_battle_view_spec(&tbl)?;
+                push_command(&cmds, RoleplayCommand::TransitionBattleView { to, spec })
+            })
+            .map_err(|err| sandbox_err("rp.cmd.transition_battle_view", err))?;
+        cmd.set("transition_battle_view", f)
+            .map_err(|err| sandbox_err("rp.cmd.transition_battle_view", err))?;
+    }
+
+    {
+        let cmds = Arc::clone(&commands);
+        let f = lua
+            .create_function(move |_, tbl: Table| {
+                let spec = read_battle_view_spec(&tbl)?;
+                push_command(&cmds, RoleplayCommand::ConfigureBattleView(spec))
+            })
+            .map_err(|err| sandbox_err("rp.cmd.configure_battle_view", err))?;
+        cmd.set("configure_battle_view", f)
+            .map_err(|err| sandbox_err("rp.cmd.configure_battle_view", err))?;
+    }
+
     rp.set("cmd", cmd)
         .map_err(|err| sandbox_err("rp.cmd", err))?;
     Ok(())
+}
+
+fn read_battle_view_spec(tbl: &Table) -> mlua::Result<BattleViewSpec> {
+    let defaults = BattleViewSpec::default();
+    let level = optional_string(tbl, "level", MAX_STRING_FIELD_BYTES)?.unwrap_or(defaults.level);
+    let title = optional_string(tbl, "title", MAX_STRING_FIELD_BYTES)?.unwrap_or(defaults.title);
+    let replay_id = match tbl.get::<Value>("replay_id")? {
+        Value::Nil | Value::Boolean(false) => None,
+        Value::String(s) => {
+            let trimmed = s.to_str()?.trim().to_owned();
+            (!trimmed.is_empty()).then(|| truncate_utf8(&trimmed, MAX_STRING_FIELD_BYTES))
+        }
+        _ => defaults.replay_id,
+    };
+    let preset = optional_string(tbl, "preset", MAX_STRING_FIELD_BYTES)?.unwrap_or(defaults.preset);
+    let actor_id = optional_string(tbl, "actor_id", MAX_STRING_FIELD_BYTES)?;
+    let encounter_id = optional_string(tbl, "encounter_id", MAX_STRING_FIELD_BYTES)?;
+    let fixture =
+        optional_string(tbl, "fixture", MAX_STRING_FIELD_BYTES)?.unwrap_or(defaults.fixture);
+    let dev_tools = tbl
+        .get::<Option<bool>>("dev_tools")?
+        .unwrap_or(defaults.dev_tools);
+    let paused = tbl.get::<Option<bool>>("paused")?;
+    let seek_step = tbl
+        .get::<Option<i64>>("seek_step")?
+        .and_then(|v| u32::try_from(v).ok());
+    let resume_live = tbl.get::<Option<bool>>("resume_live")?.unwrap_or(false);
+    let round_cap = tbl
+        .get::<Option<i64>>("round_cap")?
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|v| *v >= 1);
+    let transition_style = match optional_string(tbl, "transition_style", 16)?
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("cut") => "cut".to_owned(),
+        Some("wipe") => "wipe".to_owned(),
+        _ => "fade".to_owned(),
+    };
+    let transition_ms = tbl
+        .get::<Option<i64>>("transition_ms")?
+        .and_then(|v| u64::try_from(v.clamp(0, 10_000)).ok())
+        .unwrap_or(defaults.transition_ms);
+    let aspect_16_9 = tbl.get::<Option<bool>>("aspect_16_9")?;
+    let resolution = optional_string(tbl, "resolution", 16)?;
+
+    Ok(BattleViewSpec {
+        level,
+        title,
+        replay_id,
+        preset,
+        actor_id,
+        encounter_id,
+        fixture,
+        dev_tools,
+        paused,
+        seek_step,
+        resume_live,
+        round_cap,
+        transition_style,
+        transition_ms,
+        aspect_16_9,
+        resolution,
+    })
 }
 
 fn find_actor<'a>(

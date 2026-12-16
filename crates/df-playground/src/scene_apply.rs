@@ -541,6 +541,36 @@ pub(crate) fn validate_active_battle(battle: &ActiveBattle) -> Result<(), SceneE
             return Err(SceneError::InvalidRollId(actor.to_owned()));
         }
     }
+    if let Some(replay) = battle.replay_id.as_deref()
+        && !replay.is_empty()
+    {
+        const MAX_REPLAY_IDENTIFIER_LEN: usize = 96;
+        if replay.len() > MAX_REPLAY_IDENTIFIER_LEN {
+            return Err(SceneError::TooLong {
+                what: "the battle replay",
+                limit: MAX_REPLAY_IDENTIFIER_LEN,
+            });
+        }
+        if !replay
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(SceneError::InvalidRollId(replay.to_owned()));
+        }
+    }
+    if let Some(preset) = battle.preset.as_deref()
+        && !preset.is_empty()
+    {
+        if preset.len() > MAX_BATTLE_IDENTIFIER_LEN {
+            return Err(SceneError::TooLong {
+                what: "the battle preset",
+                limit: MAX_BATTLE_IDENTIFIER_LEN,
+            });
+        }
+        if !is_safe_battle_identifier(preset) {
+            return Err(SceneError::InvalidRollId(preset.to_owned()));
+        }
+    }
     if !is_safe_battle_origin(&battle.battle_url) {
         return Err(SceneError::InvalidRollId(battle.battle_url.clone()));
     }
@@ -553,13 +583,21 @@ pub(crate) fn validate_active_battle(battle: &ActiveBattle) -> Result<(), SceneE
 pub(crate) fn safe_battle_tv_iframe_src(battle: &ActiveBattle) -> Option<String> {
     validate_active_battle(battle).ok()?;
     let base = battle.battle_url.trim_end_matches('/');
+    let mut query = format!("level={}", battle.level);
+    if let Some(replay) = battle.replay_id.as_deref()
+        && !replay.is_empty()
+    {
+        query.push_str("&replay=");
+        query.push_str(replay);
+    }
+    if battle.dev_tools {
+        query.push_str("&dev=1");
+    }
+    query.push_str("&embedded=1");
     if base.is_empty() {
-        Some(crate::path::scoped_path(&format!(
-            "/battle?level={}&embedded=1",
-            battle.level
-        )))
+        Some(crate::path::scoped_path(&format!("/battle?{query}")))
     } else {
-        Some(format!("{base}/?level={}&embedded=1", battle.level))
+        Some(format!("{base}/?{query}"))
     }
 }
 
@@ -646,6 +684,7 @@ mod active_battle_and_scene_security_tests {
             battle_url: battle_url.to_owned(),
             actor_id: actor_id.map(ToOwned::to_owned),
             encounter_id: None,
+            ..ActiveBattle::default()
         }
     }
 

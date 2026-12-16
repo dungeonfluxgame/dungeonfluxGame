@@ -311,6 +311,7 @@ fn all_set() -> SceneOverlay {
             battle_url: "http://127.0.0.1:7892".to_owned(),
             actor_id: None,
             encounter_id: Some("enc_gate_dusk_tide".to_owned()),
+            ..ActiveBattle::default()
         }),
         storyboard: Edit::Set(crate::scene::StoryboardBoard {
             mode: crate::scene::VisualDisplayMode::CollagePip,

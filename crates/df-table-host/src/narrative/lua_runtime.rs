@@ -18,16 +18,16 @@ use std::thread::{self, JoinHandle};
 use serde::Deserialize;
 
 use df_roleplay_script::{
-    DialogueRoutingDecision, DialogueRoutingInput, DirectorHookInput, DirectorHookKind,
-    DirectorHookOutput, EncounterRouteInput, EncounterRouteOutput, ExpressionSchedulePlan,
-    JournalPolicyOutput, LuaScriptDocument, LuaScriptMutationResult, LuaScriptSummary,
-    PacingDecision, PacingInput, PresentationTimingPolicy, PromptPolicyInput, PromptPolicyOutput,
-    RoleplayCommand, RoleplayDispatchResult, RoleplayEvent, RoleplayHostSnapshot,
-    RoleplayLuaEngine, RoleplayLuaError, RoleplayLuaStatus, ScheduleDecision, ScheduleInput,
-    SocialVoicePolicyInput, SocialVoicePolicyOutput, StageComposeInput, StageComposeOutput,
-    TurnPolicyInput, TurnPolicyOutput, UiContextInput, UiCustomBlock, UiNodeOverride,
-    UiPatchDocument, UiStyleRule, VisualStrategyDecision, VisualStrategyInput,
-    WorldClockPolicyInput, WorldClockPolicyOutput,
+    BattleViewInput, BattleViewSpec, DialogueRoutingDecision, DialogueRoutingInput,
+    DirectorHookInput, DirectorHookKind, DirectorHookOutput, EncounterRouteInput,
+    EncounterRouteOutput, ExpressionSchedulePlan, JournalPolicyOutput, LuaScriptDocument,
+    LuaScriptMutationResult, LuaScriptSummary, PacingDecision, PacingInput,
+    PresentationTimingPolicy, PromptPolicyInput, PromptPolicyOutput, RoleplayCommand,
+    RoleplayDispatchResult, RoleplayEvent, RoleplayHostSnapshot, RoleplayLuaEngine,
+    RoleplayLuaError, RoleplayLuaStatus, ScheduleDecision, ScheduleInput, SocialVoicePolicyInput,
+    SocialVoicePolicyOutput, StageComposeInput, StageComposeOutput, TurnPolicyInput,
+    TurnPolicyOutput, UiContextInput, UiCustomBlock, UiNodeOverride, UiPatchDocument, UiStyleRule,
+    VisualStrategyDecision, VisualStrategyInput, WorldClockPolicyInput, WorldClockPolicyOutput,
 };
 
 use crate::state::AppState;
@@ -324,6 +324,7 @@ enum Command {
         EncounterRouteInput,
         Sender<CallOutcome<EncounterRouteOutput>>,
     ),
+    ResolveBattleView(BattleViewInput, Sender<CallOutcome<BattleViewSpec>>),
     ListScripts(Sender<Result<Vec<LuaScriptSummary>, RoleplayLuaError>>),
     ReadScript(String, Sender<Result<LuaScriptDocument, RoleplayLuaError>>),
     WriteScriptAndReload {
@@ -685,6 +686,15 @@ impl RoleplayLuaRuntime {
     ) -> Option<EncounterRouteOutput> {
         self.call(None, "resolve_encounter_route", |reply| {
             Command::ResolveEncounterRoute(input.clone(), reply)
+        })
+    }
+
+    /// Evaluates `director.resolve_battle_view`, returning `None` gracefully when Lua is
+    /// disabled or errors.
+    #[must_use]
+    pub(crate) fn resolve_battle_view(&self, input: &BattleViewInput) -> Option<BattleViewSpec> {
+        self.call(None, "resolve_battle_view", |reply| {
+            Command::ResolveBattleView(input.clone(), reply)
         })
     }
 
@@ -1165,6 +1175,9 @@ fn handle_command(engine: &mut RoleplayLuaEngine, command: Command) {
         }
         Command::ResolveEncounterRoute(input, reply) => {
             reply_with_reload(engine, reply, |e| e.resolve_encounter_route(&input));
+        }
+        Command::ResolveBattleView(input, reply) => {
+            reply_with_reload(engine, reply, |e| e.resolve_battle_view(&input));
         }
         Command::ListScripts(reply) => {
             let _ = reply.send(engine.list_scripts());

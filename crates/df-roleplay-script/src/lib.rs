@@ -20,15 +20,16 @@ mod tests;
 
 pub use engine::RoleplayLuaEngine;
 pub use types::{
-    DialogueRoutingDecision, DialogueRoutingInput, DirectorHookInput, DirectorHookKind,
-    DirectorHookOutput, EncounterRouteInput, EncounterRouteOutput, ExpressionSchedulePlan,
-    ExpressionSlotPlan, JournalPolicyOutput, LuaScriptDocument, LuaScriptMutationResult,
-    LuaScriptSummary, PacingDecision, PacingInput, PresentationTimingPolicy, PromptPolicyInput,
-    PromptPolicyOutput, RoleplayActorView, RoleplayClockView, RoleplayCommand,
-    RoleplayDispatchResult, RoleplayEvent, RoleplayHostSnapshot, RoleplayLocationView,
-    RoleplayLuaError, RoleplayLuaStatus, ScheduleActorInput, ScheduleDecision, ScheduleInput,
-    ScheduleLocationInput, SocialVoicePolicyInput, SocialVoicePolicyOutput, StageActorInput,
-    StageComposeInput, StageComposeOutput, StageFigureOutput, TurnPolicyInput, TurnPolicyOutput,
+    BattleViewInput, BattleViewSpec, DialogueRoutingDecision, DialogueRoutingInput,
+    DirectorHookInput, DirectorHookKind, DirectorHookOutput, EncounterRouteInput,
+    EncounterRouteOutput, ExpressionSchedulePlan, ExpressionSlotPlan, JournalPolicyOutput,
+    LuaScriptDocument, LuaScriptMutationResult, LuaScriptSummary, PacingDecision, PacingInput,
+    PresentationTimingPolicy, PromptPolicyInput, PromptPolicyOutput, RoleplayActorView,
+    RoleplayClockView, RoleplayCommand, RoleplayDispatchResult, RoleplayEvent,
+    RoleplayHostSnapshot, RoleplayLocationView, RoleplayLuaError, RoleplayLuaStatus,
+    ScheduleActorInput, ScheduleDecision, ScheduleInput, ScheduleLocationInput,
+    SocialVoicePolicyInput, SocialVoicePolicyOutput, StageActorInput, StageComposeInput,
+    StageComposeOutput, StageFigureOutput, TurnPolicyInput, TurnPolicyOutput,
     VisualStrategyDecision, VisualStrategyInput, WorldClockPolicyInput, WorldClockPolicyOutput,
 };
 pub use ui_types::{

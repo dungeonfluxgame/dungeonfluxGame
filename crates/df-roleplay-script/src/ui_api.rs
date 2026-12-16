@@ -216,12 +216,8 @@ fn install_create_fns(
                     MAX_CSS_VALUE_BYTES,
                 )?;
                 if declarations.is_empty() {
-                    declarations = optional_string_map(
-                        &tbl,
-                        "styles",
-                        MAX_MAP_ENTRIES,
-                        MAX_CSS_VALUE_BYTES,
-                    )?;
+                    declarations =
+                        optional_string_map(&tbl, "styles", MAX_MAP_ENTRIES, MAX_CSS_VALUE_BYTES)?;
                 }
                 let rule = UiStyleRule {
                     id: id.clone(),

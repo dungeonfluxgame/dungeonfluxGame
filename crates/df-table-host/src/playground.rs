@@ -273,9 +273,47 @@ async fn apply_controls(
     if settings::is_remembered_change(&before, &reply.controls) {
         settings::save(state).await?;
     }
+    #[cfg(feature = "dev-surfaces")]
+    if before.fixture != reply.controls.fixture
+        && let Some(fixture_name) = reply.controls.fixture.clone()
+    {
+        spawn_default_battle_replay_preload(Arc::clone(state), fixture_name);
+    }
     // The page takes this answer as its controls, as it takes a frame's: the party's heroes carry
     // the same numbers and pictures (a switch of the devices must not draw a bare card).
     Ok(state.party_with_sheets(reply).await)
+}
+
+#[cfg(feature = "dev-surfaces")]
+fn spawn_default_battle_replay_preload(state: Arc<AppState>, fixture_name: String) {
+    tokio::spawn(async move {
+        let Ok(fixture) = read_fixture(state.playground().files(), fixture_name).await else {
+            return;
+        };
+        let Some(battle) = fixture.tv.active_battle else {
+            return;
+        };
+        if let Some(replay_id) = battle.replay_id.as_deref()
+            && !replay_id.is_empty()
+        {
+            let _ = crate::battle_session::view_control::ensure_saved_replay_loaded(
+                &state,
+                &battle.level,
+                replay_id,
+                false,
+            )
+            .await;
+        }
+    });
+}
+
+/// Applies a batch of playground control changes on behalf of internal host services (such as
+/// Lua battle-view transitions).
+pub(crate) async fn apply_controls_internal(
+    state: &Arc<AppState>,
+    changes: Vec<ControlsChange>,
+) -> Result<ControlsReply, PlaygroundChangeError> {
+    apply_controls(state, &ChangeOrigin::default(), changes).await
 }
 
 /// Shows the fixture `name` for the host itself (the TV lobby's clean screen) through the one
@@ -849,6 +887,9 @@ async fn playground_page(State(state): State<Arc<AppState>>, uri: axum::http::Ur
                 }
             }
         }
+    }
+    if let Some(fixture_name) = state.playground().snapshot().controls.fixture {
+        spawn_default_battle_replay_preload(Arc::clone(&state), fixture_name);
     }
     files::page(State(state)).await
 }

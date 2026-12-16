@@ -457,6 +457,7 @@ impl BattleSession {
                 battle_url: String::new(),
                 actor_id: None,
                 encounter_id: None,
+                ..ActiveBattle::default()
             },
             upstream_url,
             seat_actors,

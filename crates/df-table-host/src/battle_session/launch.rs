@@ -296,6 +296,8 @@ async fn launch_battle_with_plan(
         battle_url: String::new(),
         actor_id: None,
         encounter_id: request.encounter_id.clone(),
+        preset: request.preset.clone(),
+        ..ActiveBattle::default()
     };
 
     crate::playground::apply_scene_changes(

@@ -45,6 +45,37 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
+/// Dev-only routes mounted strictly on the loopback developer listener so `df-battlefield`'s
+/// `?dev=1` scene-configuration panel (replay load, timeline seek/resume, pause, step, reset,
+/// audio-mix, finisher, config, control) works same-origin inside `/playground`.
+#[cfg(feature = "dev-surfaces")]
+pub(crate) fn dev_control_router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/dev/battle/replays/load", any(proxy_dev_battle_control))
+        .route("/dev/battle/timeline/seek", any(proxy_dev_battle_control))
+        .route("/dev/battle/timeline/resume", any(proxy_dev_battle_control))
+        .route("/dev/battle/pause", any(proxy_dev_battle_control))
+        .route("/dev/battle/step", any(proxy_dev_battle_control))
+        .route("/dev/battle/reset", any(proxy_dev_battle_control))
+        .route("/dev/battle/finisher", any(proxy_dev_battle_control))
+        .route(
+            "/dev/battle/audio-mix/{level}",
+            any(proxy_dev_battle_control),
+        )
+        .route("/dev/battle/config", any(proxy_dev_battle_control))
+        .route("/dev/battle/control", any(proxy_dev_battle_control))
+        .with_state(state)
+}
+
+#[cfg(feature = "dev-surfaces")]
+async fn proxy_dev_battle_control(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+) -> Response {
+    let target = rewrite_target(request.uri().path(), request.uri().query(), false);
+    http::forward_dev_control_http(&state, request, target).await
+}
+
 async fn proxy_battle_root(State(state): State<Arc<AppState>>, request: Request) -> Response {
     let target = rewrite_target(request.uri().path(), request.uri().query(), true);
     http::forward_http(&state, request, target).await
@@ -81,7 +112,13 @@ fn inactive_battle_response() -> Response {
 /// production builds and whenever a non-battle fixture is selected.
 #[cfg(feature = "dev-surfaces")]
 pub(super) fn dev_playground_battle_level(state: &AppState) -> Option<String> {
-    let fixture_name = state.playground().snapshot().controls.fixture?;
+    let snapshot = state.playground().snapshot();
+    if let Some(battle) = snapshot.scene.active_battle.set_value()
+        && !battle.level.is_empty()
+    {
+        return Some(battle.level.clone());
+    }
+    let fixture_name = snapshot.controls.fixture?;
     if !fixture_name.ends_with(".json")
         || fixture_name.starts_with('.')
         || fixture_name.contains("..")

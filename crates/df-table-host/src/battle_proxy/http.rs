@@ -130,6 +130,105 @@ async fn write_http_request(
     Ok(())
 }
 
+/// Forwards loopback developer battle-scene configuration routes (`/dev/battle/replays/load`,
+/// `/dev/battle/timeline/*`, `/dev/battle/pause`, `/dev/battle/step`, `/dev/battle/reset`,
+/// `/dev/battle/config`, `/dev/battle/control`, `/dev/battle/finisher`, `/dev/battle/audio-mix/*`)
+/// to `df-battle` when an active battle session or Playground battle preview is open.
+#[cfg(feature = "dev-surfaces")]
+pub(super) async fn forward_dev_control_http(
+    state: &AppState,
+    request: Request,
+    target: String,
+) -> Response {
+    let addr = match resolve_upstream_addr(state, "dev_control") {
+        Ok(addr) => addr,
+        Err(response) => return response,
+    };
+    let method = request.method().clone();
+    if !matches!(method, Method::GET | Method::POST | Method::HEAD) {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    if has_dot_dot_segment(&target) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let session_active = state.battle_session().status().active;
+    let preview_level = if session_active {
+        None
+    } else {
+        dev_playground_battle_level(state)
+    };
+    if !session_active && preview_level.is_none() {
+        return inactive_battle_response();
+    }
+    let mut headers = request.headers().clone();
+    headers.remove(BATTLE_SEAT_GRANT_HEADER);
+    let body_bytes = match to_bytes(request.into_body(), MAX_REQUEST_BODY_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+    };
+    let seat_grant = state
+        .battle_session()
+        .mint_seat_grant(1, BATTLE_ROLE_HOST, HTTP_SEAT_GRANT_TTL_MS)
+        .or_else(|| {
+            let level = preview_level.as_deref()?;
+            state.battle_session().mint_seat_grant_for_level(
+                1,
+                BATTLE_ROLE_HOST,
+                level,
+                HTTP_SEAT_GRANT_TTL_MS,
+            )
+        });
+    let head = build_upstream_http_head(
+        &method,
+        &target,
+        &addr,
+        body_bytes.len(),
+        &headers,
+        seat_grant.as_deref(),
+    );
+    let exchange = async {
+        let mut stream = TcpStream::connect(&addr)
+            .await
+            .map_err(|error| format!("df-battle unreachable at {addr}: {error}"))?;
+        let _ = stream.set_nodelay(true);
+        write_http_request(&mut stream, &head, &body_bytes)
+            .await
+            .map_err(|error| error.to_string())?;
+        let (status, resp_headers, leftover) = read_response_head(&mut stream).await?;
+        Ok::<_, String>((stream, status, resp_headers, leftover))
+    };
+    match tokio::time::timeout(PROXY_TIMEOUT, exchange).await {
+        Ok(Ok((mut stream, status, resp_headers, mut body))) => {
+            let mut buf = [0_u8; 8192];
+            while body.len() < MAX_CHUNKED_RESPONSE_BYTES {
+                match stream.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => body.extend_from_slice(&buf[..n]),
+                }
+            }
+            let mut builder = Response::builder().status(status);
+            for (name, value) in &resp_headers {
+                if !matches!(
+                    *name,
+                    header::TRANSFER_ENCODING | header::CONTENT_LENGTH | header::CONNECTION
+                ) {
+                    builder = builder.header(name, value);
+                }
+            }
+            builder
+                .body(Body::from(body))
+                .unwrap_or_else(|_| bad_gateway_response())
+        }
+        Ok(Err(detail)) => {
+            state.record_line(format!(
+                "BATTLE proxy_error route=dev_control addr={addr} detail={detail}"
+            ));
+            bad_gateway_response()
+        }
+        Err(_) => gateway_timeout_response(),
+    }
+}
+
 pub(super) async fn forward_http(state: &AppState, request: Request, target: String) -> Response {
     let addr = match resolve_upstream_addr(state, "http") {
         Ok(addr) => addr,

@@ -426,7 +426,7 @@ pub struct SeatStrip {
 /// An active 3D tactical battle launched from the tabletop story: the shared screen embeds the
 /// `df-battlefield` view at `{battle_url}/?level={level}&embedded=1` and each player's phone
 /// embeds `df-battle-hand` at `{battle_url}/hand?level={level}&actor={actor_id}&embedded=1`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActiveBattle {
     /// Battle level preset id (e.g. `bell_before_dusk_gate`).
@@ -441,4 +441,13 @@ pub struct ActiveBattle {
     /// Story encounter id that triggered this battle (e.g. `enc_gate_dusk_tide`).
     #[serde(default)]
     pub encounter_id: Option<String>,
+    /// Optional saved replay id loaded by default (`"latest"` or an exact replay id).
+    #[serde(default)]
+    pub replay_id: Option<String>,
+    /// Optional encounter preset ready for live reconfiguration (e.g. `"bandit_captain"`).
+    #[serde(default)]
+    pub preset: Option<String>,
+    /// When true, opens the embedded battlefield with `?dev=1` scene-configuration panels visible.
+    #[serde(default)]
+    pub dev_tools: bool,
 }

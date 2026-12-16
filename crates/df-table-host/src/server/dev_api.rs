@@ -170,6 +170,7 @@ const ROLEPLAY_LUA_UI_PATH: &str = "/dev/roleplay/lua/ui";
 const ROLEPLAY_LUA_UI_CRUD_PATH: &str = "/dev/roleplay/lua/ui/crud";
 const ROLEPLAY_LUA_SCRIPTS_PATH: &str = "/dev/roleplay/lua/scripts";
 const ROLEPLAY_LUA_SCRIPT_ITEM_PATH: &str = "/dev/roleplay/lua/scripts/{name}";
+const ROLEPLAY_LUA_BATTLE_VIEW_PATH: &str = "/dev/roleplay/lua/battle-view";
 const NARRATIVE_TOWN_PATH: &str = "/dev/narrative/town";
 const NARRATIVE_TOWN_GENERATE_PATH: &str = "/dev/narrative/town/generate";
 const PLAYGROUND_TOGGLES_PATH: &str = "/dev/playground/toggles";
@@ -180,6 +181,54 @@ const PLAYGROUND_TOGGLES_SET_PATH: &str = "/dev/playground/toggles/set";
 struct PlaygroundToggleSetBody {
     key: String,
     enabled: bool,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct RoleplayLuaBattleViewBody {
+    action: String,
+    #[serde(default)]
+    to: Option<String>,
+    #[serde(flatten)]
+    input: df_roleplay_script::BattleViewInput,
+}
+
+/// Spawns, transitions, configures, closes, or resolves the 3D battle scene view via the
+/// hot-reloadable `assets/roleplay/scripts/battle_view.lua` policy.
+async fn roleplay_lua_battle_view(
+    State(state): State<Arc<AppState>>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let payload: RoleplayLuaBattleViewBody = match dev_http::read_body(body) {
+        Ok(payload) => payload,
+        Err(error) => {
+            return (
+                error.status(),
+                Json(serde_json::json!({
+                    "error": "invalid_body",
+                    "message": error.to_string(),
+                })),
+            )
+                .into_response();
+        }
+    };
+    match crate::battle_session::view_control::apply_battle_view_action(
+        &state,
+        &payload.action,
+        payload.to.as_deref(),
+        payload.input,
+    )
+    .await
+    {
+        Ok(result) => Json(result).into_response(),
+        Err(message) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "battle_view_failed",
+                "message": message,
+            })),
+        )
+            .into_response(),
+    }
 }
 
 /// Lists all built-in and custom toggles synced with current live controls and event level.
@@ -710,6 +759,10 @@ pub fn router_with_playground(state: Arc<AppState>, dev_playground: bool) -> Rou
         )
         .route(ROLEPLAY_LUA_UI_PATH, get(crate::player::play_ui_lua))
         .route(ROLEPLAY_LUA_UI_CRUD_PATH, post(roleplay_lua_ui_crud))
+        .route(
+            ROLEPLAY_LUA_BATTLE_VIEW_PATH,
+            post(roleplay_lua_battle_view),
+        )
         .route(NARRATIVE_TOWN_PATH, get(narrative_town_roster))
         .route(NARRATIVE_TOWN_GENERATE_PATH, post(narrative_town_generate))
         .route(PLAYGROUND_TOGGLES_PATH, get(playground_toggles_list))
@@ -742,6 +795,7 @@ pub fn router_with_playground(state: Arc<AppState>, dev_playground: bool) -> Rou
     .merge(crate::fixture_host::routes::router())
     .merge(crate::battle_session::routes(state.clone()))
     .merge(crate::battle_proxy::router(state.clone()))
+    .merge(crate::battle_proxy::dev_control_router(state.clone()))
     .merge(crate::mcp::router(state.clone()))
     // A route layer sees the matched route, and the answers of the body and query readers.
     .route_layer(middleware::from_fn_with_state(state.clone(), record_served))

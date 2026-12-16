@@ -14,6 +14,7 @@ mod lifecycle;
 mod sync;
 #[cfg(test)]
 mod tests;
+pub mod view_control;
 mod visuals;
 
 pub use aftermath::finish_battle;

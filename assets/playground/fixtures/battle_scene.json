@@ -25,7 +25,10 @@
       "title": "Church Battle",
       "battle_url": "",
       "actor_id": "hero_fighter",
-      "encounter_id": "playground_church_battle"
+      "encounter_id": "playground_church_battle",
+      "replay_id": "34eb266d-1797311560805-47",
+      "preset": "bandit_captain",
+      "dev_tools": true
     }
   },
   "phone": {

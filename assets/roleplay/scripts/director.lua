@@ -14,6 +14,7 @@ local turn_policy = require("turn_policy")
 local journal_policy = require("journal_policy")
 local clock_policy = require("clock_policy")
 local social_voice = require("social_voice")
+local battle_view = require("battle_view")
 
 local M = {}
 
@@ -852,5 +853,13 @@ function M.resolve_encounter_route(input)
         fallback_brawl_ac = fallback_brawl_ac,
     }
 end
+
+--- 10. Resolve a 3D battle view specification (default saved replay, arena, transition, and
+--- live scene configuration policy) from `assets/roleplay/scripts/battle_view.lua`.
+function M.resolve_battle_view(input)
+    return battle_view.resolve(input)
+end
+
+M.battle_view = battle_view
 
 return M

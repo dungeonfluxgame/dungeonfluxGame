@@ -8,7 +8,8 @@ use df_roleplay_script::{
 };
 use tempfile::TempDir;
 
-const REAL_SCRIPT_FILES: [&str; 13] = [
+const REAL_SCRIPT_FILES: [&str; 14] = [
+    "battle_view.lua",
     "clock_policy.lua",
     "config.lua",
     "director.lua",
@@ -561,4 +562,95 @@ fn real_scripts_copy_hot_reloads_live_and_rolls_back_on_syntax_error() {
     assert!(engine.status().last_error.is_none());
     assert_eq!(engine.status().reload_count, 2);
     assert!((recovered.figures[0].scale - 1.25).abs() < 1e-5);
+}
+
+#[test]
+fn real_battle_view_lua_resolves_default_saved_replay_and_emits_spawn_transition_configure() {
+    use df_roleplay_script::{
+        BattleViewInput, RoleplayCommand, RoleplayEvent, RoleplayHostSnapshot,
+    };
+
+    let scripts_dir = real_scripts_dir();
+    let mut engine = RoleplayLuaEngine::load(&scripts_dir).expect("load real roleplay scripts");
+
+    let default_spec = engine
+        .resolve_battle_view(&BattleViewInput::default())
+        .expect("resolve default battle view");
+    assert_eq!(default_spec.level, "34eb266d");
+    assert_eq!(
+        default_spec.replay_id.as_deref(),
+        Some("34eb266d-1797311560805-47")
+    );
+    assert!(default_spec.dev_tools);
+    assert_eq!(default_spec.transition_style, "fade");
+
+    let barn_spec = engine
+        .resolve_battle_view(&BattleViewInput {
+            arena: Some("barn".to_owned()),
+            transition_style: Some("wipe".to_owned()),
+            transition_ms: Some(900),
+            paused: Some(true),
+            seek_step: Some(4),
+            ..Default::default()
+        })
+        .expect("resolve barn battle view");
+    assert_eq!(barn_spec.level, "58d333ae");
+    assert_eq!(barn_spec.replay_id.as_deref(), Some("latest"));
+    assert_eq!(barn_spec.transition_style, "wipe");
+    assert_eq!(barn_spec.transition_ms, 900);
+    assert_eq!(barn_spec.paused, Some(true));
+    assert_eq!(barn_spec.seek_step, Some(4));
+
+    // Verify Lua scripts can emit spawn, transition, and configure battle view commands via rp.cmd.
+    let temp = TempDir::new().expect("tempdir");
+    for file in REAL_SCRIPT_FILES {
+        fs::copy(scripts_dir.join(file), temp.path().join(file)).expect("copy script");
+    }
+    let dir_path = temp.path().join("director.lua");
+    let orig = fs::read_to_string(&dir_path).expect("read director.lua");
+    let patched = orig.replacen(
+        "return M",
+        concat!(
+            "local _orig_handle = M.handle_event\n",
+            "function M.handle_event(event)\n",
+            "  if event and event.kind == 'battle_view_test' then\n",
+            "    M.battle_view.spawn({ arena = 'church' })\n",
+            "    M.battle_view.configure({ preset = 'goblin_ambush', paused = true, seek_step = 2 })\n",
+            "    M.battle_view.transition({ to = 'tabletop', transition_style = 'cut', transition_ms = 0 })\n",
+            "    return\n",
+            "  end\n",
+            "  return _orig_handle(event)\n",
+            "end\n",
+            "return M",
+        ),
+        1,
+    );
+    fs::write(&dir_path, patched).expect("write patched director.lua");
+
+    let mut test_engine = RoleplayLuaEngine::load(temp.path()).expect("load patched");
+    let dispatched = test_engine
+        .dispatch_event(
+            &RoleplayEvent {
+                kind: "battle_view_test".to_owned(),
+                ..Default::default()
+            },
+            RoleplayHostSnapshot::default(),
+        )
+        .expect("dispatch battle_view_test");
+    assert_eq!(dispatched.commands.len(), 3);
+    assert!(matches!(
+        &dispatched.commands[0],
+        RoleplayCommand::SpawnBattleView(spec)
+            if spec.level == "34eb266d" && spec.replay_id.as_deref() == Some("34eb266d-1797311560805-47")
+    ));
+    assert!(matches!(
+        &dispatched.commands[1],
+        RoleplayCommand::ConfigureBattleView(spec)
+            if spec.preset == "goblin_ambush" && spec.paused == Some(true) && spec.seek_step == Some(2)
+    ));
+    assert!(matches!(
+        &dispatched.commands[2],
+        RoleplayCommand::TransitionBattleView { to, spec }
+            if to == "tabletop" && spec.transition_style == "cut" && spec.fixture == "painters_day.json"
+    ));
 }

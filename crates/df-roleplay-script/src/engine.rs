@@ -15,15 +15,16 @@ use crate::{
     sandbox::{SandboxedVm, map_lua_error},
     script_crud,
     types::{
-        DialogueRoutingDecision, DialogueRoutingInput, DirectorHookInput, DirectorHookKind,
-        DirectorHookOutput, EncounterRouteInput, EncounterRouteOutput, ExpressionSchedulePlan,
-        JournalPolicyOutput, LuaScriptDocument, LuaScriptMutationResult, LuaScriptSummary,
-        PacingDecision, PacingInput, PresentationTimingPolicy, PromptPolicyInput,
-        PromptPolicyOutput, RoleplayCommand, RoleplayDispatchResult, RoleplayEvent,
-        RoleplayHostSnapshot, RoleplayLuaError, RoleplayLuaStatus, ScheduleDecision, ScheduleInput,
-        SocialVoicePolicyInput, SocialVoicePolicyOutput, StageComposeInput, StageComposeOutput,
-        TurnPolicyInput, TurnPolicyOutput, VisualStrategyDecision, VisualStrategyInput,
-        WorldClockPolicyInput, WorldClockPolicyOutput,
+        BattleViewInput, BattleViewSpec, DialogueRoutingDecision, DialogueRoutingInput,
+        DirectorHookInput, DirectorHookKind, DirectorHookOutput, EncounterRouteInput,
+        EncounterRouteOutput, ExpressionSchedulePlan, JournalPolicyOutput, LuaScriptDocument,
+        LuaScriptMutationResult, LuaScriptSummary, PacingDecision, PacingInput,
+        PresentationTimingPolicy, PromptPolicyInput, PromptPolicyOutput, RoleplayCommand,
+        RoleplayDispatchResult, RoleplayEvent, RoleplayHostSnapshot, RoleplayLuaError,
+        RoleplayLuaStatus, ScheduleDecision, ScheduleInput, SocialVoicePolicyInput,
+        SocialVoicePolicyOutput, StageComposeInput, StageComposeOutput, TurnPolicyInput,
+        TurnPolicyOutput, VisualStrategyDecision, VisualStrategyInput, WorldClockPolicyInput,
+        WorldClockPolicyOutput,
     },
     ui_api::{UiCrudState, install_ui_api, uninstall_ui_api},
     ui_types::{UiContextInput, UiPatchDocument},
@@ -390,7 +391,9 @@ impl RoleplayLuaEngine {
 
     /// Calls `director.eval_presentation_timing()` after checking for live script edits,
     /// returning [`PresentationTimingPolicy::default`] if the entrypoint is absent.
-    pub fn eval_presentation_timing(&mut self) -> Result<PresentationTimingPolicy, RoleplayLuaError> {
+    pub fn eval_presentation_timing(
+        &mut self,
+    ) -> Result<PresentationTimingPolicy, RoleplayLuaError> {
         let _ = self.reload_if_changed();
         self.call_nullary_or_default("eval_presentation_timing")
     }
@@ -403,6 +406,16 @@ impl RoleplayLuaEngine {
     ) -> Result<EncounterRouteOutput, RoleplayLuaError> {
         let _ = self.reload_if_changed();
         self.call_unary_or_default("resolve_encounter_route", input)
+    }
+
+    /// Calls `director.resolve_battle_view(input)` after checking for live script edits,
+    /// returning [`BattleViewSpec::default`] if the entrypoint is absent.
+    pub fn resolve_battle_view(
+        &mut self,
+        input: &BattleViewInput,
+    ) -> Result<BattleViewSpec, RoleplayLuaError> {
+        let _ = self.reload_if_changed();
+        self.call_unary_or_default("resolve_battle_view", input)
     }
 
     /// Calls `director.plan_expressions()` after checking for live script edits.
@@ -569,7 +582,9 @@ impl RoleplayLuaEngine {
             Self::lookup_table_fn(&table, "prompts", "storyteller_craft_addendum")?;
         let storyteller_val = storyteller_fn
             .call::<Value>(lua_input.clone())
-            .map_err(|err| log_call_err("prompts.storyteller_craft_addendum", map_lua_error(err)))?;
+            .map_err(|err| {
+                log_call_err("prompts.storyteller_craft_addendum", map_lua_error(err))
+            })?;
         let storyteller_addendum = lua.from_value::<String>(storyteller_val).map_err(|err| {
             RoleplayLuaError::InvalidOutput(format!(
                 "prompts.storyteller_craft_addendum returned invalid output: {err}"
@@ -577,9 +592,9 @@ impl RoleplayLuaEngine {
         })?;
 
         let npc_fn = Self::lookup_table_fn(&table, "prompts", "npc_dialogue_craft_addendum")?;
-        let npc_val = npc_fn
-            .call::<Value>(lua_input.clone())
-            .map_err(|err| log_call_err("prompts.npc_dialogue_craft_addendum", map_lua_error(err)))?;
+        let npc_val = npc_fn.call::<Value>(lua_input.clone()).map_err(|err| {
+            log_call_err("prompts.npc_dialogue_craft_addendum", map_lua_error(err))
+        })?;
         let npc_dialogue_addendum = lua.from_value::<String>(npc_val).map_err(|err| {
             RoleplayLuaError::InvalidOutput(format!(
                 "prompts.npc_dialogue_craft_addendum returned invalid output: {err}"
@@ -600,11 +615,9 @@ impl RoleplayLuaEngine {
 
         let escalation_fn =
             Self::lookup_table_fn(&table, "prompts", "exchange_escalation_directive")?;
-        let escalation_val = escalation_fn
-            .call::<Value>(lua_input)
-            .map_err(|err| {
-                log_call_err("prompts.exchange_escalation_directive", map_lua_error(err))
-            })?;
+        let escalation_val = escalation_fn.call::<Value>(lua_input).map_err(|err| {
+            log_call_err("prompts.exchange_escalation_directive", map_lua_error(err))
+        })?;
         let exchange_escalation_directive =
             lua.from_value::<String>(escalation_val).map_err(|err| {
                 RoleplayLuaError::InvalidOutput(format!(
@@ -654,11 +667,12 @@ impl RoleplayLuaEngine {
         let result = func
             .call::<Value>(())
             .map_err(|err| log_call_err("journal_policy.clue_policy", map_lua_error(err)))?;
-        lua.from_value::<JournalPolicyOutput>(result).map_err(|err| {
-            RoleplayLuaError::InvalidOutput(format!(
-                "journal_policy.clue_policy returned invalid output: {err}"
-            ))
-        })
+        lua.from_value::<JournalPolicyOutput>(result)
+            .map_err(|err| {
+                RoleplayLuaError::InvalidOutput(format!(
+                    "journal_policy.clue_policy returned invalid output: {err}"
+                ))
+            })
     }
 
     /// Reads `config.show_stage_nameplates` from `assets/roleplay/scripts/config.lua`,
@@ -808,6 +822,9 @@ impl RoleplayLuaEngine {
 }
 
 fn log_call_err(fn_name: &str, err: RoleplayLuaError) -> RoleplayLuaError {
-    df_observe::record_audit_line("ROLEPLAY", format!("lua_call_error fn={fn_name} error={err}"));
+    df_observe::record_audit_line(
+        "ROLEPLAY",
+        format!("lua_call_error fn={fn_name} error={err}"),
+    );
     err
 }

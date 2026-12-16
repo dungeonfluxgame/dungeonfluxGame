@@ -1396,7 +1396,10 @@ fn real_scripts_evaluate_new_gameplay_policies_and_live_ui_context() {
     assert!(tv_live.css_vars.contains_key("--stage-light-filter"));
     assert!(tv_live.css_vars.contains_key("--stage-light-tint"));
     assert_eq!(
-        tv_live.css_vars.get("--df-figure-filter").map(String::as_str),
+        tv_live
+            .css_vars
+            .get("--df-figure-filter")
+            .map(String::as_str),
         Some("var(--stage-light-filter)")
     );
     let clock_block = tv_live
@@ -1437,7 +1440,8 @@ fn real_scripts_evaluate_new_gameplay_policies_and_live_ui_context() {
 #[test]
 fn script_crud_supports_list_read_write_delete_and_rolls_back_on_error() {
     let dir = TempDir::new().expect("tempdir");
-    let initial_helper = "return { level_id = \"34eb266d\", preset = \"bandit_captain\", fallback_brawl_ac = 10 }\n";
+    let initial_helper =
+        "return { level_id = \"34eb266d\", preset = \"bandit_captain\", fallback_brawl_ac = 10 }\n";
     write_script(&dir, "helper.lua", initial_helper);
     write_script(
         &dir,
@@ -1494,7 +1498,8 @@ return M
     ));
 
     // Valid write_script_and_reload updates live VM immediately.
-    let updated_helper = "return { level_id = \"58d333ae\", preset = \"wolves\", fallback_brawl_ac = 12 }\n";
+    let updated_helper =
+        "return { level_id = \"58d333ae\", preset = \"wolves\", fallback_brawl_ac = 12 }\n";
     let write_res = engine
         .write_script_and_reload("helper.lua", updated_helper)
         .expect("valid write succeeds");

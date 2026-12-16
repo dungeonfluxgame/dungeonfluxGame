@@ -211,6 +211,15 @@ async fn execute_roleplay_commands_with_actors(
                     note.as_deref().unwrap_or("none"),
                 ));
             }
+            RoleplayCommand::SpawnBattleView(_)
+            | RoleplayCommand::TransitionBattleView { .. }
+            | RoleplayCommand::ConfigureBattleView(_) => {
+                crate::battle_session::view_control::execute_lua_battle_commands(
+                    app,
+                    std::slice::from_ref(command),
+                )
+                .await;
+            }
             RoleplayCommand::Log { .. } => {}
         }
     }
