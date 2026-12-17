@@ -39,6 +39,8 @@ mod view_builder;
 
 #[cfg(feature = "dev-surfaces")]
 pub(crate) use self::dev::dev_router;
+#[cfg(feature = "dev-surfaces")]
+pub(crate) use self::join::release_ephemeral_battle_seats;
 
 pub(crate) use self::clues_routes::auto_illustrate_clue;
 pub(crate) use self::helpers::{check_sliding_window, holds, rate_limited_response, still_holds};

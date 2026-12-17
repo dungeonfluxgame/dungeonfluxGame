@@ -41,6 +41,62 @@ struct HelloBody {}
 /// account credit balance when opening a session whose pool starts at zero (`$2.00`).
 const HOST_AUTO_OPEN_POOL_MICRO_USD: u64 = 2_000_000;
 
+/// Name assigned to ephemeral dev-only auto-seated Playground battle preview phones so they can be
+/// vacated cleanly when switching back to `ui_home` or tabletop scenarios without touching real
+/// players.
+#[cfg(feature = "dev-surfaces")]
+const EPHEMERAL_BATTLE_SEAT_NAME: &str = "Battle Player";
+
+#[cfg(feature = "dev-surfaces")]
+fn is_ephemeral_battle_seat(record: &crate::seat::book::SeatRecord) -> bool {
+    record.holder == Holder::Guest
+        && record.name == EPHEMERAL_BATTLE_SEAT_NAME
+        && record.hero.is_none()
+}
+
+/// Vacates any ephemeral auto-seated Playground battle preview seats so switching away from
+/// `battle_scene` (e.g. to `ui_home` / `painters_day`) immediately restores the regular mobile
+/// controls without leaving a synthetic `"Battle Player"` seat behind.
+#[cfg(feature = "dev-surfaces")]
+pub(crate) async fn release_ephemeral_battle_seats(state: &AppState) -> usize {
+    let Ok(mut open) = state.seats().open().await else {
+        return 0;
+    };
+    let targets: Vec<u64> = open
+        .books()
+        .records()
+        .iter()
+        .filter(|record| is_ephemeral_battle_seat(record))
+        .map(|record| record.seat)
+        .collect();
+    if targets.is_empty() {
+        return 0;
+    }
+    let engine = state.engine().ok();
+    let mut released = 0usize;
+    for seat in &targets {
+        if let Some(engine) = &engine
+            && let Ok(view) = table::quiet_view(engine, *seat).await
+            && table::is_seated(&view)
+        {
+            let _ = table::act(engine, *seat, df_table::lobby::LobbyAction::Leave).await;
+        }
+        open.books().free(*seat);
+        state.seats().release_host(*seat);
+        released += 1;
+    }
+    let _ = state.seats().promote_fifo_host(open.books());
+    let _ = open.save(Book::Seats).await;
+    drop(open);
+    for seat in targets {
+        state.seats().talk().forget_seat(seat);
+        let _ = crate::creation::release_seat(state, seat).await;
+    }
+    state.announce_change();
+    state.record_line(format!("SEAT ephemeral_battle_released count={released}"));
+    released
+}
+
 /// The adventure the TV's landing page shows now: its title and picture.
 fn adventure(state: &AppState) -> (Option<String>, Option<String>) {
     let Edit::Set(home) = state.playground().snapshot().scene.home else {
@@ -112,7 +168,7 @@ pub(super) async fn hello(
             if state.battle_session().status().active {
                 drop(open);
                 if let Ok(JoinStatus::Seated { seat }) =
-                    seat_guest(&state, &key, "Battle Player").await
+                    seat_guest(&state, &key, EPHEMERAL_BATTLE_SEAT_NAME).await
                 {
                     state.record_line(format!(
                         "SEAT hello auto_seated_for_battle seat={}",
@@ -125,6 +181,13 @@ pub(super) async fn hello(
             state.record_line("SEAT hello known=no".to_owned());
             return Ok(HelloReply::Unknown { friends });
         };
+        #[cfg(feature = "dev-surfaces")]
+        if !state.battle_session().status().active && is_ephemeral_battle_seat(&record) {
+            drop(open);
+            let _ = release_ephemeral_battle_seats(&state).await;
+            state.record_line("SEAT hello ephemeral_battle_cleared".to_owned());
+            return Ok(HelloReply::Unknown { friends });
+        }
         let seat = record.seat;
         let unknown = HelloReply::Unknown {
             friends: friends.clone(),

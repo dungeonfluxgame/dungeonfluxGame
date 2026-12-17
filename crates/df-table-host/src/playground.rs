@@ -266,18 +266,18 @@ async fn apply_controls(
             state.record_line(playground_line("set", &pairs));
         })
         .map_err(|refusal| refuse_controls(state, origin, invalid, refusal.key(), refusal))?;
+    #[cfg(feature = "dev-surfaces")]
+    if before.fixture != reply.controls.fixture
+        && let Some(fixture_name) = reply.controls.fixture.clone()
+    {
+        sync_fixture_battle_controller(state, fixture_name).await;
+    }
     // The pages follow the frames only: a change wakes them at once, even one made in the middle
     // of a long request (a check that sets the roll card, reads the result and clears it).
     state.announce_change();
     // The change is applied either way; a switch that could not be saved is said, not hidden.
     if settings::is_remembered_change(&before, &reply.controls) {
         settings::save(state).await?;
-    }
-    #[cfg(feature = "dev-surfaces")]
-    if before.fixture != reply.controls.fixture
-        && let Some(fixture_name) = reply.controls.fixture.clone()
-    {
-        spawn_fixture_battle_controller_sync(Arc::clone(state), fixture_name);
     }
     // The page takes this answer as its controls, as it takes a frame's: the party's heroes carry
     // the same numbers and pictures (a switch of the devices must not draw a bare card).
@@ -296,14 +296,9 @@ async fn sync_fixture_battle_controller(state: &Arc<AppState>, fixture_name: Str
         .await;
     } else if state.battle_session().status().active {
         crate::battle_session::view_control::deactivate_battle_view_session(state).await;
+    } else {
+        let _ = crate::seat::routes::release_ephemeral_battle_seats(state).await;
     }
-}
-
-#[cfg(feature = "dev-surfaces")]
-fn spawn_fixture_battle_controller_sync(state: Arc<AppState>, fixture_name: String) {
-    tokio::spawn(async move {
-        sync_fixture_battle_controller(&state, fixture_name).await;
-    });
 }
 
 /// Applies a batch of playground control changes on behalf of internal host services (such as

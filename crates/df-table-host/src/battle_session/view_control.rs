@@ -317,11 +317,15 @@ pub async fn deactivate_battle_view_session(app: &Arc<AppState>) {
     let was_active = app.battle_session().detach_view_session();
     let _ =
         crate::playground::apply_scene_changes(app, vec![SceneChange::ClearActiveBattle {}]).await;
-    if was_active {
+    #[cfg(feature = "dev-surfaces")]
+    let released = crate::seat::routes::release_ephemeral_battle_seats(app).await;
+    #[cfg(not(feature = "dev-surfaces"))]
+    let released = 0usize;
+    if was_active || released > 0 {
         app.announce_change();
-        app.record_line_and_echo(
-            "BATTLE controller_disconnected reason=tabletop_return".to_owned(),
-        );
+        app.record_line_and_echo(format!(
+            "BATTLE controller_disconnected reason=tabletop_return ephemeral_seats_released={released}"
+        ));
     }
 }
 
