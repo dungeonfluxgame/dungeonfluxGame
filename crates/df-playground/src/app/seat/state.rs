@@ -79,8 +79,8 @@ pub(super) struct SeatPage {
     /// Failure reason when initial `/play/seat/view` load fails while seated (`view.is_none()`),
     /// surfaced with `.ph-link`, retry backoff, and a Leave escape instead of an endless spinner.
     pub(super) seat_load_error: Option<String>,
-    /// The layer's listeners (and window `popstate`), kept as long as the page.
-    pub(super) _listeners: [Closure<dyn FnMut(Event)>; 8],
+    /// The layer's listeners (plus window `popstate` and `message`), kept as long as the page.
+    pub(super) _listeners: [Closure<dyn FnMut(Event)>; 9],
 }
 
 thread_local! {

@@ -538,6 +538,40 @@ pub(super) async fn authorize_battle_ws(
     peer_ip: Option<IpAddr>,
 ) -> Result<(BattleWsAuth, (u64, String), String), Box<Response>> {
     let status = state.battle_session().status();
+    // Prefer an active seated caller over the display token when both cookies coexist in the same
+    // browser (e.g. Playground Studio with TV + live phone on one loopback origin): a `<hero>`
+    // grant authorizes BOTH `WatchBattle` (TV) and `WatchHand(hero)` (phone), whereas `*display`
+    // is rejected by `WatchHand`.
+    if let Some((seat, key_hash)) = seat_and_hash_of_headers(state, headers).await {
+        if is_seat_withheld(state, seat).await {
+            if !state.has_valid_display_token(headers) {
+                return Err(Box::new(
+                    (
+                        StatusCode::FORBIDDEN,
+                        "seat is currently held or revoked for battle websocket",
+                    )
+                        .into_response(),
+                ));
+            }
+        } else if let Some(active_level) = status.battle.as_ref().map(|b| b.level.clone()) {
+            let mapped_hero = status.seat_actors.get(&seat).cloned();
+            let role = mapped_hero
+                .clone()
+                .unwrap_or_else(|| BATTLE_ROLE_SEAT.to_owned());
+            return Ok((
+                BattleWsAuth::Seat {
+                    seat,
+                    key_hash,
+                    mapped_hero,
+                    level: active_level,
+                },
+                (seat, role),
+                format!("seat:{seat}"),
+            ));
+        } else if !state.has_valid_display_token(headers) {
+            return Err(Box::new(inactive_battle_response()));
+        }
+    }
     if state.has_valid_display_token(headers) {
         let Some(active_level) = status
             .battle
@@ -556,34 +590,6 @@ pub(super) async fn authorize_battle_ws(
             },
             (0, BATTLE_ROLE_DISPLAY.to_owned()),
             format!("display:{ip}"),
-        ));
-    }
-    if let Some((seat, key_hash)) = seat_and_hash_of_headers(state, headers).await {
-        if is_seat_withheld(state, seat).await {
-            return Err(Box::new(
-                (
-                    StatusCode::FORBIDDEN,
-                    "seat is currently held or revoked for battle websocket",
-                )
-                    .into_response(),
-            ));
-        }
-        let Some(active_level) = status.battle.as_ref().map(|b| b.level.clone()) else {
-            return Err(Box::new(inactive_battle_response()));
-        };
-        let mapped_hero = status.seat_actors.get(&seat).cloned();
-        let role = mapped_hero
-            .clone()
-            .unwrap_or_else(|| BATTLE_ROLE_SEAT.to_owned());
-        return Ok((
-            BattleWsAuth::Seat {
-                seat,
-                key_hash,
-                mapped_hero,
-                level: active_level,
-            },
-            (seat, role),
-            format!("seat:{seat}"),
         ));
     }
     Err(Box::new(

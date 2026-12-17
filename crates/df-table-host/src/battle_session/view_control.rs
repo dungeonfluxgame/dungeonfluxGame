@@ -32,6 +32,8 @@ struct ReplaySummary {
 #[derive(Deserialize)]
 struct StateCombatantsPayload {
     #[serde(default)]
+    phase: String,
+    #[serde(default)]
     combatants: Vec<StateCombatant>,
 }
 
@@ -78,9 +80,20 @@ async fn resolve_replay_id(
         .ok_or_else(|| format!("no saved replays exist for level '{level}'"))
 }
 
+/// Clears the cached `(level, replay_id)` so the next battle activation reloads cleanly (e.g.
+/// after `/dev/battle/reset` or a manual replay switch).
+pub fn invalidate_loaded_replay_cache() {
+    let mut guard = LAST_LOADED_REPLAY
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    *guard = None;
+}
+
 /// Ensures a saved replay is loaded on `df-battle` for `level`. When `force` is false, skips
-/// re-loading the exact same `(level, replay_id)` pair so repeated Playground polls never clobber
-/// live scene reconfiguration.
+/// re-loading the exact same `(level, replay_id)` pair only while that arena is still live (not
+/// ended) with active combatants so repeated Playground polls never clobber live reconfiguration
+/// while finished or reset fights reload cleanly.
 pub async fn ensure_saved_replay_loaded(
     app: &Arc<AppState>,
     level: &str,
@@ -94,12 +107,18 @@ pub async fn ensure_saved_replay_loaded(
     let resolved = resolve_replay_id(&battle_url, level, replay_id).await?;
     let key = (level.to_owned(), resolved.clone());
     if !force {
-        let guard = LAST_LOADED_REPLAY
-            .get_or_init(|| Mutex::new(None))
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if guard.as_ref() == Some(&key) {
-            return Ok(resolved);
+        let already_loaded = {
+            let guard = LAST_LOADED_REPLAY
+                .get_or_init(|| Mutex::new(None))
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.as_ref() == Some(&key)
+        };
+        if already_loaded {
+            let (phase, heroes) = fetch_battle_state_summary(&battle_url, level).await;
+            if !phase.eq_ignore_ascii_case("ended") && !heroes.is_empty() {
+                return Ok(resolved);
+            }
         }
     }
     let path = format!("/dev/battle/replays/load?level={level}&id={resolved}");
@@ -125,23 +144,48 @@ pub async fn ensure_saved_replay_loaded(
     Ok(resolved)
 }
 
-async fn fetch_battle_hero_ids(battle_url: &str, level: &str) -> Vec<String> {
+async fn fetch_battle_state_summary(battle_url: &str, level: &str) -> (String, Vec<String>) {
     let path = format!("/battle/state/{level}");
     let Ok((status, body)) = http_request(battle_url, "GET", &path).await else {
-        return Vec::new();
+        return (String::new(), Vec::new());
     };
     if status != 200 {
-        return Vec::new();
+        return (String::new(), Vec::new());
     }
     let Ok(payload) = serde_json::from_str::<StateCombatantsPayload>(&body) else {
-        return Vec::new();
+        return (String::new(), Vec::new());
     };
-    payload
+    let heroes = payload
         .combatants
         .into_iter()
         .filter(|c| c.side.eq_ignore_ascii_case("heroes") && !c.id.is_empty())
         .map(|c| c.id)
-        .collect()
+        .collect();
+    (payload.phase, heroes)
+}
+
+async fn fetch_battle_hero_ids(battle_url: &str, level: &str) -> Vec<String> {
+    fetch_battle_state_summary(battle_url, level).await.1
+}
+
+/// Re-reads the live hero combatants on `df-battle` after a dev reset/config/replay change and
+/// updates `BattleSession`'s seat-to-hero map so no phone stays bound to a stale hero id.
+pub async fn resync_view_seat_actors(app: &Arc<AppState>) {
+    let status = app.battle_session().status();
+    let Some(battle) = status.battle else {
+        return;
+    };
+    let battle_url = app.battle_session().upstream_url();
+    let seat_actors =
+        build_view_seat_actors(app, &battle_url, &battle.level, battle.actor_id.as_deref()).await;
+    app.battle_session()
+        .attach_view_session(battle.clone(), battle_url, seat_actors.clone());
+    app.announce_change();
+    app.record_line_and_echo(format!(
+        "BATTLE seat_actors_resynced level={} seats={}",
+        battle.level,
+        seat_actors.len()
+    ));
 }
 
 /// Maps seats `1..=6` deterministically to live hero combatant ids on `df-battle` so every seated

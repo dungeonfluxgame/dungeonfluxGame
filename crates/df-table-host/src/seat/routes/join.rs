@@ -108,6 +108,20 @@ pub(super) async fn hello(
         #[cfg(not(feature = "dev-surfaces"))]
         let friends = Vec::new();
         let Some(record) = open.books().seat_of(&key).cloned() else {
+            #[cfg(feature = "dev-surfaces")]
+            if state.battle_session().status().active {
+                drop(open);
+                if let Ok(JoinStatus::Seated { seat }) =
+                    seat_guest(&state, &key, "Battle Player").await
+                {
+                    state.record_line(format!(
+                        "SEAT hello auto_seated_for_battle seat={}",
+                        seat.seat
+                    ));
+                    return Ok(HelloReply::Seated { seat });
+                }
+                return Ok(HelloReply::Unknown { friends });
+            }
             state.record_line("SEAT hello known=no".to_owned());
             return Ok(HelloReply::Unknown { friends });
         };

@@ -278,6 +278,19 @@ impl LivePhones {
         }
         Ok(())
     }
+
+    /// Wakes any mounted live phone frame when a 3D battle becomes active so an unseated dev phone
+    /// sitting on "Who are you?" immediately re-runs `PLAY_HELLO` and connects to the battle.
+    pub fn wake_for_battle(&self) {
+        for (_, section) in &self.sections {
+            if let Ok(Some(frame)) = section.query_selector(".live-phone-frame")
+                && let Ok(iframe) = frame.dyn_into::<web_sys::HtmlIFrameElement>()
+                && let Some(content) = iframe.content_window()
+            {
+                let _ = content.post_message(&JsValue::from_str("df:battle-wake"), "*");
+            }
+        }
+    }
 }
 
 /// Whether the playground shows a live phone for `device`, in place of the fixture-drawn phone.

@@ -72,8 +72,24 @@ async fn proxy_dev_battle_control(
     State(state): State<Arc<AppState>>,
     request: Request,
 ) -> Response {
+    let is_post = *request.method() == axum::http::Method::POST;
+    let path = request.uri().path().to_owned();
     let target = rewrite_target(request.uri().path(), request.uri().query(), false);
-    http::forward_dev_control_http(&state, request, target).await
+    let response = http::forward_dev_control_http(&state, request, target).await;
+    if is_post
+        && response.status().is_success()
+        && matches!(
+            path.as_str(),
+            "/dev/battle/reset" | "/dev/battle/replays/load" | "/dev/battle/config"
+        )
+    {
+        crate::battle_session::view_control::invalidate_loaded_replay_cache();
+        let app = Arc::clone(&state);
+        tokio::spawn(async move {
+            crate::battle_session::view_control::resync_view_seat_actors(&app).await;
+        });
+    }
+    response
 }
 
 async fn proxy_battle_root(State(state): State<Arc<AppState>>, request: Request) -> Response {

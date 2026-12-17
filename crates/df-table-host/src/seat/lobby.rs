@@ -535,6 +535,9 @@ pub(crate) fn tv_screen_of(state: &AppState, gathering: bool) -> TvScreen {
 /// Puts the lobby up while the table gathers, when it changed since it was last put up. The TV's
 /// answer, for the caller's line; `unchanged` or `playing` when nothing was put up.
 pub(crate) async fn show(state: &AppState) -> String {
+    if state.battle_session().status().active {
+        return "battle".to_owned();
+    }
     if matches!(
         state.playground().snapshot().scene.home,
         df_playground::overlay::Edit::Set(_)

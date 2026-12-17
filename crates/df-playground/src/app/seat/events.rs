@@ -67,6 +67,29 @@ pub fn start(document: &Document, window: &Window) -> Result<(), JsValue> {
     layer.add_event_listener_with_callback("pointerup", released.as_ref().unchecked_ref())?;
     let popstate = Closure::<dyn FnMut(Event)>::new(|_: Event| on_popstate());
     window.add_event_listener_with_callback("popstate", popstate.as_ref().unchecked_ref())?;
+    let battle_wake = Closure::<dyn FnMut(Event)>::new(|event: Event| {
+        let Ok(msg) = event.dyn_into::<web_sys::MessageEvent>() else {
+            return;
+        };
+        let origin = msg.origin();
+        let is_loopback = origin.starts_with("http://127.0.0.1:")
+            || origin.starts_with("http://localhost:")
+            || origin == "http://127.0.0.1"
+            || origin == "http://localhost";
+        if !is_loopback || msg.data().as_string().as_deref() != Some("df:battle-wake") {
+            return;
+        }
+        let unseated = with_seat(|page| {
+            matches!(
+                page.machine.state(),
+                SeatState::WhoAreYou | SeatState::Room | SeatState::RoomNotOpen
+            )
+        }) == Some(true);
+        if unseated {
+            super::poll::host_restarted();
+        }
+    });
+    window.add_event_listener_with_callback("message", battle_wake.as_ref().unchecked_ref())?;
     append(&body, &layer)?;
     SEAT.with(|seat| {
         *seat.borrow_mut() = Some(SeatPage {
@@ -92,7 +115,15 @@ pub fn start(document: &Document, window: &Window) -> Result<(), JsValue> {
             last_clue_board_id: None,
             seat_load_error: None,
             _listeners: [
-                click, key_down, changed, typed, zoom, pressed, released, popstate,
+                click,
+                key_down,
+                changed,
+                typed,
+                zoom,
+                pressed,
+                released,
+                popstate,
+                battle_wake,
             ],
         });
     });

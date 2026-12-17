@@ -468,6 +468,9 @@ fn rebuild_devices(
     #[cfg(feature = "studio")]
     if let Chrome::Studio { live_phones, .. } = &page.chrome {
         live_phones.show(app.controls.device)?;
+        if shown_fixture(app).is_some_and(|fixture| fixture.tv.active_battle.is_some()) {
+            live_phones.wake_for_battle();
+        }
         let hide_stage =
             !app.controls.device.shows_tv() && view::live_phone::shows(app.controls.device);
         if hide_stage {
@@ -544,6 +547,15 @@ fn redraw_parts(
                 Part::TvParty if view::seats::fade_out(slot, fixture.tv.party_hidden)? => {}
                 // Bubbles that would vanish in a plate change fade out with the stage instead.
                 Part::TvAnchors if view::plate_fade::hold_anchors(slot, &built)? => {}
+                Part::TvBattle => {
+                    fill(slot, built)?;
+                    #[cfg(feature = "studio")]
+                    if fixture.tv.active_battle.is_some()
+                        && let Chrome::Studio { live_phones, .. } = &page.chrome
+                    {
+                        live_phones.wake_for_battle();
+                    }
+                }
                 _ => fill(slot, built)?,
             }
         }

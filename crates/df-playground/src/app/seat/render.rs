@@ -486,11 +486,15 @@ fn sync_host_table_bar() {
 
 /// Keeps a persistent full-viewport 3D battle handset iframe mounted on the phone while the table
 /// is inside an active 3D tactical encounter, and removes it cleanly when combat finishes.
+/// Uses `machine.view()` (not only `SeatState::Seated`) so a freshly seated phone in `ChooseHero`
+/// — such as a Playground dev phone entering `battle_scene` — connects immediately.
 fn sync_phone_battle_overlay() {
-    let battle_state = with_seat_view(|view| {
-        view.active_battle
-            .clone()
-            .map(|battle| (battle, view.is_host))
+    let battle_state = with_seat(|page| {
+        page.machine.view().and_then(|view| {
+            view.active_battle
+                .clone()
+                .map(|battle| (battle, view.is_host))
+        })
     })
     .flatten();
     let Some(window) = web_sys::window() else {
