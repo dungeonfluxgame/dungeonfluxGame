@@ -48,7 +48,8 @@ use super::network::{install_reconnect_listeners, refresh_battle, watch_battle};
 use super::render_loop::start_frames;
 use super::{
     App, CANVAS_ID, DEV_PARAMETER, FARTHEST_EXTRA_M, FARTHEST_SPANS, GALLERY_FIRST_SEQ, Gpu,
-    INTRO_PARAMETER, LOCK_PARAMETER, NEAREST_M, NO_WEBGPU, canvas_size, performance_now_ms,
+    INTRO_PARAMETER, LOCK_PARAMETER, NEAREST_M, NO_WEBGPU, RESOLUTION_PARAMETER, canvas_size,
+    performance_now_ms,
 };
 
 pub(super) async fn run(document: &Document) -> Result<(), String> {
@@ -112,10 +113,15 @@ pub(super) async fn run(document: &Document) -> Result<(), String> {
         DemoStart::Off
     };
     let native_resolution = asked("native");
+    let render_resolution = query
+        .as_ref()
+        .and_then(|query| query.get(RESOLUTION_PARAMETER))
+        .and_then(|key| crate::battle_cast::RenderResolution::from_key(&key));
     let (width, height, _) = canvas_size(&window, &canvas);
-    let (width, height) = crate::battle_cast::render_size(
+    let (width, height) = crate::battle_cast::render_size_for_target(
         width,
         height,
+        render_resolution,
         battle.as_ref().map_or(0, |b| b.combatants.len()),
         lock,
         native_resolution,
@@ -124,6 +130,10 @@ pub(super) async fn run(document: &Document) -> Result<(), String> {
     canvas.set_width(width);
     canvas.set_height(height);
     let _ = canvas.set_attribute("data-fps-lock", lock.key());
+    let _ = canvas.set_attribute(
+        "data-render-res",
+        render_resolution.map_or("auto", |res| res.key()),
+    );
     let gpu = Gpu::new(&canvas, width, height)
         .await
         .map_err(|problem| format!("{NO_WEBGPU} ({problem})"))?;
@@ -289,6 +299,7 @@ pub(super) async fn run(document: &Document) -> Result<(), String> {
         perf,
         pacer: Pacer::new(lock),
         native_resolution,
+        render_resolution,
         cutaway,
         cutaway_on: cutaway_settings.on,
         view_cut: ViewCutFollow::default(),

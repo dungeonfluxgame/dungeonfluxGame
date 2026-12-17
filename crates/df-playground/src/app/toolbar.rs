@@ -285,14 +285,21 @@ fn stage_group(document: &Document, app: &App) -> Result<Element, JsValue> {
         &fps,
         &text_element(document, "span", "studio-sublabel", "FPS")?,
     )?;
-    append(&fps, &segment(document, Some("Frame rate limit"), &fps_options)?)?;
+    append(
+        &fps,
+        &segment(document, Some("Frame rate limit"), &fps_options)?,
+    )?;
 
-    group(document, "Stage", &[transition, zoom, aspect, resolution, fps])
+    group(
+        document,
+        "Stage",
+        &[transition, zoom, aspect, resolution, fps],
+    )
 }
 
-/// Sends the active frame-rate limiter to any mounted same-origin `.tv-battle-frame` iframe so
-/// switching `24 / 30 / 60 / Off` takes effect live without reloading the 3D WebGPU scene.
-fn sync_battle_frame_limit(document: &Document, limit: FrameLimit) {
+/// Sends a same-origin control message (`df:fps:...`, `df:res:...`) to any mounted
+/// `.tv-battle-frame` iframe so Stage changes take effect live without reloading WebGPU.
+fn post_battle_frame_message(document: &Document, payload: &str) {
     let Ok(Some(node)) = document.query_selector(".tv-battle-frame") else {
         return;
     };
@@ -305,8 +312,24 @@ fn sync_battle_frame_limit(document: &Document, limit: FrameLimit) {
     let Some(origin) = web_sys::window().and_then(|w| w.location().origin().ok()) else {
         return;
     };
-    let payload = format!("df:fps:{}", limit.battle_fps_param());
-    let _ = content_window.post_message(&JsValue::from_str(&payload), &origin);
+    let _ = content_window.post_message(&JsValue::from_str(payload), &origin);
+}
+
+fn sync_battle_frame_limit(document: &Document, limit: FrameLimit) {
+    post_battle_frame_message(document, &format!("df:fps:{}", limit.battle_fps_param()));
+}
+
+fn sync_battle_resolution(
+    document: &Document,
+    maintain_aspect_16_9: bool,
+    resolution: StageResolution,
+) {
+    let key = if maintain_aspect_16_9 {
+        resolution.key()
+    } else {
+        "auto"
+    };
+    post_battle_frame_message(document, &format!("df:res:{key}"));
 }
 
 /// Syncs the Stage controls (`transition:*`, `zoom:*`, `toggle:aspect_16_9`, `resolution:*`, and
@@ -403,7 +426,11 @@ pub fn refresh_stage_controls() {
     for limit in FrameLimit::ALL {
         let selector = format!("[data-action=\"fps:{}\"]", limit.key());
         if let Ok(Some(button)) = document.query_selector(&selector) {
-            let pressed = if frame_limit == limit { "true" } else { "false" };
+            let pressed = if frame_limit == limit {
+                "true"
+            } else {
+                "false"
+            };
             if button.get_attribute("aria-pressed").as_deref() != Some(pressed)
                 && let Err(error) = button.set_attribute("aria-pressed", pressed)
             {
@@ -412,6 +439,7 @@ pub fn refresh_stage_controls() {
         }
     }
     sync_battle_frame_limit(&document, frame_limit);
+    sync_battle_resolution(&document, maintain_aspect_16_9, stage_resolution);
 }
 
 /// Runtime dev-host controls: Lua script hot-reload, the live runtime toggles drawer, and a

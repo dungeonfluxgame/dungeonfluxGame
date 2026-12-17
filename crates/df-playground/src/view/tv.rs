@@ -1050,6 +1050,10 @@ fn battle_overlay(
     };
     src.push_str("&fps=");
     src.push_str(controls.frame_limit.battle_fps_param());
+    if controls.maintain_aspect_16_9 {
+        src.push_str("&res=");
+        src.push_str(controls.stage_resolution.key());
+    }
     #[cfg(feature = "studio")]
     src.push_str("&rev=latest");
     let overlay = element(document, "div", "tv-battle-overlay")?;

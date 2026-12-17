@@ -563,11 +563,14 @@ pub(super) fn listen(
         if msg.origin() != own_origin {
             return;
         }
-        if let Some(text) = msg.data().as_string()
-            && let Some(raw_fps) = text.strip_prefix("df:fps:")
-            && let Some(lock) = FrameLock::from_key(raw_fps)
-        {
-            app.set_lock(lock);
+        if let Some(text) = msg.data().as_string() {
+            if let Some(raw_fps) = text.strip_prefix("df:fps:")
+                && let Some(lock) = FrameLock::from_key(raw_fps)
+            {
+                app.set_lock(lock);
+            } else if let Some(raw_res) = text.strip_prefix("df:res:") {
+                app.set_render_resolution(crate::battle_cast::RenderResolution::from_key(raw_res));
+            }
         }
     })?;
     on(app, canvas, "contextmenu", false, |_, event| {

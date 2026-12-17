@@ -96,9 +96,10 @@ impl App {
             .as_ref()
             .and_then(|p| p.take)
             .is_some_and(|t| matches!(t.name, "pass" | "establish" | "track" | "crane"));
-        let (width, height) = crate::battle_cast::render_size(
+        let (width, height) = crate::battle_cast::render_size_for_target(
             width,
             height,
+            self.render_resolution,
             self.movers.len(),
             self.pacer.lock(),
             self.native_resolution,

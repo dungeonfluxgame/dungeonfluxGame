@@ -155,6 +155,8 @@ const RECONNECT_MAX_MS: u32 = 15_000;
 const RECONNECT_WAKE_POLL_MS: u32 = 250;
 /// The page address's frame-rate lock parameter.
 const LOCK_PARAMETER: &str = "fps";
+/// The page address's render resolution target parameter (`720p` or `1080p`).
+const RESOLUTION_PARAMETER: &str = "res";
 /// The page address's opening parameter: `0` turns the battle's opening off.
 const INTRO_PARAMETER: &str = "intro";
 
@@ -220,6 +222,7 @@ struct App {
     perf: PerfPanel,
     pacer: Pacer,
     native_resolution: bool,
+    render_resolution: Option<crate::battle_cast::RenderResolution>,
     /// The roof cutaway over the battle area (none without a fight), and whether it is on.
     cutaway: Option<Cutaway>,
     cutaway_on: bool,

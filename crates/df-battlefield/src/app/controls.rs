@@ -13,7 +13,7 @@ use crate::post::PatinaControls;
 use crate::shutter::{self, ShutterSettings};
 use crate::wire::{FollowSettings, GradeSettings, TiltShiftSettings, Tonemap};
 
-use super::{App, INTRO_PARAMETER, LOCK_PARAMETER};
+use super::{App, INTRO_PARAMETER, LOCK_PARAMETER, RESOLUTION_PARAMETER};
 
 /// The camera section of the settings panel.
 pub(super) struct CameraControls {
@@ -516,6 +516,47 @@ impl App {
         self.perf.show_lock(lock);
         let _ = self.canvas.set_attribute("data-fps-lock", lock.key());
         remember_lock(&self.window, lock);
+    }
+
+    pub(super) fn set_render_resolution(
+        &mut self,
+        resolution: Option<crate::battle_cast::RenderResolution>,
+    ) {
+        self.render_resolution = resolution;
+        let _ = self.canvas.set_attribute(
+            "data-render-res",
+            resolution.map_or("auto", |res| res.key()),
+        );
+        if let Some(res) = resolution {
+            remember(
+                &self.window,
+                &[(RESOLUTION_PARAMETER, res.key().to_owned())],
+            );
+        } else {
+            forget_param(&self.window, RESOLUTION_PARAMETER);
+        }
+    }
+}
+
+/// Removes `key` from the page address query string, leaving the rest unchanged.
+fn forget_param(window: &Window, key: &str) {
+    let location = window.location();
+    let Some(query) = location
+        .search()
+        .ok()
+        .and_then(|search| UrlSearchParams::new_with_str(&search).ok())
+    else {
+        return;
+    };
+    query.delete(key);
+    let qs = String::from(query.to_string());
+    let address = if qs.is_empty() {
+        location.pathname().unwrap_or_else(|_| "/".to_owned())
+    } else {
+        format!("?{qs}")
+    };
+    if let Ok(history) = window.history() {
+        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&address));
     }
 }
 

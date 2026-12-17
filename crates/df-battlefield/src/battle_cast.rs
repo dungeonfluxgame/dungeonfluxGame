@@ -60,6 +60,37 @@ pub fn wolf(kind: &str) -> bool {
     matches!(kind, "wolf" | "dire_wolf" | "winter_wolf" | "worg")
 }
 
+/// Explicit stage render resolution requested by `?res=720p|1080p` or Playground Studio (`df:res:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderResolution {
+    Hd720,
+    Hd1080,
+}
+
+impl RenderResolution {
+    pub fn from_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "720p" | "720" | "hd720" => Some(Self::Hd720),
+            "1080p" | "1080" | "hd1080" => Some(Self::Hd1080),
+            _ => None,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Hd720 => "720p",
+            Self::Hd1080 => "1080p",
+        }
+    }
+
+    pub fn dimensions(self) -> (u32, u32) {
+        match self {
+            Self::Hd720 => (1280, 720),
+            Self::Hd1080 => (1920, 1080),
+        }
+    }
+}
+
 /// Battle-only render budget in physical pixels. Preserve the CSS rectangle,
 /// including portrait layouts, and never enlarge a smaller framebuffer.
 pub fn render_size(
@@ -78,6 +109,36 @@ pub fn render_size(
     let ratio = (area / (width as f64 * height as f64)).sqrt().min(1.);
     let scaled = |n: u32| ((n as f64 * ratio).round() as u32).max(1);
     (scaled(width), scaled(height))
+}
+
+/// Computes the physical WebGPU framebuffer size, honoring an explicit `720p` (`1280×720`) or
+/// `1080p` (`1920×1080`) target when set and falling back to [`render_size`] otherwise.
+/// On 16:9 stages (within 1.5% aspect tolerance, covering integer-rounded CSS boxes like 846×475
+/// or 1260×708), snaps cleanly to the exact target dimensions (`1280×720` or `1920×1080`).
+pub fn render_size_for_target(
+    width: u32,
+    height: u32,
+    target: Option<RenderResolution>,
+    count: usize,
+    lock: crate::pacing::FrameLock,
+    native: bool,
+    wide_shot: bool,
+) -> (u32, u32) {
+    let Some(res) = target else {
+        return render_size(width, height, count, lock, native, wide_shot);
+    };
+    let (tw, th) = res.dimensions();
+    let w = f64::from(width.max(1));
+    let h = f64::from(height.max(1));
+    let aspect = w / h;
+    let target_aspect = f64::from(tw) / f64::from(th);
+    if ((aspect - target_aspect) / target_aspect).abs() <= 0.015 {
+        return (tw, th);
+    }
+    let area = f64::from(tw) * f64::from(th);
+    let ratio = (area / (w * h)).sqrt();
+    let scaled = |n: f64| ((n * ratio).round() as u32).max(1);
+    (scaled(w), scaled(h))
 }
 
 #[path = "wolf_fall.rs"]
@@ -253,15 +314,94 @@ mod tests {
     #[test]
     fn frame_budget_only_scales_large_locked_battles() {
         use crate::pacing::FrameLock::{Fps30, Unlocked};
-        assert_eq!(render_size(1920, 1080, 5, Fps30, false, false), (1920, 1080));
-        assert_eq!(render_size(1080, 1920, 8, Fps30, false, false), (1080, 1920));
-        assert_eq!(render_size(2240, 1260, 8, Fps30, false, false), (1920, 1080));
+        assert_eq!(
+            render_size(1920, 1080, 5, Fps30, false, false),
+            (1920, 1080)
+        );
+        assert_eq!(
+            render_size(1080, 1920, 8, Fps30, false, false),
+            (1080, 1920)
+        );
+        assert_eq!(
+            render_size(2240, 1260, 8, Fps30, false, false),
+            (1920, 1080)
+        );
         assert_eq!(render_size(2240, 1260, 8, Fps30, false, true), (1920, 1080));
         assert_eq!(render_size(2560, 1440, 8, Fps30, true, true), (2560, 1440));
         assert_eq!(
             render_size(2560, 1440, 8, Unlocked, false, true),
             (2560, 1440)
         );
+    }
+    #[test]
+    fn explicit_720p_and_1080p_targets_set_exact_framebuffer_sizes() {
+        use crate::pacing::FrameLock::{Fps30, Fps60, Unlocked};
+        assert_eq!(
+            RenderResolution::from_key("720p"),
+            Some(RenderResolution::Hd720)
+        );
+        assert_eq!(
+            RenderResolution::from_key("1080p"),
+            Some(RenderResolution::Hd1080)
+        );
+        assert_eq!(RenderResolution::from_key("auto"), None);
+        // Embedded 16:9 Playground frames (846x475, 1260x708) snap to exact 720p / 1080p.
+        assert_eq!(
+            render_size_for_target(
+                846,
+                475,
+                Some(RenderResolution::Hd720),
+                20,
+                Fps30,
+                false,
+                false
+            ),
+            (1280, 720)
+        );
+        assert_eq!(
+            render_size_for_target(
+                846,
+                475,
+                Some(RenderResolution::Hd1080),
+                20,
+                Fps60,
+                false,
+                false
+            ),
+            (1920, 1080)
+        );
+        // Large HiDPI displays downscale to 720p / 1080p even when FPS is Unlocked or native=true.
+        assert_eq!(
+            render_size_for_target(
+                2560,
+                1440,
+                Some(RenderResolution::Hd720),
+                20,
+                Unlocked,
+                true,
+                false
+            ),
+            (1280, 720)
+        );
+        assert_eq!(
+            render_size_for_target(
+                2560,
+                1440,
+                Some(RenderResolution::Hd1080),
+                20,
+                Unlocked,
+                true,
+                false
+            ),
+            (1920, 1080)
+        );
+        // None target preserves legacy render_size behavior.
+        assert_eq!(
+            render_size_for_target(2560, 1440, None, 8, Unlocked, false, true),
+            (2560, 1440)
+        );
+        assert_eq!(RenderResolution::Hd720.key(), "720p");
+        assert_eq!(RenderResolution::Hd1080.key(), "1080p");
     }
     #[test]
     fn battle_replaces_only_known_roles() {
