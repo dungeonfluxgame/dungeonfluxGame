@@ -78,7 +78,21 @@ async fn proxy_dev_battle_control(
 
 async fn proxy_battle_root(State(state): State<Arc<AppState>>, request: Request) -> Response {
     let target = rewrite_target(request.uri().path(), request.uri().query(), true);
-    http::forward_http(&state, request, target).await
+    let mut response = http::forward_http(&state, request, target).await;
+    #[cfg(feature = "dev-surfaces")]
+    if response.status().is_success() && dev_playground_battle_level(&state).is_some() {
+        let display_cookie = format!(
+            "{}={}; Path=/; HttpOnly; SameSite=Strict",
+            crate::state::DISPLAY_TOKEN_COOKIE,
+            state.display_token()
+        );
+        if let Ok(value) = axum::http::HeaderValue::from_str(&display_cookie) {
+            response
+                .headers_mut()
+                .append(axum::http::header::SET_COOKIE, value);
+        }
+    }
+    response
 }
 
 async fn proxy_passthrough(State(state): State<Arc<AppState>>, request: Request) -> Response {

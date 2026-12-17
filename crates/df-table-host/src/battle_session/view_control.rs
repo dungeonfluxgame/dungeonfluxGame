@@ -151,7 +151,7 @@ async fn build_view_seat_actors(
     battle_url: &str,
     level: &str,
     preferred_seat1_actor: Option<&str>,
-) -> (BTreeMap<u64, String>, Vec<u64>) {
+) -> BTreeMap<u64, String> {
     let mut grid_heroes = fetch_battle_hero_ids(battle_url, level).await;
     if grid_heroes.is_empty() {
         grid_heroes.push(
@@ -167,16 +167,6 @@ async fn build_view_seat_actors(
     {
         let chosen = grid_heroes.remove(pos);
         grid_heroes.insert(0, chosen);
-    }
-
-    // Collect currently joined seats so we can auto-claim their heroes right away.
-    let mut joined_seats = Vec::new();
-    if let Ok(mut open) = app.seats().open().await {
-        for seat in 1..=6_u64 {
-            if open.books().record_at(seat).is_some() {
-                joined_seats.push(seat);
-            }
-        }
     }
 
     let mut seat_actors = BTreeMap::new();
@@ -216,33 +206,7 @@ async fn build_view_seat_actors(
         }
     }
 
-    (seat_actors, joined_seats)
-}
-
-async fn claim_heroes_for_seats(
-    battle_url: &str,
-    level: &str,
-    seat_actors: &BTreeMap<u64, String>,
-    joined_seats: &[u64],
-) -> Vec<String> {
-    let mut claimed = Vec::new();
-    let seats_to_claim: Vec<u64> = if joined_seats.is_empty() {
-        vec![1]
-    } else {
-        joined_seats.to_vec()
-    };
-    let path = format!("/battle/hand/{level}/claim");
-    for seat in seats_to_claim {
-        if let Some(hero_id) = seat_actors.get(&seat)
-            && let Ok(bytes) = serde_json::to_vec(&json!({ "hero": hero_id }))
-            && let Ok((status, _)) =
-                http_exchange(battle_url, "POST", &path, Some(&bytes), None).await
-            && (200..300).contains(&status)
-        {
-            claimed.push(format!("seat{seat}:{hero_id}"));
-        }
-    }
-    claimed
+    seat_actors
 }
 
 /// Connects a 3D battle scene (such as `battle_scene.json` or a Lua-spawned view) to the live
@@ -252,7 +216,8 @@ async fn claim_heroes_for_seats(
 ///    controllers are immediately interactive rather than locked in replay-review mode),
 /// 3. Maps seats `1..=6` to real hero combatants on the 3D battlefield and attaches the live
 ///    `BattleSession` so `SeatView::active_battle` mounts `df-battle-hand` on every phone,
-/// 4. Auto-claims seated players' heroes on `df-battle` and wakes all open phone streams.
+/// 4. Wakes all open phone streams while keeping heroes unclaimed so the battle plays live until
+///    a player taps "Take control" on their phone.
 pub async fn activate_battle_view_session(
     app: &Arc<AppState>,
     battle: &ActiveBattle,
@@ -280,7 +245,7 @@ pub async fn activate_battle_view_session(
         }
     }
 
-    let (seat_actors, joined_seats) =
+    let seat_actors =
         build_view_seat_actors(app, &battle_url, &battle.level, battle.actor_id.as_deref()).await;
 
     app.battle_session().attach_view_session(
@@ -289,18 +254,14 @@ pub async fn activate_battle_view_session(
         seat_actors.clone(),
     );
 
-    let claimed =
-        claim_heroes_for_seats(&battle_url, &battle.level, &seat_actors, &joined_seats).await;
-    if !claimed.is_empty() {
-        notes.push(format!("controllers_bound:{}", claimed.join(",")));
-    }
-
+    // Keep heroes unclaimed on initial Playground view attach so the 10v10 fight plays live
+    // immediately instead of freezing on turn 1 waiting for an idle phone; every connected phone
+    // still mounts `df-battle-hand` with its mapped hero and one-tap "Take control" claim button.
     app.announce_change();
     app.record_line_and_echo(format!(
-        "BATTLE controller_connected level={} seats={} claimed={} notes={}",
+        "BATTLE controller_connected level={} seats={} claimed=0 notes={}",
         battle.level,
         seat_actors.len(),
-        claimed.len(),
         notes.join(",")
     ));
     notes
