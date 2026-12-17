@@ -102,11 +102,17 @@ are in [planning/versioning-policy.md](planning/versioning-policy.md).
   - `GET /dev/playground/toggles` — list built-in and custom toggles synced with live controls.
   - `POST /dev/playground/toggles/set` — flip a toggle (`{"key":"...","enabled":true}`) through the
     same live-wiring path as MCP.
+  - `POST /dev/battle/view/{spawn,configure,transition,close}` — spawn, live-reconfigure,
+    transition into, or close the 3D battle scene (backed by `df-battle`, default saved replay
+    `74a03f36-1797360705498-8` on Slufter Meadow R41 10v10 warband) and attach/detach live phone
+    controllers.
 - **JSON-RPC 2.0 MCP tools (`POST /mcp`):**
   - **On `df-table`:**
     - Roleplay Lua CRUD & UI: `roleplay_lua_status`, `roleplay_lua_list`, `roleplay_lua_read`,
       `roleplay_lua_write`, `roleplay_lua_delete`, `roleplay_lua_reload`, `roleplay_lua_ui_crud`
       (same root-jailed atomic rollback guarantees as the HTTP routes).
+    - 3D battle view orchestration: `battle_view_spawn`, `battle_view_configure`,
+      `battle_view_transition`, `battle_view_close` (mirroring Lua `rp.battle_view.*`).
     - Runtime toggles CRUD: `toggle_list`, `toggle_get`, `toggle_create`, `toggle_update`,
       `toggle_delete`.
     - Structured log inspection: `logs_query` (filter by `subsystem`, `level`, `limit`).
@@ -120,8 +126,19 @@ are in [planning/versioning-policy.md](planning/versioning-policy.md).
   `ROLEPLAY_LUA`, `MCP`, and `TOGGLE` log entries through the shared observability sink (queryable
   live via `logs_query`).
 - **Playground Studio Toolbar (`/playground`, enabled under default `studio` feature):**
-  - `Stage` group: `Transition` (`Cut` / `Fade` / `Wipe`) and `Zoom` (`Model` / `Pixels`).
-  - `View` / TV stage preview: `16:9` aspect-locked `720p` / `1080p` TV framing controls.
+  - Razor-thin single-row inline obsidian-and-brass director bar with full URL query-param support
+    and live URL sync (`?fixture=battle_scene|painters_day|ui_home`, `device=both|tv|phone|table`,
+    `transition=cut|fade|wipe`, `zoom=model|pixels`, `aspect=16:9|off`, `res=720p|1080p`,
+    `fps=24|30|60|off`, `status=...`, `pace=...`, `sound=...`, `music=...`, `tts=...`, `stt=...`).
+  - `Stage` group: `Transition` (`Cut` / `Fade` / `Wipe`), `Zoom` (`Model` / `Pixels`), `16:9`
+    aspect lock + `720p` (`1280×720`) / `1080p` (`1920×1080`) live render resolution (synced live
+    to `#battlefield` via same-origin `df:res:` `postMessage` without reloading WebGPU), and `FPS`
+    frame limiter (`24` / `30` / `60` / `Off`, synced live via `df:fps:`).
+  - `3D Battle scene` (`battle_scene.json`): embeds `/battle` on the shared TV with shared
+    responsive HUD rail rules (`battle-theme.css`) and automatically connects the live embedded
+    phone (`df-battle-hand`) via ephemeral dev auto-seating (`"Battle Player"`), cleanly vacating
+    ephemeral seats when swapping back to `ui_home` / `painters_day` while leaving real player
+    seats intact.
   - `Runtime` group: `Reload Lua` button (`POST /dev/roleplay/lua/reload`), `Toggles` runtime
     drawer (`GET /dev/playground/toggles` + `POST /dev/playground/toggles/set`), and live status
     pill.

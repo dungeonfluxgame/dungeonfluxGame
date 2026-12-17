@@ -114,3 +114,19 @@ assets/playground/players/
 
 # Local campaign snapshots and generated character histories
 /assets/playground/saves/
+/assets/playground/accounts/
+
+# Runtime-generated local playtest media & WebP transcode caches (tracked baseline assets remain tracked)
+assets/playground/media/.webp-cache/
+assets/playground/media/adventure-*.mp3
+assets/playground/media/clue-*.png
+assets/playground/media/expr-*.png
+assets/playground/media/head-*.png
+assets/playground/media/look-*.png
+assets/playground/media/npc-*.png
+assets/playground/media/plate-*.png
+assets/playground/media/portrait-*.png
+assets/playground/media/pov-*.png
+assets/playground/media/ready-*.png
+assets/playground/media/ref-*.png
+assets/playground/media/tpose-*.png

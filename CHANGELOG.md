@@ -14,6 +14,119 @@ commit into the next block: keep the recorded ending revision as the next
 baseline and capture baseline..HEAD, which includes the bookkeeping commit.
 Do not invent a self-hash or silently discard metadata commits.
 
+## 2026-12-16T21:20:24-05:00 to 2026-12-16T22:25:29-05:00
+
+Range: c686f088..23085b08
+
+- 8212c7e2 - fix(playground): connect embedded phone live to 3D battle controller (v0.14.11)
+- 23085b08 - fix(playground): release ephemeral battle seats on non-battle scenario swap (v0.14.12)
+
+## 2026-12-16T15:16:35-05:00 to 2026-12-16T20:52:08-05:00
+
+Range: 1c9f947b..c686f088
+
+- a66700c8 - chore(playground): prune dated scenarios and stale pre-12/15 characters (v0.14.3)
+- 60627925 - feat(playground): add live 3D Battle scene scenario with framed Studio overlay and dev battle proxy preview (v0.14.4)
+- d9f9ac25 - feat(playground): expose all Studio controls as /playground URL query params with live URL sync (v0.14.5)
+- b38ba0a9 - feat(battle-view): load saved replay by default in 3D Battle scene and expose Lua/HTTP/MCP spawn, transition & configure APIs (v0.14.6)
+- 6370677e - feat(battle): wire live phone controller to 3D battle scene and align default to R41 Slufter warband (v0.14.7)
+- d382d231 - fix(battle-proxy): issue dev display cookie on /battle iframe load and leave playground 10v10 unclaimed until claimed on phone (v0.14.8)
+- 5af0d0c3 - feat(playground,battlefield): add 24/30/60/off frame limiter and shared responsive TV HUD rail for squished Playground views (v0.14.9)
+- c686f088 - feat(battlefield): respect Playground 720p/1080p render targets live (v0.14.10)
+
+## 2026-12-16T09:07:41-05:00 to 2026-12-16T14:54:22-05:00
+
+Range: f8e6fdc1..1c9f947b
+
+- 1b8a2d73 - feat(narrative,lua,playground): hot-reloadable Lua policy APIs, 40-issue playtest fixes, & R1-R5 dialog upgrades (v0.13.0)
+- 81b7a471 - refactor(narrative,playground,lua,css): decompose turn_loop into 15 modules, unify shared UI/CSS/Lua component libraries (v0.13.1)
+- a32f4453 - refactor(table-host,playground,battlefield): decompose 11 monoliths into 97 modules & unify shared UI kit (v0.13.2)
+- a7fbf5e3 - refactor(workspace): Wave 3+4 decompose 29 large files into ~195 modules across 10 crates (v0.13.3)
+- 53b33fa3 - refactor(workspace): Wave 5 decompose all 42 remaining >=1.5k files, unify UI kit/CSS tokens/Lua helpers & fix account mirror bug (v0.13.4)
+- f6eca313 - feat(workspace): Wave 6 Lua gameplay offloads, dev Lua CRUD/MCP, runtime toggles, 16:9 720p/1080p lock, perf/security fixes & monolith splits (v0.14.0)
+- 0248799d - style(playground): redesign Studio console as two-tier obsidian-brass director UI & toggle inspector (v0.14.1)
+- 1c9f947b - style(playground): keep Studio top toolbar razor-thin and single-row inline (v0.14.2)
+
+## 2026-12-15T17:42:37-05:00 to 2026-12-15T20:07:35-05:00
+
+Range: 1557cbff..f8e6fdc1
+
+- 75d926ce - feat(roleplay,creation): storybook composition stage, multi-POV prewarm, 13-emotion cutouts & Tripo3D preview (v0.10.0)
+- 507cf360 - feat(roleplay,creation): wire live storybook canvas sync, prewarm scheduler & Look Studio expression gallery (v0.10.1)
+- 98ad376c - chore: sync Cargo.lock for v0.10.1
+- 8d84dbe1 - feat(roleplay): sandboxed Lua 5.4 roleplay engine, rp.* host API & zero-rebuild hot-reload (v0.11.0)
+- 75988b81 - feat(ui,lua): runtime Lua full UI CRUD, live DOM patcher & single top-left Back button (v0.12.0)
+- 5955012d - feat(look,lua): live 14-emotion grid UI, Lua expressions API & dev-mode pipeline wiring (v0.12.1)
+- f8e6fdc1 - feat(imagery,playground): chroma-key green screen with edge despill & remove fake past campaigns (v0.12.2)
+
+## 2026-12-15T10:47:12-05:00 to 2026-12-15T13:50:37-05:00
+
+Range: f8f05832..1557cbff
+
+- bde0cfe2 - fix(battle): R33 Lua shield_block/pcall hardening, specular headroom, emerald chroma & MSAA hysteresis (v0.9.38)
+- 86af32bf - fix(battle): R34 5-pillar Hollywood image polish, Stone's Endurance shield_block/brace, AoE blast recoil & 0-dmg pain gate (v0.9.39)
+- b99df748 - feat(battle): R35 Hollywood telephoto lenses & bokeh, solid-bystander framing, emerald chroma, Fireball peak rolloff & shield_block fix (v0.9.40)
+- 6d924d50 - feat(battle): R36 cinema track lens/pitch, 4-angle crit cuts, ogre framing, zero bar leak & dodge/disengage cues (v0.9.41)
+- fd8f20f8 - feat(battle): R37 eye-level melee pitch cap, cross_crit, 550ms idle-flash guard, tight iris/bokeh & dodging cue (v0.9.42)
+- f8b2a161 - feat(battle): R38 450ms clip-load grace, 180-deg flip=500, idle_flash early return, pass/receive pitch cap & Iris portrait (v0.9.43)
+- aaa1c288 - battle: R39 distinct Iris portrait/rig, coverage pitch caps, chant preload & timing, arrival_lift clamp, idle_flash focus lock (v0.9.44)
+- 04a78618 - battle: R40 bespoke Iris portrait & lyra rig, Spirit Guardians rise audio, chant v3/2.05x & engine is_acting hold, smoothstep arrival_lift (v0.9.45)
+- 1557cbff - battle: R41 bust Iris portrait cache, one-shot is_acting, chant v0/1.85x & Nox 600ms lead-in, landing/return pitch caps (v0.9.46)
+
+## 2026-12-15T04:38:12-05:00 to 2026-12-15T10:30:34-05:00
+
+Range: f0d7df83..f8f05832
+
+- 9ebb9a3e - chore(battle): Hollywood R14 corpse-safe idle scheduler, last_action_end_ms, full wrist clamps, 648p budget, climax score & stall telemetry (v0.9.18)
+- 919e751f - chore(battle): Hollywood R15 4-slot priority cloth cap, take-aware 540p/648p budget, full df-rig clamps, paralyzed stunned & climax music (v0.9.19)
+- 3f00035f - chore(battle): Hollywood R16 settling-priority cloth, alternating crit cuts, 6-row TV ladder, 3-slot idle pose cap & 500ms rig cut-reset (v0.9.20)
+- 99247dd5 - chore(battle): Hollywood R17 single-pass crowd models, visible shadows, 1-slot exchange pose, 24m splat LOD0, fallen-cloak settle burst & compact 6-row TV ladder (v0.9.21)
+- ededd451 - chore(battle): Hollywood R18 fix 2.33x splat focal_px bug, preserve fallen corpse cloth across frustum culls, 1.0s settle & strict 4-slot cloth cap (v0.9.22)
+- 48f356a7 - perf(battlefield): Round 19 — zero-freeze splat streaming, prone corpse cape drape, and audio beat sync (v0.9.23)
+- 760452f7 - perf(battlefield): Round 20 — off-thread WebCodecs splat decode, full fallen-cape drape, multi-kill audio, instant ladder snap (v0.9.24)
+- fdae6790 - fix(battlefield): Round 21 — prone skin_contact cape release, culled cloth isolation, -1.4dBTP limiter, group-hit smudge fix (v0.9.25)
+- 0ca29a76 - fix(battlefield): Round 22 — stage-clock stall clamp, full prone drape, unified 15x6 settle, theatrical audio dynamics (v0.9.26)
+- 7f6ba580 - fix(battlefield): Round 23 — monotonic stage clock, 450ms body-fall sync, AoE pain stagger, off-screen corpse settle (v0.9.27)
+- 9f6775f6 - fix(battlefield): lossless telemetry, physical body-fall thuds, calibrated visual audio sync (R24, v0.9.28)
+- a70f21fa - fix(battlefield): 30 FPS smooth crowd cloth simulation & -2.5 dBFS AAC headroom (R24, v0.9.29)
+- 0e46091e - fix(battlefield): 40ms A/V sync, restored death vocals, 8ms CPU pose + 30fps cloth, hold-through-impact camera (R25, v0.9.30)
+- f412f02c - fix(battlefield): 31-41deg spell_pass, Shatter boom sync, monotonic AoE pain stagger, Lua combat defense/paralyze/recoil, CAS sharpness (R26, v0.9.31)
+- eab9007d - feat(battlefield): 1080p/900p crowd res, 4x MSAA, foreground fog depth fix, High Fantasy print, HDR steel bloom, Lua shove/recoil/javelin fixes (R27, v0.9.32)
+- 1ec31d62 - battle: R28 fix motions.lua P0, HDR spell bloom, emerald grade, 2K shadows, and GPU pacing (v0.9.33)
+- ffc505be - battle: R29 visible-actor 4x MSAA, fixed 1080p cuts, emerald grass grade, and Lua contact sync (v0.9.34)
+- 0c868c10 - battle: R30 full-warband 4x MSAA without buffer churn, emerald meadow & neutral shadows, blast-centroid AoE ripple (v0.9.35)
+- 04c3c0e2 - battle: R31 emerald chroma rotation, 1080p + 14-actor 4x MSAA without churn, single vignette, bloom threshold 1.35, Bus::Voice 8 (v0.9.36)
+- f8f05832 - battle: R32 sunlit p50 pull-down, uniform emerald meadow, bloom clip fix, 17-actor MSAA, stone_endurance brace, 30ms boom sync (v0.9.37)
+
+## 2026-12-14T22:18:53-05:00 to 2026-12-15T04:07:32-05:00
+
+Range: 52eaf092..f0d7df83
+
+- 591eb866 - feat(battle): add runtime host/Lua controls, 10 scene manifests & fast WASM dev profile (v0.9.0)
+- 63259a40 - fix(ik): ground feet on voxel slopes, align ankles, fix spinning knee poles & remove stop flicker (v0.9.1)
+- 4f8d0e29 - feat(vfx): add universal blade-tip swing smear ribbon for all bladed weapons (v0.9.2)
+- 1069c034 - feat(battlefield): rear-camera controls, upper-body/crouch layering, FootHandoff tween, cloth & M-mute (v0.9.3)
+- 7d203cdc - feat(lua): add data-driven action-reaction choreography table, down/faint variety & choreo_gauntlet (v0.9.4)
+- 64bdd9e1 - chore(battle): set Slufter - Texel (74a03f36) as default battle map (v0.9.5)
+- fc6498a8 - fix(battle): enforce SRD 5.2.1 combat rules, expand AI legal-action coverage, and tune Slufter camera (v0.9.6)
+- a5e437b4 - feat(battle): Hollywood camera framing, army continuity, coastal marsh audio, and choreography fixes (v0.9.7)
+- cd353d18 - fix(battlefield): unify save HUD, per-strike damage, 10v10 cloth GPU, and unique portraits (v0.9.8)
+- 3f9ded0f - fix(battlefield): per-strike reveal sync, cast-save HUD, 15Hz crowd pose, staff clearance, master limiter (v0.9.9)
+- d53fcaf2 - fix(battlefield): shadow stability, told_by turn ownership, damage reveal sync, broadcast loudness, and HUD polish (v0.9.10)
+- 17ef1cb7 - fix(battlefield): brickwall -3.2dBTP limiter, shadow hysteresis, 2.4s area hold, no mid-shot ghosts, Lua condition reactions (v0.9.11)
+- f0f05ff6 - chore(battle): Round 8 transparent broadcast limiter, casualty continuity, looping Lua condition poses (v0.9.12)
+- fe464b73 - fix(battle): Round 9 orchestral score, zero-stipple binary visibility, limb/IK & ragdoll anatomy fixes, Lua condition choreography (v0.9.13)
+- c6648ba9 - fix(battle): Round 10 combat score escalation, symmetric 6s crit cooldown, shield/haft/paralysis anatomy, crowd cloth & death pose caching (v0.9.14)
+- a42cdcb2 - fix(battle): Round 11 lossless 16k telemetry, bystander-aware spell_pass, oldest-overdue crowd posing, Bram swivel guard & Rusk downhill sole plant (v0.9.15)
+- 302ef5c7 - fix(battle): Round 12 100%-complete 80ms telemetry drain, early combat music escalation, 420ms strike window, cut-reveal pose budget & smooth Bram rest_pitch (v0.9.16)
+- f0d7df83 - chore(battle): Hollywood R13 visible-idle priority, clamped Bram dt_s, 576p 10v10 render budget (v0.9.17)
+
+## 2026-12-14T09:57:06-05:00 to 2026-12-14T09:57:06-05:00
+
+Range: 04e42398..52eaf092
+
+- 52eaf092 - Record the integration history through v0.8.0
+
 ## 2026-12-14T09:20:42-05:00 to 2026-12-14T09:56:59-05:00
 
 Range: ae1dbcd7..04e42398
