@@ -514,6 +514,7 @@ impl App {
     pub(super) fn set_lock(&mut self, lock: FrameLock) {
         self.pacer.set_lock(lock);
         self.perf.show_lock(lock);
+        let _ = self.canvas.set_attribute("data-fps-lock", lock.key());
         remember_lock(&self.window, lock);
     }
 }

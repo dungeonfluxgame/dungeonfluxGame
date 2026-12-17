@@ -61,10 +61,23 @@ fn unlocked_renders_every_tick_and_switching_restarts_the_cadence() {
 }
 
 #[test]
+fn sixty_fps_on_120_hertz_renders_every_second_vsync() {
+    let mut pacer = Pacer::new(FrameLock::Fps60);
+    let rendered: Vec<u32> = (0..120)
+        .filter(|&tick| pacer.due(f64::from(tick) * 1000.0 / 120.0).is_some())
+        .collect();
+    assert_eq!(rendered, (0..120).step_by(2).collect::<Vec<_>>());
+    assert_eq!(pacer.skips(), 0);
+}
+
+#[test]
 fn locks_round_trip_through_their_keys() {
     for lock in FrameLock::ALL {
         assert_eq!(FrameLock::from_key(lock.key()), Some(lock));
     }
-    assert_eq!(FrameLock::from_key("60"), None);
+    assert_eq!(FrameLock::from_key("60"), Some(FrameLock::Fps60));
+    assert_eq!(FrameLock::from_key("off"), Some(FrameLock::Unlocked));
+    assert_eq!(FrameLock::from_key("unlocked"), Some(FrameLock::Unlocked));
+    assert_eq!(FrameLock::from_key("45"), None);
     assert_eq!(FrameLock::default(), FrameLock::Fps30);
 }

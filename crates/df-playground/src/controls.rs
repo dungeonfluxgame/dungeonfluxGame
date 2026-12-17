@@ -148,6 +148,59 @@ impl StageResolution {
     }
 }
 
+/// The frame-rate limiter applied to the 3D battlefield canvas (`24`, `30`, `60`, or `off`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameLimit {
+    Fps24,
+    #[default]
+    Fps30,
+    Fps60,
+    Off,
+}
+
+impl FrameLimit {
+    pub const ALL: [Self; 4] = [Self::Fps24, Self::Fps30, Self::Fps60, Self::Off];
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "24" | "fps24" | "24fps" => Some(Self::Fps24),
+            "30" | "fps30" | "30fps" => Some(Self::Fps30),
+            "60" | "fps60" | "60fps" => Some(Self::Fps60),
+            "off" | "0" | "unlocked" | "none" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Fps24 => "24",
+            Self::Fps30 => "30",
+            Self::Fps60 => "60",
+            Self::Off => "off",
+        }
+    }
+
+    /// Value passed to `df-battlefield`'s `?fps=` parameter and `df:fps:` postMessage.
+    pub fn battle_fps_param(self) -> &'static str {
+        match self {
+            Self::Fps24 => "24",
+            Self::Fps30 => "30",
+            Self::Fps60 => "60",
+            Self::Off => "0",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fps24 => "24",
+            Self::Fps30 => "30",
+            Self::Fps60 => "60",
+            Self::Off => "Off",
+        }
+    }
+}
+
 /// The style and length of the transition used the next time the scene changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -205,6 +258,9 @@ pub struct Controls {
     /// Target display resolution used when `maintain_aspect_16_9` is enabled.
     #[serde(default)]
     pub stage_resolution: StageResolution,
+    /// Frame-rate limiter for the embedded 3D battlefield (`24`, `30`, `60`, or `off`).
+    #[serde(default)]
+    pub frame_limit: FrameLimit,
     /// The frame watch's plate schedule, which only the host sets (no change of the page's names
     /// it), for the toolbar's plate timer.
     #[serde(default)]
@@ -426,6 +482,7 @@ impl Default for Controls {
             zoom_limit: ZoomLimit::default(),
             maintain_aspect_16_9: false,
             stage_resolution: StageResolution::default(),
+            frame_limit: FrameLimit::default(),
             plate: PlateTimer::default(),
         }
     }
@@ -514,6 +571,8 @@ pub enum ControlsChange {
     MaintainAspect16x9(bool),
     /// Selects the target 16:9 stage resolution (`720p` or `1080p`) and enables 16:9 framing.
     StageResolution(StageResolution),
+    /// Sets the frame-rate limiter (`24`, `30`, `60`, or `off`).
+    FrameLimit(FrameLimit),
 }
 
 /// Why a change was refused.
@@ -685,13 +744,14 @@ impl Controls {
                 self.stage_resolution = resolution;
                 self.maintain_aspect_16_9 = true;
             }
+            ControlsChange::FrameLimit(limit) => self.frame_limit = limit,
         }
         Ok(())
     }
 }
 
 /// Query parameter keys owned by Playground Studio controls (canonical names and aliases).
-pub const PLAYGROUND_QUERY_KEYS: [&str; 21] = [
+pub const PLAYGROUND_QUERY_KEYS: [&str; 23] = [
     "fixture",
     "scenario",
     "device",
@@ -705,6 +765,8 @@ pub const PLAYGROUND_QUERY_KEYS: [&str; 21] = [
     "aspect_16_9",
     "res",
     "resolution",
+    "fps",
+    "frame_limit",
     "grid",
     "sam",
     "unavailable",
@@ -821,6 +883,11 @@ pub fn parse_controls_query(query: &str) -> Vec<ControlsChange> {
                     changes.push(ControlsChange::StageResolution(resolution));
                 }
             }
+            "fps" | "frame_limit" => {
+                if let Some(limit) = FrameLimit::from_key(value) {
+                    changes.push(ControlsChange::FrameLimit(limit));
+                }
+            }
             "grid" => {
                 if let Some(on) = parse_query_bool(value) {
                     changes.push(ControlsChange::ShowGrid(on));
@@ -921,6 +988,9 @@ pub fn sync_controls_query(
     if controls.maintain_aspect_16_9 {
         pairs.push("aspect=16:9".to_owned());
         pairs.push(format!("res={}", controls.stage_resolution.key()));
+    }
+    if controls.frame_limit != FrameLimit::default() {
+        pairs.push(format!("fps={}", controls.frame_limit.key()));
     }
     if controls.show_grid {
         pairs.push("grid=1".to_owned());

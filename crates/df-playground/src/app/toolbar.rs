@@ -17,7 +17,8 @@ use super::sound::VOLUME_ACTION;
 use super::state::{App, try_with_app};
 use crate::audio;
 use crate::controls::{
-    Controls, Device, FIXTURE_STATUS_KEY, StageResolution, Switch, TransitionStyle, ZoomLimit,
+    Controls, Device, FIXTURE_STATUS_KEY, FrameLimit, StageResolution, Switch, TransitionStyle,
+    ZoomLimit,
 };
 use crate::copy::{ReadingPace, STATUS_KEYS};
 use crate::dom::{append, element, now_ms, option, select, text_element};
@@ -272,22 +273,56 @@ fn stage_group(document: &Document, app: &App) -> Result<Element, JsValue> {
     )?;
     append(&resolution, &resolution_segment)?;
 
-    group(document, "Stage", &[transition, zoom, aspect, resolution])
+    let fps_options = FrameLimit::ALL.map(|limit| {
+        (
+            format!("fps:{}", limit.key()),
+            limit.label(),
+            app.controls.frame_limit == limit,
+        )
+    });
+    let fps = element(document, "div", "studio-field")?;
+    append(
+        &fps,
+        &text_element(document, "span", "studio-sublabel", "FPS")?,
+    )?;
+    append(&fps, &segment(document, Some("Frame rate limit"), &fps_options)?)?;
+
+    group(document, "Stage", &[transition, zoom, aspect, resolution, fps])
 }
 
-/// Syncs the Stage controls (`transition:*`, `zoom:*`, `toggle:aspect_16_9`, and `resolution:*`)
-/// in place from `app.controls`.
+/// Sends the active frame-rate limiter to any mounted same-origin `.tv-battle-frame` iframe so
+/// switching `24 / 30 / 60 / Off` takes effect live without reloading the 3D WebGPU scene.
+fn sync_battle_frame_limit(document: &Document, limit: FrameLimit) {
+    let Ok(Some(node)) = document.query_selector(".tv-battle-frame") else {
+        return;
+    };
+    let Ok(iframe) = wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlIFrameElement>(node) else {
+        return;
+    };
+    let Some(content_window) = iframe.content_window() else {
+        return;
+    };
+    let Some(origin) = web_sys::window().and_then(|w| w.location().origin().ok()) else {
+        return;
+    };
+    let payload = format!("df:fps:{}", limit.battle_fps_param());
+    let _ = content_window.post_message(&JsValue::from_str(&payload), &origin);
+}
+
+/// Syncs the Stage controls (`transition:*`, `zoom:*`, `toggle:aspect_16_9`, `resolution:*`, and
+/// `fps:*`) in place from `app.controls`.
 pub fn refresh_stage_controls() {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
     };
-    let Some((transition_style, zoom_limit, maintain_aspect_16_9, stage_resolution)) =
+    let Some((transition_style, zoom_limit, maintain_aspect_16_9, stage_resolution, frame_limit)) =
         try_with_app(|app| {
             (
                 app.controls.transition.style,
                 app.controls.zoom_limit,
                 app.controls.maintain_aspect_16_9,
                 app.controls.stage_resolution,
+                app.controls.frame_limit,
             )
         })
     else {
@@ -365,6 +400,18 @@ pub fn refresh_stage_controls() {
             }
         }
     }
+    for limit in FrameLimit::ALL {
+        let selector = format!("[data-action=\"fps:{}\"]", limit.key());
+        if let Ok(Some(button)) = document.query_selector(&selector) {
+            let pressed = if frame_limit == limit { "true" } else { "false" };
+            if button.get_attribute("aria-pressed").as_deref() != Some(pressed)
+                && let Err(error) = button.set_attribute("aria-pressed", pressed)
+            {
+                page_log::note_error(ErrorSource::Draw, &crate::dom::js_message(&error));
+            }
+        }
+    }
+    sync_battle_frame_limit(&document, frame_limit);
 }
 
 /// Runtime dev-host controls: Lua script hot-reload, the live runtime toggles drawer, and a

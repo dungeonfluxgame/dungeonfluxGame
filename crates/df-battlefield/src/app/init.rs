@@ -123,6 +123,7 @@ pub(super) async fn run(document: &Document) -> Result<(), String> {
     );
     canvas.set_width(width);
     canvas.set_height(height);
+    let _ = canvas.set_attribute("data-fps-lock", lock.key());
     let gpu = Gpu::new(&canvas, width, height)
         .await
         .map_err(|problem| format!("{NO_WEBGPU} ({problem})"))?;

@@ -908,7 +908,7 @@ pub fn build_part(
         Part::TvShownClue => {
             crate::view::clues::shown(document, scene.clues.as_ref(), scene.shown_clue.as_deref())
         }
-        Part::TvBattle => battle_overlay(document, scene),
+        Part::TvBattle => battle_overlay(document, scene, controls),
         other => Err(JsValue::from_str(&format!(
             "{} is not a piece of the shared screen",
             other.dom_marker()
@@ -1037,13 +1037,21 @@ fn storyboard_card(
 }
 
 /// Full-screen 3D tactical battle iframe overlay when the host launches a battle encounter.
-fn battle_overlay(document: &Document, scene: &TvScene) -> Result<Option<Element>, JsValue> {
+fn battle_overlay(
+    document: &Document,
+    scene: &TvScene,
+    controls: &Controls,
+) -> Result<Option<Element>, JsValue> {
     let Some(battle) = &scene.active_battle else {
         return Ok(None);
     };
-    let Some(src) = crate::scene_apply::safe_battle_tv_iframe_src(battle) else {
+    let Some(mut src) = crate::scene_apply::safe_battle_tv_iframe_src(battle) else {
         return Ok(None);
     };
+    src.push_str("&fps=");
+    src.push_str(controls.frame_limit.battle_fps_param());
+    #[cfg(feature = "studio")]
+    src.push_str("&rev=latest");
     let overlay = element(document, "div", "tv-battle-overlay")?;
     overlay.set_attribute("data-battle-level", &battle.level)?;
     let frame = element(document, "iframe", "tv-battle-frame")?;

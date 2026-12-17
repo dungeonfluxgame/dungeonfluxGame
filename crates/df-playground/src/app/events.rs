@@ -188,6 +188,9 @@ pub fn on_click(event: &Event) {
             Some(("resolution", key)) => {
                 StageResolution::from_key(key).map(ControlsChange::StageResolution)
             }
+            Some(("fps", key)) => {
+                crate::controls::FrameLimit::from_key(key).map(ControlsChange::FrameLimit)
+            }
             Some(("toggle", key)) => {
                 Switch::from_key(key).map(|switch| switch.toggled(&app.controls))
             }
@@ -242,6 +245,12 @@ pub fn on_click(event: &Event) {
                     });
                     super::toolbar::refresh_stage_controls();
                     render();
+                }
+                ControlsChange::FrameLimit(limit) => {
+                    with_app_mut(|app| {
+                        app.controls.frame_limit = *limit;
+                    });
+                    super::toolbar::refresh_stage_controls();
                 }
                 _ => {}
             }

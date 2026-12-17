@@ -1212,7 +1212,7 @@
     .intro-side { font-size: clamp(16px, 2.1vw, 24px); }
     .intro-place, .intro-first { font-size: clamp(22px, 3.2vw, 35px); }
   }
-  @media (max-width: 820px), (max-aspect-ratio: 1/1), (max-height: 470px) {
+  @media (max-width: 560px), (max-aspect-ratio: 1/1), (max-height: 290px) {
     :root {
       --tv-safe-y: max(12px, env(safe-area-inset-top));
       --tv-safe-x: max(12px, env(safe-area-inset-right));
@@ -1287,7 +1287,7 @@
     .pause-foe { gap: 7px; }
     .pause-foes-lead { flex-basis: 100%; text-align: center; }
   }
-  @media (max-height: 500px) {
+  @media (max-height: 290px) {
     body:not(.dev-panels) .ladder {
       top: var(--tv-safe-y);
       width: 26vw;
@@ -1300,7 +1300,7 @@
   }
   /* The TV matte is composited separately from the battlefield. Keep
      the canvas projection, picking coordinates and depth buffer stable. */
-  @media (min-width: 821px) and (min-aspect-ratio: 4/3) and (min-height: 501px) {
+  @media (min-width: 561px) and (min-aspect-ratio: 4/3) and (min-height: 291px) {
     body:not(.dev-panels) {
       --hit-bar: clamp(0px, calc(50vh - 23vw), 8.5vh);
     }
@@ -1470,6 +1470,6 @@
   </svg>
   <span>Preparing the battlefield…</span>
 </div>
-<script type="module" src="./pkg/battle-boot.js?v=audioscape-299"></script>
+<script type="module" src="./pkg/battle-boot.js?v=audioscape-300"></script>
 </body>
 </html>

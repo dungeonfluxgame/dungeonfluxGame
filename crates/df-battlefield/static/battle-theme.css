@@ -162,6 +162,10 @@
   /* Tool text (the dev panels): a px scale that stays small at TV size and readable at 720p. */
   --bt-t-tool: clamp(12px, .72vw, 15px);
   --bt-t-tool-small: clamp(11px, .63vw, 13px);
+  /* Shared responsive TV stage HUD tokens (used by index.html & embedded Playground TV frames). */
+  --bt-hud-rail-width: clamp(176px, 22vw, 310px);
+  --bt-hud-rail-gap: clamp(2px, .35vh, 5px);
+  --bt-hud-banner-max: min(56vw, 760px);
   /* Battlefield & creator z-index layering scale (strictly ordered, zero magic numbers). */
   --z-bf-behind-deep: -2;
   --z-bf-behind: -1;
@@ -297,4 +301,78 @@
 .finisher-note {
   position: absolute; top: 3.4%; left: 2.5%; z-index: var(--z-bf-active); font: 600 var(--bt-t-tool-small)/1 var(--ui-font-sans);
   color: var(--ui-muted-cool); letter-spacing: .08em; text-transform: uppercase;
+}
+
+/* Shared responsive TV HUD rail & compact-landscape component rules.
+   Fullscreen TV (>= 1100px wide & >= 560px tall) keeps its exact cinema geometry untouched;
+   compact / embedded 16:9 stages (e.g. Playground View: Both) scale proportionally inside the
+   shared rail container so rows never collapse narrower than the rail or bleed text. */
+.bt-hud-rail {
+  container-type: inline-size;
+  box-sizing: border-box;
+}
+.bt-hud-rail-row {
+  width: auto;
+  max-width: 100%;
+  overflow: hidden;
+}
+@media (min-width: 561px) and (min-aspect-ratio: 4/3) and (max-width: 1099px),
+       (min-width: 561px) and (min-aspect-ratio: 4/3) and (max-height: 559px) {
+  :root {
+    --bt-hud-rail-width: clamp(176px, 24vw, 244px);
+    --bt-hud-banner-max: min(50vw, 440px);
+  }
+  html body:not(.dev-panels) .ladder {
+    width: var(--bt-hud-rail-width);
+    top: max(8px, 1.8vh);
+    right: max(10px, 1.6vw);
+    --battle-body: clamp(10px, 2.2vh, 13px);
+    --battle-small: clamp(9px, 1.75vh, 11px);
+  }
+  html body:not(.dev-panels) .ladder-heading {
+    font-size: clamp(9px, 1.9vh, 12px);
+    padding-inline: .65em;
+  }
+  html body:not(.dev-panels) .ladder-row {
+    width: auto;
+    inset-inline: 0;
+    padding: 2px .45em;
+    column-gap: 3px;
+    overflow: hidden;
+  }
+  html body:not(.dev-panels) .ladder-row .ladder-portrait {
+    margin-right: .35em;
+  }
+  html body:not(.dev-panels) .ladder-row.active .ladder-note {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  html body:not(.dev-panels) .ladder-initiative {
+    min-width: 1.45em;
+    margin-left: .25em;
+    font-size: .92em;
+  }
+  html body:not(.dev-panels) .banner {
+    top: max(8px, 1.8vh);
+    max-width: var(--bt-hud-banner-max);
+    padding: .32em 1.2em;
+    font-size: clamp(12px, 2.4vh, 17px);
+  }
+  html body:not(.dev-panels) .banner-round {
+    font-size: clamp(9px, 1.7vh, 12px);
+  }
+  html body:not(.dev-panels) .narration-caption {
+    top: calc(max(8px, 1.8vh) + clamp(36px, 8vh, 56px));
+    max-width: min(62vw, 560px);
+    font-size: clamp(12px, 2.2vh, 18px);
+  }
+  html body:not(.dev-panels) .token-label {
+    font-size: clamp(10px, 1.8vh, 13px);
+    min-width: 5.5em;
+    padding: .22em .48em .28em;
+  }
+  html body:not(.dev-panels) .token-label.active {
+    font-size: clamp(11px, 2vh, 14px);
+  }
 }

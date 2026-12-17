@@ -1,7 +1,7 @@
 use crate::controls::{
     Controls, ControlsChange, ControlsChangeReply, ControlsError, ControlsReply, Device,
-    FIXTURE_STATUS_KEY, PlateTimer, StageResolution, Switch, Transition, TransitionStyle,
-    ZoomLimit,
+    FIXTURE_STATUS_KEY, FrameLimit, PlateTimer, StageResolution, Switch, Transition,
+    TransitionStyle, ZoomLimit,
 };
 use crate::copy::ReadingPace;
 use crate::fixture::Status;
@@ -106,6 +106,7 @@ fn each_change_sets_its_own_control() {
             zoom_limit: ZoomLimit::default(),
             maintain_aspect_16_9: false,
             stage_resolution: StageResolution::default(),
+            frame_limit: FrameLimit::default(),
             plate: PlateTimer::default(),
         }
     );
@@ -681,4 +682,39 @@ fn playground_query_params_parse_all_controls_and_round_trip() {
         reparsed.apply(change).expect("round-trip applies");
     }
     assert_eq!(reparsed, controls);
+}
+
+#[test]
+fn frame_limit_supports_24_30_60_and_off_in_controls_and_query_params() {
+    let mut controls = Controls::default();
+    assert_eq!(controls.frame_limit, FrameLimit::Fps30);
+    for limit in FrameLimit::ALL {
+        assert_eq!(FrameLimit::from_key(limit.key()), Some(limit));
+        controls
+            .apply(ControlsChange::FrameLimit(limit))
+            .expect("applies");
+        assert_eq!(controls.frame_limit, limit);
+    }
+    assert_eq!(FrameLimit::from_key("0"), Some(FrameLimit::Off));
+    assert_eq!(FrameLimit::from_key("unlocked"), Some(FrameLimit::Off));
+    assert_eq!(FrameLimit::from_key("45"), None);
+    assert_eq!(FrameLimit::Off.battle_fps_param(), "0");
+    assert_eq!(FrameLimit::Fps60.battle_fps_param(), "60");
+
+    let mut parsed = Controls::default();
+    for change in crate::controls::parse_controls_query("?fps=60") {
+        parsed.apply(change).expect("applies");
+    }
+    assert_eq!(parsed.frame_limit, FrameLimit::Fps60);
+    let url = crate::controls::sync_controls_query("/playground", "?fps=24", "", &parsed);
+    assert!(url.contains("fps=60"), "{url}");
+    assert!(!url.contains("fps=24"), "{url}");
+
+    let mut off = Controls::default();
+    for change in crate::controls::parse_controls_query("?frame_limit=off") {
+        off.apply(change).expect("applies");
+    }
+    assert_eq!(off.frame_limit, FrameLimit::Off);
+    let off_url = crate::controls::sync_controls_query("/playground", "", "", &off);
+    assert!(off_url.contains("fps=off"), "{off_url}");
 }

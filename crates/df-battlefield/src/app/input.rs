@@ -58,6 +58,7 @@ impl App {
             match code.as_str() {
                 "Digit1" | "Numpad1" => self.set_lock(FrameLock::Fps24),
                 "Digit3" | "Numpad3" => self.set_lock(FrameLock::Fps30),
+                "Digit6" | "Numpad6" => self.set_lock(FrameLock::Fps60),
                 "Digit0" | "Numpad0" => self.set_lock(FrameLock::Unlocked),
                 _ => return,
             }
@@ -550,6 +551,23 @@ pub(super) fn listen(
             app.camera.zoom(event.delta_y() as f32);
             let now_ms = app.camera_ms;
             app.director.manual(now_ms);
+        }
+    })?;
+    on(app, window, "message", true, |app, event| {
+        let Some(msg) = event.dyn_ref::<web_sys::MessageEvent>() else {
+            return;
+        };
+        let Ok(own_origin) = app.window.location().origin() else {
+            return;
+        };
+        if msg.origin() != own_origin {
+            return;
+        }
+        if let Some(text) = msg.data().as_string()
+            && let Some(raw_fps) = text.strip_prefix("df:fps:")
+            && let Some(lock) = FrameLock::from_key(raw_fps)
+        {
+            app.set_lock(lock);
         }
     })?;
     on(app, canvas, "contextmenu", false, |_, event| {

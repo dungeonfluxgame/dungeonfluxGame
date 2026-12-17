@@ -17,24 +17,33 @@ pub enum FrameLock {
     /// 30 frames a second: every second vsync on a 60 Hz display.
     #[default]
     Fps30,
-    /// Every animation frame.
+    /// 60 frames a second: every vsync on a 60 Hz display, or every second vsync on a 120 Hz display.
+    Fps60,
+    /// Every animation frame (limiter off).
     Unlocked,
 }
 
 impl FrameLock {
-    pub const ALL: [Self; 3] = [Self::Fps24, Self::Fps30, Self::Unlocked];
+    pub const ALL: [Self; 4] = [Self::Fps24, Self::Fps30, Self::Fps60, Self::Unlocked];
 
     /// The lock's key in the page address (`?fps=`) and the panel's control.
     pub fn key(self) -> &'static str {
         match self {
             Self::Fps24 => "24",
             Self::Fps30 => "30",
+            Self::Fps60 => "60",
             Self::Unlocked => "0",
         }
     }
 
     pub fn from_key(key: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|lock| lock.key() == key)
+        match key.trim().to_ascii_lowercase().as_str() {
+            "24" => Some(Self::Fps24),
+            "30" => Some(Self::Fps30),
+            "60" => Some(Self::Fps60),
+            "0" | "off" | "unlocked" => Some(Self::Unlocked),
+            _ => None,
+        }
     }
 
     /// The text of the lock in the panel's control.
@@ -42,7 +51,8 @@ impl FrameLock {
         match self {
             Self::Fps24 => "24 fps lock",
             Self::Fps30 => "30 fps lock",
-            Self::Unlocked => "unlocked",
+            Self::Fps60 => "60 fps lock",
+            Self::Unlocked => "off (unlocked)",
         }
     }
 
@@ -51,6 +61,7 @@ impl FrameLock {
         match self {
             Self::Fps24 => Some(1000.0 / 24.0),
             Self::Fps30 => Some(1000.0 / 30.0),
+            Self::Fps60 => Some(1000.0 / 60.0),
             Self::Unlocked => None,
         }
     }

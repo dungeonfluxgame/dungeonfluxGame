@@ -187,6 +187,7 @@ pub(crate) fn controls_pairs(changes: &[ControlsChange]) -> Vec<(&'static str, S
             ControlsChange::StageResolution(resolution) => {
                 ("stage_resolution", resolution.key().to_owned())
             }
+            ControlsChange::FrameLimit(limit) => ("frame_limit", limit.key().to_owned()),
         })
         .collect()
 }
