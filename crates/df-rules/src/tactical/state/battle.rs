@@ -210,9 +210,7 @@ impl Battle {
         let (Ok(actor), Ok(ally)) = (self.actor(actor_id), self.actor(ally_id)) else {
             return false;
         };
-        actor.side() == ally.side()
-            && !actor.health.incapacitated()
-            && !ally.health.incapacitated()
+        actor.side() == ally.side() && !actor.health.incapacitated() && !ally.health.incapacitated()
     }
 
     /// Swaps the initiative order positions (and committed initiative totals, if recorded) of

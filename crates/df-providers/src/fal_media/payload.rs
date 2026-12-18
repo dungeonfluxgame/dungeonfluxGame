@@ -471,7 +471,10 @@ pub(super) fn confined_url(
     Ok(url.to_owned())
 }
 
-pub(super) fn queue_path(url: &str, fixture_api: Option<SocketAddr>) -> Result<&str, FalMediaError> {
+pub(super) fn queue_path(
+    url: &str,
+    fixture_api: Option<SocketAddr>,
+) -> Result<&str, FalMediaError> {
     strip_queue_origin(url, fixture_api).ok_or_else(|| error(FalMediaCause::QueueUrls, None))
 }
 

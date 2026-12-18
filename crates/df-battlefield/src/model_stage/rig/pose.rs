@@ -28,9 +28,9 @@ pub(super) fn select_idle_refreshes(
     animators: &BTreeMap<String, Animator>,
     now_ms: f64,
 ) -> (usize, Vec<String>) {
-    let live_exchange = figures.iter().any(|f| {
-        f.contact.is_some() || f.incoming_blow.is_some() || f.cast_release_ms.is_some()
-    });
+    let live_exchange = figures
+        .iter()
+        .any(|f| f.contact.is_some() || f.incoming_blow.is_some() || f.cast_release_ms.is_some());
     let max_idle_poses_per_frame: usize = if live_exchange { 1 } else { 3 };
     let mut overdue_idle: Vec<(bool, f64, String)> = old_drawn
         .iter()

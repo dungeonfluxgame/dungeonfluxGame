@@ -4,8 +4,8 @@ use crate::animator::ATTACK_EVENT;
 use crate::director::Focus;
 use crate::follow::{self, Subject};
 
-use super::PlannedShot;
 use super::super::{App, SURVIVORS_KEY, TARGET_KEY};
+use super::PlannedShot;
 
 impl App {
     /// The pose the camera should glide to at `now_ms` for `subject` (the follow's or a held

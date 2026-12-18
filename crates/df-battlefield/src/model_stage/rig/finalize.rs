@@ -19,12 +19,12 @@ use crate::weapons::{
     resolve_loadout_placements,
 };
 
-use super::footing::FootingResult;
 use super::super::lighting::create_figure_binding;
 use super::super::materials::upload_figure_skin_state;
 use super::super::{
     Character, Drawn, FootHandoff, ModelInput, ModelStage, REACH_HEIGHTS, WeaponInstanceGpu,
 };
+use super::footing::FootingResult;
 
 /// Prepares the cloth collision rig for a standing or falling figure when dressed by `scene`.
 #[allow(

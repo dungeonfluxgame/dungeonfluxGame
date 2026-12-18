@@ -8,9 +8,9 @@ mod settings;
 mod statements;
 
 pub use credit::{AmountChoice, CHECKOUT_POLL_DELAYS_MS, CreditForm, CreditReturn};
-pub use dashboard::{AssetsScreen, DashboardScreen, PlaySessionsScreen};
 #[cfg(test)]
 pub use dashboard::TRIAL_POLL_DELAYS_MS;
+pub use dashboard::{AssetsScreen, DashboardScreen, PlaySessionsScreen};
 pub use funding::{AllocateEdit, FundingScreen, PaceEdit};
 pub use settings::{EXPORT_POLL_DELAYS_MS, ExportDownload, SettingsScreen};
 pub use statements::{MAXIMUM_STATEMENT_LINES, RangeError, StatementsScreen};

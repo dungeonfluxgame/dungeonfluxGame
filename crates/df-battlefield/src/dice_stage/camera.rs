@@ -7,9 +7,7 @@ use df_battle_dice::wire::{TRAY_HALF_LENGTH_MM, TRAY_HALF_WIDTH_MM};
 use crate::dice_floor::{FloorView, Framing};
 use crate::dice_mesh::{RIM_HEIGHT_M, RIM_THICKNESS_M, kept_on_screen};
 use crate::dice_moment::{DicePace, Playing};
-use crate::dice_surround::{
-    TRAY_HEIGHT_SHARE, TRAY_LEFT_SHARE, TRAY_TOP_SHARE, TRAY_WIDTH_SHARE,
-};
+use crate::dice_surround::{TRAY_HEIGHT_SHARE, TRAY_LEFT_SHARE, TRAY_TOP_SHARE, TRAY_WIDTH_SHARE};
 
 use super::pack::MOST_DICE;
 use super::{BattleThrow, RollFrame, TrayTarget, moment_key};

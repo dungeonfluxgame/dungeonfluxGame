@@ -247,13 +247,25 @@ pub(super) fn solve_aim_and_bow_ik(
                 WeaponSocket::LeftHand,
                 ArmSide::Left,
                 if by_hold { bow } else { left.lerp(bow, weight) },
-                if by_hold { weight } else { 0.91 + 0.09 * weight },
+                if by_hold {
+                    weight
+                } else {
+                    0.91 + 0.09 * weight
+                },
             );
             solve(
                 WeaponSocket::RightHand,
                 ArmSide::Right,
-                if by_hold { pull } else { right.lerp(pull, weight) },
-                if by_hold { weight } else { 0.91 + 0.09 * weight },
+                if by_hold {
+                    pull
+                } else {
+                    right.lerp(pull, weight)
+                },
+                if by_hold {
+                    weight
+                } else {
+                    0.91 + 0.09 * weight
+                },
             );
         }
     }
@@ -397,8 +409,8 @@ pub(super) fn solve_two_handed_grip(
                 if vector.y < floor {
                     let mut level = Vec3::new(vector.x, 0., vector.z);
                     let y = (floor / vector.length().max(0.01)).clamp(-1., 1.);
-                    level = level.normalized().unwrap_or(forward) * (1. - y * y).sqrt()
-                        + Vec3::UP * y;
+                    level =
+                        level.normalized().unwrap_or(forward) * (1. - y * y).sqrt() + Vec3::UP * y;
                     let lifted = SocketFrame {
                         rotation: Quat::from_to(vector, level) * hold.rotation,
                         ..hold

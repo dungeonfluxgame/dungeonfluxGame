@@ -329,7 +329,8 @@ impl AsyncStoryMemoryStore for PostgresStoryMemoryAdapter {
                             .any(|tier| graph.dossier(entity_id, tier).is_none())
                     })
                     .collect();
-                if missing.is_empty() && pg_facts.iter().all(|fact| graph.fact(&fact.id).is_some()) {
+                if missing.is_empty() && pg_facts.iter().all(|fact| graph.fact(&fact.id).is_some())
+                {
                     return Ok(retrieve_context(&graph, query, &cfg));
                 }
                 missing

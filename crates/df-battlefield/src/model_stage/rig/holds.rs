@@ -3,9 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use df_rig::{
-    ArmSide, ElbowGuard, IkPose, Mat4, Quat, Transform, Vec3, WeaponClass, WeaponSocket,
-};
+use df_rig::{ArmSide, ElbowGuard, IkPose, Mat4, Quat, Transform, Vec3, WeaponClass, WeaponSocket};
 
 use crate::animator::Animator;
 use crate::battle_fall::Floor;
@@ -15,8 +13,8 @@ use crate::review::Review;
 use crate::weapon_hold::{FigureHolds, HeldPose, HoldRequest, PosedRig, curve_nocks};
 use crate::weapons::{WeaponManifest, WeaponPlacement, WeaponUseMode};
 
-use super::arm_ik::AimTargets;
 use super::super::{Character, Drawn, ModelInput, WeaponSlot};
+use super::arm_ik::AimTargets;
 
 pub(super) struct HoldOutcome {
     pub(super) held: Vec<HeldPose>,
@@ -151,7 +149,9 @@ pub(super) fn solve_weapon_holds(
                 && !request.both_hands
                 && matches!(
                     request.meta.class,
-                    WeaponClass::Thrown | WeaponClass::OneHandedBlade | WeaponClass::OneHandedHafted
+                    WeaponClass::Thrown
+                        | WeaponClass::OneHandedBlade
+                        | WeaponClass::OneHandedHafted
                 )
                 && let Some(cut) = animator.cued_move().and_then(|key| {
                     crate::weapon_hold::single_cut(
@@ -164,8 +164,7 @@ pub(super) fn solve_weapon_holds(
                 })
             {
                 cut
-            } else if primary.weapon_id == "scimitar"
-                || class == Some(WeaponClass::OneHandedHafted)
+            } else if primary.weapon_id == "scimitar" || class == Some(WeaponClass::OneHandedHafted)
             {
                 let side = Vec3::new(heading.cos(), 0., -heading.sin());
                 let sweep = (delta / 0.18).clamp(-1., 1.);
@@ -238,9 +237,7 @@ pub(super) fn solve_weapon_holds(
         if targets.bow_ready
             && targets.bow_blend_and_draw.0 > 0.
             && let Some(target) = targets.aim
-            && let Some(bow) = wanted
-                .iter()
-                .find(|w| w.meta.class == WeaponClass::Bow)
+            && let Some(bow) = wanted.iter().find(|w| w.meta.class == WeaponClass::Bow)
             && let Some(grip) = held.iter_mut().find(|p| p.slot == bow.slot)
         {
             grip.sight_bow(
@@ -379,8 +376,7 @@ pub(super) fn apply_elbow_guard(
                 continue;
             };
             if let Some((_, old)) = haft
-                && let Some([main, support]) =
-                    prop.haft_palms(&character.profile, worlds, &placed)
+                && let Some([main, support]) = prop.haft_palms(&character.profile, worlds, &placed)
             {
                 prop.frame.origin = prop.frame.origin + (main - old);
                 if review.0.enabled && is_acting {

@@ -86,6 +86,7 @@ RUN mkdir -p /opt/dungeonflux/site /opt/dungeonflux/assets && \
     cp -a assets/canvas /opt/dungeonflux/assets/canvas && \
     cp -a assets/playground /opt/dungeonflux/assets/playground && \
     cp -a assets/battle /opt/dungeonflux/assets/battle && \
+    cp -a assets/roleplay /opt/dungeonflux/assets/roleplay && \
     if [ -d assets/music ]; then cp -a assets/music /opt/dungeonflux/assets/music; fi
 
 FROM scratch AS web-export

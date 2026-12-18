@@ -7,9 +7,7 @@ use std::path::{Path, PathBuf};
 
 use df_battlefield::timeline::{ReplayEntry, ReplayList};
 
-use crate::limits::{
-    MAXIMUM_LISTED_REPLAYS, MAXIMUM_REPLAY_FILE_BYTES, MAXIMUM_REPLAY_ID_CHARS,
-};
+use crate::limits::{MAXIMUM_LISTED_REPLAYS, MAXIMUM_REPLAY_FILE_BYTES, MAXIMUM_REPLAY_ID_CHARS};
 
 use super::{REPLAY_FORMAT_VERSION, Recording, ReplayError, ReplayLine};
 

@@ -116,12 +116,13 @@ impl HeldPose {
         placed: &Mat4,
     ) -> Option<[Vec3; 2]> {
         let pivots = self.haft_pivots?;
-        let point = |side| {
-            let bone = worlds.get(profile.node(hand_bone(side))?)?;
-            Some(placed.transform_point(
-                bone.transform_point(pivots[usize::from(side == ArmSide::Left)]),
-            ))
-        };
+        let point =
+            |side| {
+                let bone = worlds.get(profile.node(hand_bone(side))?)?;
+                Some(placed.transform_point(
+                    bone.transform_point(pivots[usize::from(side == ArmSide::Left)]),
+                ))
+            };
         Some([point(self.side)?, point(other(self.side))?])
     }
 

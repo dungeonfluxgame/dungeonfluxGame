@@ -8,7 +8,9 @@ use df_provider_api::{CheckedModalityRequest, RequestBasis, RequestError, Reques
 use df_types::Usage;
 
 use crate::media_container::{Mp4Audio, inspect_mp4, inspect_mp4_tracks, inspect_wave};
-use crate::{FalQueueObservation, NativeHttpCause, ProviderRequestId, classify_fal_status_response};
+use crate::{
+    FalQueueObservation, NativeHttpCause, ProviderRequestId, classify_fal_status_response,
+};
 
 use super::models::allows_audio_track;
 use super::payload::{output_files, parse_json, queue_path, validate_output};

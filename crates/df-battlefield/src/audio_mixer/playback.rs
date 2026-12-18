@@ -230,9 +230,9 @@ impl BattleAudio {
         let mut heard_ms = page_ms + lead_ms + if play.visual { 0.0 } else { latency_ms };
         let bus = sound.category.bus();
         let admit_res = if critical_beat {
-            let mut res = self
-                .limit
-                .admit_priority(bus, &play.sound, heard_ms, heard_ms + length_ms);
+            let mut res =
+                self.limit
+                    .admit_priority(bus, &play.sound, heard_ms, heard_ms + length_ms);
             for _ in 0..2 {
                 if !matches!(res, Err(crate::audio_cues::DropReason::TooSoon)) {
                     break;
@@ -252,9 +252,7 @@ impl BattleAudio {
             let in_burst = self
                 .last_pain_burst_ms
                 .is_some_and(|origin| (raw_heard_ms - origin).abs() <= 450.0);
-            if in_burst
-                && let Some(prev_sched) = self.last_pain_scheduled_ms
-            {
+            if in_burst && let Some(prev_sched) = self.last_pain_scheduled_ms {
                 let gap = f64::from(self.shuffle.between(55.0, 105.0));
                 if heard_ms < prev_sched + gap {
                     let bump = (prev_sched + gap) - heard_ms;

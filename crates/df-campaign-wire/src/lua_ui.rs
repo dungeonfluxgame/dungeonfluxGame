@@ -461,7 +461,10 @@ mod tests {
         assert_eq!(full_ctx.lighting_band.as_deref(), Some("dusk"));
         assert_eq!(full_ctx.weather.as_deref(), Some("rain"));
         assert!(full_ctx.world_updating);
-        assert_eq!(full_ctx.world_updating_detail.as_deref(), Some("Storyteller"));
+        assert_eq!(
+            full_ctx.world_updating_detail.as_deref(),
+            Some("Storyteller")
+        );
     }
 
     #[test]
@@ -478,7 +481,10 @@ mod tests {
             Some("rgba(12, 16, 24, 0.8)")
         );
         assert_eq!(sanitize_css_value("red; } body { display: none"), None);
-        assert_eq!(sanitize_css_value("</style><script>alert(1)</script>"), None);
+        assert_eq!(
+            sanitize_css_value("</style><script>alert(1)</script>"),
+            None
+        );
 
         assert_eq!(
             sanitize_selector("  .tv-stage [data-part=\"tv-clues\"]  ").as_deref(),

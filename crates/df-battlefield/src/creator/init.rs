@@ -21,9 +21,7 @@ use crate::patina::Parallax;
 use crate::pbr::PbrLightSettings;
 use crate::post::{PostPass, SCENE_FORMAT};
 use crate::splat::SplatLevel;
-use crate::wire::{
-    CLOTH_WEIGHTS_FILE, CreatorStageList, PatinaSettings, cloth_file_address, path,
-};
+use crate::wire::{CLOTH_WEIGHTS_FILE, CreatorStageList, PatinaSettings, cloth_file_address, path};
 
 use super::dom::{set_status, show_error};
 use super::frame::start_frame_loop;

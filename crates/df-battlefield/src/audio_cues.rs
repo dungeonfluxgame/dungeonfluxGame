@@ -569,10 +569,7 @@ impl CueDirector {
                         other.actor.as_deref() == Some(id.as_str())
                             && (other.kind == DIED_EVENT
                                 || (other.kind == CONDITION_EVENT
-                                    && other
-                                        .cue
-                                        .as_ref()
-                                        .and_then(|c| c.condition.as_deref())
+                                    && other.cue.as_ref().and_then(|c| c.condition.as_deref())
                                         == Some(UNCONSCIOUS)))
                     })
                 {

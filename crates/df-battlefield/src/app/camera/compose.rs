@@ -122,69 +122,68 @@ impl App {
         let mut arrival = None;
         let mut wide_launch = false;
         let mut receive = None;
-        let (take, start, pose) =
-            if let (Some((angle, _)), Subject::TwoShot { actor, target }) = (flight, subject) {
-                let quadruped = subject_key.split_once(TARGET_KEY).is_some_and(|(_, id)| {
-                    self.battle.as_ref().is_some_and(|battle| {
-                        battle
-                            .combatants
-                            .iter()
-                            .any(|c| c.id == id && procedural_wolf(c))
-                    })
-                });
-                let group: Vec<_> = self
-                    .battle
-                    .as_ref()
-                    .and_then(|battle| {
-                        let area = battle.feed.iter().find(|l| l.seq == seed)?.area.as_ref()?;
-                        Some(
-                            battle
-                                .combatants
-                                .iter()
-                                .filter(|c| {
-                                    battle.active.as_deref() != Some(c.id.as_str())
-                                        && area.intersects(c)
-                                })
-                                .filter_map(|c| self.camera_obstacle(c, now_ms))
-                                .collect(),
-                        )
-                    })
-                    .unwrap_or_default();
-                wide_launch = angle == follow::Coverage::Draw && group.len() >= 4 && aspect >= 1.2;
-                // Keep the oblique staff broadside to the lens. Looking
-                // along it projects its illuminated head over the face.
-                // The following pass inherits this screen direction.
-                let staff = self.battle.as_ref().is_some_and(|battle| {
+        let (take, start, pose) = if let (Some((angle, _)), Subject::TwoShot { actor, target }) =
+            (flight, subject)
+        {
+            let quadruped = subject_key.split_once(TARGET_KEY).is_some_and(|(_, id)| {
+                self.battle.as_ref().is_some_and(|battle| {
                     battle
                         .combatants
                         .iter()
-                        .any(|c| battle.active.as_ref() == Some(&c.id) && staff_caster(c))
-                });
-                let yaw_from = if staff && angle == follow::Coverage::Draw {
-                    let axis =
-                        (target.feet[0] - actor.feet[0]).atan2(target.feet[2] - actor.feet[2]);
-                    let a = axis - std::f32::consts::FRAC_PI_3;
-                    let b = axis + std::f32::consts::FRAC_PI_3;
-                    if (a - yaw_from).sin().atan2((a - yaw_from).cos()).abs()
-                        <= (b - yaw_from).sin().atan2((b - yaw_from).cos()).abs()
-                    {
-                        a
-                    } else {
-                        b
-                    }
-                } else {
-                    yaw_from
-                };
-                let staff_focus = staff
-                    .then(|| {
-                        self.models
-                            .weapon_anchors(self.battle.as_ref()?.active.as_deref()?)
-                    })
-                    .flatten()
-                    .map(|a| a.tip_world_pos);
-                let (start, pose) = if angle == follow::Coverage::Pass
-                    && (group.len() > 1 || staff_focus.is_some())
+                        .any(|c| c.id == id && procedural_wolf(c))
+                })
+            });
+            let group: Vec<_> = self
+                .battle
+                .as_ref()
+                .and_then(|battle| {
+                    let area = battle.feed.iter().find(|l| l.seq == seed)?.area.as_ref()?;
+                    Some(
+                        battle
+                            .combatants
+                            .iter()
+                            .filter(|c| {
+                                battle.active.as_deref() != Some(c.id.as_str())
+                                    && area.intersects(c)
+                            })
+                            .filter_map(|c| self.camera_obstacle(c, now_ms))
+                            .collect(),
+                    )
+                })
+                .unwrap_or_default();
+            wide_launch = angle == follow::Coverage::Draw && group.len() >= 4 && aspect >= 1.2;
+            // Keep the oblique staff broadside to the lens. Looking
+            // along it projects its illuminated head over the face.
+            // The following pass inherits this screen direction.
+            let staff = self.battle.as_ref().is_some_and(|battle| {
+                battle
+                    .combatants
+                    .iter()
+                    .any(|c| battle.active.as_ref() == Some(&c.id) && staff_caster(c))
+            });
+            let yaw_from = if staff && angle == follow::Coverage::Draw {
+                let axis = (target.feet[0] - actor.feet[0]).atan2(target.feet[2] - actor.feet[2]);
+                let a = axis - std::f32::consts::FRAC_PI_3;
+                let b = axis + std::f32::consts::FRAC_PI_3;
+                if (a - yaw_from).sin().atan2((a - yaw_from).cos()).abs()
+                    <= (b - yaw_from).sin().atan2((b - yaw_from).cos()).abs()
                 {
+                    a
+                } else {
+                    b
+                }
+            } else {
+                yaw_from
+            };
+            let staff_focus = staff
+                .then(|| {
+                    self.models
+                        .weapon_anchors(self.battle.as_ref()?.active.as_deref()?)
+                })
+                .flatten()
+                .map(|a| a.tip_world_pos);
+            let (start, pose) =
+                if angle == follow::Coverage::Pass && (group.len() > 1 || staff_focus.is_some()) {
                     follow::Coverage::burst(
                         [*actor, *target],
                         &group,
@@ -209,161 +208,161 @@ impl App {
                         },
                     )
                 };
-                if angle == follow::Coverage::Pass
-                    && action.is_some_and(|(seq, _)| self.stage.missile_at(seq, now_ms).is_some())
-                {
-                    let receiver = follow::Receiver {
-                        quadruped,
-                        heading: subject_key
-                            .split_once(TARGET_KEY)
-                            .and_then(|(_, id)| self.movers.get(id))
-                            .map(|m| m.heading),
-                    };
-                    let (framing, _) = follow::Coverage::Receive.compose(
-                        [*actor, *target],
-                        &others,
-                        pose.yaw,
-                        aspect,
-                        &room,
-                        receiver,
-                    );
-                    receive = Some(framing);
-                }
-                (Some(angle.take()), start, pose)
-            } else {
-                let previous = self.planned_shot.as_ref();
-                let outgoing = previous.and_then(|shot| shot.take).map(|t| t.name);
-                let from_fall = outgoing == Some("landing")
-                    && matches!(subject, Subject::Idle(_) | Subject::Move { .. });
-                let mut take = if from_fall {
-                    follow::Take::return_to_play()
-                } else {
-                    follow::Take::for_subject(subject, seed)
-                };
-                if let Subject::TwoShot { actor, target } = subject
-                    && action.is_some()
-                {
-                    let line = self
-                        .battle
-                        .as_ref()
-                        .and_then(|b| b.feed.iter().find(|l| l.seq == seed));
-                    let critical = line.is_some_and(|l| l.shots.iter().any(|s| s.critical));
-                    let last = self.planned_shot.as_ref().and_then(|p| p.take);
-                    let weapon = line
-                        .and_then(|l| l.cue.as_ref())
-                        .filter(|cue| cue.kind == crate::wire::CueKind::Melee)
-                        .and_then(|cue| cue.attack.as_deref())
-                        .and_then(crate::weapons::srd_weapon_spec)
-                        .map(|s| s.class);
-                    take = if line.is_some_and(crate::animator::Crossing::applies) {
-                        follow::Take::parry()
-                    } else if !critical
-                        && weapon == Some(df_rig::WeaponClass::Polearm)
-                        && target.height_m > 1.4 * actor.height_m
-                    {
-                        follow::Take::unequal(last)
-                    } else if !critical
-                        && (weapon == Some(df_rig::WeaponClass::Dagger)
-                            || (weapon == Some(df_rig::WeaponClass::OneHandedHafted)
-                                && (target.height_m / actor.height_m.max(0.1)) < 1.33
-                                && (target.feet[0] - actor.feet[0])
-                                    .hypot(target.feet[2] - actor.feet[2])
-                                    < 2.4))
-                    {
-                        follow::Take::close_exchange(last)
-                    } else if !critical
-                        && matches!(
-                            weapon,
-                            Some(
-                                df_rig::WeaponClass::TwoHandedHafted
-                                    | df_rig::WeaponClass::TwoHandedBlade
-                            )
-                        )
-                    {
-                        let reply = self.battle.as_ref().is_some_and(|battle| {
-                            battle.feed.iter().any(|line| {
-                                line.seq > self.turn_started_seq
-                                    && line.seq < seed
-                                    && line.kind == ATTACK_EVENT
-                                    && line.actor == battle.active
-                            })
-                        });
-                        take.heavy_exchange(reply)
-                    } else {
-                        take.melee(critical, last)
-                    };
-                }
-                // Compose against all bystanders (including large creatures) so foreground
-                // figures never photobomb melee exchanges or close-ups.
-                let visible = &others[..];
-                let yaw_from = if let Subject::TwoShot { actor, target } = subject
-                    && let Some(plan) = previous
-                    && let Some(partner) = plan.fall_partner.as_deref()
-                    && subject_key
+            if angle == follow::Coverage::Pass
+                && action.is_some_and(|(seq, _)| self.stage.missile_at(seq, now_ms).is_some())
+            {
+                let receiver = follow::Receiver {
+                    quadruped,
+                    heading: subject_key
                         .split_once(TARGET_KEY)
-                        .is_some_and(|(id, _)| id == partner)
-                    && let Some(last) = &self.camera_shot
-                {
-                    plan.pose
-                        .next_exchange_yaw(*actor, last.subject.actor(), *target)
-                } else {
-                    yaw_from
+                        .and_then(|(_, id)| self.movers.get(id))
+                        .map(|m| m.heading),
                 };
-                let pose = follow::compose_take(
-                    subject,
-                    visible,
-                    yaw_from,
-                    (take.fov, aspect),
+                let (framing, _) = follow::Coverage::Receive.compose(
+                    [*actor, *target],
+                    &others,
+                    pose.yaw,
+                    aspect,
                     &room,
-                    Some(take),
+                    receiver,
                 );
-                if let Subject::Move { walker, .. } = subject
-                    && let Some(board) = &self.battle
-                    && let Some(actor) = board.combatants.iter().find(|a| a.id == *subject_key)
-                    && let Some(mover) = self.movers.get(subject_key)
-                {
-                    let last = mover.walk.destination();
-                    let square = board.grid.square_m;
-                    let footprint = f32::from(actor.size.squares());
-                    let mut threats: Vec<_> = board
-                        .combatants
-                        .iter()
-                        .filter(|a| a.side != actor.side)
-                        .filter_map(|a| self.camera_figure(a, now_ms))
-                        .filter_map(|f| {
-                            let d = (f.feet[0] - last[0]).hypot(f.feet[2] - last[2]);
-                            (d < (4.25 + 0.5 * footprint) * square).then_some((d, f))
-                        })
-                        .collect();
-                    threats.sort_by(|a, b| a.0.total_cmp(&b.0));
-                    let nearby: Vec<_> = threats.iter().take(3).map(|(_, f)| *f).collect();
-                    let shot = follow::Arrival {
-                        path: mover.walk.route(),
-                        walker: *walker,
-                        square,
-                        footprint,
-                        nearby: &nearby,
-                    };
-                    arrival = Some((
-                        shot.compose(pose, (follow::ARRIVAL_FOV, aspect), &room),
-                        last,
-                    ));
-                }
-                // Movement often arrives only a few frames after initiative.
-                // Pick up the crane at its actual height without another cut.
-                let continuing = outgoing == Some("return")
-                    && matches!(subject, Subject::Move { .. })
-                    && previous.is_some_and(|plan| {
-                        now_ms - plan.since_ms < 1620.
-                            && plan.key.split('/').nth(2) == Some(subject_key.as_str())
-                    });
-                let start = if continuing && !follow::Take::requires_cut(self.camera.pose(), pose) {
-                    self.camera.pose()
-                } else {
-                    take.entrance(pose, subject, visible, aspect, &room)
-                };
-                (Some(take), start, pose)
+                receive = Some(framing);
+            }
+            (Some(angle.take()), start, pose)
+        } else {
+            let previous = self.planned_shot.as_ref();
+            let outgoing = previous.and_then(|shot| shot.take).map(|t| t.name);
+            let from_fall = outgoing == Some("landing")
+                && matches!(subject, Subject::Idle(_) | Subject::Move { .. });
+            let mut take = if from_fall {
+                follow::Take::return_to_play()
+            } else {
+                follow::Take::for_subject(subject, seed)
             };
+            if let Subject::TwoShot { actor, target } = subject
+                && action.is_some()
+            {
+                let line = self
+                    .battle
+                    .as_ref()
+                    .and_then(|b| b.feed.iter().find(|l| l.seq == seed));
+                let critical = line.is_some_and(|l| l.shots.iter().any(|s| s.critical));
+                let last = self.planned_shot.as_ref().and_then(|p| p.take);
+                let weapon = line
+                    .and_then(|l| l.cue.as_ref())
+                    .filter(|cue| cue.kind == crate::wire::CueKind::Melee)
+                    .and_then(|cue| cue.attack.as_deref())
+                    .and_then(crate::weapons::srd_weapon_spec)
+                    .map(|s| s.class);
+                take = if line.is_some_and(crate::animator::Crossing::applies) {
+                    follow::Take::parry()
+                } else if !critical
+                    && weapon == Some(df_rig::WeaponClass::Polearm)
+                    && target.height_m > 1.4 * actor.height_m
+                {
+                    follow::Take::unequal(last)
+                } else if !critical
+                    && (weapon == Some(df_rig::WeaponClass::Dagger)
+                        || (weapon == Some(df_rig::WeaponClass::OneHandedHafted)
+                            && (target.height_m / actor.height_m.max(0.1)) < 1.33
+                            && (target.feet[0] - actor.feet[0])
+                                .hypot(target.feet[2] - actor.feet[2])
+                                < 2.4))
+                {
+                    follow::Take::close_exchange(last)
+                } else if !critical
+                    && matches!(
+                        weapon,
+                        Some(
+                            df_rig::WeaponClass::TwoHandedHafted
+                                | df_rig::WeaponClass::TwoHandedBlade
+                        )
+                    )
+                {
+                    let reply = self.battle.as_ref().is_some_and(|battle| {
+                        battle.feed.iter().any(|line| {
+                            line.seq > self.turn_started_seq
+                                && line.seq < seed
+                                && line.kind == ATTACK_EVENT
+                                && line.actor == battle.active
+                        })
+                    });
+                    take.heavy_exchange(reply)
+                } else {
+                    take.melee(critical, last)
+                };
+            }
+            // Compose against all bystanders (including large creatures) so foreground
+            // figures never photobomb melee exchanges or close-ups.
+            let visible = &others[..];
+            let yaw_from = if let Subject::TwoShot { actor, target } = subject
+                && let Some(plan) = previous
+                && let Some(partner) = plan.fall_partner.as_deref()
+                && subject_key
+                    .split_once(TARGET_KEY)
+                    .is_some_and(|(id, _)| id == partner)
+                && let Some(last) = &self.camera_shot
+            {
+                plan.pose
+                    .next_exchange_yaw(*actor, last.subject.actor(), *target)
+            } else {
+                yaw_from
+            };
+            let pose = follow::compose_take(
+                subject,
+                visible,
+                yaw_from,
+                (take.fov, aspect),
+                &room,
+                Some(take),
+            );
+            if let Subject::Move { walker, .. } = subject
+                && let Some(board) = &self.battle
+                && let Some(actor) = board.combatants.iter().find(|a| a.id == *subject_key)
+                && let Some(mover) = self.movers.get(subject_key)
+            {
+                let last = mover.walk.destination();
+                let square = board.grid.square_m;
+                let footprint = f32::from(actor.size.squares());
+                let mut threats: Vec<_> = board
+                    .combatants
+                    .iter()
+                    .filter(|a| a.side != actor.side)
+                    .filter_map(|a| self.camera_figure(a, now_ms))
+                    .filter_map(|f| {
+                        let d = (f.feet[0] - last[0]).hypot(f.feet[2] - last[2]);
+                        (d < (4.25 + 0.5 * footprint) * square).then_some((d, f))
+                    })
+                    .collect();
+                threats.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let nearby: Vec<_> = threats.iter().take(3).map(|(_, f)| *f).collect();
+                let shot = follow::Arrival {
+                    path: mover.walk.route(),
+                    walker: *walker,
+                    square,
+                    footprint,
+                    nearby: &nearby,
+                };
+                arrival = Some((
+                    shot.compose(pose, (follow::ARRIVAL_FOV, aspect), &room),
+                    last,
+                ));
+            }
+            // Movement often arrives only a few frames after initiative.
+            // Pick up the crane at its actual height without another cut.
+            let continuing = outgoing == Some("return")
+                && matches!(subject, Subject::Move { .. })
+                && previous.is_some_and(|plan| {
+                    now_ms - plan.since_ms < 1620.
+                        && plan.key.split('/').nth(2) == Some(subject_key.as_str())
+                });
+            let start = if continuing && !follow::Take::requires_cut(self.camera.pose(), pose) {
+                self.camera.pose()
+            } else {
+                take.entrance(pose, subject, visible, aspect, &room)
+            };
+            (Some(take), start, pose)
+        };
         Some(ComposedShot {
             take,
             start,
@@ -469,8 +468,8 @@ impl App {
             None
         };
         let view = (insert.map_or(FIELD_OF_VIEW, |t| t.fov), aspect);
-        let pose =
-            paired.or_else(|| self.plan_camera_goal(focus, subject, yaw_from, now_ms, view, css))?;
+        let pose = paired
+            .or_else(|| self.plan_camera_goal(focus, subject, yaw_from, now_ms, view, css))?;
         let start = if follow_fall {
             self.camera.pose()
         } else {

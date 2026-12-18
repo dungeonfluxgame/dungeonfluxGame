@@ -114,7 +114,6 @@ ALLOWLIST = _allow([
     ("crates/df-hosted/src/support_ingest/support_text.rs", "literal", "/v1/responses", 1, "backend", PHASE_REASONS["backend"]),
     ("crates/df-hosted/src/support_ingest/support_text.rs", "literal", "/v1/systemone", 1, "backend", PHASE_REASONS["backend"]),
     ("crates/df-imagery/src/backends/codex_cli/process.rs", "process", "Command::new", 1, "backend", PHASE_REASONS["backend"]),
-    ("crates/df-table-host/src/text/codex_text.rs", "process", "Command::new", 1, "backend", PHASE_REASONS["backend"]),
     ("crates/df-table-host/src/text/responses_text.rs", "literal", "/v1/responses", 1, "backend", PHASE_REASONS["backend"]),
     # provider-crate
     ("crates/df-providers/src/lib.rs", "import", "NativeTextProvider", 1, "provider-crate", PHASE_REASONS["provider-crate"]),
@@ -159,7 +158,7 @@ ALLOWLIST = _allow([
 # provider-crate raised 56 -> 57 on 2026-11-06: three more calls in tests/metering.rs (the SystemOne
 # metering tests added with the provider cleanup), net of the stale entries removed since.
 # 2026-11-06: the df-tools entries were removed with the crate; the other ceilings now equal the recorded totals.
-PHASE_CEILINGS = {"backend": 5, "provider-crate": 60, "fixture": 23}
+PHASE_CEILINGS = {"backend": 4, "provider-crate": 60, "fixture": 23}
 
 
 def _is_ident(tok, value):

@@ -30,7 +30,10 @@ pub(in crate::runtime) fn extracts_alpha(config: &ImageConfig, intent: &DecodedI
     )
 }
 
-pub(in crate::runtime) fn model(config: &ImageConfig, intent: &DecodedIntent) -> Result<String, RuntimeError> {
+pub(in crate::runtime) fn model(
+    config: &ImageConfig,
+    intent: &DecodedIntent,
+) -> Result<String, RuntimeError> {
     let selected = backend(config, intent);
     let gate = config.backend(selected);
     let configured = config
@@ -77,7 +80,10 @@ pub(in crate::runtime) fn model(config: &ImageConfig, intent: &DecodedIntent) ->
         }))
 }
 
-pub(in crate::runtime) fn account(config: &ImageConfig, intent: &DecodedIntent) -> crate::AccountHandle {
+pub(in crate::runtime) fn account(
+    config: &ImageConfig,
+    intent: &DecodedIntent,
+) -> crate::AccountHandle {
     config
         .purpose(intent.purpose.purpose)
         .account_override
@@ -85,7 +91,10 @@ pub(in crate::runtime) fn account(config: &ImageConfig, intent: &DecodedIntent) 
         .unwrap_or(&config.backend(backend(config, intent)).account)
         .clone()
 }
-pub(in crate::runtime) fn moderation(config: &ImageConfig, intent: &DecodedIntent) -> ImageModeration {
+pub(in crate::runtime) fn moderation(
+    config: &ImageConfig,
+    intent: &DecodedIntent,
+) -> ImageModeration {
     match config.purpose(intent.purpose.purpose).moderation_override {
         Some(crate::ProviderModeration::Low) => ImageModeration::Low,
         Some(crate::ProviderModeration::Auto) => ImageModeration::Auto,
@@ -100,14 +109,20 @@ pub(in crate::runtime) fn moderation(config: &ImageConfig, intent: &DecodedInten
     }
 }
 
-pub(in crate::runtime) fn quality(config: &ImageConfig, intent: &DecodedIntent) -> Option<GenerationQuality> {
+pub(in crate::runtime) fn quality(
+    config: &ImageConfig,
+    intent: &DecodedIntent,
+) -> Option<GenerationQuality> {
     config
         .purpose(intent.purpose.purpose)
         .quality_override
         .or(config.quality.provider_quality)
 }
 
-pub(in crate::runtime) fn preflight(config: &ImageConfig, intent: &DecodedIntent) -> Result<(), RuntimeError> {
+pub(in crate::runtime) fn preflight(
+    config: &ImageConfig,
+    intent: &DecodedIntent,
+) -> Result<(), RuntimeError> {
     if !config.purpose(intent.purpose.purpose).enabled {
         return Err(RuntimeError::Disabled);
     }

@@ -524,7 +524,8 @@ impl DiceStage {
             shot.and_then(|s| s.grid),
         );
         self.gpu.write_uniforms(queue, &globals, &dice);
-        self.gpu.draw_pass(device, encoder, target, shot, self.preview);
+        self.gpu
+            .draw_pass(device, encoder, target, shot, self.preview);
     }
 
     /// Sends the tray's log lines at most every `LOG_EVERY_MS`; a report the host does not take

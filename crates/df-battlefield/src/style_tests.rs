@@ -1,7 +1,10 @@
 //! Regression guards for the battlefield and character creator stylesheets.
 
 const STYLES: [(&str, &str); 4] = [
-    ("battle-theme.css", include_str!("../static/battle-theme.css")),
+    (
+        "battle-theme.css",
+        include_str!("../static/battle-theme.css"),
+    ),
     ("battle-dice.css", include_str!("../static/battle-dice.css")),
     ("index.html", include_str!("../static/index.html")),
     ("creator.html", include_str!("../static/creator.html")),

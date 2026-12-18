@@ -475,7 +475,8 @@ fn fill_groups(
             .collect();
         let value = if slot == VERSATILE
             && let Some(class) = class_of(built)
-            && let preferred = recommended_versatile_feat(class, background_feat.map(|srd| srd.feat))
+            && let preferred =
+                recommended_versatile_feat(class, background_feat.map(|srd| srd.feat))
             && let Some(found) = allowed.iter().find(|id| id.as_str() == preferred)
         {
             found

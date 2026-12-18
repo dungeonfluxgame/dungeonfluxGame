@@ -43,10 +43,7 @@ pub(super) fn within_aspect_tolerance(
     across.abs_diff(down) * 100 <= across.max(down) * max_percent
 }
 
-pub(super) fn should_normalize_edit_aspect(
-    asked_px: (u32, u32),
-    delivered_px: (u32, u32),
-) -> bool {
+pub(super) fn should_normalize_edit_aspect(asked_px: (u32, u32), delivered_px: (u32, u32)) -> bool {
     delivered_px.0 >= 4
         && delivered_px.1 >= 4
         && !within_aspect_tolerance(asked_px, delivered_px, ASPECT_TOLERANCE_PERCENT)

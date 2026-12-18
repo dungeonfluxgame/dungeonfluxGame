@@ -323,8 +323,7 @@ impl Posed<'_> {
                 let pitch_step = 2.5 * step_dt;
                 let delta = (target_pitch - wrists.rest_pitch).clamp(-pitch_step, pitch_step);
                 wrists.rest_pitch += delta;
-                let guide = aimed
-                    + front * (0.50 - aimed.dot(front)).max(0.)
+                let guide = aimed + front * (0.50 - aimed.dot(front)).max(0.)
                     - out * (aimed.dot(out) + 0.1).max(0.)
                     - up * wrists.rest_pitch;
                 self.match_roll(
@@ -659,8 +658,7 @@ impl Posed<'_> {
         {
             let step_dt = dt_s.min(0.067);
             let share = 1. - (-step_dt / 0.055).exp();
-            next.roll =
-                last.roll + ((roll - last.roll) * share).clamp(-step_dt * 6., step_dt * 6.);
+            next.roll = last.roll + ((roll - last.roll) * share).clamp(-step_dt * 6., step_dt * 6.);
             next.bend = last.bend.slerp(
                 bend,
                 share.min(step_dt * 6. / last.bend.angle_to(bend).max(0.001)),

@@ -261,9 +261,7 @@ impl BattleScene {
                 && (figure.pose != crate::figures::Pose::Standing
                     || actor.last_pose != crate::figures::Pose::Standing)
             {
-                if figure.pose != actor.last_pose
-                    && figure.pose != crate::figures::Pose::Standing
-                {
+                if figure.pose != actor.last_pose && figure.pose != crate::figures::Pose::Standing {
                     actor.settle_frames_left = 15;
                     actor.moved_since_step = true;
                 }
@@ -325,9 +323,7 @@ impl BattleScene {
             .sum();
         if move_d2 > 0.01 || figure.pose != actor.last_pose {
             actor.moved_since_step = true;
-            if figure.pose != actor.last_pose
-                && figure.pose != crate::figures::Pose::Standing
-            {
+            if figure.pose != actor.last_pose && figure.pose != crate::figures::Pose::Standing {
                 actor.settle_frames_left = 15;
             }
         }
@@ -452,9 +448,8 @@ impl BattleScene {
                     }
                     let max_still = if actor.featured { 0.8 } else { 0.45 };
                     let eligible = actor.still_s < max_still || needs_fall_burst;
-                    (eligible && actor.rig.is_some()).then(|| {
-                        (!needs_fall_burst, !actor.featured, actor.dist2, id.clone())
-                    })
+                    (eligible && actor.rig.is_some())
+                        .then(|| (!needs_fall_burst, !actor.featured, actor.dist2, id.clone()))
                 })
                 .collect();
             candidates.sort_by(|a, b| {

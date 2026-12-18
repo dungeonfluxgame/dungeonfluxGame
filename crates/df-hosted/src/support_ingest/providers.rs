@@ -38,8 +38,7 @@ pub(crate) fn from_env(
         return None;
     }
     let client =
-        crate::mail::hardened_https_client(Duration::from_secs(5), Duration::from_secs(15))
-            .ok()?;
+        crate::mail::hardened_https_client(Duration::from_secs(5), Duration::from_secs(15)).ok()?;
     let models_approved = get("DF_SUPPORT_MODELS_APPROVED").as_deref() == Some("true");
     let (judge, draft) = if models_approved {
         (

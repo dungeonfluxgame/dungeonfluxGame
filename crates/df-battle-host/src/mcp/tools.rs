@@ -24,8 +24,11 @@ const MAX_LUA_LIST_FILES: usize = 2_048;
 /// Allowlisted top-level directories under `host.assets_directory()` for Battle Lua CRUD.
 const ALLOWED_LUA_ROOTS: [&str; 3] = ["scripts", "rules", "data"];
 /// Core Lua entrypoints that `battle_lua_delete` refuses to delete.
-const PROTECTED_LUA_ENTRYPOINTS: [&str; 3] =
-    ["scripts/turns.lua", "scripts/encounter.lua", "rules/init.lua"];
+const PROTECTED_LUA_ENTRYPOINTS: [&str; 3] = [
+    "scripts/turns.lua",
+    "scripts/encounter.lua",
+    "rules/init.lua",
+];
 
 /// Monotonic suffix for temporary files written during atomic Lua replacement.
 static NEXT_LUA_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -1313,8 +1316,8 @@ async fn handle_battle_lua_read(host: &BattleHost, arguments: Value) -> Value {
     };
     let assets_root = host.assets_directory().to_path_buf();
     let rel_for_read = rel_path.clone();
-    let read = tokio::task::spawn_blocking(move || read_jailed_lua(&assets_root, &rel_for_read))
-        .await;
+    let read =
+        tokio::task::spawn_blocking(move || read_jailed_lua(&assets_root, &rel_for_read)).await;
     match read {
         Ok(Ok((content, modified_ms))) => tool_ok(json!({
             "path": rel_path,
@@ -1429,7 +1432,10 @@ async fn handle_battle_lua_write(host: &BattleHost, arguments: Value) -> Value {
                 fields.insert("rollback_error".to_owned(), json!(rollback_err));
             }
             let message = if failure.rolled_back {
-                format!("rolled back {rel_path} after script_error: {}", failure.error)
+                format!(
+                    "rolled back {rel_path} after script_error: {}",
+                    failure.error
+                )
             } else {
                 format!("failed battle_lua_write for {rel_path}: {}", failure.error)
             };
@@ -1727,7 +1733,9 @@ fn resolve_jailed_lua_path(
         match std::fs::symlink_metadata(&current) {
             Ok(meta) => {
                 if is_symlink_or_reparse(&meta) || !meta.is_dir() {
-                    return Err(format!("refused symlink or non-directory ancestor in {rel_path}"));
+                    return Err(format!(
+                        "refused symlink or non-directory ancestor in {rel_path}"
+                    ));
                 }
                 let canonical_dir = std::fs::canonicalize(&current)
                     .map_err(|error| format!("cannot resolve directory for {rel_path}: {error}"))?;
@@ -1854,8 +1862,8 @@ fn collect_lua_dir(
     rel_prefix: &str,
     out: &mut Vec<LuaFileListing>,
 ) -> Result<(), String> {
-    let entries = std::fs::read_dir(dir)
-        .map_err(|error| format!("cannot read {rel_prefix}: {error}"))?;
+    let entries =
+        std::fs::read_dir(dir).map_err(|error| format!("cannot read {rel_prefix}: {error}"))?;
     for entry in entries.flatten() {
         if out.len() >= MAX_LUA_LIST_FILES {
             break;
@@ -1986,7 +1994,11 @@ fn write_and_verify_lua(
     let (canonical_root, target) =
         resolve_jailed_lua_path(assets_root, rel_path, false).map_err(LuaMutationFailure::plain)?;
     let previous_bytes = match std::fs::symlink_metadata(&target) {
-        Ok(_) => Some(read_bounded_lua_bytes(&target).map_err(LuaMutationFailure::plain)?.0),
+        Ok(_) => Some(
+            read_bounded_lua_bytes(&target)
+                .map_err(LuaMutationFailure::plain)?
+                .0,
+        ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => {
             return Err(LuaMutationFailure::plain(format!(
@@ -2033,8 +2045,7 @@ fn delete_and_verify_lua(
 ) -> Result<LuaDeleteReport, LuaMutationFailure> {
     let (canonical_root, target) =
         resolve_jailed_lua_path(assets_root, rel_path, true).map_err(LuaMutationFailure::plain)?;
-    let (previous_bytes, _) =
-        read_bounded_lua_bytes(&target).map_err(LuaMutationFailure::plain)?;
+    let (previous_bytes, _) = read_bounded_lua_bytes(&target).map_err(LuaMutationFailure::plain)?;
     let deleted_bytes = previous_bytes.len();
 
     std::fs::remove_file(&target)
@@ -2249,9 +2260,21 @@ return turns"#;
 
         // 8. Uniform MCP audit logs captured both info and warn events.
         let logs = host.log_sink().query(Some("MCP"), None, Some(50));
-        assert!(logs.iter().any(|e| e.event == "battle_lua_write" && e.level == "warn"));
-        assert!(logs.iter().any(|e| e.event == "battle_lua_write" && e.level == "info"));
-        assert!(logs.iter().any(|e| e.event == "battle_lua_delete" && e.level == "warn"));
-        assert!(logs.iter().any(|e| e.event == "battle_lua_delete" && e.level == "info"));
+        assert!(
+            logs.iter()
+                .any(|e| e.event == "battle_lua_write" && e.level == "warn")
+        );
+        assert!(
+            logs.iter()
+                .any(|e| e.event == "battle_lua_write" && e.level == "info")
+        );
+        assert!(
+            logs.iter()
+                .any(|e| e.event == "battle_lua_delete" && e.level == "warn")
+        );
+        assert!(
+            logs.iter()
+                .any(|e| e.event == "battle_lua_delete" && e.level == "info")
+        );
     }
 }

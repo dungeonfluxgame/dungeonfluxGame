@@ -661,17 +661,20 @@ async fn decode_webp_stream(name: &str, bytes: &[u8]) -> Option<sog::Texture> {
         return Some(tex);
     }
     web_sys::console::warn_1(
-        &format!("BATTLE splat webcodecs fallback stream={name} bytes={}", bytes.len()).into(),
+        &format!(
+            "BATTLE splat webcodecs fallback stream={name} bytes={}",
+            bytes.len()
+        )
+        .into(),
     );
     sog::decode_stream(name, bytes).ok()
 }
 
 async fn decode_webp_webcodecs(bytes: &[u8]) -> Option<sog::Texture> {
-    let ctor: js_sys::Function =
-        js_sys::Reflect::get(&js_sys::global(), &"ImageDecoder".into())
-            .ok()?
-            .dyn_into()
-            .ok()?;
+    let ctor: js_sys::Function = js_sys::Reflect::get(&js_sys::global(), &"ImageDecoder".into())
+        .ok()?
+        .dyn_into()
+        .ok()?;
     let opts = js_sys::Object::new();
     let data = js_sys::Uint8Array::from(bytes);
     js_sys::Reflect::set(&opts, &"data".into(), &data).ok()?;

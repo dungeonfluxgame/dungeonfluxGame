@@ -15,9 +15,7 @@ use crate::audio_loader::{AssetState, AudioFetchQueue, FetchFailure};
 use crate::dropped_gear::{Material, SAMPLE_RATE};
 use crate::fetch;
 use crate::vfx::VfxManifest;
-use crate::wire::{
-    AUDIO_MANIFEST_FILE, VFX_MANIFEST_FILE, audio_file_address, vfx_file_address,
-};
+use crate::wire::{AUDIO_MANIFEST_FILE, VFX_MANIFEST_FILE, audio_file_address, vfx_file_address};
 
 /// A file of the library or a music track, as far as the page has it.
 #[derive(Clone)]

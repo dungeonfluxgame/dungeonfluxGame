@@ -178,8 +178,7 @@ pub(super) async fn observe_callback_overflow(
     });
     display(document, &format!("{text}\n{observation_report}"));
     if let Some(verdict) = resource_breach {
-        let failure_report =
-            format!("{}\n{text}", qualification_verdict::format_verdict(verdict));
+        let failure_report = format!("{}\n{text}", qualification_verdict::format_verdict(verdict));
         evidence
             .borrow_mut()
             .record_failure(verdict, failure_report);

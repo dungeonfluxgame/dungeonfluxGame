@@ -318,11 +318,7 @@ impl InMemoryFactGraph {
                     );
                 }
                 if let Some(fact) = self.facts_by_id.get(&existing_id) {
-                    index_fact_bm25_into(
-                        &mut self.bm25_postings,
-                        &mut self.bm25_doc_lengths,
-                        fact,
-                    );
+                    index_fact_bm25_into(&mut self.bm25_postings, &mut self.bm25_doc_lengths, fact);
                 }
             }
             return Ok(existing_id);

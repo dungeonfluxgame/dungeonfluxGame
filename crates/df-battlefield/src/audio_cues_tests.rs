@@ -3,8 +3,7 @@ use std::path::PathBuf;
 use crate::audio::{AudioManifest, AudioManifestError, Bus};
 use crate::audio_cues::{
     AFTER_BLOW_MS, AMBIENCE_GAP_MS, AmbienceClock, Anchor, BODY_FALL_CONTACT_MS, CueDirector,
-    DropReason, Play, Shuffle,
-    Variants, VoiceLimit, most_voices,
+    DropReason, Play, Shuffle, Variants, VoiceLimit, most_voices,
 };
 use crate::dice_moment::DiceCue;
 use crate::motion::STEP_MS;
@@ -546,10 +545,7 @@ fn a_death_falls_after_the_blow_that_felled_it_and_without_one_shortly_after_the
     let heard = heard(&mut director);
     let after = 1400.0 + AFTER_BLOW_MS;
     let thud = 1400.0 + BODY_FALL_CONTACT_MS;
-    assert!(
-        heard.contains(&("body_fall".to_owned(), thud)),
-        "{heard:?}"
-    );
+    assert!(heard.contains(&("body_fall".to_owned(), thud)), "{heard:?}");
     assert!(
         heard.contains(&("voice_small_down".to_owned(), after)),
         "{heard:?}"
@@ -844,10 +840,7 @@ fn a_death_never_sounds_before_the_damage_die_that_decides_it_lands() {
     )]);
     let heard = heard(&mut director);
     let thud = 3400.0 + BODY_FALL_CONTACT_MS;
-    assert!(
-        heard.contains(&("body_fall".to_owned(), thud)),
-        "{heard:?}"
-    );
+    assert!(heard.contains(&("body_fall".to_owned(), thud)), "{heard:?}");
 }
 
 #[test]
@@ -934,14 +927,28 @@ fn critical_stinger_cooldown_is_shared_across_dice_and_strike_paths() {
     let first = d.dice(10, DiceCue::Critical, 1000.0);
     assert_eq!(first.sound, "stinger_critical");
     // Strike crit 5999 ms later is suppressed by the shared actor cooldown.
-    d.landings(&[landing(11, LandingKind::Strike, "goblin_1", 6999.0, true, true)]);
+    d.landings(&[landing(
+        11,
+        LandingKind::Strike,
+        "goblin_1",
+        6999.0,
+        true,
+        true,
+    )]);
     let during = d.due(8000.0, 0.0);
     assert!(
         during.iter().all(|p| p.sound != "stinger_critical"),
         "expected cooldown suppression at +5999 ms, got {during:?}"
     );
     // Strike crit at +6000 ms (7000 ms) sounds again.
-    d.landings(&[landing(12, LandingKind::Strike, "goblin_1", 7000.0, true, true)]);
+    d.landings(&[landing(
+        12,
+        LandingKind::Strike,
+        "goblin_1",
+        7000.0,
+        true,
+        true,
+    )]);
     let after = d.due(8000.0, 0.0);
     assert!(
         after.iter().any(|p| p.sound == "stinger_critical"),

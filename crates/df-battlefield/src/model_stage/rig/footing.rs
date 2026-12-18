@@ -97,8 +97,7 @@ pub(super) fn compute_attack_step(
             if class.is_none()
                 && let Some((_, at)) = figure.contact.filter(|(seq, _)| *seq == action_seq)
                 && let Some(motion) = animator.cued_move().or(state.active_attack_id.as_deref())
-                && let Some(take) =
-                    Punch::new(motion, at, figure.target_height.unwrap_or(height_m))
+                && let Some(take) = Punch::new(motion, at, figure.target_height.unwrap_or(height_m))
             {
                 state.punch = Some(take);
             }

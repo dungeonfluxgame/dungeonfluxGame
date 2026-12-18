@@ -185,12 +185,11 @@ impl Pool {
     pub(super) async fn checkout(&self) -> StoreResult<tokio::sync::MutexGuard<'_, Slot>> {
         let len = self.slots.len();
         let start = self.next.fetch_add(1, Ordering::Relaxed) % len;
-        let mut slot = match (0..len)
-            .find_map(|offset| self.slots[(start + offset) % len].try_lock().ok())
-        {
-            Some(guard) => guard,
-            None => self.slots[start].lock().await,
-        };
+        let mut slot =
+            match (0..len).find_map(|offset| self.slots[(start + offset) % len].try_lock().ok()) {
+                Some(guard) => guard,
+                None => self.slots[start].lock().await,
+            };
         if slot.client.as_ref().is_none_or(Client::is_closed) {
             let (client, driver) = Self::connect(&self.config, &self.transport).await?;
             if let Some(old) = slot.driver.replace(driver) {
