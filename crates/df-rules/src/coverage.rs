@@ -51,6 +51,9 @@ pub struct Row {
 
 const RESOLVE: &str = "crates/df-rules/src/tactical/resolve.rs";
 const STATE: &str = "crates/df-rules/src/tactical/state.rs";
+const STATE_COMBATANT: &str = "crates/df-rules/src/tactical/state/combatant.rs";
+const STATE_PATHING: &str = "crates/df-rules/src/tactical/state/pathing.rs";
+const STATE_SPEC: &str = "crates/df-rules/src/tactical/state/spec.rs";
 const WEAPONS: &str = "crates/df-rules/src/tactical/weapons.rs";
 const MAP: &str = "crates/df-rules/src/tactical/map.rs";
 const CHECK: &str = "crates/df-rules/src/ability_check.rs";
@@ -139,7 +142,7 @@ pub const ROWS: &[Row] = &[
         display: Partial,
         note: "Fighter attack proficiency +2 at levels 1-4 and +3 at level 5; native sheet saves \
             scale, while general skill-check callers still need the persisted level; no expertise",
-        evidence: &[(STATE, "hero_attack_modifiers")],
+        evidence: &[(STATE_SPEC, "hero_attack_modifiers")],
         browser_scripts: &[],
     },
     Row {
@@ -153,7 +156,10 @@ pub const ROWS: &[Row] = &[
         note: "Prone, Unconscious, Incapacitated (as Unconscious or dead), Dodging, Slowed and \
             Sapped exist; Blinded, Charmed, Deafened, Exhaustion, Frightened, Grappled, Invisible, \
             Paralyzed, Petrified, Poisoned, Restrained and Stunned do not",
-        evidence: &[(STATE, "\"prone\""), (STATE, "\"slowed\"")],
+        evidence: &[
+            (STATE_COMBATANT, "\"prone\""),
+            (STATE_COMBATANT, "\"slowed\""),
+        ],
         browser_scripts: &[],
     },
     Row {
@@ -216,7 +222,7 @@ pub const ROWS: &[Row] = &[
             Attacks; Large/Huge source monsters use full 2x2/3x3 spaces, swept occupancy and \
             footprint reach; Huge wire projection awaits its enum; flying, climbing and swimming \
             are not supported",
-        evidence: &[(STATE, "fn step_cost"), (MAP, "fn step_clear")],
+        evidence: &[(STATE_PATHING, "fn step_cost"), (MAP, "fn step_clear")],
         browser_scripts: &["play-t03-fight.mjs"],
     },
     Row {
@@ -373,7 +379,7 @@ pub const ROWS: &[Row] = &[
         note: "Soldier with Savage Attacker (once per turn); Human Versatile offers the four SRD \
             Origin feats (Alert, Magic Initiate, Savage Attacker, Skilled). The hero build \
             (`hero`) offers the four SRD backgrounds and marks what is not in play yet.",
-        evidence: &[(STATE, "savage_attacker")],
+        evidence: &[(STATE_SPEC, "savage_attacker")],
         browser_scripts: &["play-t03-create.mjs"],
     },
     Row {
@@ -409,7 +415,7 @@ pub const ROWS: &[Row] = &[
             excluded explicitly",
         evidence: &[
             (CREATURES, "SRD_521_CREATURE_FEATURES"),
-            (STATE, "pub fn creature"),
+            (STATE_SPEC, "pub fn creature"),
         ],
         browser_scripts: &["stage-fight.mjs"],
     },
