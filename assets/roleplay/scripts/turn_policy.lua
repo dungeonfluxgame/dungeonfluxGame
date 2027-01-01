@@ -21,7 +21,9 @@ function M.evaluate_turn_policy(ctx)
     local speech_playing = ctx.speech_playing == true
     local in_danger = util.is_danger_mood(ctx.music_mood)
 
-    local max_exchange_beats = (has_roll or in_danger) and 1 or 3
+    -- Cap automatic NPC-to-NPC exchange to 1 brief reaction beat so players always get clear
+    -- breathing gaps to jump in and make choices (`BL-30`, `BL-31`).
+    local max_exchange_beats = 1
     local pre_unlock_exchange_beats = (not speech_playing) or (max_exchange_beats <= 2)
     local post_roll_settle_delay_ms = speech_playing and 4500 or 1200
 

@@ -29,7 +29,9 @@ mod types;
 const SPINE_SCOPE: &str = "narrative_spine";
 static NEXT_SPINE_OPERATION: AtomicU64 = AtomicU64::new(1);
 
-pub(crate) use self::badges::{set_world_clock_badge, set_world_updating_badge};
+pub(crate) use self::badges::{
+    set_pool_empty_badge, set_world_clock_badge, set_world_updating_badge,
+};
 pub(super) use self::bootstrap::{
     SPINE_TURN_WAIT_CAP, bootstrap_campaign_spine, bootstrap_retroactive_spine, session_zero_json,
 };

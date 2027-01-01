@@ -71,11 +71,21 @@ async fn table_players_with_heroes(
     Ok(players)
 }
 
-fn heroes_from_books(books: &Books, records: &[SeatRecord]) -> Vec<Option<TableHero>> {
+fn heroes_from_books(
+    books: &Books,
+    records: &[SeatRecord],
+    locked_only_for_others: Option<u64>,
+) -> Vec<Option<TableHero>> {
     records
         .iter()
         .map(|record| {
             let hero = books.hero(record.hero?)?;
+            if let Some(caller_seat) = locked_only_for_others
+                && record.seat != caller_seat
+                && !hero.locked
+            {
+                return None;
+            }
             Some(TableHero {
                 id: hero.id,
                 name: hero.name.clone(),
@@ -120,11 +130,18 @@ fn trimmed_option(text: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-fn profile_seeds_from_books(books: &Books, records: &[SeatRecord]) -> Vec<HeroProfileSeed> {
+fn profile_seeds_from_books(
+    books: &Books,
+    records: &[SeatRecord],
+    caller_seat: u64,
+) -> Vec<HeroProfileSeed> {
     records
         .iter()
         .filter_map(|record| {
             let hero = books.hero(record.hero?)?;
+            if record.seat != caller_seat && !hero.locked {
+                return None;
+            }
             let portrait = hero
                 .pack
                 .ready
@@ -295,7 +312,7 @@ async fn table_heroes(
     records: &[SeatRecord],
 ) -> Result<Vec<Option<TableHero>>, SeatError> {
     let mut open = state.seats().open().await?;
-    Ok(heroes_from_books(open.books(), records))
+    Ok(heroes_from_books(open.books(), records, None))
 }
 
 /// `GET PLAY_SEAT_VIEW`: the seat's view (one `ENGINE wire_view` line) as typed data, and who is
@@ -326,8 +343,8 @@ pub(crate) async fn build_seat_view(
             let mut open = state.seats().open().await?;
             let books = open.books();
             let records = books.records().to_vec();
-            let heroes = heroes_from_books(books, &records);
-            let profile_seeds = profile_seeds_from_books(books, &records);
+            let heroes = heroes_from_books(books, &records, Some(seat));
+            let profile_seeds = profile_seeds_from_books(books, &records, seat);
             let active_hero = if ask.is_none() && !resolving_action {
                 match asked_seat {
                     Some(other)

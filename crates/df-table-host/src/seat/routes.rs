@@ -44,6 +44,7 @@ pub(crate) use self::join::release_ephemeral_battle_seats;
 
 pub(crate) use self::clues_routes::auto_illustrate_clue;
 pub(crate) use self::helpers::{check_sliding_window, holds, rate_limited_response, still_holds};
+pub(crate) use self::join::auto_open_host_pool_from_grant;
 #[cfg(test)]
 pub(crate) use self::lobby_routes::start_party;
 #[cfg(test)]

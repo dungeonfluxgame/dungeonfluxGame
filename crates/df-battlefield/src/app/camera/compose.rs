@@ -506,15 +506,26 @@ impl App {
                 // empty corners, which would take the eye out past the walls and the roof.
                 let room = self.camera_room(css, None);
                 let (standing, fallen, _) = self.overview_figures(now_ms);
+                let locked_wide = self.director.is_battlefield_view();
+                let pitch = if locked_wide {
+                    (follow::OVERVIEW_PITCH + 0.14).min(follow::HIGHEST_PITCH)
+                } else {
+                    follow::OVERVIEW_PITCH
+                };
                 let shot = follow::Overview {
                     standing: &standing,
                     fallen: &fallen,
                     footprint: &[],
                     facing: None,
-                    pitch: follow::OVERVIEW_PITCH,
+                    pitch,
                     highest_pitch: follow::HIGHEST_PITCH,
                 };
-                follow::overview(&shot, yaw_from, view, &room)
+                follow::overview(&shot, yaw_from, view, &room).map(|mut pose| {
+                    if locked_wide {
+                        pose.distance_m *= 1.28;
+                    }
+                    pose
+                })
             }
             Focus::Follow if subject?.0.starts_with(SURVIVORS_KEY) => {
                 let mut room = self.camera_room(css, Some(&subject?.1));

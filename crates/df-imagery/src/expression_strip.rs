@@ -246,17 +246,18 @@ pub fn build_expression_strip_prompt(
     let cue_2 = variation_cues[2].trim();
 
     format!(
-        "Full-body 3-panel horizontal character expression strip of the same character standing \
-         side by side (left, center, right) in three subtle talking/acting variations for mood \
-         '{mood}'. Character: {summary}. \
+        "Photorealistic live-action 35mm cinema full-body 3-panel horizontal character expression \
+         strip of the same real person standing side by side (left, center, right) in three subtle \
+         talking/acting variations for mood '{mood}'. Character: {summary}. \
          Left panel: {cue_0}. Center panel: {cue_1}. Right panel: {cue_2}. \
          Strict layout requirements: head-to-toe full body with both feet fully visible and \
          aligned on the exact same horizontal ground baseline across all 3 panels; identical \
-         character identity, outfit, proportions, scale, and neutral even studio lighting in all \
-         3 panels; clean separation between limbs and torso; solid, completely flat, evenly lit \
-         chroma-key green screen background ({STUDIO_BACKDROP_HEX}) with zero floor shadows, zero \
-         cast shadows, zero gradients, zero green bounce light or color spill on the character's \
-         outfit or skin, no props, no panel borders, no divider lines, and no text or labels."
+         character identity, practical weathered costume, realistic skin texture and pores, \
+         proportions, scale, and neutral even studio lighting in all 3 panels; clean separation \
+         between limbs and torso; solid, completely flat, evenly lit chroma-key green screen \
+         background ({STUDIO_BACKDROP_HEX}) with zero floor shadows, zero cast shadows, zero \
+         gradients, zero green bounce light or color spill on the character's outfit or skin, no \
+         props, no panel borders, no divider lines, and no text or labels."
     )
 }
 

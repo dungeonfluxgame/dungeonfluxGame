@@ -240,6 +240,29 @@ pub(super) fn draw() {
         } else {
             screen_of(&page.machine)
         };
+        if matches!(page.machine.state(), SeatState::Seated { view: None, .. })
+            && let Some(reason) = page.seat_load_error.as_deref()
+            && let Some(join) = screen.as_mut()
+        {
+            join.loading = None;
+            join.notice = Some(crate::phone_kit::shell::Pill {
+                text: reason.to_owned(),
+                tone: crate::phone_kit::shell::PillTone::Danger,
+                glyph: Some(crate::phone_kit::glyph::PhoneGlyph::Warning),
+            });
+            join.buttons = vec![
+                crate::seat::screen::JoinButton {
+                    label: "Try again".to_owned(),
+                    kind: crate::phone_kit::shell::ButtonKind::Primary,
+                    tap: SeatTap::Retry,
+                },
+                crate::seat::screen::JoinButton {
+                    label: "Leave table".to_owned(),
+                    kind: crate::phone_kit::shell::ButtonKind::Danger,
+                    tap: SeatTap::Act(crate::seat::wire::LobbyStep::Leave),
+                },
+            ];
+        }
         // Friends and sign-in are the development host's stand-ins for accounts: a production host
         // has no approval to wait for and no accounts yet (#1848), so its phones are not offered
         // either.

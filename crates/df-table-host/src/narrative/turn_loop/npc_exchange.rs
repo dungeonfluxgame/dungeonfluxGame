@@ -28,7 +28,7 @@ use super::speech_timing::{
     observer_safe_private_speech, present_npc_speech, set_active_tv_speech_until,
     voice_speaker_for,
 };
-use super::v2_bridge::commit_npc_emotion_shift;
+use super::v2_bridge::{commit_npc_emotion_shift, infer_npc_emotion_shift_from_delivery};
 
 /// Default additional NPC-to-NPC exchange replies after the primary NPC speaks (`ALPHA-114`;
 /// runtime cap is driven by `NarrativeEngineConfig::max_exchange_beats` up to
@@ -51,6 +51,8 @@ pub(super) struct NpcExchangeContext<'a> {
     pub(super) seat_ids: &'a [u64],
     pub(super) party: &'a [PartyHeroSnapshot],
     pub(super) actor_name: &'a str,
+    pub(super) original_player_action: &'a str,
+    pub(super) pass1_narration: &'a str,
     pub(super) action_seat: u64,
     pub(super) active_seat_asks: &'a [(u64, u64)],
     pub(super) active_place_id: &'a str,
@@ -144,6 +146,8 @@ pub(super) async fn run_npc_exchange_loop(
         seat_ids,
         party,
         actor_name,
+        original_player_action,
+        pass1_narration,
         action_seat,
         active_seat_asks,
         active_place_id,
@@ -285,12 +289,23 @@ pub(super) async fn run_npc_exchange_loop(
                 action_kind: "npc_talk",
                 action_text: &prev_line,
                 action_target: Some(target_npc.name.as_str()),
-                pass1_narration: "",
+                pass1_narration,
                 beat_intent: None,
                 lead_update: None,
                 story_lead_update: None,
             },
         );
+        if let Some(obj) = npc_facts.as_object_mut()
+            && !original_player_action.trim().is_empty()
+        {
+            obj.insert(
+                "original_player_action".to_owned(),
+                json!({
+                    "actor": actor_name,
+                    "text": original_player_action,
+                }),
+            );
+        }
         let escalation_directive = exchange_escalation_directive_with_lua_policy(
             app.as_ref(),
             active_place_id,
@@ -355,13 +370,24 @@ pub(super) async fn run_npc_exchange_loop(
         };
 
         let exchange_turn_u32 = u32::try_from(state.turn_number).unwrap_or(u32::MAX);
+        let inferred_shift = reply.emotion_shift.is_none().then(|| {
+            infer_npc_emotion_shift_from_delivery(
+                reply.delivery,
+                reply.spoken_performance.as_deref(),
+                Some(state.last_music_mood),
+            )
+        });
+        let effective_shift = reply
+            .emotion_shift
+            .as_ref()
+            .or_else(|| inferred_shift.as_ref().and_then(Option::as_ref));
         let reply_emotional_state = commit_npc_emotion_shift(
             app,
             &target_npc.name,
             actor_name,
             Some(action_seat),
             active_place_id,
-            reply.emotion_shift.as_ref(),
+            effective_shift,
             exchange_turn_u32,
         );
         let (clean_reply_line, tts_reply_line, reply_expression) = resolve_npc_tts_expression(

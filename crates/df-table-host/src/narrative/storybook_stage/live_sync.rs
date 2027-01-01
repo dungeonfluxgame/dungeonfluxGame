@@ -31,6 +31,7 @@ use crate::creation::expressions::{
     EXPRESSION_TALKING_KEY, ExpressionManifest, ExpressionSetStatus, hero_actor_key,
 };
 use crate::media_library::media_directory;
+use crate::narrative::MusicMood;
 use crate::narrative::prewarm::{
     PrewarmPlateKey, lighting_band_for_location, lookahead_lighting_bands,
 };
@@ -451,6 +452,23 @@ const fn emotional_tone_to_expression_key(tone: EmotionalTone) -> &'static str {
     }
 }
 
+#[must_use]
+const fn scene_mood_fallback_expression(
+    base_tone: EmotionalTone,
+    scene_mood: Option<MusicMood>,
+    is_hero: bool,
+) -> &'static str {
+    if matches!(base_tone, EmotionalTone::Calm) {
+        match scene_mood {
+            Some(MusicMood::Danger | MusicMood::CombatStart | MusicMood::Tension) => return "fear",
+            Some(MusicMood::Mystery) if is_hero => return "surprise",
+            Some(MusicMood::Victory) if is_hero => return "joy",
+            _ => {}
+        }
+    }
+    emotional_tone_to_expression_key(base_tone)
+}
+
 /// Resolves and projects the live Storybook Stage (seated party heroes + present `scene_npcs`)
 /// onto `app`'s live [`Canvas`] and triggers bounded 1-hop POV pre-warming when
 /// `StorySpineState::location_plans` is populated.
@@ -466,6 +484,7 @@ pub(in crate::narrative) async fn sync_live_storybook_stage(
     scene_npcs: &[SceneNpc],
     speaking_npc_name: Option<&str>,
     speech_beat: usize,
+    scene_mood: Option<MusicMood>,
 ) {
     if !scene_visual_strategy_from_env().is_composition() {
         return;
@@ -531,9 +550,10 @@ pub(in crate::narrative) async fn sync_live_storybook_stage(
                             .resolve_entity_id(&info.hero_name)
                             .and_then(|id| graph.entity(id))
                     });
-                    let emotion = card.map_or("trust", |entry| {
-                        emotional_tone_to_expression_key(entry.emotional_state.primary_emotion)
+                    let base_tone = card.map_or(EmotionalTone::Calm, |entry| {
+                        entry.emotional_state.primary_emotion
                     });
+                    let emotion = scene_mood_fallback_expression(base_tone, scene_mood, true);
                     let actor_key = hero_actor_key(info.hero_id);
                     let disguised = is_actor_disguised(&actor_key)
                         || card
@@ -548,9 +568,10 @@ pub(in crate::narrative) async fn sync_live_storybook_stage(
                     let card = graph
                         .resolve_entity_id(&npc.name)
                         .and_then(|id| graph.entity(id));
-                    card.map_or("trust", |entry| {
-                        emotional_tone_to_expression_key(entry.emotional_state.primary_emotion)
-                    })
+                    let base_tone = card.map_or(EmotionalTone::Calm, |entry| {
+                        entry.emotional_state.primary_emotion
+                    });
+                    scene_mood_fallback_expression(base_tone, scene_mood, false)
                 })
                 .collect();
             (heroes, npcs)

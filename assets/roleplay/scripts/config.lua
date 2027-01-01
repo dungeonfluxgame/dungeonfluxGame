@@ -62,7 +62,7 @@ M.calm_pose_policy = {
 }
 
 --- Scene-adaptive figure lighting & color-match CSS filters keyed by lighting band.
---- Applied live via `--df-figure-filter` in `ui.lua` so cutouts sit inside the painted backdrop.
+--- Applied live via `--df-figure-filter` in `ui.lua` so cutouts sit inside the live-action backdrop.
 M.figure_filter_by_lighting_band = {
     dawn = "saturate(0.86) contrast(0.93) brightness(0.92) sepia(0.10) drop-shadow(-0.4cqw 0.2cqw 0.8cqw rgba(10, 12, 24, 0.48))",
     day = "saturate(0.84) contrast(0.92) brightness(0.94) sepia(0.06) drop-shadow(-0.4cqw 0.2cqw 0.8cqw rgba(4, 8, 16, 0.45))",
@@ -153,8 +153,8 @@ M.world_clock_game_minutes_per_real_minute = 6.0
 --- Human-readable world clock dilation label shared with Storyteller & NPC prompts.
 M.time_dilation_label = "1 in-game hour = 10 real-time minutes (6x realtime)"
 
---- Turns without an emotional shift before actor emotions settle back toward baseline.
-M.emotion_decay_turns = 4
+--- Turns without an emotional shift before actor emotions settle back toward baseline (`BL-39`).
+M.emotion_decay_turns = 8
 
 --------------------------------------------------------------------------------
 -- Cast Schedule & Prewarm Horizon
@@ -235,10 +235,11 @@ M.dialogue_direction = {
     direct_npc_clock_advance_minutes = 1,
     suppress_dm_narration_on_direct_npc = true,
     -- When a player speaks ambiguously (`To: Everyone`) with >= this many NPCs present, the
-    -- Storyteller directs who cuts in first and encourages live 2-NPC cross-talk (`addressed_npc`).
+    -- Storyteller directs who cuts in first and yields the floor back to players after at most
+    -- 1 brief reaction beat (`BL-30`, `BL-31`).
     ambiguous_group_min_npcs = 2,
-    ambiguous_group_max_exchange_beats = 2,
-    max_speculative_npcs = 2,
+    ambiguous_group_max_exchange_beats = 1,
+    max_speculative_npcs = 1,
     dm_interjects_only_on = {
         scene_entry = true,
         new_character_intro = true,
@@ -277,19 +278,19 @@ M.npc_time_of_day_feelings = {
     evening = {
         energy = "winding_down",
         feeling = "tired, weary after a long day, eager to close up and rest",
-        preferred_npc_mood = "sadness",
+        preferred_npc_mood = "trust",
         storyteller_cue = "NPCs are visibly tired in the evening: yawning, wiping down counters, packing stalls, and less patient with long detours.",
     },
     dusk = {
         energy = "weary",
         feeling = "fatigued and watchful as lanterns are lit",
-        preferred_npc_mood = "sadness",
+        preferred_npc_mood = "trust",
         storyteller_cue = "NPCs are tired and watchful as shadows lengthen, ready to bolt doors or head for a warm hearth.",
     },
     night = {
         energy = "exhausted_or_guarded",
         feeling = "drowsy, hushed, reluctant to be disturbed or tense in the dark",
-        preferred_npc_mood = "fear",
+        preferred_npc_mood = "trust",
         storyteller_cue = "NPCs awake at night are either drowsy and curt at being woken, or tense and guarded in the lamplight.",
     },
 }
@@ -344,17 +345,26 @@ M.social_voice = {
     max_rapport_delta = 100,
 }
 
---- TV narration dwell, speech queue wait, camera grounding, and observer-safe private speech policy.
+--- Dynamic world-clock time dilation rates (`BL-33`):
+--- - Heavy interactions (deep dialogue / mystery / investigation): 30 real mins = 1 in-game hour (`2.0`).
+--- - High-pace sections (brisk travel / tension / danger / combat): 15 real mins = 1 in-game hour (`4.0`).
+M.world_clock_dilation = {
+    heavy_interaction_game_mins_per_real_min = 2.0,
+    high_pace_game_mins_per_real_min = 4.0,
+}
+
+--- TV narration dwell, speech queue wait, camera grounding, and observer-safe private speech policy
+--- (slowed ~25% with clear inter-beat breathing gaps for player choices, `BL-31`).
 M.presentation_timing = {
-    dm_done_dwell_ms = 5000,
-    dm_speaker_dwell_ms = 2000,
-    min_player_bubble_dwell_ms = 2400,
+    dm_done_dwell_ms = 6250,
+    dm_speaker_dwell_ms = 2500,
+    min_player_bubble_dwell_ms = 3000,
     max_speech_queue_wait_ms = 45000,
-    max_npc_sequencing_delay_ms = 12000,
-    npc_exchange_breath_ms = 300,
+    max_npc_sequencing_delay_ms = 15000,
+    npc_exchange_breath_ms = 1200,
     grounded_speaker_zoom_percent = 105,
     scenery_inspect_zoom_percent = 104,
-    scenery_inspect_camera_ms = 2000,
+    scenery_inspect_camera_ms = 2500,
     private_speech_observer_template = "{speaker} answers quietly—only {hero} catches the words.",
 }
 

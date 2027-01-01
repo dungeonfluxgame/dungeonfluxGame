@@ -1219,6 +1219,7 @@ fn real_scripts_evaluate_new_gameplay_policies_and_live_ui_context() {
             period: String::new(),
             weather: "rain".to_owned(),
             role: Some("guard".to_owned()),
+            pace_mode: None,
         })
         .expect("eval_world_clock_policy");
     assert!((clock_guard.game_minutes_per_real_minute - 6.0).abs() < 1e-6);
@@ -1243,6 +1244,7 @@ fn real_scripts_evaluate_new_gameplay_policies_and_live_ui_context() {
             period: "night".to_owned(),
             weather: "unknown_weather".to_owned(),
             role: Some("merchant".to_owned()),
+            pace_mode: None,
         })
         .expect("eval_world_clock_policy civilian");
     assert_eq!(clock_civilian.weather_plate_cue, None);
@@ -1260,6 +1262,7 @@ fn real_scripts_evaluate_new_gameplay_policies_and_live_ui_context() {
             target_is_present: true,
             present_npc_count: 2,
             pacing_directive: "normal".to_owned(),
+            action_text: String::new(),
         })
         .expect("direct routing");
     assert_eq!(direct.mode, "direct_npc_fast_path");
@@ -1276,6 +1279,7 @@ fn real_scripts_evaluate_new_gameplay_policies_and_live_ui_context() {
             target_is_present: true,
             present_npc_count: 2,
             pacing_directive: "inject_world_move".to_owned(),
+            action_text: String::new(),
         })
         .expect("pacing blocked routing");
     assert!(!blocked_by_pacing.use_direct_fast_path);
@@ -1289,12 +1293,13 @@ fn real_scripts_evaluate_new_gameplay_policies_and_live_ui_context() {
             target_is_present: false,
             present_npc_count: 3,
             pacing_directive: "normal".to_owned(),
+            action_text: String::new(),
         })
         .expect("group routing");
     assert_eq!(group.mode, "ambiguous_group_direction");
     assert!(group.is_ambiguous_group);
-    assert_eq!(group.max_speculative_npcs, 2);
-    assert_eq!(group.max_exchange_beats, 2);
+    assert_eq!(group.max_speculative_npcs, 1);
+    assert_eq!(group.max_exchange_beats, 1);
 
     let admin = engine
         .decide_dialogue_routing(&DialogueRoutingInput {
@@ -1304,6 +1309,7 @@ fn real_scripts_evaluate_new_gameplay_policies_and_live_ui_context() {
             target_is_present: true,
             present_npc_count: 2,
             pacing_directive: "normal".to_owned(),
+            action_text: String::new(),
         })
         .expect("admin routing");
     assert_eq!(admin.mode, "admin_storyteller");

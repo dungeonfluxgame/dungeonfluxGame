@@ -351,6 +351,9 @@ mod scene_visual_strategy_tests {
         );
         assert!(prompt.contains("Strictly NO people, NO heroes, NO NPCs"));
         assert!(prompt.contains("staged character cutouts"));
+        assert!(prompt.contains("Photorealistic live-action dark-fantasy cinema"));
+        assert!(prompt.contains("35mm cinema lens"));
+        assert!(prompt.contains("oil-paint brushstrokes"));
         assert!(prompt.contains("Camera POV: hearth_corner."));
         assert!(prompt.contains("Visual style anchor: warm chiaroscuro candlelight."));
         assert!(prompt.contains("Architecture: Timber tavern hall with low oak beams."));

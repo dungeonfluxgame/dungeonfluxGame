@@ -17,14 +17,16 @@ use super::manifest::{
 use super::pipeline::{
     ExpressionTriggerOutcome, HeroExpressionPipeline, InFlightExpressionJob, MAXIMUM_TRACKED_JOBS,
 };
-use super::strip::{StripRenderContext, generate_and_slice_strip, run_image_request};
+use super::strip::{
+    StripRenderContext, cutout_style_avoid_terms, generate_and_slice_strip, run_image_request,
+};
 use crate::imagegen::{ImageRequest, Purpose};
 use crate::media_library::media_directory;
 use crate::state::AppState;
 
 fn npc_character_summary(display_name: &str, brief: &str) -> String {
     if brief.trim().is_empty() {
-        format!("{display_name}, grounded tabletop fantasy townsfolk character")
+        format!("{display_name}, grounded live-action dark-fantasy townsfolk character")
     } else {
         format!("{display_name}: {}", brief.trim())
     }
@@ -130,6 +132,19 @@ impl HeroExpressionPipeline {
         ));
         set_npc_building_badge(app, true, Some(&display_name));
 
+        let mut paused_for_pool = !super::pipeline::has_expression_pool_headroom(
+            app,
+            super::pipeline::EXPRESSION_TIER1_HEADROOM_MICRO_USD,
+        );
+        if paused_for_pool {
+            app.record_line_and_echo(format!(
+                "NPC_CONJURE paused_low_pool actor={actor_key} balance_micro_usd={}",
+                app.spend().pool_balance_micro_usd()
+            ));
+            set_npc_building_badge(app, false, None);
+            return;
+        }
+
         // Step 1: Ensure full-body NPC reference sheet exists.
         let ref_base = format!("ref-{actor_key}");
         let ref_file = format!("{ref_base}.png");
@@ -138,22 +153,39 @@ impl HeroExpressionPipeline {
             vec![ref_file]
         } else {
             let ref_prompt = format!(
-                "Full-body front-facing tabletop fantasy character reference portrait of \
-                 {character_summary}. Standing upright head-to-toe with both boots fully visible, \
-                 neutral poised expression, cohesive painterly dark-fantasy realism illustration \
-                 style with natural realistic anatomical proportions (never chibi, cartoon, or \
-                 bobblehead head exaggeration, even for gnomes, halflings, or small folk), \
-                 isolated on a pure flat solid bright chroma-key green screen (#00FF00) background, \
-                 no scenery, no props, no text."
+                "Photorealistic live-action dark-fantasy cinema full-body studio costume \
+                 photograph of {character_summary}, shot on a 35mm cinema lens with natural film \
+                 grain, realistic skin pores and facial texture, practical weathered leather, \
+                 coarse wool, rough linen, and worn metalwork, naturalistic moody yet even studio \
+                 key lighting. Standing upright head-to-toe with both boots fully visible, neutral \
+                 poised expression, authentic real-human anatomical proportions (never chibi, \
+                 cartoon, or bobblehead head exaggeration, even for gnomes, halflings, or small \
+                 folk), isolated on a pure flat solid bright chroma-key green screen (#00FF00) \
+                 background with zero green bounce or color spill, no scenery, no props, no text. \
+                 Strictly NOT an oil painting, brushstroke illustration, heavy ink outlines, \
+                 digital painting, digital-painting gloss, comic, anime, cartoon, or 3D CGI \
+                 render. Strictly PG-13 with no explicit content."
             );
+            let avoid = cutout_style_avoid_terms();
             match ImageRequest::new(&ref_prompt, &ref_base, Some(Purpose::Figure), None) {
-                Ok(request) => match run_image_request(&self.generator, app, request).await {
-                    Ok(media_file) => vec![media_file],
-                    Err(_) => Vec::new(),
-                },
+                Ok(request) => {
+                    match run_image_request(&self.generator, app, request.avoiding(&avoid)).await {
+                        Ok(media_file) => vec![media_file],
+                        Err(reason) if reason == "insufficient_pool" => {
+                            paused_for_pool = true;
+                            Vec::new()
+                        }
+                        Err(_) => Vec::new(),
+                    }
+                }
                 Err(_) => Vec::new(),
             }
         };
+
+        if paused_for_pool {
+            set_npc_building_badge(app, false, None);
+            return;
+        }
 
         let ctx = StripRenderContext {
             app,
@@ -190,6 +222,20 @@ impl HeroExpressionPipeline {
                     );
                     save_manifest_async(players_dir.clone(), manifest.clone()).await;
                 }
+                Err(reason) if reason == "insufficient_pool" => {
+                    paused_for_pool = true;
+                    app.record_line_and_echo(format!(
+                        "NPC_CONJURE paused_insufficient_pool actor={actor_key} mood={priority_mood}"
+                    ));
+                    mark_set_status(
+                        &mut manifest,
+                        priority_mood,
+                        1,
+                        ExpressionSetStatus::Pending,
+                        Vec::new(),
+                    );
+                    save_manifest_async(players_dir.clone(), manifest.clone()).await;
+                }
                 Err(reason) => {
                     app.record_line_and_echo(format!(
                         "NPC_CONJURE priority_failed actor={actor_key} mood={priority_mood} \
@@ -216,8 +262,10 @@ impl HeroExpressionPipeline {
         // Clear the TV "Building character" banner as soon as the character's pose is live on stage.
         set_npc_building_badge(app, false, None);
 
-        // Step 3: Finish remaining Tier-1 moods in the background so dialogue swaps are instant.
-        self.run_tier(&ctx, 1, &TIER_1_KEYS, &mut manifest).await;
+        // Step 3: Finish remaining Tier-1 moods in the background if session compute headroom allows.
+        if !paused_for_pool {
+            let _ = self.run_tier(&ctx, 1, &TIER_1_KEYS, &mut manifest).await;
+        }
 
         manifest.recompute_completion();
         save_manifest_async(players_dir, manifest.clone()).await;

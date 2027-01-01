@@ -566,14 +566,22 @@ impl SeatMachine {
                 self.inspecting_hero = Some(hero_id);
                 true
             }
-            (state @ SeatState::Seated { .. }, SeatEvent::AskConfirm(kind)) => {
+            (
+                state @ (SeatState::Seated { .. }
+                | SeatState::ChooseHero { .. }
+                | SeatState::Creation { .. }),
+                SeatEvent::AskConfirm(kind),
+            ) => {
                 self.state = state;
                 self.confirm = Some(kind);
                 true
             }
-            (state @ SeatState::Seated { .. }, SeatEvent::CancelConfirm | SeatEvent::Back)
-                if self.confirm.is_some() =>
-            {
+            (
+                state @ (SeatState::Seated { .. }
+                | SeatState::ChooseHero { .. }
+                | SeatState::Creation { .. }),
+                SeatEvent::CancelConfirm | SeatEvent::Back,
+            ) if self.confirm.is_some() => {
                 self.state = state;
                 self.confirm = None;
                 true
@@ -618,7 +626,12 @@ impl SeatMachine {
                 };
                 true
             }
-            (state @ SeatState::Seated { .. }, SeatEvent::IntentAnswered(reply)) => match reply {
+            (
+                state @ (SeatState::Seated { .. }
+                | SeatState::ChooseHero { .. }
+                | SeatState::Creation { .. }),
+                SeatEvent::IntentAnswered(reply),
+            ) => match reply {
                 SeatIntentReply::Left => {
                     self.returning = None;
                     self.switching_hero = false;
@@ -678,7 +691,10 @@ impl SeatMachine {
     fn joined(&mut self, from: SeatState, status: JoinStatus) -> bool {
         let asking = matches!(
             from,
-            SeatState::WhoAreYou | SeatState::Guest | SeatState::Friend
+            SeatState::WhoAreYou
+                | SeatState::Guest
+                | SeatState::Friend
+                | SeatState::SigningIn { .. }
         );
         let waiting = matches!(from, SeatState::AwaitingApproval { .. });
         match status {

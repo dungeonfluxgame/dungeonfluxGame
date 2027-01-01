@@ -103,6 +103,32 @@ fn tv_display_token(window: &web_sys::Window) -> Option<String> {
         .filter(|token| !token.is_empty())
 }
 
+/// Reads the session-scoped phone seat key from `localStorage` so telemetry POSTs
+/// (`/battle/audio-log/*`, `/battle/vfx-log/*`) also authenticate when the TV or battle iframe is
+/// opened via a seated host without `#display_token=...` (`BL-14`).
+#[cfg(target_arch = "wasm32")]
+fn session_seat_key(window: &web_sys::Window) -> Option<String> {
+    let storage = Reflect::get(window, &JsValue::from_str("localStorage")).ok()?;
+    if storage.is_undefined() || storage.is_null() {
+        return None;
+    }
+    let get_item: Function = Reflect::get(&storage, &JsValue::from_str("getItem"))
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    let pathname = window.location().pathname().unwrap_or_default();
+    let key = match session_route_from_pathname(&pathname) {
+        Some((_, sid)) => format!("df-phone-seat-key:{sid}"),
+        None => "df-phone-seat-key".to_owned(),
+    };
+    get_item
+        .call1(&storage, &JsValue::from_str(&key))
+        .ok()
+        .and_then(|value| value.as_string())
+        .map(|seat_key| seat_key.trim().to_owned())
+        .filter(|seat_key| !seat_key.is_empty())
+}
+
 /// Why an address could not be read.
 #[cfg(target_arch = "wasm32")]
 #[derive(Debug)]
@@ -165,7 +191,12 @@ async fn send(
         &JsValue::from_str("same-origin"),
     );
     let display_token = tv_display_token(&window);
-    if content_type.is_some() || display_token.is_some() {
+    let seat_key = if display_token.is_none() {
+        session_seat_key(&window)
+    } else {
+        None
+    };
+    if content_type.is_some() || display_token.is_some() || seat_key.is_some() {
         let headers = Object::new();
         if let Some(content_type) = content_type {
             let _ = Reflect::set(
@@ -179,6 +210,13 @@ async fn send(
                 &headers,
                 &JsValue::from_str("x-df-display"),
                 &JsValue::from_str(&token),
+            );
+        }
+        if let Some(seat_key) = seat_key {
+            let _ = Reflect::set(
+                &headers,
+                &JsValue::from_str("x-df-seat-key"),
+                &JsValue::from_str(&seat_key),
             );
         }
         let _ = Reflect::set(&init, &JsValue::from_str("headers"), &headers);

@@ -11,7 +11,7 @@ use super::planning::{item_name, judge_look_or_fallback, picture_of, trait_const
 use super::{ActivePack, LOOK_PACK_PARALLEL_VARIABLE, LookStudio, failure_of};
 use crate::blocking::run_blocking;
 use crate::imagegen::{ImageRequest, Purpose, SheetPick};
-use crate::look::catalog::{PublicHero, Studio};
+use crate::look::catalog::{PublicHero, Studio, merge_look_style_avoid, with_look_photorealism};
 use crate::look::jev::{LookJudgement, held};
 use crate::look::request::LookError;
 use crate::media_library::media_directory;
@@ -472,6 +472,8 @@ impl LookStudio {
                     }
                     None => base_prompt.clone(),
                 };
+                let prompt = with_look_photorealism(prompt);
+                let avoid = merge_look_style_avoid(&trait_avoid);
                 let mut req = ImageRequest::new(
                     &prompt,
                     &name,
@@ -485,7 +487,7 @@ impl LookStudio {
                         .following(&follow_images)
                         .map_err(|_| PictureFailure::Backend)?;
                 }
-                return Ok(req.avoiding(&trait_avoid));
+                return Ok(req.avoiding(&avoid));
             }
             PackItem::Headshot => {
                 let prompt = if prompts.headshot.contains("ZERO full-body") {
@@ -493,6 +495,7 @@ impl LookStudio {
                 } else {
                     format!("{}{HEADSHOT_FRAMING_DIRECTIVE}", prompts.headshot)
                 };
+                let prompt = with_look_photorealism(prompt);
                 let mut references = vec![portrait];
                 if let Some(sheet_pic) = record.pack.sheet.picture() {
                     references.push(sheet_pic.to_owned());
@@ -502,6 +505,7 @@ impl LookStudio {
                     .map(|term| (*term).to_owned())
                     .collect();
                 avoid.extend(trait_avoid);
+                let avoid = merge_look_style_avoid(&avoid);
                 return ImageRequest::new(
                     &prompt,
                     &name,
@@ -517,7 +521,7 @@ impl LookStudio {
                 .map_err(|_| PictureFailure::Backend);
             }
             PackItem::Portrait => (
-                prompts.half_portrait.clone(),
+                with_look_photorealism(prompts.half_portrait.clone()),
                 prompts.half_portrait_aspect,
                 SheetPick::Front,
             ),
@@ -536,10 +540,11 @@ impl LookStudio {
             .map(str::to_owned)
             .into_iter()
             .collect();
+        let avoid = merge_look_style_avoid(&trait_avoid);
         ImageRequest::new(&prompt, &name, Some(Purpose::Figure), Some(aspect))
             .and_then(|request| request.editing(&portrait))
             .and_then(|request| request.following(&sheet))
-            .map(|request| request.showing_sheets(Some(view)).avoiding(&trait_avoid))
+            .map(|request| request.showing_sheets(Some(view)).avoiding(&avoid))
             .map_err(|_| PictureFailure::Backend)
     }
 
@@ -603,6 +608,7 @@ impl LookStudio {
             }
             _ => studio.first_prompt(&description),
         };
+        let avoid = merge_look_style_avoid(&avoid);
         let mut request = ImageRequest::new(
             &prompt,
             &item_name(PackItem::Portrait, record.id),

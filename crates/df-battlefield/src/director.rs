@@ -50,6 +50,9 @@ impl Focus {
 pub struct Director {
     settings: FollowSettings,
     focus: Focus,
+    /// When true, stays locked on the zoomed-out whole-battlefield overview (`Focus::Battle`)
+    /// across turns instead of switching back to cinematic close-up follow (`Focus::Follow`).
+    battle_locked: bool,
     death_beat: bool,
     introducing: bool,
     /// When a manual move or focus gives way to the follow again.
@@ -70,6 +73,7 @@ impl Director {
                 Focus::Free
             },
             settings,
+            battle_locked: false,
             death_beat: false,
             introducing: false,
             resume_at_ms: None,
@@ -129,6 +133,37 @@ impl Director {
         &self.focus
     }
 
+    /// Whether the camera is locked in wide tactical battlefield view (`Focus::Battle`) rather
+    /// than cinematic per-turn switching (`Focus::Follow`).
+    pub fn is_battlefield_view(&self) -> bool {
+        self.battle_locked
+    }
+
+    /// Switches between persistent zoomed-out battlefield view (`locked = true`) and cinematic
+    /// per-turn switching view (`locked = false`).
+    pub fn set_battlefield_view(&mut self, locked: bool, now_ms: f64) {
+        self.battle_locked = locked;
+        self.resume_at_ms = None;
+        if locked {
+            self.take(Focus::Battle, "battlefield_view", now_ms);
+        } else {
+            let focus = if self.settings.enabled {
+                Focus::Follow
+            } else {
+                Focus::Free
+            };
+            self.take(focus, "cinematic_view", now_ms);
+        }
+    }
+
+    fn default_active_focus(&self) -> Focus {
+        if self.battle_locked {
+            Focus::Battle
+        } else {
+            Focus::Follow
+        }
+    }
+
     /// The user moved the camera at `now_ms`: it stays where they left it for the resume delay.
     pub fn manual(&mut self, now_ms: f64) {
         self.hold(Focus::Free, "manual", now_ms);
@@ -157,7 +192,7 @@ impl Director {
     /// A beat on combatant `id` from `now_ms` for `hold_s` (a death beat): only while the camera
     /// follows the fight, so a manual camera or a held focus stays as the user left it.
     pub fn beat(&mut self, id: &str, now_ms: f64, hold_s: f32) {
-        if !self.settings.enabled || self.current(now_ms) != &Focus::Follow {
+        if self.battle_locked || !self.settings.enabled || self.current(now_ms) != &Focus::Follow {
             return;
         }
         self.take(Focus::Combatant(id.to_owned()), "death_beat", now_ms);
@@ -169,7 +204,8 @@ impl Director {
     pub fn finish_beat(&mut self, now_ms: f64) {
         if self.death_beat {
             self.resume_at_ms = None;
-            self.take(Focus::Follow, "victory", now_ms);
+            let focus = self.default_active_focus();
+            self.take(focus, "victory", now_ms);
         }
     }
 
@@ -180,9 +216,10 @@ impl Director {
             self.resume_at_ms = self.resume_at_ms.map(|end| end.min(now_ms + 1050.));
             return;
         }
-        if self.settings.enabled && self.focus != Focus::Follow {
+        let target = self.default_active_focus();
+        if (self.settings.enabled || self.battle_locked) && self.focus != target {
             self.resume_at_ms = None;
-            self.take(Focus::Follow, "turn_start", now_ms);
+            self.take(target, "turn_start", now_ms);
         }
     }
 
@@ -190,7 +227,8 @@ impl Director {
     pub fn current(&mut self, now_ms: f64) -> &Focus {
         if self.resume_at_ms.is_some_and(|resume| now_ms >= resume) {
             self.resume_at_ms = None;
-            self.take(Focus::Follow, "delay", now_ms);
+            let target = self.default_active_focus();
+            self.take(target, "delay", now_ms);
         }
         &self.focus
     }

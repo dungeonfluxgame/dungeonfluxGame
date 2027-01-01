@@ -26,7 +26,7 @@ use crate::view::kit::{
 pub fn creation_stepper(document: &Document, current_step: u8) -> Result<Element, JsValue> {
     const STEPS: [&str; 4] = ["Concept", "Look", "Build", "Lobby"];
     let clamped = current_step.clamp(1, 4);
-    let nav = element(document, "nav", "ph-cr-stepper")?;
+    let nav = element(document, "nav", "ph-cr-steps")?;
     nav.set_attribute("aria-label", "Character creation progress")?;
     nav.set_attribute("data-step", &clamped.to_string())?;
     append(
@@ -34,11 +34,11 @@ pub fn creation_stepper(document: &Document, current_step: u8) -> Result<Element
         &text_element(
             document,
             "span",
-            "ph-cr-stepper-count",
+            "ph-cr-steps-count",
             &format!("Step {clamped} of 4"),
         )?,
     )?;
-    let list = element(document, "ol", "ph-cr-stepper-steps")?;
+    let list = element(document, "ol", "ph-cr-steps-list")?;
     for (index, label) in STEPS.iter().enumerate() {
         let step_num = (index + 1) as u8;
         let state = if step_num < clamped {
@@ -48,7 +48,7 @@ pub fn creation_stepper(document: &Document, current_step: u8) -> Result<Element
         } else {
             "is-upcoming"
         };
-        let item = element(document, "li", &format!("ph-cr-stepper-step {state}"))?;
+        let item = element(document, "li", &format!("ph-cr-steps-item {state}"))?;
         if step_num == clamped {
             item.set_attribute("aria-current", "step")?;
         }
@@ -59,11 +59,11 @@ pub fn creation_stepper(document: &Document, current_step: u8) -> Result<Element
         };
         append(
             &item,
-            &text_element(document, "span", "ph-cr-stepper-num", &num)?,
+            &text_element(document, "span", "ph-cr-steps-num", &num)?,
         )?;
         append(
             &item,
-            &text_element(document, "span", "ph-cr-stepper-label", label)?,
+            &text_element(document, "span", "ph-cr-steps-label", label)?,
         )?;
         append(&list, &item)?;
     }

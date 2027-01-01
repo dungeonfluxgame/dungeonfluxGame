@@ -543,10 +543,13 @@ impl ImageGenerator {
                     crate::spend::SpendRefusal::InsufficientPool {
                         balance_micro_usd,
                         required_micro_usd,
-                    } => BackendError::InsufficientPool {
-                        balance_micro_usd,
-                        required_micro_usd,
-                    },
+                    } => {
+                        crate::narrative::story_spine::set_pool_empty_badge(app, true);
+                        BackendError::InsufficientPool {
+                            balance_micro_usd,
+                            required_micro_usd,
+                        }
+                    }
                     crate::spend::SpendRefusal::InvalidMargin(_) => BackendError::Unaccepted {
                         detail: refusal.to_string(),
                     },

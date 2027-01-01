@@ -209,6 +209,15 @@ pub(in crate::narrative) fn find_cached_opening_plate(
         return None;
     }
 
+    for slug in &slugs {
+        for ext in ["webp", "png"] {
+            let curated = format!("plate-curated-{slug}.{ext}");
+            if is_existing_media_picture(media_dir, &curated) {
+                return Some(curated);
+            }
+        }
+    }
+
     let entries = std::fs::read_dir(media_dir).ok()?;
     let mut best: Option<(std::time::SystemTime, String)> = None;
     for entry in entries.flatten() {
@@ -219,7 +228,7 @@ pub(in crate::narrative) fn find_cached_opening_plate(
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if !name.starts_with("plate-") || !name.ends_with(".png") {
+        if !name.starts_with("plate-") || !(name.ends_with(".png") || name.ends_with(".webp")) {
             continue;
         }
         if name == crate::narrative::OPENING_BACKDROP || check_picture_name(name).is_err() {

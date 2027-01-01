@@ -335,12 +335,14 @@ pub(super) async fn create_live_session_with_secret<S: AccountStore, M: EmailSen
     let issued_at_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    let account_expires_at_ms = issued_at_ms.saturating_add(DEFAULT_GRANT_TTL_MS);
     let display_expires_at_ms = issued_at_ms.saturating_add(DEFAULT_DISPLAY_TTL_MS);
+    // Keep the session-bound host handset link valid for the full 12-hour live session alongside
+    // the TV link so clicking "Open player handset" later in the session never hits expiry.
+    let account_expires_at_ms = display_expires_at_ms;
     let account_token = mint(
         secret,
         &AccountGrantClaims {
-            account_id,
+            account_id: account_id.clone(),
             display_name,
             role: AccountRole::Host,
             table_id: Some(session_id.clone()),
@@ -354,6 +356,8 @@ pub(super) async fn create_live_session_with_secret<S: AccountStore, M: EmailSen
         secret,
         &DisplayGrantClaims {
             session_id: session_id.clone(),
+            host_account_id: Some(account_id),
+            host_account_balance_micro_usd: account_balance_micro_usd,
             issued_at_ms,
             expires_at_ms: display_expires_at_ms,
         },

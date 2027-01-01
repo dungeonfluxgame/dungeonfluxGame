@@ -186,7 +186,46 @@ pub(super) async fn process_player_turn(
         action.target.as_deref(),
     );
 
-    let thinking_region = if is_admin_turn {
+    let target_present = action.target.as_deref().is_some_and(|target| {
+        let trimmed = target.trim();
+        !trimmed.is_empty()
+            && state.scene_npcs.iter().any(|npc| {
+                npc.name.eq_ignore_ascii_case(trimmed)
+                    || npc_actor_key(&npc.name)
+                        .trim_start_matches("npc-")
+                        .replace('-', "_")
+                        .eq_ignore_ascii_case(trimmed)
+            })
+    });
+    let dialogue_routing = super::lua_policy::decide_dialogue_routing_for_turn(
+        app.as_ref(),
+        is_admin_turn,
+        action.kind,
+        &action.text,
+        action.target.as_deref(),
+        target_present,
+        state.scene_npcs.len(),
+        directive.key(),
+    );
+    let is_clarification_turn = dialogue_routing.is_storyteller_clarification;
+    if is_clarification_turn {
+        if let Some(incoming) = facts
+            .get_mut("incoming_action")
+            .and_then(Value::as_object_mut)
+        {
+            incoming.insert("target".to_owned(), Value::Null);
+            incoming.insert("direct_dialogue_fast_path".to_owned(), Value::Bool(false));
+            incoming.insert("ambiguous_group_address".to_owned(), Value::Bool(false));
+            incoming.insert("is_storyteller_clarification".to_owned(), Value::Bool(true));
+        }
+        app.record_line(format!(
+            "NARRATIVE storyteller_clarification_routed seat={} chars={}",
+            action.seat,
+            action.text.chars().count(),
+        ));
+    }
+
+    let thinking_region = if is_admin_turn || is_clarification_turn {
         None
     } else {
         resolve_thinking_region(

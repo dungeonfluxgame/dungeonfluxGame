@@ -38,6 +38,7 @@ use crate::limits::{FRAME_REQUEST_TIMEOUT_MS, HEARTBEAT_POLLS, LONGEST_BROWSER_T
 use crate::net::{Call, NetError, text};
 #[cfg(feature = "studio")]
 use crate::net::{CallError, call};
+use crate::page_log;
 #[cfg(feature = "studio")]
 use crate::path;
 use crate::sound_plan::AudioPrefs;
@@ -244,8 +245,10 @@ async fn apply_frame(frame: Frame) {
     with_app_mut(|app| app.frame = Some(frame.frame));
     if was_down {
         with_app_mut(|app| app.connection_problem = None);
+        warn_conn("[df-frames] link_down=false (reconnected via frame)");
+        super::seat::on_link_changed();
         // The link is back: the host hears it at once, and a tap waiting on it goes now.
-        wake();
+        wake_waiters();
         spawn_local(voice::refresh_host_state());
     }
     let mut reloaded = false;
@@ -286,6 +289,27 @@ const PLAYGROUND_RPC_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 /// Consecutive frame poll failures before the TV shows its floating reconnect pill.
 const TV_DISCONNECT_FAILURE_THRESHOLD: u32 = 2;
 
+fn warn_conn(message: &str) {
+    web_sys::console::warn_1(&wasm_bindgen::JsValue::from_str(message));
+}
+
+fn note_conn_error(message: &str) {
+    warn_conn(message);
+    page_log::note_error(ErrorSource::Net, message);
+}
+
+/// Extracts only the path portion of a WebSocket URL (stripping origin, query, and fragment) so
+/// connection logs never carry secrets.
+fn url_path_only(url: &str) -> &str {
+    let no_query = url.split_once(['?', '#']).map_or(url, |(head, _)| head);
+    if let Some(after_scheme) = no_query.split_once("://").map(|(_, rest)| rest)
+        && let Some(slash) = after_scheme.find('/')
+    {
+        return &after_scheme[slash..];
+    }
+    no_query
+}
+
 fn grpc_url() -> Option<String> {
     let window = web_sys::window()?;
     let location = window.location();
@@ -308,16 +332,32 @@ async fn ensure_tv_display_cookie() {
     }
     #[derive(serde::Serialize)]
     struct Empty {}
-    let _ = text(Call::post(crate::path::TV_AUTH, &Empty {})).await;
+    if let Err(error) = text(Call::post(crate::path::TV_AUTH, &Empty {})).await {
+        note_conn_error(&format!("[df-frames] tv_auth_failed err={error}"));
+    }
 }
 
-/// Clears the active gRPC tunnel liveness probe when `follow_frames` leaves a connection scope.
-struct ActiveProbeGuard;
+/// Unregisters an active gRPC tunnel liveness probe when its connection scope ends.
+pub(super) struct ActiveProbeGuard {
+    id: u64,
+}
 
 impl Drop for ActiveProbeGuard {
     fn drop(&mut self) {
-        ACTIVE_PROBE.with(|slot| *slot.borrow_mut() = None);
+        ACTIVE_PROBES.with(|slot| slot.borrow_mut().retain(|(id, _)| *id != self.id));
     }
+}
+
+/// Registers a live gRPC tunnel liveness probe so `wake()` (on `visibilitychange` -> visible or
+/// browser `online`) probes every active tunnel immediately for silent carrier drops.
+pub(super) fn register_probe(probe: BrowserProbe) -> ActiveProbeGuard {
+    let id = NEXT_PROBE_ID.with(|next| {
+        let id = next.get();
+        next.set(id.wrapping_add(1));
+        id
+    });
+    ACTIVE_PROBES.with(|slot| slot.borrow_mut().push((id, probe)));
+    ActiveProbeGuard { id }
 }
 
 /// Streams tabletop frames over gRPC-over-WebSocket (`PlaygroundService.WatchFrame`), falling
@@ -329,39 +369,89 @@ async fn follow_frames() {
             crate::role::PageRole::Phone => "player".to_owned(),
             _ => "shared".to_owned(),
         });
-        if let Some(url) = grpc_url()
-            && let Ok((connection, channel)) = df_rpc_bridge::BrowserConnection::connect(&url).await
-        {
-            ACTIVE_PROBE.with(|slot| *slot.borrow_mut() = Some(connection.probe_handle()));
-            let _probe_guard = ActiveProbeGuard;
-            let mut client =
-                df_protocol::playground::playground_service_client::PlaygroundServiceClient::new(
-                    channel,
-                )
-                .max_decoding_message_size(PLAYGROUND_RPC_MESSAGE_BYTES)
-                .max_encoding_message_size(PLAYGROUND_RPC_MESSAGE_BYTES);
-            if let Ok(response) = client
-                .watch_frame(df_protocol::playground::WatchFrameRequest { audience })
-                .await
-            {
-                let mut stream = response.into_inner();
-                while let Ok(Some(event)) = stream.message().await {
-                    if let Ok(text) = std::str::from_utf8(&event.frame_json)
-                        && let Ok(FrameReply::Frame(frame)) = parse_frame_reply(text)
+        if let Some(url) = grpc_url() {
+            let path = url_path_only(&url);
+            match df_rpc_bridge::BrowserConnection::connect(&url).await {
+                Ok((connection, channel)) => {
+                    let _probe_guard = register_probe(connection.probe_handle());
+                    let mut client =
+                        df_protocol::playground::playground_service_client::PlaygroundServiceClient::new(
+                            channel,
+                        )
+                        .max_decoding_message_size(PLAYGROUND_RPC_MESSAGE_BYTES)
+                        .max_encoding_message_size(PLAYGROUND_RPC_MESSAGE_BYTES);
+                    let started_ms = page_log::now_ms();
+                    match client
+                        .watch_frame(df_protocol::playground::WatchFrameRequest {
+                            audience: audience.clone(),
+                        })
+                        .await
                     {
-                        let cleared_tv_pill = with_app_mut(|app| {
-                            app.failures = 0;
-                            std::mem::replace(&mut app.tv_disconnected, false)
-                        });
-                        if cleared_tv_pill {
-                            super::page::sync_tv_disconnect_pill();
+                        Ok(response) => {
+                            let mut stream = response.into_inner();
+                            let mut received = 0_u64;
+                            loop {
+                                match stream.message().await {
+                                    Ok(Some(event)) => {
+                                        received = received.saturating_add(1);
+                                        if let Ok(text) = std::str::from_utf8(&event.frame_json)
+                                            && let Ok(FrameReply::Frame(frame)) =
+                                                parse_frame_reply(text)
+                                        {
+                                            let cleared_tv_pill = with_app_mut(|app| {
+                                                app.failures = 0;
+                                                std::mem::replace(&mut app.tv_disconnected, false)
+                                            });
+                                            if cleared_tv_pill {
+                                                warn_conn(
+                                                    "[df-frames] tv_disconnected=false (reconnected via grpc)",
+                                                );
+                                                super::page::sync_tv_disconnect_pill();
+                                            }
+                                            apply_frame(*frame).await;
+                                        }
+                                    }
+                                    Ok(None) => {
+                                        let elapsed_ms =
+                                            page_log::now_ms().saturating_sub(started_ms);
+                                        warn_conn(&format!(
+                                            "[df-frames] watch_frame_stream_eof audience={audience} received={received} elapsed_ms={elapsed_ms}"
+                                        ));
+                                        break;
+                                    }
+                                    Err(status) => {
+                                        let elapsed_ms =
+                                            page_log::now_ms().saturating_sub(started_ms);
+                                        note_conn_error(&format!(
+                                            "[df-frames] watch_frame_stream_error audience={audience} code={:?} msg={:?} received={received} elapsed_ms={elapsed_ms}",
+                                            status.code(),
+                                            status.message()
+                                        ));
+                                        break;
+                                    }
+                                }
+                            }
                         }
-                        apply_frame(*frame).await;
+                        Err(status) => {
+                            let code = status.code();
+                            note_conn_error(&format!(
+                                "[df-frames] watch_frame_start_failed audience={audience} code={code:?} msg={:?}",
+                                status.message()
+                            ));
+                            if format!("{code:?}") == "PermissionDenied" {
+                                ensure_tv_display_cookie().await;
+                            }
+                        }
                     }
+                    drop(_probe_guard);
+                    drop(connection);
+                }
+                Err(error) => {
+                    note_conn_error(&format!(
+                        "[df-frames] grpc_connect_failed path={path} err={error}"
+                    ));
                 }
             }
-            drop(_probe_guard);
-            drop(connection);
         }
         // Graceful HTTP fallback when the WebSocket stream is unavailable or drops.
         let (route, address) = with_app(|app| {
@@ -381,6 +471,7 @@ async fn follow_frames() {
                     std::mem::replace(&mut app.tv_disconnected, false)
                 });
                 if cleared_tv_pill {
+                    warn_conn("[df-frames] tv_disconnected=false (reconnected via http)");
                     super::page::sync_tv_disconnect_pill();
                 }
                 apply_frame(*frame).await;
@@ -394,11 +485,14 @@ async fn follow_frames() {
                     )
                 });
                 if cleared_tv_pill {
+                    warn_conn("[df-frames] tv_disconnected=false (reconnected via http_no_change)");
                     super::page::sync_tv_disconnect_pill();
                 }
                 if was_down {
+                    warn_conn("[df-frames] link_down=false (reconnected via http_no_change)");
                     render();
-                    wake();
+                    super::seat::on_link_changed();
+                    wake_waiters();
                     spawn_local(voice::refresh_host_state());
                 }
             }
@@ -413,13 +507,24 @@ async fn follow_frames() {
                     (app.failures, newly_disconnected)
                 });
                 let first_failure = with_app(|app| app.connection_problem.is_none());
+                let detail = error.to_string();
+                note_conn_error(&format!(
+                    "[df-frames] http_fallback_error route={route} failures={failures} err={detail}"
+                ));
                 set_problem(error);
                 if showed_tv_pill {
+                    note_conn_error(&format!(
+                        "[df-frames] tv_disconnected=true failures={failures}"
+                    ));
                     super::page::sync_tv_disconnect_pill();
                 }
                 if first_failure {
+                    warn_conn(&format!(
+                        "[df-frames] link_down=true source=frame_fallback err={detail}"
+                    ));
                     voice::on_host_lost();
                     render();
+                    super::seat::on_link_changed();
                     #[cfg(feature = "studio")]
                     schedule_forced_report();
                 }
@@ -475,40 +580,56 @@ pub(super) fn wait_ms(ms: u64) -> TimeoutFuture {
 const MAXIMUM_WAKE_WAITERS: usize = 32;
 
 thread_local! {
-    /// How many times the page has been woken (`wake`).
+    /// How many times the page has been woken (`wake` / `wake_waiters`).
     static WAKES: Cell<u64> = const { Cell::new(0) };
-    /// Pending `wait_or_wake` futures woken immediately on `online` or `visibilitychange`.
+    /// Pending `wait_or_wake` futures woken immediately on `online`, `visibilitychange`, or recovery.
     static WAKE_WAITERS: RefCell<Vec<Waker>> = const { RefCell::new(Vec::new()) };
-    /// Liveness probe for the currently connected `BrowserConnection`, if any.
-    static ACTIVE_PROBE: RefCell<Option<BrowserProbe>> = const { RefCell::new(None) };
+    /// Monotonic id for registered gRPC tunnel probes.
+    static NEXT_PROBE_ID: Cell<u64> = const { Cell::new(1) };
+    /// Liveness probes for all currently connected `BrowserConnection`s (`WatchFrame`, `WatchSeat`).
+    static ACTIVE_PROBES: RefCell<Vec<(u64, BrowserProbe)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The page is in front again (a phone back from its lock screen or another app), back online, or
-/// its link to the host is back: every loop waiting out a backoff in `wait_or_wake` wakes at once,
-/// any live gRPC tunnel is probed immediately for silent carrier drops, consecutive failures are
-/// cleared, and a report goes at once.
-pub(super) fn wake() {
+/// Wakes every loop waiting out a backoff in `wait_or_wake` and clears consecutive failure counts
+/// without forcing network PING probes on already-healthy gRPC tunnels.
+pub(super) fn wake_waiters() {
     WAKES.with(|wakes| wakes.set(wakes.get().wrapping_add(1)));
     with_app_mut(|app| app.failures = 0);
     let waiters = WAKE_WAITERS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
     for waiter in waiters {
         waiter.wake();
     }
-    ACTIVE_PROBE.with(|slot| {
-        if let Some(probe) = slot.borrow().as_ref() {
-            probe.probe();
-        }
-    });
     #[cfg(feature = "studio")]
     schedule_forced_report();
+}
+
+/// The page is in front again (a phone back from its lock screen or another app) or back online:
+/// every loop waiting out a backoff in `wait_or_wake` wakes at once, every live gRPC tunnel is
+/// probed immediately for silent carrier drops, consecutive failures are cleared, and a report
+/// goes at once.
+pub(super) fn wake() {
+    wake_waiters();
+    let probes: Vec<BrowserProbe> = ACTIVE_PROBES.with(|slot| {
+        slot.borrow()
+            .iter()
+            .map(|(_, probe)| probe.clone())
+            .collect()
+    });
+    for probe in probes {
+        probe.probe();
+    }
 }
 
 /// A seat route could not reach the host: the link line shows, as when the frame loop fails, and
 /// the host hears of it if the report gets through.
 pub(super) fn seat_link_lost(error: NetError) {
     let first = with_app(|app| app.connection_problem.is_none());
+    let detail = error.to_string();
     set_problem(error);
     if first {
+        warn_conn(&format!(
+            "[df-frames] link_down=true source=seat_http err={detail}"
+        ));
         render();
         super::seat::on_link_changed();
         #[cfg(feature = "studio")]
@@ -520,9 +641,10 @@ pub(super) fn seat_link_lost(error: NetError) {
 pub(super) fn seat_link_back() {
     let was_down = with_app_mut(|app| app.connection_problem.take().is_some());
     if was_down {
+        warn_conn("[df-frames] link_down=false (reconnected via seat)");
         render();
         super::seat::on_link_changed();
-        wake();
+        wake_waiters();
     }
 }
 

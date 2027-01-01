@@ -56,6 +56,7 @@ use super::speech_timing::{
 use super::v2_bridge::{
     TurnFailure, apply_spatial_update_resilient, ask_storyteller_turn_with_guard,
     attach_v2_context_to_turn_facts, commit_npc_emotion_shift, commit_v2_turn_effects_inner,
+    infer_npc_emotion_shift_from_delivery,
 };
 use super::{DmLoopState, IncomingAction};
 
@@ -505,13 +506,24 @@ pub(super) async fn run_post_roll_resolution_beat(
         .collect();
     let post_turn_u32 = u32::try_from(state.turn_number).unwrap_or(u32::MAX);
     let followup_npc_emotional_state = followup_npc.as_ref().and_then(|npc| {
+        let inferred = npc.emotion_shift.is_none().then(|| {
+            infer_npc_emotion_shift_from_delivery(
+                npc.delivery,
+                npc.spoken_performance.as_deref(),
+                Some(followup.music_mood),
+            )
+        });
+        let effective_shift = npc
+            .emotion_shift
+            .as_ref()
+            .or_else(|| inferred.as_ref().and_then(Option::as_ref));
         commit_npc_emotion_shift(
             app,
             &npc.speaker,
             actor_name,
             Some(action_seat),
             &effective_place_id,
-            npc.emotion_shift.as_ref(),
+            effective_shift,
             post_turn_u32,
         )
     });

@@ -82,11 +82,11 @@ static SIGNED_LINK_CACHE: OnceLock<Mutex<SignedLinkCache>> = OnceLock::new();
 static MEDIA_DIR_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedMediaDir>>> = OnceLock::new();
 
 /// The fields of an answer that hold a media library file the host chose: a picture, clue
-/// pictures, a plate, a portrait, a reference sheet, a pack item's picture, a campaign card art
-/// plate, a sound or an image's media. Any other string, a player's own words among them, is never
-/// signed.
-const MEDIA_FIELDS: [&str; 7] = [
-    "picture", "pictures", "plate", "portrait", "sheet", "media", "art",
+/// pictures, a plate, a portrait, a reference sheet, a pack item's picture, expression frames, a
+/// campaign card art plate, a sound or an image's media. Any other string, a player's own words
+/// among them, is never signed.
+const MEDIA_FIELDS: [&str; 8] = [
+    "picture", "pictures", "plate", "portrait", "sheet", "media", "art", "frames",
 ];
 
 /// The domain tag of a media link's signature.

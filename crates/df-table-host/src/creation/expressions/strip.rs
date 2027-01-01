@@ -72,6 +72,34 @@ pub(in crate::creation::expressions) async fn run_image_request(
     }
 }
 
+/// Negative-prompt style terms attached to every hero/NPC cutout and reference-sheet image
+/// request so models render grounded 35mm live-action dark-fantasy cinema photography instead of
+/// painterly oil illustration or digital-art gloss.
+pub(in crate::creation::expressions) const CUTOUT_STYLE_AVOID_TERMS: [&str; 15] = [
+    "oil painting",
+    "painterly",
+    "brushstrokes",
+    "brushwork",
+    "illustration",
+    "storybook illustration",
+    "digital painting",
+    "digital art",
+    "digital-painting gloss",
+    "heavy ink outlines",
+    "concept art",
+    "comic",
+    "anime",
+    "cartoon",
+    "3D CGI render",
+];
+
+pub(in crate::creation::expressions) fn cutout_style_avoid_terms() -> Vec<String> {
+    CUTOUT_STYLE_AVOID_TERMS
+        .iter()
+        .map(|term| (*term).to_owned())
+        .collect()
+}
+
 pub(in crate::creation::expressions) async fn generate_and_slice_strip(
     generator: &Arc<ImageGenerator>,
     ctx: &StripRenderContext<'_>,
@@ -82,14 +110,20 @@ pub(in crate::creation::expressions) async fn generate_and_slice_strip(
     let cue_refs = [cues[0].as_str(), cues[1].as_str(), cues[2].as_str()];
     let mut prompt = build_expression_strip_prompt(ctx.character_summary, mood_key, cue_refs);
     prompt.push_str(
-        " Art direction: cohesive painterly dark-fantasy realism matching a unified tabletop \
-         storybook palette; natural, grounded anatomical proportions with realistic head-to-body \
-         ratios (never chibi, caricature, or bobblehead head exaggeration, even for gnomes, \
-         halflings, or small folk); keep all limbs and hands strictly inside each panel's own \
-         1/3 vertical column with generous green-screen margin between panels so neighboring \
-         poses never bleed across boundaries.",
+        " Art direction: grounded photorealistic live-action dark-fantasy cinema photography shot \
+         on a 35mm cinema lens with natural film grain, realistic skin pores, authentic weathered \
+         leather, coarse wool, rough linen, and practical film wardrobe matching live-action \
+         dark-fantasy film stills; naturalistic even studio lighting that composites seamlessly \
+         onto moody 35mm location backdrops; natural, grounded real-human anatomical proportions \
+         with realistic head-to-body ratios (never chibi, caricature, or bobblehead head \
+         exaggeration, even for gnomes, halflings, or small folk); keep all limbs and hands \
+         strictly inside each panel's own 1/3 vertical column with generous green-screen margin \
+         between panels so neighboring poses never bleed across boundaries. Strictly NOT an oil \
+         painting, visible brushstrokes, heavy ink outlines, comic, anime, cartoon, \
+         digital-painting gloss, or 3D CGI render. Strictly PG-13 with no explicit content.",
     );
     let strip_name = strip_media_name(ctx.actor_key, mood_key);
+    let avoid = cutout_style_avoid_terms();
 
     let mut request = ImageRequest::new(
         &prompt,
@@ -97,7 +131,8 @@ pub(in crate::creation::expressions) async fn generate_and_slice_strip(
         Some(Purpose::Figure),
         Some(Aspect::WIDE),
     )
-    .map_err(|error| error.key().to_owned())?;
+    .map_err(|error| error.key().to_owned())?
+    .avoiding(&avoid);
 
     if !ctx.ref_names.is_empty() {
         request = request

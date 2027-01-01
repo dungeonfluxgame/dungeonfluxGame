@@ -574,10 +574,21 @@ fn lobby_overflow_menu(document: &Document, items: &[&JoinButton]) -> Result<Ele
 /// One join screen, in the kit's regions (`phone_kit::draw::regions`).
 pub fn build(document: &Document, screen: &JoinScreen) -> Result<Element, JsValue> {
     let body_el = body(document, screen)?;
+    // Only tuck host management buttons into the collapsible Lobby drawer when actually on the
+    // seated Lobby waiting screen — NEVER hide buttons on Host Menu / New Adventure / Story /
+    // Review screens (`BL-18` #1).
+    let in_seated_lobby = screen.showcase.is_some()
+        || (!screen.table.is_empty()
+            && screen.buttons.iter().any(|spec| {
+                matches!(
+                    spec.tap,
+                    SeatTap::Act(_) | SeatTap::SwitchHero | SeatTap::AskLeave
+                )
+            }));
     let (host_buttons, rest_buttons): (Vec<&JoinButton>, Vec<&JoinButton>) = screen
         .buttons
         .iter()
-        .partition(|spec| screen.showcase.is_some() && is_lobby_host_management(spec.tap));
+        .partition(|spec| in_seated_lobby && is_lobby_host_management(spec.tap));
     let has_start_primary = rest_buttons
         .iter()
         .any(|spec| matches!(spec.tap, SeatTap::Act(crate::seat::wire::LobbyStep::Start)));

@@ -295,14 +295,20 @@ async fn refresh(app: &Rc<RefCell<App>>) {
     let address = view_address(&level, app.borrow().hero.as_deref());
     match fetch::json::<HandView>(&address).await {
         Ok(view) => {
-            let mut app = app.borrow_mut();
-            if app.busy {
-                return;
+            let needs_reveal = {
+                let mut state = app.borrow_mut();
+                if state.busy {
+                    return;
+                }
+                state.last_stream_json.clear();
+                state.show(view);
+                !state.drew_roll
+            };
+            if needs_reveal {
+                schedule_roll_reveal(app);
             }
-            app.last_stream_json.clear();
-            app.show(view);
         }
-        Err(error) => show_note(app, link_words(&error)),
+        Err(error) => show_note(app, &link_words(&error)),
     }
 }
 
@@ -324,34 +330,58 @@ async fn level(app: &Rc<RefCell<App>>) -> Option<String> {
             first
         }
         Err(error) => {
-            show_note(app, link_words(&error));
+            show_error_note(app, &link_words(&error));
             None
         }
     }
 }
 
-fn link_words(error: &FetchError) -> &'static str {
+fn link_words(error: &FetchError) -> String {
     match error {
-        FetchError::Unreachable => "Lost the battle host. Trying again.",
-        FetchError::Status(404) => "The battle host has no such battle.",
-        FetchError::Status(_) | FetchError::InvalidJson => {
-            "The battle host answered oddly. Trying again."
+        FetchError::Unreachable => "Lost the battle host. Trying again.".to_owned(),
+        FetchError::Status(403, Some(message)) => message.clone(),
+        FetchError::Status(403, None) => {
+            "Action blocked — reload this page or rejoin your seat.".to_owned()
+        }
+        FetchError::Status(404, _) => "The battle host has no such battle.".to_owned(),
+        FetchError::Status(_, Some(message)) => message.clone(),
+        FetchError::Status(_, None) | FetchError::InvalidJson => {
+            "The battle host answered oddly. Trying again.".to_owned()
         }
     }
 }
 
 fn show_note(app: &Rc<RefCell<App>>, words: &str) {
+    show_note_with_tone(app, words, None, NOTE_MS);
+}
+
+fn show_error_note(app: &Rc<RefCell<App>>, words: &str) {
+    web_sys::console::warn_1(&wasm_bindgen::JsValue::from_str(&format!(
+        "df-battle-hand: {words}"
+    )));
+    show_note_with_tone(app, words, Some("error"), 8_000);
+}
+
+fn show_note_with_tone(app: &Rc<RefCell<App>>, words: &str, tone: Option<&str>, duration_ms: i32) {
     let serial = {
         let mut state = app.borrow_mut();
         state.note_serial = state.note_serial.wrapping_add(1);
         state.note.set_text_content(Some(words));
+        match tone {
+            Some(value) => {
+                let _ = state.note.set_attribute("data-tone", value);
+            }
+            None => {
+                let _ = state.note.remove_attribute("data-tone");
+            }
+        }
         // An attribute the page set itself cannot fail to be removed in a live document.
         let _ = state.note.remove_attribute("hidden");
         state.note_serial
     };
     let app = Rc::clone(app);
     spawn_local(async move {
-        sleep(NOTE_MS).await;
+        sleep(duration_ms).await;
         let state = app.borrow();
         if state.note_serial == serial {
             // An attribute the page set itself cannot fail to be set in a live document.
@@ -638,7 +668,7 @@ async fn next_wave(app: Rc<RefCell<App>>) {
         }
         Err(error) => {
             app.borrow_mut().draw();
-            show_note(&app, link_words(&error));
+            show_error_note(&app, &link_words(&error));
         }
     }
 }
@@ -647,22 +677,30 @@ fn finish(app: &Rc<RefCell<App>>, reply: Result<HandReply, FetchError>) {
     {
         let mut state = app.borrow_mut();
         state.busy = false;
-        state.selected = None;
+        if matches!(reply, Ok(HandReply::Done { .. })) {
+            state.selected = None;
+        }
     }
     match reply {
         Ok(HandReply::Done { view }) => {
-            let mut state = app.borrow_mut();
-            state.view = None;
-            state.last_stream_json.clear();
-            state.show(*view);
+            let needs_reveal = {
+                let mut state = app.borrow_mut();
+                state.view = None;
+                state.last_stream_json.clear();
+                state.show(*view);
+                !state.drew_roll
+            };
+            if needs_reveal {
+                schedule_roll_reveal(app);
+            }
         }
         Ok(HandReply::Rejected { error, .. }) => {
             app.borrow_mut().draw();
-            show_note(app, error.words());
+            show_error_note(app, error.words());
         }
         Err(error) => {
             app.borrow_mut().draw();
-            show_note(app, link_words(&error));
+            show_error_note(app, &link_words(&error));
         }
     }
 }

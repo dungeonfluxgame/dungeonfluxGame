@@ -179,6 +179,11 @@ impl App {
                 self.cutaway_on = !self.cutaway_on;
                 self.hud.set_cutaway(self.cutaway_on);
             }
+            "KeyO" => {
+                let locked = !self.director.is_battlefield_view();
+                self.director.set_battlefield_view(locked, self.camera_ms);
+                event.prevent_default();
+            }
             "KeyF" => self.perf.toggle(),
             "KeyI" => {
                 self.inspecting = !self.inspecting;
@@ -570,6 +575,12 @@ pub(super) fn listen(
                 app.set_lock(lock);
             } else if let Some(raw_res) = text.strip_prefix("df:res:") {
                 app.set_render_resolution(crate::battle_cast::RenderResolution::from_key(raw_res));
+            } else if let Some(raw_cam) = text.strip_prefix("df:cam:") {
+                let locked = matches!(
+                    raw_cam.trim().to_ascii_lowercase().as_str(),
+                    "battlefield" | "overview" | "tactical" | "wide"
+                );
+                app.director.set_battlefield_view(locked, app.camera_ms);
             }
         }
     })?;

@@ -23,15 +23,40 @@ function M.compute_slot_x(slot_index, count, min_x, max_x)
     return min_x + (max_x - min_x) * t
 end
 
---- Pick a calm, scene-appropriate idle pose from `ready` (never defaulting to celebratory `"joy"`).
-local function pick_calm_idle(ready, frame_index)
-    for _, calm_key in ipairs({ "trust", "neutral", "anticipation", "pride", "sadness", "fear", "irritation" }) do
+--- Pick a calm, scene-appropriate idle pose from `ready` (preferring calm Tier-2 sets when ready,
+--- and falling back cleanly to Tier-1 `"joy"` frame 0 rather than returning an unready `"trust"`
+--- key that leaves the sprite blank while Tier 2 is still generating, `BL-29`/`BL-39`).
+local function pick_calm_idle(ready, _frame_index)
+    for _, calm_key in ipairs({ "trust", "pride", "amusement" }) do
         if ready[calm_key] then
             return calm_key, 0
         end
     end
+    if ready["joy"] then
+        return "joy", 0
+    end
+    if ready["surprise"] then
+        return "surprise", 0
+    end
     return "trust", 0
 end
+
+--- Strong expressive emotions that should show their expressive pose even while speaking rather
+--- than being flattened into generic `"talking"` (`BL-29`/`BL-39`).
+local EXPRESSIVE_SPEAKING_MOODS = {
+    irritation = true,
+    anger = true,
+    fear = true,
+    sadness = true,
+    surprise = true,
+    amusement = true,
+    disgust = true,
+    embarrassment = true,
+    affection = true,
+    pride = true,
+    jealousy = true,
+    anticipation = true,
+}
 
 --- Normalize a character's relative height scale percentage (`50..=120`, default `100`).
 local function normalize_scale_pct(raw)
@@ -90,12 +115,23 @@ function M.resolve_mood(actor)
         end
     end
 
-    if speaking and has_talking then
-        local count = config.talking_frame_count or 3
-        return true, "talking", beat % count
-    end
-
     local dominant = util.lower_str(actor.dominant_emotion)
+
+    if speaking then
+        if EXPRESSIVE_SPEAKING_MOODS[dominant] then
+            if ready[dominant] then
+                return false, dominant, frame_index
+            end
+            local speaking_fallback = (config.emotion_fallbacks or {})[dominant]
+            if speaking_fallback and speaking_fallback ~= "joy" and ready[speaking_fallback] then
+                return false, speaking_fallback, frame_index
+            end
+        end
+        if has_talking then
+            local count = config.talking_frame_count or 3
+            return true, "talking", beat % count
+        end
+    end
 
     -- Non-speaking actors settle back to a calm idle pose rather than staying frozen in a
     -- celebratory wave (`"joy"` frames 1/2) or stale neutral/trust fallback.
@@ -271,8 +307,8 @@ function M.compose_storybook_stage(input)
                     and 16.0
                     or M.compute_slot_x(hero_slot, hero_count, 14.0, 28.0)
             else
-                local min_x = focal_scenery and 14.0 or math.min(config.hero_x_min or 18.0, 16.0)
-                local max_x = focal_scenery and 26.0 or math.min(config.hero_x_max or 42.0, 34.0)
+                local min_x = focal_scenery and 12.0 or (hero_count >= 3 and 11.0 or math.min(config.hero_x_min or 18.0, 16.0))
+                local max_x = focal_scenery and 28.0 or (hero_count >= 3 and math.max(config.hero_x_max or 42.0, 45.0) or math.max(config.hero_x_max or 42.0, 36.0))
                 x_percent = hero_count == 1
                     and (focal_scenery and 16.0 or 20.0)
                     or M.compute_slot_x(hero_slot, hero_count, min_x, max_x)

@@ -48,7 +48,10 @@ pub const MAX_PLAYGROUND_GRPC_TUNNELS: usize = 64;
 pub const MAX_UNAUTHENTICATED_GRPC_TUNNELS: usize = 16;
 
 /// Maximum concurrent live `/playground/grpc` tunnels per peer IP or authenticated principal.
-pub const MAX_GRPC_TUNNELS_PER_PRINCIPAL: usize = 4;
+/// Each seated phone tab opens two concurrent tunnels (`WatchFrame` and `WatchSeat`), so a cap of
+/// 12 accommodates multiple tabs, rapid mobile reconnects while prior sockets await idle eviction,
+/// and players sharing a home Wi-Fi IP without triggering spurious 429s.
+pub const MAX_GRPC_TUNNELS_PER_PRINCIPAL: usize = 12;
 
 /// Hard maximum lifetime for one `/playground/grpc` WebSocket tunnel (2 hours).
 const GRPC_WS_MAX_LIFETIME: Duration = Duration::from_secs(2 * 60 * 60);
@@ -180,6 +183,89 @@ async fn is_shared_authorized_now(
     }
 }
 
+fn sanitize_log_detail(raw: &str) -> String {
+    const MAX_LEN: usize = 120;
+    let collapsed: String = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('"', "'");
+    if collapsed.len() <= MAX_LEN {
+        collapsed
+    } else {
+        let mut end = MAX_LEN;
+        while !collapsed.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}...", &collapsed[..end])
+    }
+}
+
+struct StreamLogGuard {
+    state: Weak<AppState>,
+    event: &'static str,
+    scope: String,
+    started: Instant,
+    sent: u64,
+    end_reason: Option<(&'static str, Option<String>)>,
+}
+
+impl StreamLogGuard {
+    fn new(state: Weak<AppState>, event: &'static str, scope: String) -> Self {
+        Self {
+            state,
+            event,
+            scope,
+            started: Instant::now(),
+            sent: 0,
+            end_reason: None,
+        }
+    }
+
+    fn note_sent(&mut self) {
+        self.sent = self.sent.saturating_add(1);
+    }
+
+    fn set_reason(&mut self, reason: &'static str, detail: Option<String>) {
+        if self.end_reason.is_none() {
+            self.end_reason = Some((reason, detail));
+        }
+    }
+}
+
+impl Drop for StreamLogGuard {
+    fn drop(&mut self) {
+        let Some(state) = self.state.upgrade() else {
+            return;
+        };
+        let (reason, detail) = self.end_reason.take().unwrap_or(("client_closed", None));
+        let duration_ms = self.started.elapsed().as_millis();
+        let line = match detail {
+            Some(detail) => format!(
+                "GRPC {} {} reason={} sent={} duration_ms={} detail=\"{}\"",
+                self.event,
+                self.scope,
+                reason,
+                self.sent,
+                duration_ms,
+                sanitize_log_detail(&detail),
+            ),
+            None => format!(
+                "GRPC {} {} reason={} sent={} duration_ms={}",
+                self.event, self.scope, reason, self.sent, duration_ms,
+            ),
+        };
+        state.record_line_and_echo(line);
+    }
+}
+
+fn audience_label(audience: FrameAudience) -> &'static str {
+    match audience {
+        FrameAudience::Player => "player",
+        FrameAudience::Shared => "shared",
+    }
+}
+
 fn parse_audience(raw: &str) -> Result<FrameAudience, Status> {
     match raw {
         "player" => Ok(FrameAudience::Player),
@@ -241,22 +327,48 @@ impl PlaygroundService for PlaygroundGrpcService {
     ) -> Result<RpcResponse<Self::WatchFrameStream>, Status> {
         let state = self.upgrade()?;
         let (metadata, _extensions, body) = request.into_parts();
-        let audience = parse_audience(&body.audience)?;
+        let audience = match parse_audience(&body.audience) {
+            Ok(audience) => audience,
+            Err(status) => {
+                state.record_line_and_echo(
+                    "GRPC watch_frame_denied cause=invalid_audience".to_owned(),
+                );
+                return Err(status);
+            }
+        };
+        let audience_key = audience_label(audience);
         let metadata_creds = Arc::new(metadata_to_credential_headers(&metadata));
         if audience == FrameAudience::Shared
             && !is_shared_authorized_now(&state, &self.upgrade_auth, &metadata_creds).await
         {
+            state.record_line_and_echo(
+                "GRPC watch_frame_denied audience=shared cause=unauthorized".to_owned(),
+            );
             return Err(Status::permission_denied(
                 "shared frame requires display token or host seat authorization",
             ));
         }
         let rx = state.watch_changes();
-        let (initial_version, initial_bytes) = build_frame_bytes(&state, audience).await?;
+        let (initial_version, initial_bytes) = match build_frame_bytes(&state, audience).await {
+            Ok(built) => built,
+            Err(status) => {
+                state.record_line_and_echo(format!(
+                    "GRPC watch_frame_ended audience={audience_key} reason=initial_build_error sent=0 duration_ms=0 detail=\"{}\"",
+                    sanitize_log_detail(status.message()),
+                ));
+                return Err(status);
+            }
+        };
         let initial = FrameSnapshotEvent {
             version: initial_version,
             frame_json: initial_bytes,
         };
         let weak_state = Arc::downgrade(&state);
+        let guard = StreamLogGuard::new(
+            Weak::clone(&weak_state),
+            "watch_frame_ended",
+            format!("audience={audience_key}"),
+        );
         let upgrade_auth = self.upgrade_auth.clone();
         let stream = futures::stream::unfold(
             (
@@ -267,6 +379,7 @@ impl PlaygroundService for PlaygroundGrpcService {
                 upgrade_auth,
                 metadata_creds,
                 false,
+                guard,
             ),
             |ctx| async move {
                 let (
@@ -277,11 +390,13 @@ impl PlaygroundService for PlaygroundGrpcService {
                     upgrade_auth,
                     metadata_creds,
                     terminated,
+                    mut guard,
                 ) = ctx;
                 if terminated {
                     return None;
                 }
                 if let Some(first) = pending {
+                    guard.note_sent();
                     return Some((
                         Ok(first),
                         (
@@ -292,17 +407,23 @@ impl PlaygroundService for PlaygroundGrpcService {
                             upgrade_auth,
                             metadata_creds,
                             false,
+                            guard,
                         ),
                     ));
                 }
                 if rx.changed().await.is_err() {
+                    guard.set_reason("changes_closed", None);
                     return None;
                 }
                 let _ = *rx.borrow_and_update();
-                let state = weak_state.upgrade()?;
+                let Some(state) = weak_state.upgrade() else {
+                    guard.set_reason("host_stopped", None);
+                    return None;
+                };
                 if audience == FrameAudience::Shared
                     && !is_shared_authorized_now(&state, &upgrade_auth, &metadata_creds).await
                 {
+                    guard.set_reason("auth_revoked", None);
                     return Some((
                         Err(Status::permission_denied(
                             "shared frame authorization revoked",
@@ -315,15 +436,22 @@ impl PlaygroundService for PlaygroundGrpcService {
                             upgrade_auth,
                             metadata_creds,
                             true,
+                            guard,
                         ),
                     ));
                 }
                 let item = match build_frame_bytes(&state, audience).await {
-                    Ok((version, frame_json)) => Ok(FrameSnapshotEvent {
-                        version,
-                        frame_json,
-                    }),
-                    Err(status) => Err(status),
+                    Ok((version, frame_json)) => {
+                        guard.note_sent();
+                        Ok(FrameSnapshotEvent {
+                            version,
+                            frame_json,
+                        })
+                    }
+                    Err(status) => {
+                        guard.set_reason("build_error", Some(status.message().to_owned()));
+                        Err(status)
+                    }
                 };
                 Some((
                     item,
@@ -335,6 +463,7 @@ impl PlaygroundService for PlaygroundGrpcService {
                         upgrade_auth,
                         metadata_creds,
                         false,
+                        guard,
                     ),
                 ))
             },
@@ -349,17 +478,47 @@ impl PlaygroundService for PlaygroundGrpcService {
         let state = self.upgrade()?;
         let seat_key = request.into_inner().seat_key;
         if seat_key.trim().is_empty() {
+            state.record_line_and_echo("GRPC watch_seat_denied cause=empty_seat_key".to_owned());
             return Err(Status::invalid_argument("seat_key must not be empty"));
         }
+        let seat_label = {
+            let mut headers = HeaderMap::new();
+            if let (Ok(name), Ok(value)) = (
+                HeaderName::from_bytes(SEAT_KEY_HEADER.as_bytes()),
+                HeaderValue::from_str(&seat_key),
+            ) {
+                headers.insert(name, value);
+                state
+                    .seat_of_headers(&headers)
+                    .await
+                    .map_or_else(|| "unknown".to_owned(), |seat| seat.to_string())
+            } else {
+                "invalid".to_owned()
+            }
+        };
         let rx = state.watch_changes();
         let initial_version = state.change_count();
         let initial_content_change = state.last_content_change();
-        let initial_bytes = build_seat_bytes(&state, &seat_key).await?;
+        let initial_bytes = match build_seat_bytes(&state, &seat_key).await {
+            Ok(bytes) => bytes,
+            Err(status) => {
+                state.record_line_and_echo(format!(
+                    "GRPC watch_seat_denied seat={seat_label} cause=initial_build_error detail=\"{}\"",
+                    sanitize_log_detail(status.message()),
+                ));
+                return Err(status);
+            }
+        };
         let initial = SeatSnapshotEvent {
             version: initial_version,
             seat_view_json: initial_bytes.clone(),
         };
         let weak_state = Arc::downgrade(&state);
+        let guard = StreamLogGuard::new(
+            Weak::clone(&weak_state),
+            "watch_seat_ended",
+            format!("seat={seat_label}"),
+        );
         let stream = futures::stream::unfold(
             (
                 Some(initial),
@@ -368,20 +527,34 @@ impl PlaygroundService for PlaygroundGrpcService {
                 seat_key,
                 initial_bytes,
                 initial_content_change,
+                guard,
             ),
-            |(pending, mut rx, weak_state, seat_key, last_bytes, mut last_change)| async move {
+            |(pending, mut rx, weak_state, seat_key, last_bytes, mut last_change, mut guard)| async move {
                 if let Some(first) = pending {
+                    guard.note_sent();
                     return Some((
                         Ok(first),
-                        (None, rx, weak_state, seat_key, last_bytes, last_change),
+                        (
+                            None,
+                            rx,
+                            weak_state,
+                            seat_key,
+                            last_bytes,
+                            last_change,
+                            guard,
+                        ),
                     ));
                 }
                 loop {
                     if rx.changed().await.is_err() {
+                        guard.set_reason("changes_closed", None);
                         return None;
                     }
                     let version = *rx.borrow_and_update();
-                    let state = weak_state.upgrade()?;
+                    let Some(state) = weak_state.upgrade() else {
+                        guard.set_reason("host_stopped", None);
+                        return None;
+                    };
                     let content_change = state.last_content_change();
                     // SeatView never reads the TV canvas; clock motion ticks advance only
                     // `changes` (`announce_motion`) and leave `last_content_change` untouched.
@@ -395,18 +568,36 @@ impl PlaygroundService for PlaygroundGrpcService {
                                 continue;
                             }
                             let next_last = seat_view_json.clone();
+                            guard.note_sent();
                             return Some((
                                 Ok(SeatSnapshotEvent {
                                     version,
                                     seat_view_json,
                                 }),
-                                (None, rx, weak_state, seat_key, next_last, last_change),
+                                (
+                                    None,
+                                    rx,
+                                    weak_state,
+                                    seat_key,
+                                    next_last,
+                                    last_change,
+                                    guard,
+                                ),
                             ));
                         }
                         Err(status) => {
+                            guard.set_reason("build_error", Some(status.message().to_owned()));
                             return Some((
                                 Err(status),
-                                (None, rx, weak_state, seat_key, last_bytes, last_change),
+                                (
+                                    None,
+                                    rx,
+                                    weak_state,
+                                    seat_key,
+                                    last_bytes,
+                                    last_change,
+                                    guard,
+                                ),
                             ));
                         }
                     }
@@ -449,6 +640,10 @@ pub async fn ws_upgrade(
 ) -> Response {
     let peer_ip = connection.map(|Extension(ConnectInfo(addr))| addr.ip());
     if !crate::battle_proxy::ws_origin_allowed_for(&headers, state.audience_is_https(), peer_ip) {
+        let peer = peer_ip.map_or_else(|| "unknown".to_owned(), |ip| ip.to_string());
+        state.record_line(format!(
+            "GRPC ws_refused listener=player status=403 cause=cross_origin peer={peer}"
+        ));
         return (
             StatusCode::FORBIDDEN,
             "cross-origin websocket upgrade refused",
@@ -472,7 +667,13 @@ pub async fn ws_upgrade(
             .unwrap_or_else(|| "unknown".to_owned());
         format!("ip:{ip}")
     };
-    let Some(principal_guard) = state.grpc_principal_limiter().try_acquire(principal_key) else {
+    let Some(principal_guard) = state
+        .grpc_principal_limiter()
+        .try_acquire(principal_key.clone())
+    else {
+        state.record_line(format!(
+            "GRPC ws_refused listener=player status=429 cause=principal_limit principal={principal_key} limit={MAX_GRPC_TUNNELS_PER_PRINCIPAL}"
+        ));
         return (
             StatusCode::TOO_MANY_REQUESTS,
             "too many active playground websocket streams for this client",
@@ -485,6 +686,9 @@ pub async fn ws_upgrade(
         match Arc::clone(state.grpc_unauth_permits()).try_acquire_owned() {
             Ok(permit) => Some(permit),
             Err(_) => {
+                state.record_line(format!(
+                    "GRPC ws_refused listener=player status=503 cause=unauth_pool_full principal={principal_key}"
+                ));
                 return (
                     StatusCode::SERVICE_UNAVAILABLE,
                     "too many unauthenticated playground websocket streams",
@@ -494,6 +698,9 @@ pub async fn ws_upgrade(
         }
     };
     let Ok(live_permit) = Arc::clone(state.grpc_live_permits()).try_acquire_owned() else {
+        state.record_line(format!(
+            "GRPC ws_refused listener=player status=503 cause=live_pool_full principal={principal_key}"
+        ));
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "too many active playground websocket streams",
@@ -502,6 +709,10 @@ pub async fn ws_upgrade(
     };
     let service = PlaygroundGrpcService::with_upgrade_headers(Arc::downgrade(&state), &headers);
     finish_ws_upgrade(
+        state,
+        "player",
+        principal_key,
+        is_authenticated,
         upgrade,
         service,
         live_permit,
@@ -520,6 +731,10 @@ pub async fn dev_ws_upgrade(
 ) -> Response {
     let peer_ip = connection.map(|Extension(ConnectInfo(addr))| addr.ip());
     if !crate::battle_proxy::ws_origin_allowed_for(&headers, false, peer_ip) {
+        let peer = peer_ip.map_or_else(|| "unknown".to_owned(), |ip| ip.to_string());
+        state.record_line(format!(
+            "GRPC ws_refused listener=dev status=403 cause=cross_origin peer={peer}"
+        ));
         return (
             StatusCode::FORBIDDEN,
             "cross-origin websocket upgrade refused",
@@ -527,6 +742,9 @@ pub async fn dev_ws_upgrade(
             .into_response();
     }
     let Ok(live_permit) = Arc::clone(state.grpc_live_permits()).try_acquire_owned() else {
+        state.record_line(
+            "GRPC ws_refused listener=dev status=503 cause=live_pool_full principal=dev".to_owned(),
+        );
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "too many active playground websocket streams",
@@ -534,7 +752,17 @@ pub async fn dev_ws_upgrade(
             .into_response();
     };
     let service = PlaygroundGrpcService::new_shared_authorized(Arc::downgrade(&state));
-    finish_ws_upgrade(upgrade, service, live_permit, None, None)
+    finish_ws_upgrade(
+        state,
+        "dev",
+        "dev".to_owned(),
+        true,
+        upgrade,
+        service,
+        live_permit,
+        None,
+        None,
+    )
 }
 
 async fn watch_idle_metrics(metrics: Arc<ConnectionMetrics>, idle_timeout: Duration) {
@@ -558,7 +786,12 @@ async fn watch_idle_metrics(metrics: Arc<ConnectionMetrics>, idle_timeout: Durat
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_ws_upgrade(
+    state: Arc<AppState>,
+    listener: &'static str,
+    principal: String,
+    authenticated: bool,
     upgrade: WebSocketUpgrade,
     service: PlaygroundGrpcService,
     live_permit: OwnedSemaphorePermit,
@@ -566,6 +799,9 @@ fn finish_ws_upgrade(
     principal_guard: Option<PrincipalTunnelGuard>,
 ) -> Response {
     let Ok((admission, incoming)) = NativeIncoming::bounded(NonZeroUsize::MIN) else {
+        state.record_line(format!(
+            "GRPC ws_refused listener={listener} status=503 cause=admission_unavailable principal={principal}"
+        ));
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "playground grpc server unavailable",
@@ -575,6 +811,10 @@ fn finish_ws_upgrade(
     let permit = match admission.try_reserve() {
         Ok(permit) => permit,
         Err(error) => {
+            state.record_line(format!(
+                "GRPC ws_refused listener={listener} status=503 cause=admission_reserve principal={principal} detail=\"{}\"",
+                sanitize_log_detail(&error.to_string()),
+            ));
             return (StatusCode::SERVICE_UNAVAILABLE, error.to_string()).into_response();
         }
     };
@@ -590,16 +830,48 @@ fn finish_ws_upgrade(
             let _live_permit = live_permit;
             let _unauth_permit = unauth_permit;
             let _principal_guard = principal_guard;
+            let started = Instant::now();
+            state.record_line_and_echo(format!(
+                "GRPC ws_connected listener={listener} principal={principal} auth={authenticated}"
+            ));
             let server_task = tokio::spawn(async move {
                 let _ = serve_grpc(incoming, service).await;
             });
             let metrics = Arc::new(ConnectionMetrics::new(false));
-            tokio::select! {
-                _ = permit.accept_websocket_measured(socket, Arc::clone(&metrics)) => {}
-                () = tokio::time::sleep(GRPC_WS_MAX_LIFETIME) => {}
-                () = watch_idle_metrics(metrics, GRPC_WS_IDLE_TIMEOUT) => {}
-            }
+            let (reason, detail) = tokio::select! {
+                res = permit.accept_websocket_measured(socket, Arc::clone(&metrics)) => match res {
+                    Ok(()) => ("eof", None),
+                    Err(error) => {
+                        let reason = match error.kind() {
+                            std::io::ErrorKind::TimedOut => "keepalive_timeout",
+                            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset => {
+                                "peer_reset"
+                            }
+                            std::io::ErrorKind::InvalidData => "protocol_error",
+                            _ => "transport_error",
+                        };
+                        (reason, Some(sanitize_log_detail(&error.to_string())))
+                    }
+                },
+                () = tokio::time::sleep(GRPC_WS_MAX_LIFETIME) => ("max_lifetime", None),
+                () = watch_idle_metrics(Arc::clone(&metrics), GRPC_WS_IDLE_TIMEOUT) => {
+                    ("idle_timeout", None)
+                }
+            };
             server_task.abort();
+            let duration_ms = started.elapsed().as_millis();
+            let (rx_bytes, tx_bytes) = metrics
+                .snapshot()
+                .map_or((0, 0), |snap| (snap.received_bytes, snap.sent_bytes));
+            let line = match detail {
+                Some(detail) => format!(
+                    "GRPC ws_closed listener={listener} principal={principal} reason={reason} duration_ms={duration_ms} rx_bytes={rx_bytes} tx_bytes={tx_bytes} detail=\"{detail}\""
+                ),
+                None => format!(
+                    "GRPC ws_closed listener={listener} principal={principal} reason={reason} duration_ms={duration_ms} rx_bytes={rx_bytes} tx_bytes={tx_bytes}"
+                ),
+            };
+            state.record_line_and_echo(line);
         })
 }
 
@@ -1170,5 +1442,113 @@ mod tests {
             body.contains("3500"),
             "updated seat snapshot must carry new margin: {body}"
         );
+    }
+
+    #[tokio::test]
+    async fn grpc_logs_refusals_and_stream_lifecycles_without_leaking_secrets() {
+        use futures::StreamExt;
+
+        const { assert!(MAX_GRPC_TUNNELS_PER_PRINCIPAL >= 12) };
+
+        let running = crate::test_support::start(&crate::test_support::STARTER_FILES).await;
+        let state = Arc::clone(&running.state);
+        let secret_seat_key = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+        let secret_display = state.display_token().to_owned();
+        {
+            let mut open = state.seats().open().await.unwrap();
+            open.books().seat(
+                &crate::seat::key::KeyHash::of(secret_seat_key),
+                1,
+                crate::seat::book::Holder::Guest,
+                "Player One",
+                1,
+            );
+            open.save(crate::seat::book::Book::Seats).await.unwrap();
+        }
+
+        let service = PlaygroundGrpcService::new(Arc::downgrade(&state));
+
+        // Denied shared watch_frame logs watch_frame_denied.
+        let _ = service
+            .watch_frame(Request::new(WatchFrameRequest {
+                audience: "shared".to_owned(),
+            }))
+            .await;
+
+        // Player watch_frame starts and drops -> logs watch_frame_ended reason=client_closed.
+        let mut frame_stream = service
+            .watch_frame(Request::new(WatchFrameRequest {
+                audience: "player".to_owned(),
+            }))
+            .await
+            .expect("player watch_frame starts")
+            .into_inner();
+        let _ = frame_stream.next().await;
+        drop(frame_stream);
+
+        // Denied watch_seat with unknown key logs watch_seat_denied without raw key.
+        let unknown_key = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        let _ = service
+            .watch_seat(Request::new(WatchSeatRequest {
+                seat_key: unknown_key.to_owned(),
+            }))
+            .await;
+
+        // Valid watch_seat starts and drops -> logs watch_seat_ended seat=1 without raw key.
+        let mut seat_stream = service
+            .watch_seat(Request::new(WatchSeatRequest {
+                seat_key: secret_seat_key.to_owned(),
+            }))
+            .await
+            .expect("watch_seat starts")
+            .into_inner();
+        let _ = seat_stream.next().await;
+        drop(seat_stream);
+
+        let lines: Vec<String> = state
+            .log()
+            .newest(100)
+            .into_iter()
+            .map(|entry| entry.text)
+            .collect();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line
+                    .contains("GRPC watch_frame_denied audience=shared cause=unauthorized")),
+            "expected watch_frame_denied log, got: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line
+                .contains("GRPC watch_frame_ended audience=player reason=client_closed sent=1")),
+            "expected watch_frame_ended log, got: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("GRPC watch_seat_denied seat=unknown")),
+            "expected watch_seat_denied log, got: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line
+                    .contains("GRPC watch_seat_ended seat=1 reason=client_closed sent=1")),
+            "expected watch_seat_ended log, got: {lines:?}"
+        );
+        for line in &lines {
+            assert!(
+                !line.contains(secret_seat_key),
+                "raw seat key must never appear in audit logs: {line}"
+            );
+            assert!(
+                !line.contains(unknown_key),
+                "unknown seat key must never appear in audit logs: {line}"
+            );
+            assert!(
+                !line.contains(&secret_display),
+                "display token must never appear in audit logs: {line}"
+            );
+        }
     }
 }

@@ -6,9 +6,10 @@
 //! three kinds look different: a choice of one (a segment of options), an on/off switch, and a
 //! one-shot action.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use gloo_timers::future::TimeoutFuture;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{Document, Element};
@@ -23,7 +24,9 @@ use crate::controls::{
 use crate::copy::{ReadingPace, STATUS_KEYS};
 use crate::dom::{append, element, now_ms, option, select, text_element};
 use crate::media::AudioState;
+use crate::net::{fetch_text, post_json};
 use crate::page_log;
+use crate::path::{BATTLE_LEVELS, DEV_BATTLE_CONFIG, DEV_BATTLE_VIEW};
 use crate::timeline::ErrorSource;
 use crate::view::kit::{kit_button, kit_toggle_button};
 
@@ -165,6 +168,180 @@ fn action_button(document: &Document, action: &str, label: &str) -> Result<Eleme
     kit_button(document, "studio-action", label, Some(action), false)
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct BattleLevelEntry {
+    id: String,
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BattleLevelsReply {
+    #[serde(default)]
+    levels: Vec<BattleLevelEntry>,
+}
+
+#[derive(Debug, Serialize)]
+struct BattleConfigRequest<'a> {
+    level: &'a str,
+    preset: &'a str,
+    restart: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct BattleViewConfigureRequest<'a> {
+    action: &'a str,
+    level: &'a str,
+    title: &'a str,
+    preset: &'a str,
+    replay_id: &'a str,
+    resume_live: bool,
+}
+
+thread_local! {
+    static BATTLE_LEVELS_CACHE: RefCell<Vec<BattleLevelEntry>> = const { RefCell::new(Vec::new()) };
+    static BATTLE_LEVELS_LOADING: Cell<bool> = const { Cell::new(false) };
+    static SELECTED_BATTLE_LEVEL: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// `false` = Cinematic switching follow view, `true` = Zoomed-out Battlefield overview.
+    static BATTLE_CAMERA_WIDE: Cell<bool> = const { Cell::new(false) };
+}
+
+fn sync_battle_camera_mode(document: &Document) {
+    let wide = BATTLE_CAMERA_WIDE.with(Cell::get);
+    let key = if wide { "battlefield" } else { "cinematic" };
+    post_battle_frame_message(document, &format!("df:cam:{key}"));
+    for (mode, pressed) in [("cinematic", !wide), ("battlefield", wide)] {
+        let selector = format!("[data-action=\"battle:cam:{mode}\"]");
+        if let Ok(Some(button)) = document.query_selector(&selector) {
+            let value = if pressed { "true" } else { "false" };
+            if button.get_attribute("aria-pressed").as_deref() != Some(value) {
+                let _ = button.set_attribute("aria-pressed", value);
+            }
+        }
+    }
+}
+
+/// Switches the live 3D battle camera between Cinematic switching view (`wide = false`) and
+/// zoomed-out Battlefield overview (`wide = true`) without reloading WebGPU.
+pub fn set_battle_camera_wide(wide: bool) {
+    BATTLE_CAMERA_WIDE.with(|slot| slot.set(wide));
+    if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+        sync_battle_camera_mode(&document);
+    }
+}
+
+fn active_battle_level_id(app: &App) -> Option<String> {
+    SELECTED_BATTLE_LEVEL
+        .with(|slot| slot.borrow().clone())
+        .or_else(|| {
+            app.shown
+                .as_deref()
+                .and_then(|res| res.as_ref().ok())
+                .and_then(|fixture| fixture.tv.active_battle.as_ref())
+                .map(|battle| battle.level.clone())
+        })
+}
+
+fn populate_battle_level_select(menu: &Element, chosen: Option<&str>) -> Result<(), JsValue> {
+    menu.set_inner_html("");
+    let Some(document) = menu.owner_document() else {
+        return Ok(());
+    };
+    let entries = BATTLE_LEVELS_CACHE.with(|cache| cache.borrow().clone());
+    if entries.is_empty() {
+        let label = chosen.unwrap_or("Loading levels…");
+        let item = option(&document, chosen.unwrap_or(""), label, true)?;
+        append(menu, &item)?;
+        return Ok(());
+    }
+    let effective = chosen.unwrap_or(entries[0].id.as_str());
+    for entry in &entries {
+        let display = if entry.name.trim().is_empty() {
+            entry.id.as_str()
+        } else {
+            entry.name.trim()
+        };
+        let item = option(&document, &entry.id, display, entry.id == effective)?;
+        item.set_attribute("title", &entry.id)?;
+        append(menu, &item)?;
+    }
+    Ok(())
+}
+
+fn ensure_battle_levels_loaded() {
+    let already = BATTLE_LEVELS_CACHE.with(|c| !c.borrow().is_empty())
+        || BATTLE_LEVELS_LOADING.with(Cell::get);
+    if already {
+        return;
+    }
+    BATTLE_LEVELS_LOADING.with(|flag| flag.set(true));
+    spawn_local(async {
+        let fetched = fetch_text(BATTLE_LEVELS).await;
+        BATTLE_LEVELS_LOADING.with(|flag| flag.set(false));
+        let Ok(body) = fetched else {
+            return;
+        };
+        let Ok(parsed) = serde_json::from_str::<BattleLevelsReply>(&body) else {
+            return;
+        };
+        if parsed.levels.is_empty() {
+            return;
+        }
+        BATTLE_LEVELS_CACHE.with(|cache| *cache.borrow_mut() = parsed.levels);
+        let Some(document) = web_sys::window().and_then(|w| w.document()) else {
+            return;
+        };
+        let chosen = try_with_app(active_battle_level_id).flatten();
+        if let Ok(Some(menu)) = document.query_selector("[data-action=\"battle:level\"]") {
+            let _ = populate_battle_level_select(&menu, chosen.as_deref());
+        }
+    });
+}
+
+/// Switches the live 3D battle scene to `level_id` at runtime via `df-battle` and roleplay Lua
+/// battle view configuration (`warband` 10v10 preset, live playable mode).
+pub fn select_battle_level(level_id: String) {
+    let trimmed = level_id.trim().to_owned();
+    if trimmed.is_empty() {
+        return;
+    }
+    SELECTED_BATTLE_LEVEL.with(|slot| *slot.borrow_mut() = Some(trimmed.clone()));
+    let title = BATTLE_LEVELS_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|entry| entry.id == trimmed)
+            .map(|entry| entry.name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| format!("Battle {trimmed}"))
+    });
+    spawn_local(async move {
+        let cfg_body = serde_json::to_string(&BattleConfigRequest {
+            level: &trimmed,
+            preset: "warband",
+            restart: true,
+        })
+        .unwrap_or_default();
+        if !cfg_body.is_empty() {
+            let _ = post_json(DEV_BATTLE_CONFIG, &cfg_body).await;
+        }
+        let view_body = serde_json::to_string(&BattleViewConfigureRequest {
+            action: "configure",
+            level: &trimmed,
+            title: &title,
+            preset: "warband",
+            replay_id: "",
+            resume_live: true,
+        })
+        .unwrap_or_default();
+        if !view_body.is_empty()
+            && let Err(error) = post_json(DEV_BATTLE_VIEW, &view_body).await
+        {
+            page_log::note_error(ErrorSource::Net, &error.to_string());
+        }
+    });
+}
+
 /// The scenario menu: each option shows the scenario's title, or its file name when the file is
 /// not a valid scenario, and keeps the file name as its value and its tooltip.
 fn scenario_field(document: &Document, app: &App) -> Result<Element, JsValue> {
@@ -176,7 +353,36 @@ fn scenario_field(document: &Document, app: &App) -> Result<Element, JsValue> {
         item.set_attribute("title", &fixture.file)?;
         append(&menu, &item)?;
     }
-    group(document, "Scenario", &[menu])
+    let has_battle = chosen.starts_with("battle_scene")
+        || app
+            .shown
+            .as_deref()
+            .and_then(|res| res.as_ref().ok())
+            .is_some_and(|fixture| fixture.tv.active_battle.is_some());
+    if has_battle {
+        ensure_battle_levels_loaded();
+        let level_menu = select(document, "Battle level", "battle:level")?;
+        let active_level = active_battle_level_id(app);
+        populate_battle_level_select(&level_menu, active_level.as_deref())?;
+        let level_field = field(document, "Level", &level_menu)?;
+        let wide = BATTLE_CAMERA_WIDE.with(Cell::get);
+        let cam_options = [
+            ("battle:cam:cinematic".to_owned(), "Cinematic", !wide),
+            ("battle:cam:battlefield".to_owned(), "Battlefield", wide),
+        ];
+        let cam_field = element(document, "div", "studio-field")?;
+        append(
+            &cam_field,
+            &text_element(document, "span", "studio-sublabel", "Camera")?,
+        )?;
+        append(
+            &cam_field,
+            &segment(document, Some("Battle camera view"), &cam_options)?,
+        )?;
+        group(document, "Scenario", &[menu, level_field, cam_field])
+    } else {
+        group(document, "Scenario", &[menu])
+    }
 }
 
 fn view_segment(document: &Document, app: &App) -> Result<Element, JsValue> {
@@ -440,6 +646,7 @@ pub fn refresh_stage_controls() {
     }
     sync_battle_frame_limit(&document, frame_limit);
     sync_battle_resolution(&document, maintain_aspect_16_9, stage_resolution);
+    sync_battle_camera_mode(&document);
 }
 
 /// Runtime dev-host controls: Lua script hot-reload, the live runtime toggles drawer, and a

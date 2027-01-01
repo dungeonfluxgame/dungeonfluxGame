@@ -139,6 +139,10 @@ pub enum SeatError {
     NothingToContinue,
     /// Start while the adventure's story is still being written.
     OpeningNotReady,
+    /// Signed `DFACCT1:` account grant token has expired.
+    AccountGrantExpired,
+    /// Signed `DFACCT1:` account grant token is missing, invalid, or bound to another session.
+    AccountGrantInvalid,
 }
 
 impl SeatError {
@@ -190,6 +194,8 @@ impl SeatError {
             Self::HostTaken => SeatErrorKind::HostTaken,
             Self::NothingToContinue => SeatErrorKind::NothingToContinue,
             Self::OpeningNotReady => SeatErrorKind::OpeningNotReady,
+            Self::AccountGrantExpired => SeatErrorKind::AccountGrantExpired,
+            Self::AccountGrantInvalid => SeatErrorKind::AccountGrantInvalid,
         }
     }
 
@@ -300,6 +306,12 @@ impl fmt::Display for SeatError {
             Self::HostTaken => formatter.write_str("another seat is the host"),
             Self::NothingToContinue => formatter.write_str("there is no saved adventure"),
             Self::OpeningNotReady => formatter.write_str("the story is still being written"),
+            Self::AccountGrantExpired => formatter.write_str(
+                "that sign-in link has expired; open your player handset from your dashboard again",
+            ),
+            Self::AccountGrantInvalid => {
+                formatter.write_str("that sign-in link is missing or not valid for this table")
+            }
         }
     }
 }
@@ -324,7 +336,11 @@ impl RouteError for SeatError {
             | Self::UnknownSeat { .. }
             | Self::UnknownClue { .. }
             | Self::NotHere { .. } => StatusCode::NOT_FOUND,
-            Self::CodeMismatch | Self::NotHost | Self::HostKeyMismatch => StatusCode::FORBIDDEN,
+            Self::AccountGrantExpired => StatusCode::UNAUTHORIZED,
+            Self::CodeMismatch
+            | Self::NotHost
+            | Self::HostKeyMismatch
+            | Self::AccountGrantInvalid => StatusCode::FORBIDDEN,
             Self::TooManyGuesses { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::NotReady { .. } => StatusCode::NOT_IMPLEMENTED,
             Self::AccountsNotAvailable => StatusCode::NOT_IMPLEMENTED,

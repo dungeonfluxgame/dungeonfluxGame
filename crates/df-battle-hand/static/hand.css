@@ -173,14 +173,20 @@ body::-webkit-scrollbar { display: none; }
 
 /* The note under the header: a refusal or a lost link. */
 .bh-note {
-  position: sticky; top: 8px; z-index: var(--z-bh-head); margin: 8px 16px 0; padding: 10px 14px;
+  flex: 0 0 auto; position: sticky; top: 8px; z-index: var(--z-bh-head); margin: 8px 16px 0; padding: 10px 14px;
   background: #080c16f0; border: 1px solid var(--ui-tone-narrator); border-radius: 12px;
   box-shadow: 0 8px 22px #000a, 0 0 16px #f1c46a55; font: var(--ph-t-body)/1.35 var(--ui-font); color: var(--ui-text-strong);
   animation: bh-drop .35s cubic-bezier(.2, 1.2, .4, 1);
 }
+.bh-note[data-tone="error"] {
+  background: #240c12f5;
+  border-color: var(--ui-danger);
+  box-shadow: 0 8px 22px #000c, 0 0 16px color-mix(in srgb, var(--ui-danger) 42%, transparent);
+  color: var(--ph-danger-soft-ink);
+}
 
 .bh-main-slot {
-  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
   scroll-behavior: smooth; padding: 12px 14px 28px;
   -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 12px, #000 100%);
   mask-image: linear-gradient(180deg, transparent 0, #000 12px, #000 100%);
@@ -283,10 +289,10 @@ body::-webkit-scrollbar { display: none; }
 .bh-leg-blocked { background: repeating-linear-gradient(45deg, #0b0f19, #0b0f19 3px, #242e47 3px, #242e47 6px); border: 1px solid #8fb4e044; }
 
 /* The move map: the hero's surroundings, the squares a move may end on lit. */
-.bh-map-wrap { display: flex; flex-direction: column; gap: 8px; }
-.bh-map { display: grid; gap: 3px; justify-content: center; padding: 8px; background: #05070fcc; border-radius: 12px; box-shadow: inset 0 0 0 1px #c6a36b40; }
+.bh-map-wrap { display: flex; flex-direction: column; gap: 8px; max-width: 100%; overflow: hidden; }
+.bh-map { display: grid; gap: 3px; justify-content: center; width: 100%; max-width: 100%; overflow: hidden; padding: 8px; background: #05070fcc; border-radius: 12px; box-shadow: inset 0 0 0 1px #c6a36b40; }
 .bh-cell {
-  position: relative; display: grid; place-items: center; aspect-ratio: 1; min-width: 0; padding: 0; border: 0; border-radius: 4px;
+  position: relative; display: grid; place-items: center; aspect-ratio: 1; min-width: 0; min-height: 0; overflow: hidden; padding: 0; border: 0; border-radius: 4px;
   background: #18223a; color: var(--ui-text-strong); font: 700 14px/1 var(--ui-font-sans);
 }
 .bh-cell[data-blocked="true"] { background: repeating-linear-gradient(45deg, #0b0f19, #0b0f19 3px, #222b42 3px, #222b42 6px); }
@@ -306,6 +312,23 @@ body::-webkit-scrollbar { display: none; }
 .bh-cell[data-self="true"] { background: var(--bt-hero); border-radius: 50%; box-shadow: 0 0 10px var(--bt-hero); color: var(--ui-ink); }
 .bh-cell[data-down="true"] { opacity: .55; }
 .bh-token { pointer-events: none; }
+.bh-token-portrait {
+  position: absolute;
+  inset: 2px;
+  display: block;
+  border-radius: inherit;
+  overflow: hidden;
+}
+.bh-token-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: cover;
+  object-position: 50% 18%;
+  border-radius: inherit;
+}
 .bh-move-bar { display: flex; flex-direction: column; gap: 6px; justify-content: center; text-align: center; }
 
 /* Options: clean 12px-radius obsidian glass cards (chamfer reserved strictly for primary CTAs). */

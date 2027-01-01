@@ -578,6 +578,8 @@ mod tests {
             SECRET,
             &DisplayGrantClaims {
                 session_id: session_a.clone(),
+                host_account_id: None,
+                host_account_balance_micro_usd: None,
                 issued_at_ms: now.saturating_sub(1_000),
                 expires_at_ms: now + 60_000,
             },
@@ -587,6 +589,8 @@ mod tests {
             SECRET,
             &DisplayGrantClaims {
                 session_id: session_b.clone(),
+                host_account_id: None,
+                host_account_balance_micro_usd: None,
                 issued_at_ms: now.saturating_sub(1_000),
                 expires_at_ms: now + 60_000,
             },
@@ -810,6 +814,8 @@ mod tests {
             SECRET,
             &DisplayGrantClaims {
                 session_id: session_id.clone(),
+                host_account_id: None,
+                host_account_balance_micro_usd: None,
                 issued_at_ms: now.saturating_sub(1_000),
                 expires_at_ms: now + 60_000,
             },
@@ -1268,6 +1274,163 @@ mod tests {
             heroes.heroes.iter().any(|hero| hero.name == "Bram"),
             "saved account hero from Session A must appear in Session B: {:?}",
             heroes.heroes
+        );
+    }
+
+    #[tokio::test]
+    async fn tv_auth_seeds_host_pool_once_and_never_double_charges_on_reload() {
+        let (_dir, base_state, _app) = test_host(true);
+        let registry = super::SessionRegistry::new(
+            Arc::clone(&base_state),
+            Arc::new(crate::player::PlayerTraffic::default()),
+            8,
+        );
+        let now = WallClock.now_ms();
+
+        // 1. Funded host opens TV (`POST /tv/auth` with `DFDISP1:` carrying host funding).
+        let session_id = mint_session_id().unwrap();
+        let state = registry.ensure_session(&session_id).await.unwrap();
+        state.spend().set_enforced(true);
+        assert_eq!(state.spend().pool_balance_micro_usd(), 0);
+
+        let funded_disp = mint_display(
+            SECRET,
+            &DisplayGrantClaims {
+                session_id: session_id.clone(),
+                host_account_id: Some("acct_host_funded".to_owned()),
+                host_account_balance_micro_usd: Some(10_000_000),
+                issued_at_ms: now.saturating_sub(1_000),
+                expires_at_ms: now + 60_000,
+            },
+        )
+        .unwrap();
+        let router = crate::player::session_routes(
+            Arc::clone(&state),
+            Arc::new(crate::player::PlayerTraffic::default()),
+        );
+
+        let auth_req = || {
+            Request::builder()
+                .method(Method::POST)
+                .uri(TV_AUTH)
+                .header(header::HOST, "127.0.0.1:63309")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(DISPLAY_HEADER, &funded_disp)
+                .body(Body::from("{}"))
+                .unwrap()
+        };
+
+        let resp_1 = call_router(router.clone(), auth_req()).await;
+        assert_eq!(resp_1.status(), StatusCode::OK);
+        let summary_1 = state.spend().summary();
+        assert_eq!(
+            summary_1.pool_balance_micro_usd, 5_000_000,
+            "TV auth must auto-authorize initial $5.00 Shared Session Compute Authorization"
+        );
+        assert_eq!(summary_1.total_contributed_micro_usd, 5_000_000);
+        assert_eq!(
+            state.spend().account_balance("acct_host_funded"),
+            Some(5_000_000),
+            "remaining host account balance must reflect $5.00 deduction"
+        );
+
+        // 2. Refreshing the TV must be strictly idempotent (never double-charges).
+        let resp_2 = call_router(router.clone(), auth_req()).await;
+        assert_eq!(resp_2.status(), StatusCode::OK);
+        let summary_2 = state.spend().summary();
+        assert_eq!(summary_2.pool_balance_micro_usd, 5_000_000);
+        assert_eq!(summary_2.total_contributed_micro_usd, 5_000_000);
+        assert_eq!(
+            state.spend().account_balance("acct_host_funded"),
+            Some(5_000_000)
+        );
+
+        // 3. Even after the initial $5.00 pool is completely drained to $0, refreshing the TV
+        //    must NOT auto-charge again (`total_contributed_micro_usd > 0` + idempotency op key).
+        let _ = state.spend().record_call(crate::spend::SpendCharge {
+            kind: df_commerce::margin::ModelKind::Text,
+            provider: "test".to_owned(),
+            model: "test-model".to_owned(),
+            supplier_micro_usd: 5_000_000,
+            seat: Some("1".to_owned()),
+        });
+        assert_eq!(state.spend().pool_balance_micro_usd(), 0);
+        let resp_3 = call_router(router, auth_req()).await;
+        assert_eq!(resp_3.status(), StatusCode::OK);
+        let summary_3 = state.spend().summary();
+        assert_eq!(summary_3.pool_balance_micro_usd, 0);
+        assert_eq!(summary_3.total_contributed_micro_usd, 5_000_000);
+        assert_eq!(
+            state.spend().account_balance("acct_host_funded"),
+            Some(5_000_000)
+        );
+
+        // 4. Legacy DFDISP1 token without host funding succeeds and leaves pool at $0.
+        let legacy_sid = mint_session_id().unwrap();
+        let legacy_state = registry.ensure_session(&legacy_sid).await.unwrap();
+        let legacy_disp = mint_display(
+            SECRET,
+            &DisplayGrantClaims {
+                session_id: legacy_sid,
+                host_account_id: None,
+                host_account_balance_micro_usd: None,
+                issued_at_ms: now.saturating_sub(1_000),
+                expires_at_ms: now + 60_000,
+            },
+        )
+        .unwrap();
+        let legacy_router = crate::player::session_routes(
+            Arc::clone(&legacy_state),
+            Arc::new(crate::player::PlayerTraffic::default()),
+        );
+        let legacy_req = Request::builder()
+            .method(Method::POST)
+            .uri(TV_AUTH)
+            .header(header::HOST, "127.0.0.1:63309")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(DISPLAY_HEADER, &legacy_disp)
+            .body(Body::from("{}"))
+            .unwrap();
+        assert_eq!(
+            call_router(legacy_router, legacy_req).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(legacy_state.spend().pool_balance_micro_usd(), 0);
+
+        // 5. Over-cap balance in DFDISP1 is clamped strictly to MAX_SESSION_POOL_MICRO_USD.
+        let capped_sid = mint_session_id().unwrap();
+        let capped_state = registry.ensure_session(&capped_sid).await.unwrap();
+        let capped_disp = mint_display(
+            SECRET,
+            &DisplayGrantClaims {
+                session_id: capped_sid,
+                host_account_id: Some("acct_host_capped".to_owned()),
+                host_account_balance_micro_usd: Some(u64::MAX),
+                issued_at_ms: now.saturating_sub(1_000),
+                expires_at_ms: now + 60_000,
+            },
+        )
+        .unwrap();
+        let capped_router = crate::player::session_routes(
+            Arc::clone(&capped_state),
+            Arc::new(crate::player::PlayerTraffic::default()),
+        );
+        let capped_req = Request::builder()
+            .method(Method::POST)
+            .uri(TV_AUTH)
+            .header(header::HOST, "127.0.0.1:63309")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(DISPLAY_HEADER, &capped_disp)
+            .body(Body::from("{}"))
+            .unwrap();
+        assert_eq!(
+            call_router(capped_router, capped_req).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(capped_state.spend().pool_balance_micro_usd(), 5_000_000);
+        assert_eq!(
+            capped_state.spend().account_balance("acct_host_capped"),
+            Some(crate::spend::MAX_SESSION_POOL_MICRO_USD - 5_000_000)
         );
     }
 }

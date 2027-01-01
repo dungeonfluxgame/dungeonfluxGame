@@ -67,6 +67,7 @@ fn synthetic_three_panel_strip_png(width: u32, height: u32) -> Vec<u8> {
 struct StubStripImageBackend {
     calls: AtomicUsize,
     delay: Duration,
+    last_prompt: std::sync::Mutex<Option<String>>,
 }
 
 impl StubStripImageBackend {
@@ -74,6 +75,7 @@ impl StubStripImageBackend {
         Self {
             calls: AtomicUsize::new(0),
             delay: Duration::ZERO,
+            last_prompt: std::sync::Mutex::new(None),
         }
     }
 
@@ -81,11 +83,16 @@ impl StubStripImageBackend {
         Self {
             calls: AtomicUsize::new(0),
             delay,
+            last_prompt: std::sync::Mutex::new(None),
         }
     }
 
     fn call_count(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
+    }
+
+    fn last_prompt(&self) -> Option<String> {
+        self.last_prompt.lock().expect("lock").clone()
     }
 }
 
@@ -100,10 +107,11 @@ impl ImageBackend for StubStripImageBackend {
 
     fn generate<'a>(
         &'a self,
-        _request: &'a BackendRequest,
+        request: &'a BackendRequest,
         _deadline: Duration,
     ) -> BoxFuture<'a, Result<GeneratedImage, BackendError>> {
         let ordinal = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.last_prompt.lock().expect("lock") = Some(request.text.clone());
         let delay = self.delay;
         // Exact 16:9 ratio matching `Aspect::WIDE` within `shape_kept` tolerance.
         let width_px = 320_u32;
@@ -322,6 +330,16 @@ async fn pipeline_tier1_only_generates_slices_persists_and_deduplicates() {
     assert!(manifest.tier1_complete);
     assert!(!manifest.tier2_complete);
     assert_eq!(backend.call_count(), TIER_1_KEYS.len());
+    let prompt = backend.last_prompt().expect("captured strip prompt");
+    assert!(
+        prompt.contains("photorealistic live-action dark-fantasy cinema")
+            && prompt.contains("35mm cinema lens")
+            && prompt.contains("Strictly NOT an oil painting")
+            && prompt.contains("Never show:")
+            && prompt.contains("oil painting")
+            && !prompt.contains("cohesive painterly"),
+        "expression strip prompt must enforce photorealistic live-action style: {prompt}"
+    );
 
     let out_dir = actor_expressions_dir(app.players_dir(), "hero-42");
     for key in TIER_1_KEYS {

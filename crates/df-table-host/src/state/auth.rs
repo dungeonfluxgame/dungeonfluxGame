@@ -109,17 +109,29 @@ pub(crate) fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a
     None
 }
 
-/// Extracts a seat key from `x-df-seat-key`, `x-dungeonflux-seat-key`, or `df_seat_key` cookie.
-pub(crate) fn seat_key_from_headers(headers: &HeaderMap) -> Option<&str> {
+/// Returns distinct raw seat-key candidates from headers (`x-df-seat-key`,
+/// `x-dungeonflux-seat-key`) followed by the session-scoped `df_seat_key` cookie (`BL-14`).
+pub(crate) fn seat_key_candidates(headers: &HeaderMap) -> Vec<&str> {
+    let mut keys = Vec::with_capacity(3);
     for name in [df_playground::path::SEAT_KEY_HEADER, SEAT_KEY_ALT_HEADER] {
         if let Some(value) = headers.get(name).and_then(|v| v.to_str().ok()) {
             let trimmed = value.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed);
+            if !trimmed.is_empty() && !keys.contains(&trimmed) {
+                keys.push(trimmed);
             }
         }
     }
-    cookie_value(headers, SEAT_KEY_COOKIE)
+    if let Some(cookie) = cookie_value(headers, SEAT_KEY_COOKIE)
+        && !keys.contains(&cookie)
+    {
+        keys.push(cookie);
+    }
+    keys
+}
+
+/// Extracts a seat key from `x-df-seat-key`, `x-dungeonflux-seat-key`, or `df_seat_key` cookie.
+pub(crate) fn seat_key_from_headers(headers: &HeaderMap) -> Option<&str> {
+    seat_key_candidates(headers).into_iter().next()
 }
 
 pub(super) fn resolve_display_token() -> String {
@@ -192,15 +204,52 @@ impl AppState {
             .is_some_and(|token| self.matches_display_token(token))
     }
 
-    /// Resolves the seated seat number authenticated by `headers` (header or cookie), if any.
+    /// Verifies a signed `DFDISP1:` display grant bound to this session from `headers` (checking
+    /// `X-DungeonFlux-Display-Token`, `x-df-display`, and `df_display_token` cookie), returning
+    /// its verified claims when present and valid.
+    pub(crate) fn verified_display_grant(
+        &self,
+        headers: &HeaderMap,
+    ) -> Option<df_campaign::account_grant::DisplayGrantClaims> {
+        let session_id = self.session_id.as_deref()?;
+        let secret = self.account_secret()?;
+        use df_table::ports::Clock as _;
+        let now_ms = crate::observe::WallClock.now_ms();
+        for name in [DISPLAY_TOKEN_HEADER, df_playground::path::DISPLAY_HEADER] {
+            if let Some(value) = headers.get(name).and_then(|v| v.to_str().ok())
+                && let Ok(claims) = df_campaign::account_grant::verify_display(
+                    &secret,
+                    value.trim(),
+                    session_id,
+                    now_ms,
+                )
+            {
+                return Some(claims);
+            }
+        }
+        cookie_value(headers, DISPLAY_TOKEN_COOKIE).and_then(|token| {
+            df_campaign::account_grant::verify_display(&secret, token.trim(), session_id, now_ms)
+                .ok()
+        })
+    }
+
+    /// Resolves the seated seat number authenticated by `headers` (trying header keys first and
+    /// falling back to the session-scoped `df_seat_key` cookie if a header carried a stale key
+    /// from another session, `BL-14`).
     pub(crate) async fn seat_of_headers(&self, headers: &HeaderMap) -> Option<u64> {
-        let raw_key = seat_key_from_headers(headers)?;
-        if !df_playground::seat::wire::is_seat_key(raw_key) {
+        let hashes: Vec<crate::seat::key::KeyHash> = seat_key_candidates(headers)
+            .into_iter()
+            .filter(|raw| df_playground::seat::wire::is_seat_key(raw))
+            .map(crate::seat::key::KeyHash::of)
+            .collect();
+        if hashes.is_empty() {
             return None;
         }
-        let hash = crate::seat::key::KeyHash::of(raw_key);
         let mut open = self.seats().open().await.ok()?;
-        open.books().seat_of(&hash).map(|record| record.seat)
+        let books = open.books();
+        hashes
+            .iter()
+            .find_map(|hash| books.seat_of(hash).map(|record| record.seat))
     }
 
     /// Whether `headers` authorize reading the shared TV frame stream (`FrameAudience::Shared`)

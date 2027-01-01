@@ -133,12 +133,9 @@ pub(in crate::narrative) fn spawn_scene_plate_render_for_strategy(
 
     let media_dir = media_directory(app.playground().files());
     let limits = generator.backend_limits();
-    let base = if strategy.is_composition() {
-        None
-    } else {
-        spec.continuity_base
-            .filter(|candidate| is_existing_media_picture(&media_dir, candidate))
-    };
+    let base = spec
+        .continuity_base
+        .filter(|candidate| is_existing_media_picture(&media_dir, candidate));
     let ref_room = limits
         .maximum_pictures
         .saturating_sub(usize::from(base.is_some()));
@@ -654,6 +651,9 @@ pub(in crate::narrative) fn spawn_missing_npc_portraits(
 ) -> usize {
     let generator = app.image_generator();
     if !generator.generates() {
+        return 0;
+    }
+    if app.spend().enforced() && app.spend().pool_balance_micro_usd() == 0 {
         return 0;
     }
     let atlas = app.narrative().atlas_snapshot();

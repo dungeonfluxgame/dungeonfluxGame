@@ -62,6 +62,15 @@ pub struct AccountGrantClaims {
 #[serde(deny_unknown_fields)]
 pub struct DisplayGrantClaims {
     pub session_id: String,
+    /// Optional host account identifier so a standalone table host can seed the host's closed-loop
+    /// balance and initial Shared Session Compute Authorization as soon as the TV opens, even
+    /// before the host opens a player handset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_account_id: Option<String>,
+    /// Optional verified host account credit balance (micro-USD, clamped to the FinCEN pilot cap)
+    /// from the portal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_account_balance_micro_usd: Option<u64>,
     pub issued_at_ms: u64,
     pub expires_at_ms: u64,
 }
@@ -145,7 +154,13 @@ pub fn mint_display(
     if secret.len() < MIN_SECRET_BYTES {
         return Err(AccountGrantError::WeakSecret);
     }
-    if !is_valid_session_id(&claims.session_id) || claims.expires_at_ms <= claims.issued_at_ms {
+    if !is_valid_session_id(&claims.session_id)
+        || claims
+            .host_account_id
+            .as_deref()
+            .is_some_and(|id| id.trim().is_empty())
+        || claims.expires_at_ms <= claims.issued_at_ms
+    {
         return Err(AccountGrantError::Malformed);
     }
     let json = serde_json::to_vec(claims).map_err(|_| AccountGrantError::Malformed)?;
@@ -189,8 +204,15 @@ pub fn verify_display(
         .map_err(|_| AccountGrantError::InvalidSignature)?;
 
     let json = decode_base64url(payload).ok_or(AccountGrantError::Malformed)?;
-    let claims: DisplayGrantClaims =
+    let mut claims: DisplayGrantClaims =
         serde_json::from_slice(&json).map_err(|_| AccountGrantError::Malformed)?;
+    if let Some(host_account_id) = claims.host_account_id.take() {
+        let trimmed_id = host_account_id.trim().to_owned();
+        if trimmed_id.is_empty() {
+            return Err(AccountGrantError::Malformed);
+        }
+        claims.host_account_id = Some(trimmed_id);
+    }
     if !is_valid_session_id(&claims.session_id) {
         return Err(AccountGrantError::Malformed);
     }
@@ -439,6 +461,8 @@ mod tests {
 
         let claims = DisplayGrantClaims {
             session_id: session_a.clone(),
+            host_account_id: None,
+            host_account_balance_micro_usd: None,
             issued_at_ms: 1_000,
             expires_at_ms: 10_000,
         };
@@ -479,6 +503,57 @@ mod tests {
         assert_eq!(
             verify_display(SECRET, &acct, &session_a, 5_000),
             Err(AccountGrantError::Malformed)
+        );
+    }
+
+    #[test]
+    fn display_grants_round_trip_optional_host_funding_and_accept_legacy_tokens() {
+        let session_id = mint_session_id().expect("mints session id");
+
+        // 1. Funded display grant round-trips host funding metadata.
+        let funded = DisplayGrantClaims {
+            session_id: session_id.clone(),
+            host_account_id: Some("acct_host_99".to_owned()),
+            host_account_balance_micro_usd: Some(10_000_000),
+            issued_at_ms: 1_000,
+            expires_at_ms: 10_000,
+        };
+        let funded_token = mint_display(SECRET, &funded).expect("mints funded display token");
+        assert_eq!(
+            verify_display(SECRET, &funded_token, &session_id, 5_000),
+            Ok(funded)
+        );
+
+        // Blank host_account_id is rejected as malformed.
+        let blank_host = DisplayGrantClaims {
+            session_id: session_id.clone(),
+            host_account_id: Some("   ".to_owned()),
+            host_account_balance_micro_usd: Some(5_000_000),
+            issued_at_ms: 1_000,
+            expires_at_ms: 10_000,
+        };
+        assert_eq!(
+            mint_display(SECRET, &blank_host),
+            Err(AccountGrantError::Malformed)
+        );
+
+        // 2. Legacy DFDISP1 token without host funding fields remains valid (backward compatible).
+        let legacy_json =
+            format!(r#"{{"session_id":"{session_id}","issued_at_ms":1000,"expires_at_ms":10000}}"#);
+        let mut legacy_payload = String::new();
+        encode_base64url(legacy_json.as_bytes(), &mut legacy_payload);
+        let legacy_mac = compute_mac_hex(SECRET, DISPLAY_GRANT_PREFIX, legacy_payload.as_bytes())
+            .expect("computes legacy mac");
+        let legacy_token = format!("{DISPLAY_GRANT_PREFIX}{legacy_payload}.{legacy_mac}");
+        assert_eq!(
+            verify_display(SECRET, &legacy_token, &session_id, 5_000),
+            Ok(DisplayGrantClaims {
+                session_id,
+                host_account_id: None,
+                host_account_balance_micro_usd: None,
+                issued_at_ms: 1_000,
+                expires_at_ms: 10_000,
+            })
         );
     }
 }

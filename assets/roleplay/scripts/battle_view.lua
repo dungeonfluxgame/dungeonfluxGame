@@ -117,8 +117,10 @@ function M.resolve(input)
         replay_id = util.trim(input.replay_id)
     elseif level == M.defaults.level then
         replay_id = default_replay
+    elseif arena ~= nil and util.non_empty(arena.replay_id) then
+        replay_id = arena.replay_id
     else
-        replay_id = default_replay
+        replay_id = nil
     end
 
     local dev_tools = M.defaults.dev_tools

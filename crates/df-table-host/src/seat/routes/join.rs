@@ -24,7 +24,6 @@ use super::view_builder::table_players;
 use crate::dev_http::{read_body, reply};
 use crate::engine::EngineHandle;
 use crate::engine::request::AudienceSpec;
-#[cfg(feature = "dev-surfaces")]
 use crate::seat::HostTake;
 use crate::seat::book::{Book, Books, Holder};
 use crate::seat::key::KeyHash;
@@ -38,8 +37,59 @@ use crate::state::AppState;
 struct HelloBody {}
 
 /// Initial Shared Session Compute Authorization automatically transferred from a Host's seeded
-/// account credit balance when opening a session whose pool starts at zero (`$2.00`).
-const HOST_AUTO_OPEN_POOL_MICRO_USD: u64 = 2_000_000;
+/// account credit balance when opening a session whose pool starts at zero (`$5.00`).
+pub(crate) const HOST_AUTO_OPEN_POOL_MICRO_USD: u64 = 5_000_000;
+
+/// Seeds a verified Host's closed-loop account credit balance (clamped to
+/// [`crate::spend::MAX_SESSION_POOL_MICRO_USD`]) and, ONLY when this session's pool has never
+/// been funded (`pool_balance_micro_usd == 0` and `total_contributed_micro_usd == 0`),
+/// idempotently authorizes the initial Shared Session Compute Authorization
+/// ([`HOST_AUTO_OPEN_POOL_MICRO_USD`]).
+pub(crate) fn auto_open_host_pool_from_grant(
+    state: &AppState,
+    account_id: &str,
+    balance_micro_usd: u64,
+    source: &str,
+) {
+    let summary = state.spend().summary();
+    if summary.pool_balance_micro_usd != 0 || summary.total_contributed_micro_usd != 0 {
+        return;
+    }
+    let clamped = balance_micro_usd.min(crate::spend::MAX_SESSION_POOL_MICRO_USD);
+    let initial_cents =
+        clamped.min(HOST_AUTO_OPEN_POOL_MICRO_USD) / df_commerce::margin::MICRO_USD_PER_CENT;
+    if initial_cents == 0 {
+        return;
+    }
+    if state
+        .spend()
+        .seed_account_balance_if_unset(account_id, clamped)
+    {
+        state.record_line(format!(
+            "SEAT account_balance_seeded source={source} payer={account_id} \
+             balance_micro_usd={clamped}"
+        ));
+    }
+    let op_id = format!("auto-open-host-{account_id}");
+    match state
+        .spend()
+        .contribute_idempotent(account_id, initial_cents, Some(&op_id))
+    {
+        Ok(snapshot) => {
+            state.record_line_and_echo(format!(
+                "SEAT pool_auto_authorized source={source} payer={account_id} \
+                 amount_cents={initial_cents} pool_balance_micro_usd={}",
+                snapshot.pool_balance_micro_usd
+            ));
+        }
+        Err(error) => {
+            state.record_line(format!(
+                "SEAT pool_auto_authorize_skipped source={source} payer={account_id} \
+                 reason={error:?}"
+            ));
+        }
+    }
+}
 
 /// Name assigned to ephemeral dev-only auto-seated Playground battle preview phones so they can be
 /// vacated cleanly when switching back to `ui_home` or tabletop scenarios without touching real
@@ -463,13 +513,10 @@ pub(super) async fn seat_guest(
     let card = open.books().seat(key, seat, Holder::Guest, name, now_ms());
     open.save(Book::Seats).await?;
     drop(open);
-    #[cfg(feature = "dev-surfaces")]
     if state.seats().host_seat().is_none()
         && let Ok(HostTake::Claimed) = state.seats().claim_host(seat).await
     {
-        state.record_line(format!(
-            "SEAT host claimed seat={seat} source=dev_first_guest"
-        ));
+        state.record_line(format!("SEAT host claimed seat={seat} source=first_player"));
     }
     if state.playground().snapshot().controls.stt_on {
         state.seats().talk().set_stt(seat, true);
@@ -537,7 +584,11 @@ async fn seat_account(
 ) -> Result<JoinStatus, SeatError> {
     let mut open = state.seats().open().await?;
     let engine = state.engine()?;
-    let seat = allocate_or_reclaim_seat(state, open.books(), engine, key).await?;
+    let seat = if let Some(existing) = open.books().seat_of_account(&account_id) {
+        existing.seat
+    } else {
+        allocate_or_reclaim_seat(state, open.books(), engine, key).await?
+    };
     let card = open
         .books()
         .seat_with_account(key, seat, name, account_id.clone(), now_ms());
@@ -559,46 +610,37 @@ async fn seat_account(
                  balance_micro_usd={clamped}"
             ));
         }
-        if role == df_campaign::account_grant::AccountRole::Host
-            && state.spend().pool_balance_micro_usd() == 0
-            && clamped > 0
-        {
-            let initial_cents = clamped.min(HOST_AUTO_OPEN_POOL_MICRO_USD)
-                / df_commerce::margin::MICRO_USD_PER_CENT;
-            if initial_cents > 0 {
-                let op_id = format!("auto-open-host-{account_id}");
-                match state
-                    .spend()
-                    .contribute_idempotent(&account_id, initial_cents, Some(&op_id))
-                {
-                    Ok(snapshot) => {
-                        state.record_line_and_echo(format!(
-                            "SEAT pool_auto_authorized seat={} payer={account_id} \
-                             amount_cents={initial_cents} pool_balance_micro_usd={}",
-                            card.seat, snapshot.pool_balance_micro_usd
-                        ));
-                    }
-                    Err(error) => {
-                        state.record_line(format!(
-                            "SEAT pool_auto_authorize_skipped seat={} payer={account_id} \
-                             reason={error:?}",
-                            card.seat
-                        ));
-                    }
-                }
-            }
+        if role == df_campaign::account_grant::AccountRole::Host {
+            auto_open_host_pool_from_grant(state, &account_id, balance_micro_usd, "host_join");
         }
     }
     let host_authorized =
         is_host_grant_authorized(role, token_table_id, expected_table_id(state).as_deref());
-    if host_authorized && state.seats().host_seat().is_none() {
-        let _ = state.seats().claim_host(card.seat).await;
-    }
+    let claimed_host = if state.seats().host_seat().is_none()
+        && let Ok(HostTake::Claimed) = state.seats().claim_host(card.seat).await
+    {
+        let source = if host_authorized {
+            "host_grant"
+        } else {
+            "first_player"
+        };
+        state.record_line(format!(
+            "SEAT host claimed seat={} source={source}",
+            card.seat
+        ));
+        true
+    } else {
+        false
+    };
     let _ = state.seats().import_account_heroes(key).await;
     state.record_line(format!(
         "SEAT account_seated seat={} role={}",
         card.seat,
-        if host_authorized { "host" } else { "player" }
+        if host_authorized || claimed_host {
+            "host"
+        } else {
+            "player"
+        }
     ));
     crate::seat::lobby::show(state).await;
     table::withheld_gate(engine, seat, true).await?;

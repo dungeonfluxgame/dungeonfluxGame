@@ -41,6 +41,9 @@ fn a_pack_item_and_a_frames_image_and_sounds_are_read_through_their_fields() {
     let answer = json!({
         "pack": {"headshot": {"status": "ready", "picture": "head-7.png"},
                  "sheet": {"status": "pending"}},
+        "sets": [
+            {"mood": "calm", "frames": ["expr-hero-1-calm-1.png", "expr-hero-1-calm-2.png"]}
+        ],
         "scene": {
             "phone_image": {"set": {"media": "letter.png", "caption": "a.png"}},
             "music": {"set": {"media": "rain.ogg", "target": "both"}},
@@ -49,7 +52,14 @@ fn a_pack_item_and_a_frames_image_and_sounds_are_read_through_their_fields() {
     });
     assert_eq!(
         named(&answer),
-        ["door.wav", "head-7.png", "letter.png", "rain.ogg"]
+        [
+            "door.wav",
+            "expr-hero-1-calm-1.png",
+            "expr-hero-1-calm-2.png",
+            "head-7.png",
+            "letter.png",
+            "rain.ogg"
+        ]
     );
 }
 

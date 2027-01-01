@@ -49,6 +49,12 @@ pub const DEV_TOGGLES: &str = "/dev/playground/toggles";
 pub const DEV_TOGGLES_SET: &str = "/dev/playground/toggles/set";
 /// Reloads roleplay Lua scripts on the dev host (POST `{}`).
 pub const DEV_LUA_RELOAD: &str = "/dev/roleplay/lua/reload";
+/// Available 3D battle levels served by `df-battle` via `/battle` proxy (GET).
+pub const BATTLE_LEVELS: &str = "/battle/levels.json";
+/// Configures the live 3D battle view via roleplay Lua orchestration (POST).
+pub const DEV_BATTLE_VIEW: &str = "/dev/roleplay/lua/battle-view";
+/// Switches the active `df-battle` map/preset at runtime via the dev proxy (POST).
+pub const DEV_BATTLE_CONFIG: &str = "/dev/battle/config";
 /// Whether speech to text is set up on the host (GET).
 pub const SPEECH_STATUS: &str = "/dev/speech/status";
 /// Turns a recording into text (POST raw 16 kHz mono signed 16-bit little-endian PCM).

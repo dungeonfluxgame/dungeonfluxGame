@@ -436,12 +436,23 @@ fn real_assets_roleplay_scripts_load_and_run_all_five_entrypoints() {
             active_speaker: Some("Brom".to_owned()),
             departed_npcs: vec!["Courier".to_owned()],
             is_continuing_beat: true,
+            is_storyteller_clarification: false,
         })
         .expect("eval_prompt_policy");
     assert!(prompt_policy.storyteller_addendum.contains("V-WRITE01"));
     assert!(prompt_policy.storyteller_addendum.contains("Courier"));
+    assert!(
+        prompt_policy
+            .storyteller_addendum
+            .contains("High-agency suggested action cards")
+    );
     assert!(prompt_policy.npc_dialogue_addendum.contains("V-SCRIPT02"));
     assert!(prompt_policy.npc_dialogue_addendum.contains("V-DM03"));
+    assert!(
+        prompt_policy
+            .npc_dialogue_addendum
+            .contains("High-agency suggested replies")
+    );
     assert!(!prompt_policy.scene_plate_direction.is_empty());
     assert!(
         prompt_policy
@@ -458,7 +469,7 @@ fn real_assets_roleplay_scripts_load_and_run_all_five_entrypoints() {
     let calm_turn = engine
         .eval_turn_policy(&TurnPolicyInput::default())
         .expect("eval_turn_policy default");
-    assert_eq!(calm_turn.max_exchange_beats, 3);
+    assert_eq!(calm_turn.max_exchange_beats, 1);
     assert!(calm_turn.pre_unlock_exchange_beats);
     assert_eq!(calm_turn.post_roll_settle_delay_ms, 1200);
     assert!(calm_turn.allow_suppress_dm_narration);
@@ -466,6 +477,63 @@ fn real_assets_roleplay_scripts_load_and_run_all_five_entrypoints() {
     assert_eq!(calm_turn.card_history_window, 15);
     assert_eq!(calm_turn.turn_watchdog_timeout_secs, 120);
     assert!(calm_turn.roll_needs_intent_template.contains("{check}"));
+
+    // BL-27: Clarifying / world-knowledge questions route directly to Storyteller/DM.
+    let skiff_route = engine
+        .decide_dialogue_routing(&df_roleplay_script::DialogueRoutingInput {
+            is_admin_override: false,
+            action_kind: "answer".to_owned(),
+            target_npc: Some("Orrin Pike".to_owned()),
+            target_is_present: true,
+            present_npc_count: 2,
+            pacing_directive: "normal".to_owned(),
+            action_text: "what is a skiff?".to_owned(),
+        })
+        .expect("decide_dialogue_routing skiff clarification");
+    assert_eq!(skiff_route.mode, "storyteller_clarification");
+    assert!(skiff_route.is_storyteller_clarification);
+    assert!(!skiff_route.use_direct_fast_path);
+    assert_eq!(skiff_route.max_exchange_beats, 0);
+
+    let npc_direct_route = engine
+        .decide_dialogue_routing(&df_roleplay_script::DialogueRoutingInput {
+            is_admin_override: false,
+            action_kind: "answer".to_owned(),
+            target_npc: Some("Orrin Pike".to_owned()),
+            target_is_present: true,
+            present_npc_count: 2,
+            pacing_directive: "normal".to_owned(),
+            action_text: "what do you know about the skiff?".to_owned(),
+        })
+        .expect("decide_dialogue_routing direct npc");
+    assert_eq!(npc_direct_route.mode, "direct_npc_fast_path");
+    assert!(!npc_direct_route.is_storyteller_clarification);
+    assert!(npc_direct_route.use_direct_fast_path);
+
+    // BL-33: Dynamic world-clock time dilation (heavy interaction = 30m/hr, high pace = 15m/hr).
+    let heavy_clock = engine
+        .eval_world_clock_policy(&df_roleplay_script::WorldClockPolicyInput {
+            hour: 9,
+            minute: 0,
+            period: "morning".to_owned(),
+            weather: "clear".to_owned(),
+            role: None,
+            pace_mode: Some("heavy_interaction".to_owned()),
+        })
+        .expect("eval_world_clock_policy heavy_interaction");
+    assert!((heavy_clock.game_minutes_per_real_minute - 2.0).abs() < 1e-6);
+
+    let high_pace_clock = engine
+        .eval_world_clock_policy(&df_roleplay_script::WorldClockPolicyInput {
+            hour: 9,
+            minute: 0,
+            period: "morning".to_owned(),
+            weather: "clear".to_owned(),
+            role: None,
+            pace_mode: Some("high_pace".to_owned()),
+        })
+        .expect("eval_world_clock_policy high_pace");
+    assert!((high_pace_clock.game_minutes_per_real_minute - 4.0).abs() < 1e-6);
 
     let danger_turn = engine
         .eval_turn_policy(&TurnPolicyInput {

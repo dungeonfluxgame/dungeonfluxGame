@@ -117,9 +117,12 @@ pub fn anchored(document: &Document, scene: &TvScene) -> Result<Option<Element>,
     let root = element(document, "div", "tv-anchors")?;
     let mut any = false;
     let fit = PlateFit::of_picture(layout.picture());
-    // The speakers' outlines come first, so every bubble is over them.
+    // The speakers' outlines come first, so every bubble is over them. Staged storybook cutout
+    // figures (`sb_*`) trace their own live transparent PNG silhouette directly via CSS filter on
+    // `.figure[data-id^="sb_"][data-cue-speaking="true"] .figure-portrait`, avoiding aspect-ratio
+    // or pose-swap drift against full-stage SAM masks (`BL-24`).
     for (character, mask) in speaker_masks(&card.bubbles, Some(layout)) {
-        if !valid_mask_data_uri(mask) {
+        if character.starts_with("sb_") || !valid_mask_data_uri(mask) {
             continue;
         }
         append(&root, &outline_element(document, character, mask, fit)?)?;

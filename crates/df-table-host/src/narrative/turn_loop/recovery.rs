@@ -121,13 +121,19 @@ async fn ensure_turn_lock_released(
             ),
             cards: vec![
                 SuggestedLine {
-                    label: "Press forward".to_owned(),
-                    line: "I take stock of the situation and press forward.".to_owned(),
+                    label: "Force the moment".to_owned(),
+                    line: format!(
+                        "I seize the initiative in {} and push straight into the thick of it.",
+                        state.current_location
+                    ),
                     thing: None,
                 },
                 SuggestedLine {
-                    label: "Look around".to_owned(),
-                    line: "I scan the room and everyone in it for our next move.".to_owned(),
+                    label: "Switch your angle".to_owned(),
+                    line: format!(
+                        "I shift position in {} to test a different exit, witness, or hidden detail.",
+                        state.current_location
+                    ),
                     thing: None,
                 },
             ],
@@ -295,7 +301,10 @@ pub(super) async fn recover_from_turn_failure(
     failure: TurnFailure,
 ) {
     let (reason, notice) = match failure {
-        TurnFailure::InsufficientPool => ("insufficient_pool", INSUFFICIENT_POOL_NOTICE),
+        TurnFailure::InsufficientPool => {
+            crate::narrative::story_spine::set_pool_empty_badge(app, true);
+            ("insufficient_pool", INSUFFICIENT_POOL_NOTICE)
+        }
         TurnFailure::Service(key) => (key, TRANSIENT_PAUSE_NOTICE),
     };
     set_world_updating_badge(app, false, None);
@@ -329,13 +338,16 @@ pub(super) async fn recover_from_turn_failure(
                 ),
                 cards: vec![
                     SuggestedLine {
-                        label: "Try again".to_owned(),
-                        line: "I steady my breath and try my action again.".to_owned(),
+                        label: "Retry your move".to_owned(),
+                        line: "I steady my breath and commit to my move again.".to_owned(),
                         thing: None,
                     },
                     SuggestedLine {
-                        label: "Look around".to_owned(),
-                        line: "I pause and survey the area around me.".to_owned(),
+                        label: "Try a bold angle".to_owned(),
+                        line: format!(
+                            "I pivot sharply and test a bolder approach in {}.",
+                            state.current_location
+                        ),
                         thing: None,
                     },
                 ],
@@ -367,8 +379,11 @@ pub(super) async fn handle_seat_left(app: &Arc<AppState>, state: &DmLoopState, s
                         state.current_location
                     ),
                     cards: vec![SuggestedLine {
-                        label: "Carry on".to_owned(),
-                        line: "We regroup and continue forward.".to_owned(),
+                        label: "Push the scene".to_owned(),
+                        line: format!(
+                            "We tighten up and drive the action forward in {}.",
+                            state.current_location
+                        ),
                         thing: None,
                     }],
                     note: None,

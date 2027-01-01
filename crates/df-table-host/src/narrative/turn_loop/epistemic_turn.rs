@@ -24,7 +24,9 @@ use super::facts::PartyHeroSnapshot;
 use super::prompts::DEFAULT_SPEAKER;
 use super::schema::{NpcSpeech, StorytellerTurn};
 use super::speech_timing::{cue_change, cue_change_with_name, observer_safe_private_speech};
-use super::v2_bridge::{commit_npc_emotion_shift, commit_v2_turn_effects_inner};
+use super::v2_bridge::{
+    commit_npc_emotion_shift, commit_v2_turn_effects_inner, infer_npc_emotion_shift_from_delivery,
+};
 
 pub(super) struct EpistemicTurnContext<'a> {
     pub(super) party: &'a [PartyHeroSnapshot],
@@ -39,6 +41,7 @@ pub(super) struct EpistemicTurnContext<'a> {
     pub(super) updated_spine: &'a StorySpineState,
     pub(super) actual_delta_mins: u16,
     pub(super) is_admin_override: bool,
+    pub(super) is_clarification: bool,
     pub(super) has_narration: bool,
     pub(super) plate_slot: &'a Arc<PlateSlot>,
     pub(super) speculative_npc_reply: Vec<(String, NpcDialogueReply)>,
@@ -70,6 +73,7 @@ pub(super) async fn resolve_confirmed_npc_pass2_and_beats(
         updated_spine,
         actual_delta_mins,
         is_admin_override,
+        is_clarification,
         has_narration,
         plate_slot,
         speculative_npc_reply,
@@ -235,18 +239,29 @@ pub(super) async fn resolve_confirmed_npc_pass2_and_beats(
     let turn_u32 = u32::try_from(state.turn_number).unwrap_or(u32::MAX);
 
     let npc_emotional_state = effective_npc_speech.as_ref().and_then(|npc| {
+        let inferred = npc.emotion_shift.is_none().then(|| {
+            infer_npc_emotion_shift_from_delivery(
+                npc.delivery,
+                npc.spoken_performance.as_deref(),
+                Some(turn.music_mood),
+            )
+        });
+        let effective_shift = npc
+            .emotion_shift
+            .as_ref()
+            .or_else(|| inferred.as_ref().and_then(Option::as_ref));
         commit_npc_emotion_shift(
             app,
             &npc.speaker,
             actor_name,
             Some(action_seat),
             active_place_id,
-            npc.emotion_shift.as_ref(),
+            effective_shift,
             turn_u32,
         )
     });
 
-    if !is_admin_override {
+    if !is_admin_override && !is_clarification {
         record_witnessed_beat(
             &mut state.witnessed_beats,
             active_place_id,
@@ -267,7 +282,7 @@ pub(super) async fn resolve_confirmed_npc_pass2_and_beats(
                 canonical_beat_ids.push(cid);
             }
         }
-        if !is_admin_override {
+        if !is_admin_override && !is_clarification {
             let actor_id = format!("hero:seat_{action_seat}");
             record_v2_witnessed_beat(
                 v2,

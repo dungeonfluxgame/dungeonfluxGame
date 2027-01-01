@@ -61,6 +61,12 @@ impl NarrativeDirector {
         self.lock().world_clock_phase = WorldClockPhase::Idle;
     }
 
+    /// Updates the dynamic world-clock time-dilation mode (`"heavy_interaction"` = 30m/hr,
+    /// `"high_pace"` = 15m/hr) consumed by `clock_policy.lua` (`BL-33`).
+    pub(crate) fn set_clock_pace_mode(&self, mode: &str) {
+        self.lock().clock_pace_mode = Some(mode.to_owned());
+    }
+
     /// Returns the current [`WorldClockPhase`] of the world clock state machine.
     #[must_use]
     pub(crate) fn world_clock_phase(&self) -> WorldClockPhase {
@@ -88,6 +94,7 @@ impl NarrativeDirector {
                 period: clock.period.key().to_owned(),
                 weather: clock.weather.clone(),
                 role: None,
+                pace_mode: inner.clock_pace_mode.clone(),
             }
         };
 
@@ -145,9 +152,15 @@ impl NarrativeDirector {
                 let (advanced, period_changed) = app.narrative().tick_world_clock_realtime();
                 if advanced > 0 {
                     let clock = app.narrative().spine_snapshot().world_clock;
+                    let pace_mode = app
+                        .narrative()
+                        .lock()
+                        .clock_pace_mode
+                        .clone()
+                        .unwrap_or_else(|| "normal".to_owned());
                     story_spine::set_world_clock_badge(&app, Some(&clock));
                     app.record_line(format!(
-                        "NARRATIVE world_clock_tick day={} time={} period={}",
+                        "NARRATIVE world_clock_tick day={} time={} period={} pace={pace_mode}",
                         clock.day.max(1),
                         clock.clock_display(),
                         clock.period.key(),

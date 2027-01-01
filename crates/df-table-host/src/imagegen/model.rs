@@ -119,20 +119,20 @@ impl Purpose {
     pub fn direction(self) -> &'static str {
         match self {
             Self::Plate => concat!(
-                "Intended use: a finished scene plate for a tabletop role-playing game shown on a ",
-                "television, one wide picture of the place."
+                "Intended use: a photorealistic 35mm live-action dark-fantasy cinema still shown ",
+                "widescreen on a television, one wide photographic frame of the practical set."
             ),
             Self::Background => concat!(
-                "Intended use: a full-bleed background picture behind a game interface; ",
-                "environment only, with a calm area in the middle for panels."
+                "Intended use: a full-bleed photorealistic 35mm live-action location photograph ",
+                "behind an interface; environment only, with a calm area in the middle."
             ),
             Self::Portrait => concat!(
-                "Intended use: a character portrait, one figure from the chest up, centred, in a ",
-                "plain setting."
+                "Intended use: a photorealistic 35mm live-action film still character portrait, ",
+                "one real person from the chest up, centred, in naturalistic lighting."
             ),
             Self::Figure => concat!(
-                "Intended use: a character reference picture for a tabletop role-playing game, ",
-                "the whole body from head to feet on a plain studio ground."
+                "Intended use: a photorealistic 35mm live-action dark-fantasy wardrobe casting ",
+                "photograph, the whole real person from head to feet on a plain studio backdrop."
             ),
         }
     }

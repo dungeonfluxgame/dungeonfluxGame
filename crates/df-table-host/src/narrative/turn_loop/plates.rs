@@ -181,6 +181,19 @@ pub(super) async fn trigger_turn_plate_render(
             active_place_id
         };
         let cache_key = background_plate_cache_key(location_key, None, Some(&lighting_band));
+        let continuity_base = if location_changed {
+            None
+        } else {
+            choose_continuity_base(
+                app,
+                plate_slot,
+                active_place_id,
+                &state.current_location,
+                cached_plate,
+                false,
+                ContinuityMode::PreferAnchor,
+            )
+        };
         let lua_plate_direction = resolve_lua_scene_plate_direction(
             app,
             location_key,
@@ -188,19 +201,29 @@ pub(super) async fn trigger_turn_plate_render(
             Some(&world_clock),
             false,
         );
-        let prompt = build_composition_background_prompt_with_direction(
+        // Lock Composition background plates to a stable eye-level establishing tripod shot so
+        // staged foreground character cutouts stay spatially planted across turns (`BL-38`).
+        let mut prompt = build_composition_background_prompt_with_direction(
             BackgroundPlatePromptInput {
                 location: &state.current_location,
                 atmosphere: &visual_detail,
                 blueprint: room_blueprint,
                 room_state,
-                camera_shot: turn.camera_shot,
+                camera_shot: CameraShot::EstablishingWide,
                 world_clock: Some(&world_clock),
                 pov_id: None,
                 style_anchor: None,
             },
             lua_plate_direction.as_deref(),
         );
+        if continuity_base.is_some() {
+            prompt = format!(
+                "LOCKED TRIPOD CAMERA CONTINUITY: Keep the exact same camera position, eye-level \
+                 perspective, horizon line, floor/ground plane, and architecture from the base \
+                 image; update ONLY the lighting, weather, or physical room state so foreground \
+                 characters remain firmly planted in place. {prompt}"
+            );
+        }
         spawn_scene_plate_render_for_strategy(
             Arc::clone(app),
             Arc::clone(plate_slot),
@@ -213,7 +236,7 @@ pub(super) async fn trigger_turn_plate_render(
                 prompt,
                 heroes: Vec::new(),
                 scene_npcs: Vec::new(),
-                continuity_base: None,
+                continuity_base,
             },
             transition_title,
             visual_strategy,
@@ -224,7 +247,7 @@ pub(super) async fn trigger_turn_plate_render(
             }),
         );
         state.turns_since_last_plate = 0;
-        state.last_camera_shot = Some(turn.camera_shot);
+        state.last_camera_shot = Some(CameraShot::EstablishingWide);
         return;
     }
 

@@ -8,21 +8,37 @@ use wasm_bindgen_futures::JsFuture;
 #[cfg(target_arch = "wasm32")]
 use web_sys::{Headers, RequestInit, Response};
 
-/// Extracts `/s/<session_id>` from `pathname` when it begins with a valid session segment
-/// (`16..=64` ASCII alphanumeric, `-`, or `_` characters); returns an empty string otherwise.
-fn session_prefix_from_pathname(pathname: &str) -> String {
-    let Some(rest) = pathname.strip_prefix("/s/") else {
-        return String::new();
-    };
+/// Extracts the session ID from `/s/<session_id>` when `pathname` begins with a valid session
+/// segment (`16..=64` ASCII alphanumeric, `-`, or `_` characters).
+fn session_id_from_pathname(pathname: &str) -> Option<&str> {
+    let rest = pathname.strip_prefix("/s/")?;
     let sid = rest.split('/').next().unwrap_or("");
     if (16..=64).contains(&sid.len())
         && sid
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     {
-        format!("/s/{sid}")
+        Some(sid)
     } else {
-        String::new()
+        None
+    }
+}
+
+/// Extracts `/s/<session_id>` from `pathname` when it begins with a valid session segment
+/// (`16..=64` ASCII alphanumeric, `-`, or `_` characters); returns an empty string otherwise.
+fn session_prefix_from_pathname(pathname: &str) -> String {
+    match session_id_from_pathname(pathname) {
+        Some(sid) => format!("/s/{sid}"),
+        None => String::new(),
+    }
+}
+
+/// Returns the `localStorage` key storing the active phone seat key for `pathname` (`BL-14`):
+/// `"df-phone-seat-key:<sid>"` under `/s/<sid>/...` and `"df-phone-seat-key"` only at root.
+pub(crate) fn seat_key_storage_name(pathname: &str) -> String {
+    match session_id_from_pathname(pathname) {
+        Some(sid) => format!("df-phone-seat-key:{sid}"),
+        None => "df-phone-seat-key".to_owned(),
     }
 }
 
@@ -74,8 +90,8 @@ pub(crate) fn is_retryable_status(status: u16) -> bool {
 pub enum FetchError {
     /// No answer came (no window, the host is down, the network failed).
     Unreachable,
-    /// The host answered with this HTTP status and no reply the page reads.
-    Status(u16),
+    /// The host answered with this HTTP status and optional server rejection message.
+    Status(u16, Option<String>),
     /// The answer is not the expected JSON.
     InvalidJson,
 }
@@ -86,7 +102,7 @@ impl FetchError {
     pub(crate) fn is_transient(&self) -> bool {
         match self {
             Self::Unreachable => true,
-            Self::Status(code) => is_retryable_status(*code),
+            Self::Status(code, _) => is_retryable_status(*code),
             Self::InvalidJson => false,
         }
     }
@@ -94,16 +110,28 @@ impl FetchError {
 
 #[cfg(target_arch = "wasm32")]
 fn attach_seat_key(headers: &Headers) {
-    // When embedded inside a seated phone on the same origin, forward the phone's seat key so the
-    // table host can enforce per-seat hero ownership during 1-6 player battles even when a browser
-    // restricts iframe cookies.
+    // Forward ONLY the current session's seat key (`df-phone-seat-key:<sid>` under `/s/<sid>`).
+    // Never fall back to unscoped `df-phone-seat-key` in a scoped session, or a stale root key
+    // overrides the valid session-scoped `df_seat_key` cookie (`BL-14`).
     if let Some(window) = web_sys::window()
+        && let Ok(pathname) = window.location().pathname()
         && let Ok(Some(storage)) = window.local_storage()
-        && let Ok(Some(seat_key)) = storage.get_item("df-phone-seat-key")
+        && let Ok(Some(seat_key)) = storage.get_item(&seat_key_storage_name(&pathname))
         && !seat_key.is_empty()
     {
         let _ = headers.set("x-df-seat-key", &seat_key);
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn extract_error_message(answer: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(answer).ok()?;
+    value
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|msg| !msg.is_empty())
+        .map(ToOwned::to_owned)
 }
 
 /// The JSON at `address`, read as `T`.
@@ -138,7 +166,7 @@ pub async fn post<B: Serialize, T: DeserializeOwned>(
     let (status, answer) = send(address, &init, false).await?;
     serde_json::from_slice(&answer).map_err(|_| match status {
         200 => FetchError::InvalidJson,
-        other => FetchError::Status(other),
+        other => FetchError::Status(other, extract_error_message(&answer)),
     })
 }
 
@@ -150,6 +178,11 @@ async fn send(
 ) -> Result<(u16, Vec<u8>), FetchError> {
     let address = scoped(address);
     let window = web_sys::window().ok_or(FetchError::Unreachable)?;
+    let _ = js_sys::Reflect::set(
+        init,
+        &JsValue::from_str("credentials"),
+        &JsValue::from_str("same-origin"),
+    );
     let request = window.fetch_with_str_and_init(&address, init);
     let answer = JsFuture::from(request)
         .await
@@ -157,7 +190,7 @@ async fn send(
     let response: Response = answer.dyn_into().map_err(|_| FetchError::Unreachable)?;
     let status = response.status();
     if require_ok && !response.ok() {
-        return Err(FetchError::Status(status));
+        return Err(FetchError::Status(status, None));
     }
     let buffer = response
         .array_buffer()
@@ -170,7 +203,16 @@ async fn send(
 
 #[cfg(test)]
 mod tests {
-    use super::{RETRY_DELAYS_MS, is_retryable_status, scope_with_pathname};
+    use super::{RETRY_DELAYS_MS, is_retryable_status, scope_with_pathname, seat_key_storage_name};
+
+    #[test]
+    fn seat_key_storage_name_is_session_scoped() {
+        assert_eq!(
+            seat_key_storage_name("/s/0b15b9746e77c77514a61c9c0194eb36/hand"),
+            "df-phone-seat-key:0b15b9746e77c77514a61c9c0194eb36"
+        );
+        assert_eq!(seat_key_storage_name("/hand"), "df-phone-seat-key");
+    }
 
     #[test]
     fn retryable_status_codes_cover_mobile_dropouts_and_rolling_deploys_only() {

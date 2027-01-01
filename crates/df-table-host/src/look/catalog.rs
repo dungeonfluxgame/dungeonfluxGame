@@ -33,6 +33,64 @@ const STUDIO_FILE: &str = "studio.json";
 #[cfg(test)]
 const BUILT_IN_STUDIO: &str = include_str!("../../../../assets/playground/look/studio.json");
 
+/// Grounded photorealistic live-action dark-fantasy cinema art-direction suffix appended to
+/// Look Studio portrait, edit, sheet, headshot, and ready prompts so hero artwork matches
+/// 35mm live-action scene backdrops rather than painterly digital illustration.
+pub(in crate::look) const LOOK_PHOTOREALISM_DIRECTION: &str = concat!(
+    " Visual style: unretouched photorealistic live-action dark-fantasy cinema costume ",
+    "photograph shot on a 35mm cinema lens with natural film grain, realistic skin pores ",
+    "and facial texture, authentic weathered leather, coarse wool, rough linen, and matte worn ",
+    "metalwork, practical wardrobe design, and naturalistic moody studio lighting. ",
+    "Strictly NOT an oil painting, visible brushstrokes, heavy ink outlines, digital painting, ",
+    "digital-painting gloss, storybook illustration, concept art, comic, anime, cartoon, or ",
+    "3D CGI render. Strictly PG-13 with no explicit content."
+);
+
+/// Negative-prompt style terms attached to every Look Studio image request so models never
+/// drift into painterly illustration or digital-art gloss.
+pub(in crate::look) const LOOK_STYLE_AVOID_TERMS: [&str; 15] = [
+    "oil painting",
+    "painterly",
+    "brushstrokes",
+    "brushwork",
+    "illustration",
+    "storybook illustration",
+    "digital painting",
+    "digital art",
+    "digital-painting gloss",
+    "heavy ink outlines",
+    "concept art",
+    "comic",
+    "anime",
+    "cartoon",
+    "3D CGI render",
+];
+
+/// Appends [`LOOK_PHOTOREALISM_DIRECTION`] to `prompt` unless already present.
+pub(in crate::look) fn with_look_photorealism(prompt: String) -> String {
+    if prompt.contains("35mm cinema lens") {
+        prompt
+    } else {
+        format!("{prompt}{LOOK_PHOTOREALISM_DIRECTION}")
+    }
+}
+
+/// Combines trait-specific `avoid` terms with [`LOOK_STYLE_AVOID_TERMS`] without duplicates.
+pub(in crate::look) fn merge_look_style_avoid(base: &[String]) -> Vec<String> {
+    let mut merged = Vec::with_capacity(base.len() + LOOK_STYLE_AVOID_TERMS.len());
+    for term in base {
+        if !merged.iter().any(|existing| existing == term) {
+            merged.push(term.clone());
+        }
+    }
+    for term in LOOK_STYLE_AVOID_TERMS {
+        if !merged.iter().any(|existing| existing == term) {
+            merged.push(term.to_owned());
+        }
+    }
+    merged
+}
+
 /// The words of one frame's base figure.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -547,7 +605,10 @@ impl Studio {
             .ok_or_else(|| LookError::UnknownClass {
                 class: class.to_owned(),
             })?;
-        Ok(fill(&self.prompts.ready, &[("pose", &found.ready_pose)]))
+        Ok(with_look_photorealism(fill(
+            &self.prompts.ready,
+            &[("pose", &found.ready_pose)],
+        )))
     }
 
     /// Whether `species` and `class` are ones a hero may be started as: both in the SRD roster
@@ -987,7 +1048,7 @@ impl Studio {
 
     /// The prompt of a version rendered from the base pose with the whole description.
     pub(crate) fn first_prompt(&self, description: &str) -> String {
-        fill(&self.prompts.first, &[("description", description)])
+        with_look_photorealism(fill(&self.prompts.first, &[("description", description)]))
     }
 
     /// Size-proportion guidance appended when a non-medium species reuses the medium mannequin
@@ -1028,7 +1089,10 @@ impl Studio {
 
     /// The prompt of a version that edits the kept one: only what changed.
     pub(crate) fn edit_prompt(&self, changes: &[String]) -> String {
-        fill(&self.prompts.edit, &[("changes", &changes.join("; "))])
+        with_look_photorealism(fill(
+            &self.prompts.edit,
+            &[("changes", &changes.join("; "))],
+        ))
     }
 }
 

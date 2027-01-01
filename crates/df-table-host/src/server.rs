@@ -233,6 +233,19 @@ pub(crate) async fn player_display_auth(
         )
             .into_response();
     }
+    if let Some(claims) = state.verified_display_grant(&headers)
+        && let (Some(host_account_id), Some(balance_micro_usd)) = (
+            claims.host_account_id.as_deref(),
+            claims.host_account_balance_micro_usd,
+        )
+    {
+        crate::seat::routes::auto_open_host_pool_from_grant(
+            &state,
+            host_account_id,
+            balance_micro_usd,
+            "tv_auth",
+        );
+    }
     let mut response = (
         StatusCode::OK,
         axum::Json(serde_json::json!({ "ok": true })),

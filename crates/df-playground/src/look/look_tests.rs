@@ -131,8 +131,8 @@ mod studio_page {
             page.screen()
                 .buttons
                 .into_iter()
-                .find(|button| button.label == "Save look")
-                .expect("the studio bar has Save look")
+                .find(|button| button.label == "Use This Look")
+                .expect("the studio bar has Use This Look")
         };
         // With a picture possible, Save look waits for a kept picture and says so.
         assert!(lock(&none).action.is_none());
@@ -156,8 +156,8 @@ mod studio_page {
             page.screen()
                 .buttons
                 .into_iter()
-                .find(|button| button.label == "Generate")
-                .expect("the studio has Generate")
+                .find(|button| button.label == "Generate Portrait")
+                .expect("the studio has Generate Portrait")
         };
         assert!(see(&none).action.is_some());
         assert!(see(&none).reason.is_none());
@@ -250,9 +250,9 @@ mod studio_page {
                         fit: Some(HeroModelFit::FellBack)
                     }
             );
-            assert_eq!(line.contains("standee in battle"), is_standee, "{stage:?}");
+            assert_eq!(line.contains("standee"), is_standee, "{stage:?}");
             if stage == HeroModelStage::FittingRig {
-                assert_eq!(line, "Fitting your hero's skeleton...");
+                assert_eq!(line, "Preparing your hero for battle…");
             }
         }
         for fit in HeroModelFit::ALL {
@@ -299,11 +299,11 @@ mod studio_page {
             assert_eq!(
                 buttons,
                 vec![(
-                    "Retry 3D Figure".to_owned(),
+                    "Retry Hero Model".to_owned(),
                     true,
                     Some(LookTap::RetryModel3d.action()),
                 )],
-                "{stage:?} should offer Retry 3D Figure"
+                "{stage:?} should offer Retry Hero Model"
             );
 
             // While a request is in flight, the retry button is disabled.
@@ -311,7 +311,7 @@ mod studio_page {
             let disabled = block_buttons(&locked);
             assert_eq!(
                 disabled,
-                vec![("Retry 3D Figure".to_owned(), false, None)],
+                vec![("Retry Hero Model".to_owned(), false, None)],
                 "{stage:?} disables retry while sending"
             );
         }
@@ -374,7 +374,7 @@ mod studio_page {
             assert_eq!(
                 buttons,
                 vec![(
-                    "Preview 3D Figure".to_owned(),
+                    "Preview Hero".to_owned(),
                     true,
                     Some(expected_action.clone()),
                 )],
@@ -613,11 +613,9 @@ mod studio_page {
         assert_eq!(initial_fields.len(), 1);
         assert_eq!(initial_fields[0].0, "Describe your hero's look");
         assert_eq!(initial_fields[0].1, Some(REFINE_PROMPT_FIELD_ID));
-        assert!(
-            initial_fields[0]
-                .2
-                .is_some_and(|msg| msg.contains("See my hero") && msg.contains("Auto-fill traits"))
-        );
+        assert!(initial_fields[0].2.is_some_and(
+            |msg| msg.contains("Generate Portrait") && msg.contains("Auto-fill traits")
+        ));
         assert!(initial_screen.blocks.iter().any(|block| match block {
             Block::Buttons { buttons } => buttons.iter().any(|btn| {
                 btn.label == "Auto-fill traits" && btn.action == Some(LookTap::ReadDetails.action())
@@ -645,7 +643,7 @@ mod studio_page {
         assert!(
             refine_fields[0]
                 .2
-                .is_some_and(|msg| msg.contains("Preview"))
+                .is_some_and(|msg| msg.contains("Refine Look"))
         );
         assert!(refine_screen.blocks.iter().any(|block| matches!(
             block,
@@ -713,8 +711,8 @@ mod studio_page {
         let collapsed = editing.screen();
         assert!(!collapsed.drawer_open);
         assert_eq!(collapsed.buttons.len(), 2);
-        assert_eq!(collapsed.buttons[0].label, "Generate");
-        assert_eq!(collapsed.buttons[1].label, "Save look");
+        assert_eq!(collapsed.buttons[0].label, "Generate Portrait");
+        assert_eq!(collapsed.buttons[1].label, "Use This Look");
         let drawer_labels: Vec<&str> = collapsed
             .drawer_buttons
             .iter()
@@ -736,8 +734,8 @@ mod studio_page {
         let mut kept = page(Some(1), vec![version(1, VersionState::Ready)]);
         assert!(!kept.screen().drawer_open);
         assert_eq!(kept.screen().buttons.len(), 2);
-        assert_eq!(kept.screen().buttons[0].label, "Preview");
-        assert_eq!(kept.screen().buttons[1].label, "Save look");
+        assert_eq!(kept.screen().buttons[0].label, "Use This Look");
+        assert_eq!(kept.screen().buttons[1].label, "Refine Look");
         assert!(kept.apply_local(&LookTap::ToggleActions));
         assert!(kept.screen().drawer_open);
         // Opening a picture full screen also collapses the drawer.
@@ -753,7 +751,10 @@ mod studio_page {
             .iter()
             .map(|btn| btn.label.as_str())
             .collect();
-        assert_eq!(bar_labels, vec!["Edit this image", "Try again", "Lock in"]);
+        assert_eq!(
+            bar_labels,
+            vec!["Use This Look", "Refine Look", "Try Again"]
+        );
         assert!(review.drawer_buttons.is_empty());
 
         // Preview review (refining kept portrait): Keep it + Keep the old one in compact row.
@@ -770,7 +771,7 @@ mod studio_page {
             .iter()
             .map(|btn| btn.label.as_str())
             .collect();
-        assert_eq!(compare_labels, vec!["Keep it", "Keep the old one"]);
+        assert_eq!(compare_labels, vec!["Use New Look", "Keep Previous"]);
         assert!(!compare_screen.drawer_open);
     }
 
@@ -814,22 +815,22 @@ mod studio_page {
             summary,
             vec![
                 (
-                    "Edit this image",
+                    "Use This Look",
                     ButtonKind::Primary,
+                    true,
+                    Some("look:keep-lock:1"),
+                ),
+                (
+                    "Refine Look",
+                    ButtonKind::Secondary,
                     true,
                     Some("look:keep:1"),
                 ),
                 (
-                    "Try again",
+                    "Try Again",
                     ButtonKind::Secondary,
                     true,
                     Some("look:keep-old:1"),
-                ),
-                (
-                    "Lock in",
-                    ButtonKind::Secondary,
-                    true,
-                    Some("look:keep-lock:1"),
                 ),
             ]
         );
@@ -846,9 +847,9 @@ mod studio_page {
         assert_eq!(
             viewer_labels,
             vec![
-                ("Edit this image", Some("look:keep:1")),
-                ("Try again", Some("look:keep-old:1")),
-                ("Lock in", Some("look:keep-lock:1")),
+                ("Use This Look", Some("look:keep-lock:1")),
+                ("Refine Look", Some("look:keep:1")),
+                ("Try Again", Some("look:keep-old:1")),
             ]
         );
 
@@ -973,10 +974,7 @@ mod studio_page {
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            clean_paragraphs,
-            vec!["Making your hero's 3D figure for battle..."]
-        );
+        assert_eq!(clean_paragraphs, vec!["Preparing your hero for battle…"]);
         assert!(find_heading(&clean.blocks).is_none());
         assert!(
             !clean
@@ -1001,11 +999,8 @@ mod studio_page {
         assert_eq!(
             find_heading(&zero_ready.blocks),
             Some((
-                "Expressions & Talking Pack: 0/14 sets ready (Tier 1 core + talking)".to_owned(),
-                Some(
-                    "Renders in the background — you can skip ahead anytime while this finishes."
-                        .to_owned()
-                ),
+                "Hero expressions (0/14)".to_owned(),
+                Some("More poses arriving in the background.".to_owned()),
             ))
         );
         let zero_items = find_strip(&zero_ready.blocks);
@@ -1038,11 +1033,8 @@ mod studio_page {
         assert_eq!(
             find_heading(&in_progress.blocks),
             Some((
-                "Expressions & Talking Pack: 2/14 sets ready (Tier 1 core + talking)".to_owned(),
-                Some(
-                    "Renders in the background — you can skip ahead anytime while this finishes."
-                        .to_owned()
-                ),
+                "Hero expressions (2/14)".to_owned(),
+                Some("More poses arriving in the background.".to_owned()),
             ))
         );
         let strip_items = find_strip(&in_progress.blocks);
@@ -1100,8 +1092,8 @@ mod studio_page {
         assert_eq!(
             find_heading(&done_screen.blocks),
             Some((
-                "Expressions & Talking Pack ready (14/14 sets — 42 full-body poses)".to_owned(),
-                Some("Tap any pose to inspect full screen.".to_owned()),
+                "Hero expressions ready (14/14)".to_owned(),
+                Some("Tap any pose to view.".to_owned()),
             ))
         );
         let done_items = find_strip(&done_screen.blocks);
@@ -1110,6 +1102,73 @@ mod studio_page {
             done_items
                 .iter()
                 .all(|(_, pic, act, sel)| pic.is_some() && act.is_some() && !sel)
+        );
+    }
+
+    #[test]
+    fn prompt_state_survives_pending_hide_redraws_and_drives_prompt_only_generation_and_refine() {
+        use crate::look::studio::{LookPendingAction, REFINE_PROMPT_FIELD_ID};
+
+        let field_value_of = |page: &LookPage| -> Option<String> {
+            page.screen()
+                .blocks
+                .into_iter()
+                .find_map(|block| match block {
+                    Block::Field { id, value, .. }
+                        if id.as_deref() == Some(REFINE_PROMPT_FIELD_ID) =>
+                    {
+                        Some(value)
+                    }
+                    _ => None,
+                })
+        };
+
+        // 1. Initial prompt-only generation: stored prompt renders into the field, survives an
+        //    optimistic pending_action hide (BL-17), and still populates refine_ask(None, None).
+        let mut initial = page(None, Vec::new());
+        initial.prompt = "braided silver hair, weathered green cloak, warm smile".to_owned();
+        assert_eq!(
+            field_value_of(&initial).as_deref(),
+            Some("braided silver hair, weathered green cloak, warm smile")
+        );
+
+        // Entering optimistic generation hides the textarea, but stored prompt is NOT lost.
+        initial.sending = true;
+        initial.pending_action = Some(LookPendingAction::GeneratingPortrait);
+        assert_eq!(field_value_of(&initial), None);
+        let ask_while_hidden = initial.refine_ask(None, None);
+        assert_eq!(ask_while_hidden.kept, None);
+        assert_eq!(
+            ask_while_hidden.prompt.as_deref(),
+            Some("braided silver hair, weathered green cloak, warm smile")
+        );
+
+        // If the request fails and pending_action clears, the field reappears with the prompt intact.
+        initial.sending = false;
+        initial.pending_action = None;
+        assert_eq!(
+            field_value_of(&initial).as_deref(),
+            Some("braided silver hair, weathered green cloak, warm smile")
+        );
+
+        // An explicit empty live DOM value (`Some("")`) still overrides stored text cleanly.
+        assert_eq!(initial.refine_ask(Some(""), None).prompt, None);
+
+        // 2. Prompt-only iterative refinement against a kept portrait (zero trait changes).
+        let mut kept = page(Some(1), vec![version(1, VersionState::Ready)]);
+        kept.prompt = "give them a braided beard and lantern".to_owned();
+        assert_eq!(
+            field_value_of(&kept).as_deref(),
+            Some("give them a braided beard and lantern")
+        );
+        kept.sending = true;
+        kept.pending_action = Some(LookPendingAction::RefiningPortrait);
+        assert_eq!(field_value_of(&kept), None);
+        let refine_ask = kept.refine_ask(None, None);
+        assert_eq!(refine_ask.kept, Some(1));
+        assert_eq!(
+            refine_ask.prompt.as_deref(),
+            Some("give them a braided beard and lantern")
         );
     }
 }

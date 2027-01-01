@@ -3425,12 +3425,21 @@ async fn suggested_actions_populate_asking_and_persist_in_checkpoint_across_rest
     assert_eq!(ask.cards[0].label, "Check the broken tag");
     assert_eq!(ask.cards[2].label, "Report to Guild Clerk");
 
-    // Empty suggested_actions falls back cleanly to 3 default cards.
+    // Empty suggested_actions falls back cleanly to 3 scene-grounded non-generic cards.
     let mut fallback_turn = parsed.clone();
     fallback_turn.suggested_actions.clear();
     let fallback_ask = asking_from_turn(&fallback_turn, None);
     assert_eq!(fallback_ask.cards.len(), 3);
-    assert_eq!(fallback_ask.cards[0].label, "Take a closer look");
+    assert_eq!(fallback_ask.cards[0].label, "Test the scene");
+    assert!(fallback_ask.cards[0].line.contains("Market Lane"));
+    for card in &fallback_ask.cards {
+        assert!(
+            card.label.split_whitespace().count() <= df_playground::limits::MAXIMUM_LABEL_WORDS,
+            "fallback label '{}' exceeds {} words",
+            card.label,
+            df_playground::limits::MAXIMUM_LABEL_WORDS
+        );
+    }
 
     // End-to-end persistence into live-state.json and restart restoration.
     let (_dir, app) = build_test_app();
@@ -7799,4 +7808,146 @@ async fn env_var_max_exchange_beats_above_three_and_stall_turns_world_move_on_ze
         reset_stall, 0,
         "turns_since_progress must reset to 0 after firing the stalled world move"
     );
+}
+
+#[test]
+fn player_suggestions_enforce_high_agency_variety_label_bounds_and_pass1_history() {
+    use df_playground::limits::{MAXIMUM_LABEL_WORDS, MAXIMUM_SUGGESTED_CHOICES};
+
+    // 1. Both Pass-1 and Pass-2 system prompts require 3-4 high-agency, varied cards and ban filler.
+    assert!(STORYTELLER_TURN_INSTRUCTION.contains("3 to 4"));
+    assert!(STORYTELLER_TURN_INSTRUCTION.contains("2 to 4 word"));
+    assert!(STORYTELLER_TURN_INSTRUCTION.contains("Look around"));
+    assert!(STORYTELLER_TURN_INSTRUCTION.contains("previous_suggested_labels"));
+    assert!(NPC_DIALOGUE_INSTRUCTION.contains("3 to 4"));
+    assert!(NPC_DIALOGUE_INSTRUCTION.contains("2 to 4 word"));
+    assert!(NPC_DIALOGUE_INSTRUCTION.contains("Look around"));
+
+    // 2. Parser & asking_from_turn preserve up to MAXIMUM_SUGGESTED_CHOICES (4) distinct cards.
+    let raw_four = json!({
+        "narration": "Brass lanternlight catches a smeared wax seal beneath the counter.",
+        "speaker": "Storyteller",
+        "speaker_kind": "storyteller",
+        "npc_speech": null,
+        "scene_npcs": [],
+        "location": "Salt-Rib Pier",
+        "prompt_for_party": "What do you do next?",
+        "suggested_actions": [
+            { "label": "Call Mara's bluff", "line": "I tap the smeared seal and ask Mara who paid her to hide it." },
+            { "label": "Palm the ledger", "line": "I slip my fingers under the counter to snag the ledger while she talks." },
+            { "label": "Sense faint magic", "line": "I focus on the wax seal to read any lingering ward or trace." },
+            { "label": "Offer ten silver", "line": "I slide ten silver across the timber and offer to buy the truth outright." },
+            { "label": "Extra fifth card", "line": "I should be trimmed past MAXIMUM_SUGGESTED_CHOICES." }
+        ],
+        "story_lead_update": null,
+        "music_mood": "mystery",
+        "camera_shot": "detail_insert",
+        "render_scene_plate": false,
+        "scene_visual_prompt": "",
+        "roll_request": null,
+        "spatial_update": { "action": "stay" },
+        "discoveries": [],
+        "place_mutations": [],
+        "arrival_mode": "none",
+        "room_blueprint": null,
+        "room_state_delta": null
+    });
+    let parsed = parse_turn_response(&raw_four, &[1]).expect("valid 4-card turn");
+    assert_eq!(parsed.suggested_actions.len(), MAXIMUM_SUGGESTED_CHOICES);
+    let ask = asking_from_turn(&parsed, None);
+    assert_eq!(ask.cards.len(), MAXIMUM_SUGGESTED_CHOICES);
+
+    // 3. Free Roam opening, forged world opening, and fallback opening keep all labels <= 4 words
+    //    and never emit generic filler.
+    let banned = [
+        "look around",
+        "take a closer look",
+        "survey the surroundings",
+        "survey the scene",
+        "ask about local news",
+        "check the local notices",
+        "stroll the market lane",
+        "keep watch",
+    ];
+    let free_roam = opening::free_roam_opening(&["Aria".to_owned()]);
+    let fallback_open = opening::fallback_opening_ask("Salt-Bone Harbor");
+    let forged_world = engine_v2::deterministic_grounded_wonder_world(
+        None,
+        &[],
+        &df_narrative::engine::NarrativeEngineConfig::default(),
+        None,
+    );
+    let forged_open = opening::forged_world_opening(&forged_world, "Salt-Rib Pier");
+    for (name, cards) in [
+        ("free_roam_opening", &free_roam.asking.cards),
+        ("fallback_opening_ask", &fallback_open.cards),
+        ("forged_world_opening", &forged_open.asking.cards),
+    ] {
+        assert!(
+            (3..=MAXIMUM_SUGGESTED_CHOICES).contains(&cards.len()),
+            "{name} should emit 3..=4 cards, got {}",
+            cards.len()
+        );
+        for card in cards {
+            let words = card.label.split_whitespace().count();
+            assert!(
+                words <= MAXIMUM_LABEL_WORDS,
+                "{name} label '{}' has {words} words (max {MAXIMUM_LABEL_WORDS})",
+                card.label
+            );
+            let lower = card.label.to_ascii_lowercase();
+            assert!(
+                !banned.iter().any(|b| lower == *b),
+                "{name} emitted banned generic label '{}'",
+                card.label
+            );
+        }
+    }
+
+    // 4. Pass-1 turn facts include card anti-repetition history keys.
+    let state = DmLoopState {
+        adventure_title: "Test Harbor".to_owned(),
+        adventure_mode: AdventureMode::FreeRoam,
+        current_location: "Salt-Rib Pier".to_owned(),
+        total_scenes: 1,
+        scene_index: 1,
+        turn_number: 1,
+        turns_since_last_plate: 0,
+        recent_rolls: Vec::new(),
+        scene_npcs: Vec::new(),
+        witnessed_beats: Vec::new(),
+        story_leads: Vec::new(),
+        last_camera_shot: None,
+        last_music_mood: MusicMood::Exploration,
+        last_npc_speaker: None,
+        last_activity_at: std::time::Instant::now(),
+        last_clock_refresh_at: None,
+        active_tv_speech_until: None,
+        hero_visual_conditions: std::collections::BTreeMap::new(),
+        npc_visual_conditions: std::collections::BTreeMap::new(),
+        npc_voice_aliases: std::collections::BTreeMap::new(),
+        active_timed_spells: Vec::new(),
+    };
+    let action = IncomingAction {
+        seat: 1,
+        kind: "answer",
+        text: "I check the pier.".to_owned(),
+        target: None,
+        travel_place_id: None,
+    };
+    let turn_facts = build_turn_facts(
+        &state,
+        TurnFactsContext {
+            constraints: &SessionZeroConstraints::default(),
+            party: &[],
+            transcript: &[],
+            action: &action,
+            actor_name: "Aria",
+            atlas_context: "",
+            current_room: serde_json::Value::Null,
+        },
+    );
+    assert!(turn_facts.get("previous_suggested_labels").is_some());
+    assert!(turn_facts.get("recent_card_leading_verbs").is_some());
+    assert!(turn_facts.get("recent_card_opening_stems").is_some());
 }

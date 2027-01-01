@@ -118,6 +118,9 @@ pub(super) async fn seat_pool_contribute(
                 return Err(SeatError::NotApplied);
             }
         };
+        if view.balance_micro_usd > 0 {
+            crate::narrative::story_spine::set_pool_empty_badge(&state, false);
+        }
         state.record_line_and_echo(format!(
             "SEAT pool_contributed seat={} payer={payer_id} amount_cents={amount_cents} \
              pool_balance_micro_usd={}",

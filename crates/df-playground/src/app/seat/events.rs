@@ -148,6 +148,15 @@ pub(in crate::app) fn dispatch(action: &str) -> bool {
     if crate::app::pages::dispatch(action) {
         return true;
     }
+    if matches!(
+        crate::phone_kit::nav::NavAction::parse(action),
+        Some(crate::phone_kit::nav::NavAction::SelectComputeCents(_))
+    ) {
+        let _ = crate::phone_kit::draw::nav::on_action(action);
+        with_seat(|page| page.drawn = None);
+        draw();
+        return true;
+    }
     if let Some(tap) = LobbyTap::from_action(action) {
         with_seat(|page| {
             page.viewing = match tap {
@@ -161,16 +170,27 @@ pub(in crate::app) fn dispatch(action: &str) -> bool {
     on_action(action)
 }
 
-/// Typing in the look studio's name field.
+/// Typing in the look studio's name or portrait description/refinement fields.
 fn on_input(event: &Event) {
-    let Some(input) = event
+    let Some(element) = event
         .target()
-        .and_then(|target| target.dyn_into::<HtmlInputElement>().ok())
+        .and_then(|target| target.dyn_into::<Element>().ok())
     else {
         return;
     };
-    if input.id() == crate::look::studio::NAME_FIELD_ID {
-        crate::app::look::typed_name(input.value());
+    let id = element.id();
+    let value = js_sys::Reflect::get(&element, &JsValue::from_str("value"))
+        .ok()
+        .and_then(|val| val.as_string());
+    let Some(value) = value else {
+        return;
+    };
+    if id == crate::look::studio::NAME_FIELD_ID {
+        crate::app::look::typed_name(value);
+    } else if id == crate::look::studio::REFINE_PROMPT_FIELD_ID
+        || id == crate::look::studio::WORDS_FIELD_ID
+    {
+        crate::app::look::typed_prompt(value);
     }
 }
 

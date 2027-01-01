@@ -971,6 +971,96 @@ fn plan_version_prioritizes_custom_prompt_on_initial_render_and_tune_up_edit() {
         "edit prompt must reinforce applying the requested visual change: {}",
         edit.prompt
     );
+    assert!(
+        !first.prompt.contains("STRICT: clean-shaven"),
+        "custom initial prompt must not be contradicted by strict clean-shaven baseline: {}",
+        first.prompt
+    );
+    assert!(
+        first.avoid.is_empty(),
+        "custom initial prompt must not attach contradicting baseline avoid bans: {:?}",
+        first.avoid
+    );
+    assert!(
+        !edit.prompt.contains("STRICT: clean-shaven"),
+        "prompt-only edit must not append strict clean-shaven note when facial_hair did not change: {}",
+        edit.prompt
+    );
+    assert!(
+        edit.avoid.is_empty(),
+        "prompt-only edit must not attach unchanged baseline avoid bans: {:?}",
+        edit.avoid
+    );
+}
+
+#[test]
+fn plan_version_allows_prompt_only_beard_edit_and_rejects_empty_unchanged_refine() {
+    use super::studio::plan_version;
+
+    let studio = built_in_studio();
+    let hero = PublicHero {
+        species: "dwarf".to_owned(),
+        class: "fighter".to_owned(),
+    };
+    let mut draft = studio.settle("dwarf", &LookDraft::default()).unwrap();
+    draft.values.insert(
+        "facial_hair".to_owned(),
+        ControlValue::Choice("none".to_owned()),
+    );
+    let mut parent = version(1, VersionState::Ready);
+    parent.picture = Some("look-1-v1.png".to_owned());
+    parent.draft = draft.clone();
+
+    // Prompt-only refinement asking for a braided beard on a clean-shaven v1 must succeed without
+    // NothingChanged and without contradicting NO-beard rules.
+    let beard_edit = plan_version(
+        &studio,
+        &hero,
+        draft.clone(),
+        Some(parent.clone()),
+        "pose-medium-1.png",
+        Some("give them a thick braided beard and weathered red cloak"),
+    )
+    .expect("prompt-only refine must not fail with NothingChanged");
+    assert_eq!(
+        beard_edit.changes,
+        vec!["give them a thick braided beard and weathered red cloak".to_owned()]
+    );
+    assert!(beard_edit.prompt.contains("thick braided beard"));
+    assert!(!beard_edit.prompt.contains("NO beard"));
+    assert!(beard_edit.avoid.is_empty());
+
+    // Unchanged draft with no custom prompt (or whitespace-only) is still rejected as NothingChanged.
+    let err = match plan_version(
+        &studio,
+        &hero,
+        draft.clone(),
+        Some(parent.clone()),
+        "pose-medium-1.png",
+        Some("   "),
+    ) {
+        Ok(_) => panic!("whitespace-only prompt with unchanged draft must return NothingChanged"),
+        Err(err) => err,
+    };
+    assert!(matches!(err, LookError::NothingChanged), "{err:?}");
+
+    // Explicitly switching facial_hair to "none" alongside a custom prompt DOES enforce clean-shaven.
+    let mut bearded_parent = parent;
+    bearded_parent.draft.values.insert(
+        "facial_hair".to_owned(),
+        ControlValue::Choice("braided_beard".to_owned()),
+    );
+    let shave_edit = plan_version(
+        &studio,
+        &hero,
+        draft,
+        Some(bearded_parent),
+        "pose-medium-1.png",
+        Some("warmer smile"),
+    )
+    .expect("explicit facial_hair=none change with prompt succeeds");
+    assert!(shave_edit.prompt.contains("STRICT: clean-shaven"));
+    assert!(shave_edit.avoid.iter().any(|term| term == "beard"));
 }
 
 #[test]
@@ -2160,4 +2250,40 @@ async fn image_generator_refusal_maps_to_actionable_error_and_leaves_seat_retrya
             .any(|line| line.starts_with("LOOK failed seat=1 version=1 stage=refine cause=held ")),
         "refusal should log cause=held rather than cause=backend: {lines:?}"
     );
+}
+
+#[test]
+fn look_prompts_and_requests_enforce_photorealistic_live_action_cinema_style() {
+    use super::studio::plan_version;
+    use crate::imagegen::BackendLimits;
+
+    let studio = built_in_studio();
+    let hero = PublicHero {
+        species: "elf".to_owned(),
+        class: "druid".to_owned(),
+    };
+    let draft = studio.settle("elf", &LookDraft::default()).unwrap();
+    let plan = plan_version(&studio, &hero, draft, None, "pose-medium-1.png", None)
+        .expect("initial look plans");
+    assert!(
+        plan.prompt
+            .contains("photorealistic live-action dark-fantasy cinema")
+    );
+    assert!(plan.prompt.contains("35mm cinema lens"));
+    assert!(plan.prompt.contains("Strictly NOT an oil painting"));
+    assert!(!plan.prompt.contains("cohesive painterly"));
+
+    let ready = studio.ready_prompt("druid").expect("druid ready prompt");
+    assert!(ready.contains("35mm cinema lens"));
+    assert!(ready.contains("Strictly NOT an oil painting"));
+
+    let req = plan
+        .request(&studio, "look-style-check")
+        .expect("builds image request");
+    let sent = req.sent_text(&BackendLimits::REQUEST);
+    assert!(sent.contains("Never show:"));
+    assert!(sent.contains("oil painting"));
+    assert!(sent.contains("painterly"));
+    assert!(sent.contains("brushstrokes"));
+    assert!(!sent.contains("tabletop role-playing game"));
 }

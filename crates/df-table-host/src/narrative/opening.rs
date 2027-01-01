@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use df_playground::limits::{MAXIMUM_LABEL_WORDS, MAXIMUM_SUGGESTED_CHOICES};
 use df_playground::seat::wire::{AskKind, SuggestedLine};
 
 use super::engine_v2;
@@ -330,29 +331,76 @@ pub(super) fn forged_world_opening(
     } else {
         forged.region_look.clone()
     };
-    let mut cards = Vec::with_capacity(3);
-    if let Some(first_npc) = forged.blueprint.cast.iter().find(|c| {
-        c.kind == df_knowledge::memory::EntityKind::Npc
-            && c.location_id.as_deref() == Some(forged.opening_place_id.as_str())
-    }) {
+    let opening_place = forged
+        .places
+        .iter()
+        .find(|place_spec| place_spec.id == forged.opening_place_id)
+        .or_else(|| forged.places.first());
+    let mut cards = Vec::with_capacity(MAXIMUM_SUGGESTED_CHOICES);
+    if let Some(first_npc) = forged
+        .blueprint
+        .cast
+        .iter()
+        .find(|c| {
+            c.kind == df_knowledge::memory::EntityKind::Npc
+                && c.location_id.as_deref() == Some(forged.opening_place_id.as_str())
+        })
+        .or_else(|| {
+            forged
+                .blueprint
+                .cast
+                .iter()
+                .find(|c| c.kind == df_knowledge::memory::EntityKind::Npc)
+        })
+    {
+        let first_word = first_npc
+            .display_name
+            .split_whitespace()
+            .next()
+            .unwrap_or(&first_npc.display_name);
         cards.push(SuggestedLine {
-            label: format!("Speak with {}", first_npc.display_name),
+            label: clamp_label_words(&format!("Corner {first_word}")),
             line: format!(
-                "I step over to {} and ask what is stirring trouble here today.",
+                "I step straight up to {} and press them on who is pulling strings here—and what they are keeping quiet.",
                 first_npc.display_name
             ),
             thing: None,
         });
     }
-    if let Some(first_exit) = forged
-        .places
-        .first()
-        .and_then(|place_spec| place_spec.exits.first())
+    if let Some(hook) = opening_place
+        .and_then(|place_spec| place_spec.hooks.first())
+        .map(|raw| clean_phrase(raw))
+        .filter(|h| !h.is_empty())
     {
         cards.push(SuggestedLine {
-            label: clean_phrase(&first_exit.label),
+            label: "Chase the lead".to_owned(),
             line: format!(
-                "I head along {} to see who is active there.",
+                "I move straight on the sharpest hook in {place}—{}—and test it before anyone interferes.",
+                lowercase_leading_article(&hook)
+            ),
+            thing: None,
+        });
+    }
+    cards.push(SuggestedLine {
+        label: "Eavesdrop for leverage".to_owned(),
+        line: format!(
+            "I slip along the edge of {place} out of plain sight, listening for hushed bargains, faction tells, and who holds power here."
+        ),
+        thing: None,
+    });
+    if cards.len() < MAXIMUM_SUGGESTED_CHOICES
+        && let Some(first_exit) = opening_place.and_then(|place_spec| place_spec.exits.first())
+    {
+        let exit_short = strip_leading_article(&first_exit.label);
+        let exit_label = if exit_short.is_empty() {
+            "Scout the route".to_owned()
+        } else {
+            clamp_label_words(&format!("Scout {exit_short}"))
+        };
+        cards.push(SuggestedLine {
+            label: exit_label,
+            line: format!(
+                "I strike out along {} to catch whoever is moving there before they spot us.",
                 lowercase_leading_article(&first_exit.label)
             ),
             thing: None,
@@ -361,20 +409,24 @@ pub(super) fn forged_world_opening(
     while cards.len() < 3 {
         let fallback = match cards.len() {
             0 => SuggestedLine {
-                label: "Survey the surroundings".to_owned(),
-                line: format!("I take in the sights, exits, and wary faces around {place}."),
+                label: "Trade for secrets".to_owned(),
+                line: format!(
+                    "I flash a coin at the sharpest-eyed local in {place} and trade for what nobody dares say aloud."
+                ),
                 thing: None,
             },
             1 => SuggestedLine {
-                label: "Ask about local news".to_owned(),
-                line: "I approach the nearest local worker and ask what has the district on edge."
-                    .to_owned(),
+                label: "Claim a vantage".to_owned(),
+                line: format!(
+                    "I angle into cover overlooking {place}, clocking the exits, armed figures, and hidden tells."
+                ),
                 thing: None,
             },
             _ => SuggestedLine {
-                label: "Check the local notices".to_owned(),
-                line: "I look over any posted notices, faction marks, or signs of trouble nearby."
-                    .to_owned(),
+                label: "Force a reaction".to_owned(),
+                line: format!(
+                    "I step into the open in {place} and loudly name the tension here to see who flinches first."
+                ),
                 thing: None,
             },
         };
@@ -421,22 +473,30 @@ pub(super) fn free_roam_opening(hero_names: &[String]) -> OpeningBeat {
         prompt: "Lantern Crossroads wakes around you. Where do you begin?".to_owned(),
         cards: vec![
             SuggestedLine {
-                label: "Step into the Wayfarer's Rest".to_owned(),
-                line: "I push open the tavern door and listen for local rumours over a warm mug."
+                label: "Claim a bounty".to_owned(),
+                line: "I tear down the highest-paying notice on the charter board and check who \
+                       sealed it—and what they're hiding."
                     .to_owned(),
                 thing: None,
             },
             SuggestedLine {
-                label: "Inspect the charter board".to_owned(),
-                line: "I walk over to the timber charter board to read the newest postings and \
-                       bounties."
+                label: "Work the taproom".to_owned(),
+                line: "I shoulder open the Wayfarer's Rest door, toss copper on the bar, and ask \
+                       who's desperate enough to hire blades before noon."
                     .to_owned(),
                 thing: None,
             },
             SuggestedLine {
-                label: "Stroll the market lane".to_owned(),
-                line: "I weave through the waking market stalls and ask a merchant what news \
-                       arrived with the dawn caravans."
+                label: "Haggle the stalls".to_owned(),
+                line: "I catch a nervous merchant unlatching a canvas stall and offer a sharp \
+                       bargain for rumors off the hills road."
+                    .to_owned(),
+                thing: None,
+            },
+            SuggestedLine {
+                label: "Shadow the road".to_owned(),
+                line: "I slip along the timber eaves overlooking the crossroads to spot who's \
+                       watching arrivals from the hills."
                     .to_owned(),
                 thing: None,
             },
@@ -540,6 +600,14 @@ fn with_definite_article(raw: &str) -> String {
     }
 }
 
+fn clamp_label_words(raw: &str) -> String {
+    clean_phrase(raw)
+        .split_whitespace()
+        .take(MAXIMUM_LABEL_WORDS)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn strip_leading_article(raw: &str) -> String {
     let cleaned = clean_phrase(raw);
     for prefix in ["The ", "the ", "An ", "an ", "A ", "a "] {
@@ -591,12 +659,13 @@ fn opening_ask_for_story(story: &Story, first_scene: Option<&StoryScene>) -> Ask
         .map(|prop| strip_leading_article(prop));
     let lead_npc = story.characters.first();
 
-    let mut cards = Vec::with_capacity(3);
+    let mut cards = Vec::with_capacity(MAXIMUM_SUGGESTED_CHOICES);
     if let Some(npc) = lead_npc {
+        let first_word = npc.name.split_whitespace().next().unwrap_or(&npc.name);
         cards.push(SuggestedLine {
-            label: format!("Speak with {}", npc.name),
+            label: clamp_label_words(&format!("Corner {first_word}")),
             line: format!(
-                "I step up to {} and ask what really happened here.",
+                "I step straight up to {} and press them on what they are really hiding about this.",
                 npc.name
             ),
             thing: None,
@@ -604,12 +673,16 @@ fn opening_ask_for_story(story: &Story, first_scene: Option<&StoryScene>) -> Ask
     }
     let (inspect_label, inspect_line) = match first_prop_noun {
         Some(noun) if !noun.is_empty() => (
-            format!("Inspect the {noun}"),
-            format!("I move closer to examine the {noun} for anything out of place."),
+            clamp_label_words(&format!("Test the {noun}")),
+            format!(
+                "I put hands on the {noun}, checking for tampering, hidden catches, or signs someone moved in a hurry."
+            ),
         ),
         _ => (
-            "Inspect your surroundings".to_owned(),
-            "I move closer to examine my surroundings for anything out of place.".to_owned(),
+            "Probe the scene".to_owned(),
+            format!(
+                "I put hands on the sharpest oddity in {place}, checking for tampering or hidden catches."
+            ),
         ),
     };
     cards.push(SuggestedLine {
@@ -618,12 +691,21 @@ fn opening_ask_for_story(story: &Story, first_scene: Option<&StoryScene>) -> Ask
         thing: None,
     });
     cards.push(SuggestedLine {
-        label: "Scan the crowd for trouble".to_owned(),
+        label: "Watch for tells".to_owned(),
         line: format!(
-            "I hang back at the edge of {place} and watch who seems too eager or too quiet."
+            "I hang back at the edge of {place} and clock who is nervous, armed, or eyeing the exits."
         ),
         thing: None,
     });
+    if cards.len() < MAXIMUM_SUGGESTED_CHOICES {
+        cards.push(SuggestedLine {
+            label: "Force a reaction".to_owned(),
+            line: format!(
+                "I step into the middle of {place} and call out what feels wrong here to see who flinches first."
+            ),
+            thing: None,
+        });
+    }
 
     Asking {
         kind: AskKind::Line,
@@ -639,20 +721,24 @@ pub(super) fn fallback_opening_ask(title: &str) -> Asking {
         prompt: format!("{title} begins. What do you do first?"),
         cards: vec![
             SuggestedLine {
-                label: "Survey the scene".to_owned(),
-                line: "I take a careful look around and note the nearest exits and faces."
+                label: "Corner a local".to_owned(),
+                line: "I catch the sharpest-eyed local nearby and press them for the truth behind \
+                       the tension here."
                     .to_owned(),
                 thing: None,
             },
             SuggestedLine {
-                label: "Ask a local what's happening".to_owned(),
-                line: "I approach the nearest bystander and ask what has everyone on edge."
+                label: "Slip into cover".to_owned(),
+                line: "I angle into a shadowed vantage to clock the exits, armed figures, and \
+                       who's really in charge."
                     .to_owned(),
                 thing: None,
             },
             SuggestedLine {
-                label: "Keep watch".to_owned(),
-                line: "I keep a hand near my gear and watch the shadows for trouble.".to_owned(),
+                label: "Offer a wager".to_owned(),
+                line: "I flash a coin and challenge the nearest bystander to tell me what nobody \
+                       else dares say aloud."
+                    .to_owned(),
                 thing: None,
             },
         ],

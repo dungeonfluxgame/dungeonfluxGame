@@ -168,6 +168,11 @@ fn prompt_policy_input_from_facts(
         .and_then(Value::as_u64)
         .or_else(|| facts.get("turn_number").and_then(Value::as_u64))
         .is_some_and(|turn| turn > 1);
+    let is_storyteller_clarification = facts
+        .get("incoming_action")
+        .and_then(|action| action.get("is_storyteller_clarification"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     df_roleplay_script::PromptPolicyInput {
         location_id,
         location_name,
@@ -179,7 +184,66 @@ fn prompt_policy_input_from_facts(
         active_speaker,
         departed_npcs,
         is_continuing_beat,
+        is_storyteller_clarification,
     }
+}
+
+/// Evaluates `director.decide_dialogue_routing` via Lua (with a minimal Rust fallback when Lua is
+/// inactive) to determine whether a player message is a direct Storyteller clarification /
+/// world-knowledge question (`BL-27`).
+pub(super) fn decide_dialogue_routing_for_turn(
+    app: &AppState,
+    is_admin_override: bool,
+    action_kind: &str,
+    action_text: &str,
+    target_npc: Option<&str>,
+    target_is_present: bool,
+    present_npc_count: usize,
+    pacing_directive: &str,
+) -> df_roleplay_script::DialogueRoutingDecision {
+    let input = df_roleplay_script::DialogueRoutingInput {
+        is_admin_override,
+        action_kind: action_kind.to_owned(),
+        target_npc: target_npc.map(str::to_owned),
+        target_is_present,
+        present_npc_count,
+        pacing_directive: pacing_directive.to_owned(),
+        action_text: action_text.to_owned(),
+    };
+    if let Some(decision) = app
+        .narrative()
+        .lua_runtime()
+        .decide_dialogue_routing(&input)
+    {
+        return decision;
+    }
+    let lower = action_text.trim().to_ascii_lowercase();
+    let is_clarification = !is_admin_override
+        && (lower.starts_with("/dm ")
+            || lower.starts_with("/ooc ")
+            || lower.starts_with("dm:")
+            || lower.starts_with("storyteller:")
+            || lower.starts_with("storyteller,")
+            || lower.starts_with("what is a ")
+            || lower.starts_with("what is an ")
+            || lower.starts_with("what's a ")
+            || lower.starts_with("what's an ")
+            || lower.starts_with("what is happening")
+            || lower.starts_with("what's happening")
+            || lower.starts_with("explain "));
+    if is_clarification {
+        return df_roleplay_script::DialogueRoutingDecision {
+            mode: "storyteller_clarification".to_owned(),
+            use_direct_fast_path: false,
+            is_ambiguous_group: false,
+            suppress_dm_narration: false,
+            clock_advance_minutes: 0,
+            max_speculative_npcs: 0,
+            max_exchange_beats: 0,
+            is_storyteller_clarification: true,
+        };
+    }
+    df_roleplay_script::DialogueRoutingDecision::default()
 }
 /// Evaluates `prompt_policy.lua` against `facts` and returns the Storyteller system instructions
 /// with any non-empty Lua addendum appended.

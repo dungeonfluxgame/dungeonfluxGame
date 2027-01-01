@@ -79,6 +79,49 @@ impl ResponsesTextBackend {
     }
 }
 
+/// Optional env override for OpenAI Responses `reasoning.effort` (`none`, `low`, `medium`,
+/// `high`, or `default` to omit).
+const RESPONSES_REASONING_EFFORT_ENV: &str = "DF_TEXT_RESPONSES_REASONING_EFFORT";
+
+fn is_reasoning_capable_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    lower.starts_with("gpt-6")
+        || lower.starts_with("gpt-5")
+        || lower.starts_with("o1")
+        || lower.starts_with("o3")
+        || lower.starts_with("o4")
+}
+
+fn reasoning_effort_for(model: &str, output_name: &str) -> Option<&'static str> {
+    if !is_reasoning_capable_model(model) {
+        return None;
+    }
+    if let Ok(raw) = std::env::var(RESPONSES_REASONING_EFFORT_ENV) {
+        return match raw.trim().to_ascii_lowercase().as_str() {
+            "none" => Some("none"),
+            "low" => Some("low"),
+            "medium" => Some("medium"),
+            "high" => Some("high"),
+            "off" | "default" => None,
+            _ => Some("low"),
+        };
+    }
+    let lower_model = model.trim().to_ascii_lowercase();
+    let is_fast_secondary = matches!(
+        output_name,
+        "npc_epistemic_reply" | "canon_harvest" | "semantic_verifier"
+    );
+    if is_fast_secondary && lower_model.starts_with("gpt-6") {
+        // GPT-6 models accept `"none"` (rejecting `"minimal"`), cutting 5-12s off Pass 2 NPC
+        // dialogue, canon harvesting, and semantic verification without degrading prose.
+        Some("none")
+    } else {
+        // Match Codex's `model_reasoning_effort="low"` default so interactive turns and story
+        // plotting do not spend 15-25s in hidden medium reasoning (`BL-28`).
+        Some("low")
+    }
+}
+
 /// The Responses body of `request`: instructions as the system text, then one user turn with the
 /// facts and each picture after its label, and a strict schema for the answer.
 pub fn body(request: &TextRequest, model: &str) -> Value {
@@ -99,7 +142,7 @@ pub fn body(request: &TextRequest, model: &str) -> Value {
             "detail": "low",
         }));
     }
-    json!({
+    let mut payload = json!({
         "model": model,
         "store": false,
         "instructions": request.instructions,
@@ -111,7 +154,13 @@ pub fn body(request: &TextRequest, model: &str) -> Value {
             "strict": true,
             "schema": request.output_schema,
         }},
-    })
+    });
+    if let Some(effort) = reasoning_effort_for(model, &request.output_name)
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("reasoning".to_owned(), json!({ "effort": effort }));
+    }
+    payload
 }
 
 fn token_count(value: &Value, pointer: &str) -> Option<u64> {

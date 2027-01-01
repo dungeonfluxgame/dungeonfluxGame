@@ -113,8 +113,8 @@ fn browse_heroes_screen(
                 .collect();
         }
     }
-    // Keep the sticky footer to at most 3 actions so hero cards stay prominent above it.
-    // Seated players returning to browse heroes use the top-left header `← Back` button.
+    // Keep the sticky footer compact while always offering a way to leave the table from the
+    // hero picker (`BL-09`).
     let can_return_to_lobby = seat.hero.is_some() && (seat.hero_locked || seat.plays.is_some());
     if !can_return_to_lobby && machine.table().is_some_and(|view| view.is_host) {
         screen.buttons.push(button(
@@ -122,7 +122,12 @@ fn browse_heroes_screen(
             ButtonKind::Secondary,
             SeatTap::Host(HostChoice::Home),
         ));
+    } else if !can_return_to_lobby {
+        screen
+            .buttons
+            .push(button("Leave Table", ButtonKind::Danger, SeatTap::AskLeave));
     }
+    screen.confirm = machine.confirm();
     screen
 }
 

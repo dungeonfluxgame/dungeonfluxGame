@@ -265,7 +265,7 @@
 
   /* --- TV HUD safe-area, compact status stack, clue dock & lower-third narration tokens --- */
   --df-clock-safe-top: 10.5cqw;
-  --df-status-stack-gap: 0.4cqw;
+  --df-status-stack-gap: 0.85cqw;
   --df-status-badge-height: 2.6cqw;
   --df-status-badge-max-w: 24cqw;
   --df-status-badge-bg: linear-gradient(90deg, rgba(10, 12, 20, 0.72) 0%, rgba(10, 12, 20, 0.46) 72%, rgba(10, 12, 20, 0) 100%);
@@ -4314,6 +4314,20 @@ body:has(.tv-role) {
 .tv-figures .figure[data-id^="sb_"][data-mood^="bg-"]:has(.figure-portrait) .figure-portrait {
   filter: var(--stage-bg-filter);
 }
+/* Bring any actively speaking staged figure to the front of all non-speaking figures (`BL-23`),
+   and trace a warm golden silhouette rim directly from the live transparent cutout (`BL-24`). */
+.tv-figures .figure[data-id^="sb_"][data-speaking="true"]:has(.figure-portrait),
+.tv-figures .figure[data-id^="sb_"][data-cue-speaking="true"]:has(.figure-portrait),
+.tv-figures .figure[data-id^="sb_"][data-mood^="bg-"][data-speaking="true"]:has(.figure-portrait),
+.tv-figures .figure[data-id^="sb_"][data-mood^="bg-"][data-cue-speaking="true"]:has(.figure-portrait) {
+  z-index: calc(var(--z-figure-fg) + 4) !important;
+}
+.tv-figures .figure[data-id^="sb_"][data-speaking="true"]:has(.figure-portrait) .figure-portrait,
+.tv-figures .figure[data-id^="sb_"][data-cue-speaking="true"]:has(.figure-portrait) .figure-portrait {
+  filter: var(--df-figure-filter, var(--stage-light-filter) var(--stage-fg-drop-shadow))
+          drop-shadow(0 0 0.14cqw rgba(243, 216, 146, 0.92))
+          drop-shadow(0 0 0.80cqw rgba(195, 154, 76, 0.58));
+}
 .tv-figures .figure[data-id^="sb_"]:has(.figure-portrait)::after {
   content: "";
   position: absolute;
@@ -4568,7 +4582,8 @@ body:has(.tv-role) {
 .tv-heading > [data-lua-ui-slot="tv_heading"],
 .tv-heading > .df-lua-slot-tv-heading,
 .tv-heading > [data-lua-ui-block="world_updating_badge"],
-.tv-heading > [data-lua-ui-block="npc_building_badge"] { order: 1; }
+.tv-heading > [data-lua-ui-block="npc_building_badge"],
+.tv-heading > [data-lua-ui-block="session_pool_badge"] { order: 1; }
 .tv-heading > [data-part="tv-status"],
 .tv-heading > [data-lua-ui-slot="tv_heading"],
 .tv-heading > .df-lua-slot-tv-heading {
@@ -4578,12 +4593,17 @@ body:has(.tv-role) {
   gap: var(--df-status-stack-gap);
   max-width: var(--df-status-badge-max-w);
 }
+/* Never stack a second spinner ribbon directly under an active player-action banner (`BL-05`). */
+.tv-heading:has([data-part="tv-status"] .kit-banner-header) [data-lua-ui-block="world_updating_badge"] {
+  display: none !important;
+}
 .tv-heading > [data-part="tv-clues"] { order: 2; }
 
 /* Unified compact single-column status stack ("Painting the scene", "Updating the world", etc.)
-   with tight 0.4cqw gap, max-width 24cqw, and subtle translucent smoked-glass styling. */
+   with clear vertical separation, max-width 24cqw, and subtle translucent smoked-glass styling. */
 [data-lua-ui-block="world_updating_badge"],
-[data-lua-ui-block="npc_building_badge"] {
+[data-lua-ui-block="npc_building_badge"],
+[data-lua-ui-block="session_pool_badge"] {
   --df-banner-height: var(--df-status-badge-height);
   --df-banner-max-width: var(--df-status-badge-max-w);
   position: relative;

@@ -12,7 +12,7 @@ use super::failure_of;
 use crate::imagegen::{
     GenerateError, GenerateRequestError, ImageRequest, JobState, JobView, Purpose, ThingReference,
 };
-use crate::look::catalog::{PublicHero, Studio};
+use crate::look::catalog::{PublicHero, Studio, merge_look_style_avoid};
 use crate::look::jev::{LookJudgement, judge_look};
 use crate::look::request::{DraftCause, LookError, PoseView};
 use crate::look::store::StudioRecord;
@@ -55,11 +55,12 @@ pub(in crate::look) struct VersionPlan {
 }
 
 impl VersionPlan {
-    pub(in crate::look::studio) fn request(
+    pub(in crate::look) fn request(
         &self,
         studio: &Studio,
         name: &str,
     ) -> Result<ImageRequest, LookError> {
+        let avoid = merge_look_style_avoid(&self.avoid);
         ImageRequest::new(
             &self.prompt,
             name,
@@ -68,7 +69,7 @@ impl VersionPlan {
         )
         .and_then(|request| request.editing(&self.base))
         .and_then(|request| request.showing(&self.things))
-        .map(|request| request.avoiding(&self.avoid))
+        .map(|request| request.avoiding(&avoid))
         .map_err(invalid_request)
     }
 }
@@ -307,12 +308,18 @@ pub(in crate::look) fn plan_version_with_pose(
     let constraints_clause = trait_constraints_clause(&positive_constraints);
     let Some(parent) = parent else {
         let base_description = studio.description(hero, &draft)?;
-        let description = match &custom {
-            Some(extra) => format!(
-                "{CUSTOM_FIRST_LEAD}{extra}. Hero context and baseline traits: \
-                 {base_description}{constraints_clause}"
+        // When the player supplied custom appearance instructions, omit strict baseline trait
+        // constraints and negative bans so randomly rolled defaults (such as `facial_hair = none`
+        // or `hair_length = shaved`) never fight what the player explicitly asked for (`BL-17`).
+        let (description, first_avoid) = match &custom {
+            Some(extra) => (
+                format!(
+                    "{CUSTOM_FIRST_LEAD}{extra}. Hero context and baseline traits: \
+                     {base_description}"
+                ),
+                Vec::new(),
             ),
-            None => format!("{base_description}{constraints_clause}"),
+            None => (format!("{base_description}{constraints_clause}"), avoid),
         };
         let frame = studio.frame_of(&hero.species)?;
         let prompt = studio.first_prompt_for_frame(&description, frame, reused_medium);
@@ -323,7 +330,7 @@ pub(in crate::look) fn plan_version_with_pose(
             prompt,
             base: base_pose.to_owned(),
             things: Vec::new(),
-            avoid,
+            avoid: first_avoid,
         });
     };
     let control_changes = studio.changes(&hero.species, &parent.draft, &draft)?;
@@ -335,15 +342,32 @@ pub(in crate::look) fn plan_version_with_pose(
     if changes.is_empty() {
         return Err(LookError::NothingChanged);
     }
-    let clean_shaven_note = if matches!(
+    let facial_hair_is_none = matches!(
         draft.values.get("facial_hair"),
         Some(ControlValue::Choice(fh)) if fh == "none"
-    ) {
+    );
+    let facial_hair_changed =
+        parent.draft.values.get("facial_hair") != draft.values.get("facial_hair");
+    let clean_shaven_note = if facial_hair_is_none && (custom.is_none() || facial_hair_changed) {
         " STRICT: clean-shaven face, completely smooth chin, cheeks, and upper lip — NO beard, \
          NO mustache, NO stubble, NO braided beard, NO facial hair whatsoever, even for gnomes \
          or dwarves."
     } else {
         ""
+    };
+    let edit_avoid = if custom.is_some() {
+        let changed_values = draft
+            .values
+            .iter()
+            .filter(|(id, value)| parent.draft.values.get(*id) != Some(*value))
+            .map(|(id, value)| (id.clone(), value.clone()))
+            .collect();
+        studio.trait_avoid_terms(&LookDraft {
+            values: changed_values,
+            details: Vec::new(),
+        })
+    } else {
+        avoid
     };
     let prompt = match &custom {
         Some(extra) => {
@@ -373,7 +397,7 @@ pub(in crate::look) fn plan_version_with_pose(
             picture: base_pose.to_owned(),
             shows: studio.prompts.pose_shows.clone(),
         }],
-        avoid,
+        avoid: edit_avoid,
     })
 }
 

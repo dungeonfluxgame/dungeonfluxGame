@@ -162,6 +162,14 @@ pub fn on_click(event: &Event) {
     // The studio's controls change what the development host shows; the release client has none.
     #[cfg(feature = "studio")]
     if !handled {
+        if action == "battle:cam:cinematic" {
+            super::toolbar::set_battle_camera_wide(false);
+            return;
+        }
+        if action == "battle:cam:battlefield" {
+            super::toolbar::set_battle_camera_wide(true);
+            return;
+        }
         if action == "lua:reload" {
             super::toggles::reload_lua();
             return;
@@ -276,6 +284,8 @@ pub fn on_change(event: &Event) {
         "talk-to" => voice::select(value),
         #[cfg(feature = "studio")]
         "fixture" => spawn_local(send_change(ControlsChange::Fixture(value))),
+        #[cfg(feature = "studio")]
+        "battle:level" => super::toolbar::select_battle_level(value),
         #[cfg(feature = "studio")]
         "status" => spawn_local(send_change(ControlsChange::Status(value))),
         _ => {}

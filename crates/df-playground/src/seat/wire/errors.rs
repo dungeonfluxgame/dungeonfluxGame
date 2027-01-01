@@ -247,10 +247,14 @@ pub enum SeatErrorKind {
     NothingToContinue,
     /// The story is still being written, so the game cannot start (or another story be picked).
     OpeningNotReady,
+    /// The signed account grant token has expired; open a fresh link from the dashboard.
+    AccountGrantExpired,
+    /// The signed account grant token could not be verified for this table.
+    AccountGrantInvalid,
 }
 
 impl SeatErrorKind {
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 46] = [
         Self::MissingKey,
         Self::InvalidKey,
         Self::UnknownKey,
@@ -295,6 +299,8 @@ impl SeatErrorKind {
         Self::HostTaken,
         Self::NothingToContinue,
         Self::OpeningNotReady,
+        Self::AccountGrantExpired,
+        Self::AccountGrantInvalid,
     ];
 
     pub fn key(self) -> &'static str {
@@ -343,6 +349,8 @@ impl SeatErrorKind {
             Self::HostTaken => "host_taken",
             Self::NothingToContinue => "nothing_to_continue",
             Self::OpeningNotReady => "opening_not_ready",
+            Self::AccountGrantExpired => "account_grant_expired",
+            Self::AccountGrantInvalid => "account_grant_invalid",
         }
     }
 
@@ -394,6 +402,12 @@ impl SeatErrorKind {
             Self::HostTaken => "This table already has a host.",
             Self::NothingToContinue => "There is no saved adventure to continue yet.",
             Self::OpeningNotReady => "The story is still being written.",
+            Self::AccountGrantExpired => {
+                "That sign-in link has expired. Open a fresh link from your dashboard."
+            }
+            Self::AccountGrantInvalid => {
+                "That sign-in link isn't valid for this table. Join with the room code or open a fresh link."
+            }
             Self::InvalidBody | Self::Storage | Self::Engine => SEAT_TROUBLE_WORDS,
         }
     }

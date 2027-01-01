@@ -3,6 +3,7 @@
 
 use crate::state::AppState;
 use df_knowledge::memory::normalize_entity_id;
+use df_playground::limits::MAXIMUM_SUGGESTED_CHOICES;
 use df_playground::seat::wire::SuggestedLine;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -86,7 +87,7 @@ pub(super) fn record_previous_suggested_cards(
         .iter()
         .map(|card| (card.label.trim(), card.line.trim()))
         .filter(|(label, _)| !label.is_empty())
-        .take(3)
+        .take(MAXIMUM_SUGGESTED_CHOICES)
         .collect();
     if clean.is_empty() {
         return;

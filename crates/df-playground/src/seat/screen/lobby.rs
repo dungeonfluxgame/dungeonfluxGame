@@ -375,13 +375,6 @@ pub(super) fn seated(
         SeatTap::AskLeave,
     ));
     let mut body_buttons = Vec::new();
-    if own_ready(view) && view.can_toggle_ready {
-        body_buttons.push(button(
-            "Cancel Ready",
-            ButtonKind::Secondary,
-            SeatTap::Act(LobbyStep::Unready),
-        ));
-    }
     if seat.hero.is_some() {
         body_buttons.push(button(
             "Inspect / Edit Hero",
@@ -389,13 +382,20 @@ pub(super) fn seated(
             SeatTap::EditHero,
         ));
     }
-    body_buttons.push(button("Leave Table", ButtonKind::Danger, SeatTap::AskLeave));
-    if view.can_toggle_ready && !own_ready(view) {
-        buttons.push(button(
-            "I'm ready",
-            ButtonKind::Primary,
-            SeatTap::Act(LobbyStep::Ready),
-        ));
+    if view.can_toggle_ready {
+        if own_ready(view) {
+            buttons.push(button(
+                "Cancel Ready",
+                ButtonKind::Secondary,
+                SeatTap::Act(LobbyStep::Unready),
+            ));
+        } else {
+            buttons.push(button(
+                "I'm ready",
+                ButtonKind::Primary,
+                SeatTap::Act(LobbyStep::Ready),
+            ));
+        }
     }
     if view.can_start && present > 0 && ready == present {
         buttons.push(button(
@@ -449,20 +449,33 @@ pub(super) fn seated(
                 tone: PillTone::Warn,
                 glyph: None,
             });
-            failed.or_else(|| {
-                view.day_end.map(|end| {
-                    let (said, next) = end.player_words();
-                    Pill {
-                        text: format!("{said} {next}"),
-                        tone: if end == DayEnd::Finished {
-                            PillTone::Neutral
-                        } else {
-                            PillTone::Warn
-                        },
-                        glyph: None,
-                    }
+            failed
+                .or_else(|| {
+                    view.session_pool
+                        .as_ref()
+                        .filter(|pool| pool.enforced && pool.balance_micro_usd == 0)
+                        .map(|_| Pill {
+                            text: "Session credit is empty — tap Options → Add credits before \
+                                   starting."
+                                .to_owned(),
+                            tone: PillTone::Warn,
+                            glyph: None,
+                        })
                 })
-            })
+                .or_else(|| {
+                    view.day_end.map(|end| {
+                        let (said, next) = end.player_words();
+                        Pill {
+                            text: format!("{said} {next}"),
+                            tone: if end == DayEnd::Finished {
+                                PillTone::Neutral
+                            } else {
+                                PillTone::Warn
+                            },
+                            glyph: None,
+                        }
+                    })
+                })
         }),
         buttons,
         confirm: machine.confirm(),

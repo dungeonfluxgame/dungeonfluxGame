@@ -11,7 +11,7 @@ use tokio::sync::watch;
 
 use crate::battle_session::{BATTLE_ROLE_DISPLAY, BATTLE_ROLE_HOST, BATTLE_ROLE_SEAT};
 use crate::seat::key::KeyHash;
-use crate::state::{AppState, seat_key_from_headers};
+use crate::state::{AppState, seat_key_candidates};
 
 use super::inactive_battle_response;
 
@@ -351,14 +351,19 @@ pub(super) async fn resolve_seated_battle_hero(
 }
 
 async fn seat_and_hash_of_headers(state: &AppState, headers: &HeaderMap) -> Option<(u64, KeyHash)> {
-    let raw_key = seat_key_from_headers(headers)?;
-    if !df_playground::seat::wire::is_seat_key(raw_key) {
+    let hashes: Vec<KeyHash> = seat_key_candidates(headers)
+        .into_iter()
+        .filter(|raw| df_playground::seat::wire::is_seat_key(raw))
+        .map(KeyHash::of)
+        .collect();
+    if hashes.is_empty() {
         return None;
     }
-    let hash = KeyHash::of(raw_key);
     let mut open = state.seats().open().await.ok()?;
-    let seat = open.books().seat_of(&hash).map(|record| record.seat)?;
-    Some((seat, hash))
+    let books = open.books();
+    hashes
+        .into_iter()
+        .find_map(|hash| books.seat_of(&hash).map(|record| (record.seat, hash)))
 }
 
 pub(super) fn seated_hero_or_seat_role(state: &AppState, seat: u64) -> String {
@@ -444,6 +449,7 @@ pub(super) async fn precheck_seat_battle_hero(
     headers: &HeaderMap,
 ) -> Result<(u64, String), Box<Response>> {
     let Some(seat) = state.seat_of_headers(headers).await else {
+        state.record_line("BATTLE proxy_refused route=hand_act reason=seat_required".to_owned());
         return Err(Box::new(battle_reject(
             "seat_required",
             "Join a seat on your phone to control a battle hero.".to_owned(),
@@ -452,12 +458,18 @@ pub(super) async fn precheck_seat_battle_hero(
     reject_if_seat_withheld(state, seat).await?;
     let status = state.battle_session().status();
     if !status.active {
+        state.record_line(format!(
+            "BATTLE proxy_refused route=hand_act reason=battle_inactive seat={seat}"
+        ));
         return Err(Box::new(battle_reject(
             "battle_inactive",
             "No active battle session is running.".to_owned(),
         )));
     }
     let Some(expected_hero) = status.seat_actors.get(&seat) else {
+        state.record_line(format!(
+            "BATTLE proxy_refused route=hand_act reason=not_your_hero seat={seat}"
+        ));
         return Err(Box::new(battle_reject(
             "not_your_hero",
             format!("Seat {seat} does not control a hero in this battle."),

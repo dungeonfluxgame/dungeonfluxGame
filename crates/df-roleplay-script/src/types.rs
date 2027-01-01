@@ -469,6 +469,7 @@ pub struct PromptPolicyInput {
     pub active_speaker: Option<String>,
     pub departed_npcs: Vec<String>,
     pub is_continuing_beat: bool,
+    pub is_storyteller_clarification: bool,
 }
 
 /// Aggregated prompt craft, scene-plate, and escalation directives returned by
@@ -566,6 +567,9 @@ pub struct WorldClockPolicyInput {
     pub period: String,
     pub weather: String,
     pub role: Option<String>,
+    /// Optional dynamic time-dilation mode: `"heavy_interaction"` (30m/hr), `"high_pace"`
+    /// (15m/hr), or `"normal"` / `None` (baseline).
+    pub pace_mode: Option<String>,
 }
 
 /// World-clock dilation, lighting cues, weather plate cues, and NPC circadian feelings returned by
@@ -612,6 +616,7 @@ pub struct DialogueRoutingInput {
     pub target_is_present: bool,
     pub present_npc_count: usize,
     pub pacing_directive: String,
+    pub action_text: String,
 }
 
 /// Dialogue routing and speculative Pass-2 decision returned by `director.decide_dialogue_routing`.
@@ -625,6 +630,7 @@ pub struct DialogueRoutingDecision {
     pub clock_advance_minutes: u16,
     pub max_speculative_npcs: usize,
     pub max_exchange_beats: usize,
+    pub is_storyteller_clarification: bool,
 }
 
 impl Default for DialogueRoutingDecision {
@@ -635,8 +641,9 @@ impl Default for DialogueRoutingDecision {
             is_ambiguous_group: false,
             suppress_dm_narration: false,
             clock_advance_minutes: 0,
-            max_speculative_npcs: 2,
+            max_speculative_npcs: 1,
             max_exchange_beats: 1,
+            is_storyteller_clarification: false,
         }
     }
 }
@@ -705,15 +712,15 @@ pub struct PresentationTimingPolicy {
 impl Default for PresentationTimingPolicy {
     fn default() -> Self {
         Self {
-            dm_done_dwell_ms: 5_000,
-            dm_speaker_dwell_ms: 2_000,
-            min_player_bubble_dwell_ms: 2_400,
+            dm_done_dwell_ms: 6_250,
+            dm_speaker_dwell_ms: 2_500,
+            min_player_bubble_dwell_ms: 3_000,
             max_speech_queue_wait_ms: 45_000,
-            max_npc_sequencing_delay_ms: 12_000,
-            npc_exchange_breath_ms: 300,
+            max_npc_sequencing_delay_ms: 15_000,
+            npc_exchange_breath_ms: 1_200,
             grounded_speaker_zoom_percent: 105,
             scenery_inspect_zoom_percent: 104,
-            scenery_inspect_camera_ms: 2_000,
+            scenery_inspect_camera_ms: 2_500,
             private_speech_observer_template:
                 "{speaker} answers quietly—only {hero} catches the words.".to_owned(),
         }

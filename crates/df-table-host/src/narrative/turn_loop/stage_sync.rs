@@ -314,7 +314,7 @@ pub(super) async fn sync_stage_plates_and_npcs(
             location_changed,
             plate_location_mismatch,
             has_room_anchor,
-            room_plate_dirty || period_changed || turn.weather_update.is_some(),
+            room_plate_dirty || period_changed,
             key_matches,
         )
     } else if must_update_location_plate || (visual_mode.is_collage() && !has_room_anchor) {

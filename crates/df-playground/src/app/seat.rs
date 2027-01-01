@@ -38,7 +38,7 @@ pub(super) use events::{
 pub(super) use poll::host_restarted;
 pub(crate) use queries::{
     battle_active, clues_tab_view, host_seat_more_links, in_game, is_host, roll_initiative_card,
-    session_pool_micro_usd, visual_mode,
+    session_pool_micro_usd, session_pool_status, visual_mode,
 };
 pub(crate) use render::on_link_changed;
 pub(super) use render::{redraw, sync_browser_history_guard};

@@ -192,3 +192,26 @@ fn a_manual_selection_of_the_intro_subject_leaves_card_framing() {
     d.hold(Focus::Combatant("hero".into()), "key", 100.);
     assert!(!d.introducing());
 }
+
+#[test]
+fn battlefield_view_locks_wide_overview_across_turns_and_returns_to_cinematic_when_unlocked() {
+    let mut d = Director::new(settings());
+    assert!(!d.is_battlefield_view());
+    d.set_battlefield_view(true, 1000.0);
+    assert!(d.is_battlefield_view());
+    assert_eq!(d.current(1000.0), &Focus::Battle);
+    // Turning over to the next combatant keeps the locked wide battlefield overview.
+    d.turn_started(2000.0);
+    assert_eq!(d.current(2000.0), &Focus::Battle);
+    // Death beats never hijack the locked battlefield overview.
+    d.beat("fallen", 2500.0, 1.8);
+    assert_eq!(d.current(2600.0), &Focus::Battle);
+    // Manual orbit yields back to the wide battlefield overview after the resume delay.
+    d.manual(3000.0);
+    assert_eq!(d.current(4000.0), &Focus::Free);
+    assert_eq!(d.current(7000.0), &Focus::Battle);
+    // Switching back to Cinematic restores Follow.
+    d.set_battlefield_view(false, 8000.0);
+    assert!(!d.is_battlefield_view());
+    assert_eq!(d.current(8000.0), &Focus::Follow);
+}

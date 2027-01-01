@@ -77,12 +77,17 @@ pub(crate) fn visual_mode() -> VisualDisplayMode {
 
 /// Current session pool balance in micro-USD, if reported by the host.
 pub(crate) fn session_pool_micro_usd() -> Option<u64> {
+    session_pool_status().map(|(balance, _)| balance)
+}
+
+/// Current session pool `(balance_micro_usd, enforced)` reported by the host (`BL-02`).
+pub(crate) fn session_pool_status() -> Option<(u64, bool)> {
     SEAT.with(|cell| {
         cell.borrow()
             .as_ref()
             .and_then(|page| page.machine.view())
             .and_then(|view| view.session_pool.as_ref())
-            .map(|pool| pool.balance_micro_usd)
+            .map(|pool| (pool.balance_micro_usd, pool.enforced))
     })
 }
 

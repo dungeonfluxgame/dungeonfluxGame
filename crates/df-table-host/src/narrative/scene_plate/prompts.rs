@@ -47,10 +47,12 @@ pub(in crate::narrative) const HOUSE_POSTURE_DIRECTION: &str = concat!(
 /// Photorealistic live-action 35mm closing directive appended to every scene-plate prompt
 /// (`ALPHA-068`).
 const HOUSE_PHOTOREALISM_CLOSING: &str = concat!(
-    "Unretouched live-action period drama film still shot on real 35mm film; ",
-    "natural skin pores, fine organic grain, matte worn wool/linen/wood, authentic ",
-    "practical light. Strictly NOT a painting, illustration, concept art, digital art, ",
-    "anime, or 3D CGI render. Strictly PG-13 with no explicit content."
+    "Photorealistic live-action dark-fantasy cinema film still shot on real 35mm film ",
+    "cinema lens; natural film grain, realistic skin pores, real weathered leather, ",
+    "worn wool, rough linen, wet timber, and damp stone, practical costume and set design, ",
+    "naturalistic moody practical light. Strictly NOT a painting, illustration, concept art, ",
+    "oil-paint brushstrokes, heavy ink outlines, comic, anime, cartoon, digital-painting ",
+    "gloss, digital art, or 3D CGI render. Strictly PG-13 with no explicit content."
 );
 /// Character cap on per-turn `visual_beat` inside [`build_room_plate_prompt_with_context`] so
 /// locked room blueprint details and house closing rules are never crowded out.
@@ -63,13 +65,15 @@ pub(in crate::narrative) const MAXIMUM_HERO_INLINE_CHARS: usize = 180;
 /// [`SceneVisualStrategy::Composition`] background plate so characters are staged cleanly as
 /// foreground cutouts without diffusion-baked people, giant faces, or oversized props (`V-ART02`).
 pub(super) const COMPOSITION_EMPTY_ENVIRONMENT_DIRECTION: &str = concat!(
-    "Empty environment backdrop plate for live foreground character cutouts: shoot at true ",
-    "eye-level human-scale architectural perspective (camera ~5.5 ft / 1.65 m off the ground, ",
-    "wide architectural establishing lens) with clear, open, unobstructed ground, cobblestones, ",
-    "or floorboards across the lower-middle foreground so full-body human-height characters can ",
-    "stand naturally on the floor. Strictly NO people, NO heroes, NO NPCs, NO faces, NO portraits, ",
-    "NO departing figures, and NO duplicate characters anywhere in the foreground or midground ",
-    "(the live cutout cast is composited on top of this empty set). Keep all tables, counters, ",
+    "Photorealistic live-action 35mm cinema empty practical film-set backdrop plate for live ",
+    "staged character cutouts: shoot at true eye-level human-scale architectural perspective ",
+    "(camera ~5.5 ft / 1.65 m off the ground, wide cinema establishing lens, natural film ",
+    "grain, real weathered timber, damp stone, worn iron, and naturalistic moody lighting) ",
+    "with clear, open, unobstructed ground, cobblestones, or floorboards across the lower-middle ",
+    "foreground so full-body human-height live-action characters can stand naturally on the ",
+    "floor. Strictly NO people, NO heroes, NO NPCs, NO faces, NO portraits, NO departing ",
+    "figures, and NO duplicate characters anywhere in the foreground or midground (the live ",
+    "cutout cast is composited on top of this empty practical set). Keep all tables, counters, ",
     "bars, signs, charter boards, parchment notices, and wax seals at realistic human-scale ",
     "distance—NEVER macro close-ups, NEVER giant countertops, NEVER giant wax seals, and NEVER ",
     "oversized foreground props dominating behind the cast."
@@ -1102,9 +1106,10 @@ pub(super) fn build_npc_portrait_prompt(npc: &SceneNpc) -> String {
         Some(npc.voice_age.key()),
     );
     let prompt = format!(
-        "Photorealistic live-action 35mm film headshot portrait of {subject}, \
-         head-and-shoulders framing at eye level on an 85mm portrait lens at f/2.0 with soft \
-         warm background falloff. Natural expression, authentic worn period clothing, zero \
+        "Photorealistic live-action dark-fantasy 35mm film headshot portrait of {subject}, \
+         head-and-shoulders framing at eye level on an 85mm cinema portrait lens at f/2.0 with \
+         natural film grain and soft moody background falloff. Natural expression, realistic skin \
+         pores and facial texture, authentic weathered leather/wool/linen period costume, zero \
          readable text, signs, or labels. {} {HOUSE_PHOTOREALISM_CLOSING}",
         style.writing
     );

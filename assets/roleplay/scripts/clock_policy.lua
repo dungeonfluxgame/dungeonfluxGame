@@ -144,16 +144,28 @@ function M.eval_world_clock_policy(input)
         weather_plate_cue = weather_preset.plate_cue
     end
 
+    local dilation_cfg = util.as_table(config.world_clock_dilation)
+    local pace_mode = util.lower_str(util.trim(input.pace_mode))
+    local rate = tonumber(config.world_clock_game_minutes_per_real_minute) or 6.0
+    local dilation_label = util.non_empty_or(
+        config.time_dilation_label,
+        "1 in-game hour = 10 real-time minutes (6x realtime)"
+    )
+    if pace_mode == "heavy_interaction" then
+        rate = tonumber(dilation_cfg.heavy_interaction_game_mins_per_real_min) or 2.0
+        dilation_label = "1 in-game hour = 30 real-time minutes (heavy interaction)"
+    elseif pace_mode == "high_pace" then
+        rate = tonumber(dilation_cfg.high_pace_game_mins_per_real_min) or 4.0
+        dilation_label = "1 in-game hour = 15 real-time minutes (high pace)"
+    end
+
     return {
-        game_minutes_per_real_minute = tonumber(config.world_clock_game_minutes_per_real_minute) or 6.0,
+        game_minutes_per_real_minute = rate,
         max_time_advance_min = util.to_non_negative_int(config.max_time_advance_min or 480),
         period = period,
         plate_lighting_cue = PLATE_LIGHTING_CUES[period] or PLATE_LIGHTING_CUES.morning,
         weather_plate_cue = weather_plate_cue,
-        time_dilation_label = util.non_empty_or(
-            config.time_dilation_label,
-            "1 in-game hour = 10 real-time minutes (6x realtime)"
-        ),
+        time_dilation_label = dilation_label,
         npc_energy = util.non_empty_or(configured_entry.energy, fallback_entry.energy),
         npc_baseline_feeling = util.non_empty_or(configured_entry.feeling, fallback_entry.feeling),
         npc_storyteller_cue = util.non_empty_or(

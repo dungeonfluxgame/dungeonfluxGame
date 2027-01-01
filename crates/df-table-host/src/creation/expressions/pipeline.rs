@@ -35,6 +35,21 @@ pub const DEFAULT_EXPRESSION_CONCURRENCY: usize = 2;
 const MAX_EXPRESSION_CONCURRENCY: usize = 4;
 pub(in crate::creation::expressions) const MAXIMUM_TRACKED_JOBS: usize = 128;
 
+/// Minimum shared session compute pool balance required before queuing background Tier-1
+/// expression strips (`$0.75`), keeping headroom free for live TTS, narration, and scene plates
+/// (`BL-02`).
+pub(in crate::creation::expressions) const EXPRESSION_TIER1_HEADROOM_MICRO_USD: u64 = 750_000;
+/// Minimum shared session compute pool balance required before queuing optional Tier-2 expression
+/// strips (`$1.50`).
+const EXPRESSION_TIER2_HEADROOM_MICRO_USD: u64 = 1_500_000;
+
+pub(in crate::creation::expressions) fn has_expression_pool_headroom(
+    app: &AppState,
+    headroom_micro_usd: u64,
+) -> bool {
+    !app.spend().enforced() || app.spend().pool_balance_micro_usd() >= headroom_micro_usd
+}
+
 /// Outcome of requesting background expression strip generation for an actor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExpressionTriggerOutcome {
@@ -338,11 +353,12 @@ impl HeroExpressionPipeline {
             ref_names: &ref_names,
         };
 
-        // Tier 1 always completes before Tier 2 begins.
-        self.run_tier(&ctx, 1, &TIER_1_KEYS, &mut manifest).await;
+        // Tier 1 always completes before Tier 2 begins; stop early if session compute headroom
+        // runs low so live TTS/narration/plates are never starved (`BL-02`).
+        let paused_for_pool = self.run_tier(&ctx, 1, &TIER_1_KEYS, &mut manifest).await;
 
-        if !tier1_only {
-            self.run_tier(&ctx, 2, &TIER_2_KEYS, &mut manifest).await;
+        if !tier1_only && !paused_for_pool {
+            let _ = self.run_tier(&ctx, 2, &TIER_2_KEYS, &mut manifest).await;
         }
 
         manifest.recompute_completion();
@@ -357,27 +373,55 @@ impl HeroExpressionPipeline {
         manifest
     }
 
+    /// Runs pending expression strips for `tier`. Returns `true` if generation paused early due to
+    /// low or exhausted session compute pool headroom (`BL-02`).
     pub(in crate::creation::expressions) async fn run_tier(
         &self,
         ctx: &StripRenderContext<'_>,
         tier: u8,
         keys: &[&'static str],
         manifest: &mut ExpressionManifest,
-    ) {
+    ) -> bool {
+        let headroom = if tier <= 1 {
+            EXPRESSION_TIER1_HEADROOM_MICRO_USD
+        } else {
+            EXPRESSION_TIER2_HEADROOM_MICRO_USD
+        };
+        if !has_expression_pool_headroom(ctx.app, headroom) {
+            ctx.app.record_line_and_echo(format!(
+                "HERO_EXPRESSIONS paused_low_pool actor={} tier={tier} \
+                 balance_micro_usd={} required_headroom_micro_usd={headroom}",
+                ctx.actor_key,
+                ctx.app.spend().pool_balance_micro_usd()
+            ));
+            return true;
+        }
+
         let pending_keys: Vec<&'static str> = keys
             .iter()
             .copied()
             .filter(|key| !manifest.is_set_ready(key))
             .collect();
         if pending_keys.is_empty() {
-            return;
+            return false;
         }
 
         let limit = self.concurrency.clamp(1, MAX_EXPRESSION_CONCURRENCY);
         let mut queue = pending_keys.into_iter();
         let mut running: JoinSet<(&'static str, Result<Vec<String>, String>)> = JoinSet::new();
+        let mut paused_for_pool = false;
 
         for mood_key in queue.by_ref().take(limit) {
+            if !has_expression_pool_headroom(ctx.app, headroom) {
+                paused_for_pool = true;
+                ctx.app.record_line_and_echo(format!(
+                    "HERO_EXPRESSIONS paused_low_pool actor={} tier={tier} \
+                     balance_micro_usd={} required_headroom_micro_usd={headroom}",
+                    ctx.actor_key,
+                    ctx.app.spend().pool_balance_micro_usd()
+                ));
+                break;
+            }
             mark_set_status(
                 manifest,
                 mood_key,
@@ -401,6 +445,21 @@ impl HeroExpressionPipeline {
                             frames,
                         );
                     }
+                    Err(reason) if reason == "insufficient_pool" => {
+                        paused_for_pool = true;
+                        ctx.app.record_line_and_echo(format!(
+                            "HERO_EXPRESSIONS paused_insufficient_pool actor={} mood={mood_key} \
+                             tier={tier}",
+                            ctx.actor_key
+                        ));
+                        mark_set_status(
+                            manifest,
+                            mood_key,
+                            tier,
+                            ExpressionSetStatus::Pending,
+                            Vec::new(),
+                        );
+                    }
                     Err(reason) => {
                         ctx.app.record_line_and_echo(format!(
                             "HERO_EXPRESSIONS strip_failed actor={} mood={mood_key} \
@@ -420,6 +479,19 @@ impl HeroExpressionPipeline {
                 save_manifest_async(ctx.players_dir.to_path_buf(), manifest.clone()).await;
             }
 
+            if paused_for_pool {
+                continue;
+            }
+            if !has_expression_pool_headroom(ctx.app, headroom) {
+                paused_for_pool = true;
+                ctx.app.record_line_and_echo(format!(
+                    "HERO_EXPRESSIONS paused_low_pool actor={} tier={tier} \
+                     balance_micro_usd={} required_headroom_micro_usd={headroom}",
+                    ctx.actor_key,
+                    ctx.app.spend().pool_balance_micro_usd()
+                ));
+                continue;
+            }
             if let Some(next_key) = queue.next() {
                 mark_set_status(
                     manifest,
@@ -432,6 +504,7 @@ impl HeroExpressionPipeline {
                 self.spawn_strip_task(&mut running, ctx, next_key);
             }
         }
+        paused_for_pool
     }
 
     fn spawn_strip_task(

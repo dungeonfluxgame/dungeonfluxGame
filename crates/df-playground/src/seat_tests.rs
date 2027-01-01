@@ -705,7 +705,7 @@ mod screens {
         assert_eq!(screen.lead.as_deref(), Some("Everyone is ready."));
         assert_eq!(
             screen.buttons.last().map(|btn| btn.label.as_str()),
-            Some("Start the game")
+            Some("Start Adventure")
         );
         assert_eq!(
             screen.buttons.last().map(|btn| btn.tap),
@@ -890,7 +890,7 @@ mod screens {
         );
         assert_eq!(
             browse.buttons.iter().map(|b| b.tap).collect::<Vec<_>>(),
-            vec![SeatTap::MakeHero, SeatTap::OpenHeroImport]
+            vec![SeatTap::MakeHero, SeatTap::OpenHeroImport, SeatTap::AskLeave]
         );
 
         // Host viewing Your hero also stays within <= 3 footer actions (adds Back to home screen).

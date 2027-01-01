@@ -17,7 +17,8 @@ use crate::phone_kit::draw::glyph;
 use crate::phone_kit::draw::{body, screen, shell};
 use crate::phone_kit::glyph::PhoneGlyph;
 use crate::phone_kit::nav::{
-    CANCEL_CONFIRM_ACTION, CLOSE_MORE_ACTION, MoreConfirm, NavAction, PhoneNav, page_action,
+    CANCEL_CONFIRM_ACTION, CLOSE_MORE_ACTION, CONFIRM_COMPUTE_ACTION, MoreConfirm, NavAction,
+    PhoneNav, SESSION_COMPUTE_PRESET_CENTS, page_action, select_compute_action,
 };
 use crate::phone_kit::shell::{
     ButtonKind, ButtonSpec, EmptyState, MoreControlGroup, MoreLink, MoreSection, TabBar, TabKey,
@@ -83,6 +84,11 @@ fn more_links(bar: Bar) -> Vec<MoreLink> {
 
 fn current() -> PhoneNav {
     NAV.with(|nav| nav.borrow().clone())
+}
+
+/// Currently selected Shared Session Compute Authorization amount (in cents).
+pub fn selected_compute_cents() -> u64 {
+    NAV.with(|nav| nav.borrow().compute_cents)
 }
 
 /// The sample page named `key`: the gallery's, in a development build.
@@ -164,8 +170,9 @@ pub fn confirm_sheet(
     let sheet = kit_dialog(document, "section", "ph-confirm-sheet", None, true)?;
     match kind {
         MoreConfirm::ComputeAuth => {
+            let selected_cents = selected_compute_cents();
             let model = crate::pages::screens::compute_confirm_model(
-                crate::pages::screens::SESSION_COMPUTE_AUTH_CENTS,
+                selected_cents,
                 balance_micro_usd,
                 cap_micro_usd,
             );
@@ -204,6 +211,43 @@ pub fn confirm_sheet(
                 append(&facts, &row)?;
             }
             append(&sheet, &facts)?;
+            // Selectable amount preset chips ($5, $10, $25, $50, $100) that update the single
+            // primary confirmation button below without spending immediately (`BL-20`).
+            let presets = element(document, "div", "ph-confirm-presets")?;
+            presets.set_attribute("role", "group")?;
+            presets.set_attribute("aria-label", "Authorization amount")?;
+            for cents in SESSION_COMPUTE_PRESET_CENTS {
+                let preset = crate::pages::screens::compute_confirm_model(
+                    cents,
+                    balance_micro_usd,
+                    cap_micro_usd,
+                );
+                let is_selected = cents == model.amount_cents;
+                let wrap = shell::button(
+                    document,
+                    &ButtonSpec {
+                        label: format!("${}", cents / 100),
+                        kind: ButtonKind::Secondary,
+                        enabled: preset.can_authorize,
+                        reason: None,
+                        action: preset.can_authorize.then(|| select_compute_action(cents)),
+                    },
+                )?;
+                if let Some(btn) = wrap.query_selector("button")? {
+                    btn.set_attribute("aria-pressed", if is_selected { "true" } else { "false" })?;
+                    if is_selected {
+                        let existing = btn.class_name();
+                        let updated = if existing.is_empty() {
+                            "is-selected".to_owned()
+                        } else {
+                            format!("{existing} is-selected")
+                        };
+                        btn.set_class_name(&updated);
+                    }
+                }
+                append(&presets, &wrap)?;
+            }
+            append(&sheet, &presets)?;
             if let Some(reason) = &model.disabled_reason {
                 append(
                     &sheet,
@@ -407,6 +451,45 @@ pub fn paint_live(document: &Document, screen: &Element) -> Result<(), JsValue> 
     }
     if let Some(old) = screen.query_selector(".ph-roll-dock-cta")? {
         old.remove();
+    }
+    if let Some(old) = screen.query_selector(".ph-pool-banner")? {
+        old.remove();
+    }
+    // Surface an unmistakable one-tap `Add credit` alert whenever the shared session compute pool
+    // runs dry (all players) or drops below $0.50 (Host) (`BL-02`).
+    if let Some((balance, true)) = crate::app::seat::session_pool_status()
+        && let Some(dock) = screen.query_selector(".ph-dock")?
+    {
+        let warning_text = if balance == 0 {
+            Some("Voice & artwork paused — session credit empty".to_owned())
+        } else if balance < 500_000 && crate::app::seat::is_host() {
+            let cents = balance / 10_000;
+            Some(format!("Low session credit ($0.{cents:02} left)"))
+        } else {
+            None
+        };
+        if let Some(text) = warning_text {
+            let bar = element(document, "div", "ph-pool-banner")?;
+            bar.set_attribute("role", "status")?;
+            append(
+                &bar,
+                &text_element(document, "span", "ph-pool-banner-text", &text)?,
+            )?;
+            append(
+                &bar,
+                &shell::button(
+                    document,
+                    &ButtonSpec {
+                        label: "Add credit".to_owned(),
+                        kind: ButtonKind::Primary,
+                        enabled: true,
+                        reason: None,
+                        action: Some(CONFIRM_COMPUTE_ACTION.to_owned()),
+                    },
+                )?,
+            )?;
+            dock.insert_before(&bar, dock.first_child().as_ref())?;
+        }
     }
     // On Roll, pin a thumb-zone one-tap CTA for any active called check right above the tab bar.
     if nav.page == crate::pages::sheet::ROLL_PAGE

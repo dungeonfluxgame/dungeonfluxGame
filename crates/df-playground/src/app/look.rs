@@ -47,6 +47,9 @@ thread_local! {
     static SHOWN_PHASE: Cell<Option<LookPhase>> = const { Cell::new(None) };
     /// Whether the studio shows now; its loop stops when it does not.
     static SHOWN: Cell<bool> = const { Cell::new(false) };
+    /// Incremented on every `enter()` / `leave()` so stale async open/poll tasks never overwrite
+    /// or run alongside a newer Look Studio session (`BL-04`).
+    static POLL_EPOCH: Cell<u64> = const { Cell::new(0) };
     /// Set after keeping a portrait so the next edit redraw focuses the refinement box.
     static FOCUS_REFINE_PROMPT: Cell<bool> = const { Cell::new(false) };
 }
@@ -141,7 +144,9 @@ async fn value<T>(answer: Answer<T>) -> Option<T> {
             };
             change(|page| page.notice = Some(notice));
             match kind {
-                Some(LookErrorKind::KeptChanged) => refresh().await,
+                Some(LookErrorKind::KeptChanged) => {
+                    spawn_local(refresh(POLL_EPOCH.with(Cell::get)));
+                }
                 // The seat has no hero (it changed hands, say): the phone starts a new one.
                 Some(LookErrorKind::NoHero) => spawn_local(start_form()),
                 _ => {}
@@ -177,10 +182,19 @@ async fn refresh_expressions(locked: bool) {
     }
 }
 
-/// Reads the studio again; draws it when it changed.
-async fn refresh() {
+/// Reads the studio again; draws it when it changed. Also retries `PLAY_LOOK_CONTROLS` or
+/// `PLAY_LOOK_START` when the initial load missed them so the studio never stalls on
+/// `"Opening the look studio…"` (`BL-04`).
+async fn refresh(epoch: u64) {
+    if POLL_EPOCH.with(Cell::get) != epoch {
+        return;
+    }
     if let Ok(studio) = get::<LookStudioView>(PLAY_LOOK).await {
+        if POLL_EPOCH.with(Cell::get) != epoch {
+            return;
+        }
         let locked = is_locked(&studio);
+        let open_hero = studio.has_hero && studio.lock.is_none();
         let was_locked = read(|page| page.studio.as_ref().is_some_and(is_locked));
         if read(|page| page.studio.as_ref() != Some(&studio)) {
             change(|page| {
@@ -194,6 +208,11 @@ async fn refresh() {
                 }
             });
         }
+        if open_hero && read(|page| page.controls.is_none()) {
+            let _ = load_controls().await;
+        } else if !open_hero && !locked && read(|page| page.options.is_none()) {
+            start_form().await;
+        }
         refresh_expressions(locked).await;
         if locked && !was_locked {
             spawn_local(super::pages::poll_build());
@@ -204,18 +223,21 @@ async fn refresh() {
 /// Opens the studio as the seat machine enters `creation`: a look in the making goes on, anything
 /// else starts a new hero. Starts the loop that follows the host.
 pub(super) fn enter() {
+    let epoch = POLL_EPOCH.with(|cell| {
+        let next = cell.get().wrapping_add(1);
+        cell.set(next);
+        next
+    });
+    SHOWN.with(|shown| shown.set(true));
     FOCUS_REFINE_PROMPT.with(|focus| focus.set(false));
     super::pages::reset_build();
     change(|page| *page = LookPage::default());
-    spawn_local(open());
-    if SHOWN.with(|shown| shown.replace(true)) {
-        return;
-    }
-    spawn_local(async {
-        while SHOWN.with(Cell::get) {
+    spawn_local(open(epoch));
+    spawn_local(async move {
+        while SHOWN.with(Cell::get) && POLL_EPOCH.with(Cell::get) == epoch {
             wait_ms(SEAT_POLL_MS).await;
-            if SHOWN.with(Cell::get) {
-                refresh().await;
+            if SHOWN.with(Cell::get) && POLL_EPOCH.with(Cell::get) == epoch {
+                refresh(epoch).await;
             }
         }
     });
@@ -223,14 +245,18 @@ pub(super) fn enter() {
 
 /// The seat machine left `creation`.
 pub(super) fn leave() {
+    POLL_EPOCH.with(|cell| cell.set(cell.get().wrapping_add(1)));
     SHOWN.with(|shown| shown.set(false));
     FOCUS_REFINE_PROMPT.with(|focus| focus.set(false));
 }
 
-async fn open() {
+async fn open(epoch: u64) {
     let Some(studio) = value(get::<LookStudioView>(PLAY_LOOK).await).await else {
         return;
     };
+    if POLL_EPOCH.with(Cell::get) != epoch {
+        return;
+    }
     // A hero of the seat that is not locked in yet reopens its own studio, with or without a
     // version made; with no such hero (or a locked one) the player starts a new one.
     let open_hero = studio.has_hero && studio.lock.is_none();
@@ -244,8 +270,12 @@ async fn open() {
     if locked {
         refresh_expressions(true).await;
         spawn_local(super::pages::poll_build());
+        return;
     }
-    if open_hero && load_controls().await {
+    if open_hero {
+        // Keep `studio` in place even on transient control-fetch errors; the poll loop retries
+        // `load_controls()` automatically instead of overwriting with `start_form()`.
+        let _ = load_controls().await;
         return;
     }
     start_form().await;
@@ -264,12 +294,13 @@ async fn start_form() {
 /// The controls of the seat's hero, and the draft the browser kept for that hero; whether the
 /// seat has such a hero.
 async fn load_controls() -> bool {
-    let Ok(controls) = get::<LookControls>(PLAY_LOOK_CONTROLS).await else {
+    let Some(controls) = value(get::<LookControls>(PLAY_LOOK_CONTROLS).await).await else {
         return false;
     };
     change(|page| {
         page.draft = kept_draft(controls.hero);
         page.controls = Some(controls);
+        page.notice = None;
     });
     true
 }
@@ -297,16 +328,61 @@ fn set_field(id: &str, text: &str) {
     );
 }
 
+fn field_selection(id: &str) -> Option<(u32, u32)> {
+    let element: JsValue = field(id)?.into();
+    let start = js_sys::Reflect::get(&element, &JsValue::from_str("selectionStart"))
+        .ok()?
+        .as_f64()?;
+    let end = js_sys::Reflect::get(&element, &JsValue::from_str("selectionEnd"))
+        .ok()?
+        .as_f64()?;
+    Some((start.max(0.0) as u32, end.max(0.0) as u32))
+}
+
+fn set_field_selection(element: &Element, start: u32, end: u32) {
+    if let Ok(set_range) = js_sys::Reflect::get(element, &JsValue::from_str("setSelectionRange"))
+        && let Ok(func) = set_range.dyn_into::<js_sys::Function>()
+    {
+        let _ = func.call2(
+            element,
+            &JsValue::from_f64(f64::from(start)),
+            &JsValue::from_f64(f64::from(end)),
+        );
+    }
+}
+
 /// Reads custom appearance text from the studio's single description field (and any legacy
-/// details field if present) so Auto-fill traits and Refine never drop typed instructions.
+/// details field if present), falling back to the stored prompt if the field is temporarily
+/// hidden, so Auto-fill traits and Refine never drop typed instructions.
 fn description_text() -> Option<String> {
     let refine_prompt = field_value(REFINE_PROMPT_FIELD_ID);
     let words = field_value(WORDS_FIELD_ID);
-    combine_refine_prompt(refine_prompt.as_deref(), words.as_deref())
+    read(|page| {
+        let effective_refine = refine_prompt.as_deref().or(Some(page.prompt.as_str()));
+        combine_refine_prompt(effective_refine, words.as_deref())
+    })
 }
 
 /// Sends what a tap asks of the host, then sets the page from the answer.
 async fn ask(tap: LookTap) {
+    // Capture live form inputs BEFORE `change(...)` sets `pending_action` and redraws — setting
+    // `pending_action` optimistically hides `#ph-look-refine-prompt` while generating, so reading
+    // the DOM afterward would always see `None` (`BL-17`).
+    let captured_details =
+        matches!(tap, LookTap::ReadDetails).then(|| description_text().unwrap_or_default());
+    let captured_refine = matches!(tap, LookTap::Refine).then(|| {
+        let refine_prompt = field_value(REFINE_PROMPT_FIELD_ID);
+        let words = field_value(WORDS_FIELD_ID);
+        if let Some(text) = refine_prompt.as_ref() {
+            LOOK.with(|page| page.borrow_mut().prompt = text.clone());
+        }
+        read(|page| page.refine_ask(refine_prompt.as_deref(), words.as_deref()))
+    });
+    if matches!(tap, LookTap::Start)
+        && let Some(live_name) = field_value(NAME_FIELD_ID)
+    {
+        LOOK.with(|page| page.borrow_mut().name = live_name);
+    }
     let pending = match &tap {
         LookTap::Refine => {
             let anew = read(|page| {
@@ -334,13 +410,14 @@ async fn ask(tap: LookTap) {
     });
     match tap {
         LookTap::ReadDetails => {
-            let words = description_text().unwrap_or_default();
+            let words = captured_details.unwrap_or_default();
             let read =
                 value(post::<_, LookDetails>(PLAY_LOOK_DETAILS, &LookDetailsAsk { words }).await)
                     .await;
             if let Some(read) = read {
                 change(|page| {
                     page.apply_details(read);
+                    page.prompt.clear();
                     keep_draft(page);
                 });
                 set_field(REFINE_PROMPT_FIELD_ID, "");
@@ -351,20 +428,19 @@ async fn ask(tap: LookTap) {
             // A new roll renders a new person from the base pose; otherwise the kept look is
             // edited with only what changed (plus any custom appearance or tune-up text from
             // either input box so typed instructions are never silently dropped).
-            let refine_prompt = field_value(REFINE_PROMPT_FIELD_ID);
-            let words = field_value(WORDS_FIELD_ID);
-            let ask = read(|page| page.refine_ask(refine_prompt.as_deref(), words.as_deref()));
+            let ask = captured_refine.unwrap_or_else(|| read(|page| page.refine_ask(None, None)));
             let made = value(post::<_, LookVersion>(PLAY_LOOK_REFINE, &ask).await).await;
             if let Some(version) = made {
                 // The version's draft has every control the player left unset rolled: show it.
-                set_field(REFINE_PROMPT_FIELD_ID, "");
-                set_field(WORDS_FIELD_ID, "");
                 change(|page| {
                     page.draft = version.draft;
+                    page.prompt.clear();
                     page.fresh = false;
                     keep_draft(page);
                 });
-                refresh().await;
+                set_field(REFINE_PROMPT_FIELD_ID, "");
+                set_field(WORDS_FIELD_ID, "");
+                refresh(POLL_EPOCH.with(Cell::get)).await;
             }
         }
         LookTap::Roll => {
@@ -377,6 +453,7 @@ async fn ask(tap: LookTap) {
                         .as_ref()
                         .is_some_and(|studio| studio.kept.is_some());
                     page.draft = draft;
+                    page.prompt.clear();
                     keep_draft(page);
                 });
             }
@@ -424,9 +501,14 @@ async fn ask(tap: LookTap) {
                     page.options = None;
                     page.expressions = None;
                     page.draft = LookDraft::default();
+                    page.prompt.clear();
                     keep_draft(page);
                 });
-                load_controls().await;
+                if !load_controls().await {
+                    change(|page| {
+                        page.notice = Some("Finishing setup… retrying automatically.".to_owned());
+                    });
+                }
             }
         }
         LookTap::PreviewModel3d(path) => {
@@ -437,7 +519,8 @@ async fn ask(tap: LookTap) {
                 .await
                 .is_some()
             {
-                refresh().await;
+                let epoch = POLL_EPOCH.with(Cell::get);
+                refresh(epoch).await;
             }
         }
         _ => {}
@@ -462,11 +545,11 @@ async fn open_model_3d(path: &str) {
         return;
     };
     let Ok(headers) = Headers::new() else {
-        change(|page| page.notice = Some("Could not open your hero's 3D figure.".to_owned()));
+        change(|page| page.notice = Some("Could not open your hero preview.".to_owned()));
         return;
     };
     if headers.set(SEAT_KEY_HEADER, &key).is_err() {
-        change(|page| page.notice = Some("Could not open your hero's 3D figure.".to_owned()));
+        change(|page| page.notice = Some("Could not open your hero preview.".to_owned()));
         return;
     }
     let init = RequestInit::new();
@@ -477,7 +560,7 @@ async fn open_model_3d(path: &str) {
             Ok(response) => response,
             Err(_) => {
                 change(|page| {
-                    page.notice = Some("Could not open your hero's 3D figure.".to_owned());
+                    page.notice = Some("Could not open your hero preview.".to_owned());
                 });
                 return;
             }
@@ -489,7 +572,7 @@ async fn open_model_3d(path: &str) {
     };
     if !response.ok() {
         change(|page| {
-            page.notice = Some("Could not load your hero's 3D figure yet.".to_owned());
+            page.notice = Some("Hero preview isn't ready yet.".to_owned());
         });
         return;
     }
@@ -499,11 +582,11 @@ async fn open_model_3d(path: &str) {
         .and_then(|func| func.call0(&response).ok())
         .and_then(|value| value.dyn_into::<js_sys::Promise>().ok());
     let Some(blob_promise) = blob_promise else {
-        change(|page| page.notice = Some("Could not read your hero's 3D figure.".to_owned()));
+        change(|page| page.notice = Some("Could not read your hero preview.".to_owned()));
         return;
     };
     let Ok(blob) = JsFuture::from(blob_promise).await else {
-        change(|page| page.notice = Some("Could not read your hero's 3D figure.".to_owned()));
+        change(|page| page.notice = Some("Could not read your hero preview.".to_owned()));
         return;
     };
     let url_api = js_sys::Reflect::get(&window, &JsValue::from_str("URL")).ok();
@@ -514,7 +597,7 @@ async fn open_model_3d(path: &str) {
         .and_then(|func| url_api.as_ref().and_then(|api| func.call1(api, &blob).ok()))
         .and_then(|value| value.as_string());
     let Some(object_url) = object_url else {
-        change(|page| page.notice = Some("Could not open your hero's 3D figure.".to_owned()));
+        change(|page| page.notice = Some("Could not open your hero preview.".to_owned()));
         return;
     };
     if let Ok(anchor) = document.create_element("a")
@@ -555,6 +638,7 @@ async fn settle(answer: Answer<LookStudioView>, draft_of: Option<u64>) -> bool {
         if !locked {
             page.expressions = None;
         }
+        page.prompt.clear();
         page.viewing = None;
         page.actions_open = false;
     });
@@ -578,6 +662,12 @@ pub(super) fn typed_name(name: String) {
     }
 }
 
+/// The hero description / refinement prompt as typed. Stored without triggering a redraw so
+/// typing never tears down the DOM, while surviving poll redraws and failed generation attempts.
+pub(super) fn typed_prompt(prompt: String) {
+    LOOK.with(|page| page.borrow_mut().prompt = prompt);
+}
+
 /// Takes a tap's action when it is the look studio's. Returns whether it was.
 pub(super) fn on_action(action: &str) -> bool {
     let Some(tap) = LookTap::from_action(action) else {
@@ -597,14 +687,20 @@ pub(super) fn on_action(action: &str) -> bool {
         super::seat::back();
         return true;
     }
-    let mut local = false;
-    change(|page| {
-        local = page.apply_local(&tap);
-        if local {
-            keep_draft(page);
+    let local = LOOK.with(|page| {
+        let mut page = page.borrow_mut();
+        let applied = page.apply_local(&tap);
+        if applied {
+            keep_draft(&page);
         }
+        applied
     });
-    if !local && !read(|page| page.sending) {
+    if local {
+        REVISION.with(|revision| revision.set(revision.get().wrapping_add(1)));
+        super::seat::redraw();
+        return true;
+    }
+    if !read(|page| page.sending) {
         spawn_local(ask(tap));
     }
     true
@@ -619,10 +715,22 @@ pub(super) fn draw_into(
     let words = field_value(WORDS_FIELD_ID);
     let refine_prompt = field_value(REFINE_PROMPT_FIELD_ID);
     let name = field_value(NAME_FIELD_ID);
+    if refine_prompt.is_some() || name.is_some() {
+        LOOK.with(|page| {
+            let mut page = page.borrow_mut();
+            if let Some(text) = refine_prompt.as_ref() {
+                page.prompt.clone_from(text);
+            }
+            if let Some(text) = name.as_ref() {
+                page.name.clone_from(text);
+            }
+        });
+    }
     let focused = crate::dom::document()?
         .active_element()
         .map(|element| element.id())
         .filter(|id| id == NAME_FIELD_ID || id == WORDS_FIELD_ID || id == REFINE_PROMPT_FIELD_ID);
+    let selection = focused.as_deref().and_then(field_selection);
     let scrolled = layer
         .query_selector(".ph-look-body")?
         .map(|body| body.scroll_top());
@@ -662,7 +770,7 @@ pub(super) fn draw_into(
         FOCUS_REFINE_PROMPT.with(|focus| focus.set(false));
         Some(REFINE_PROMPT_FIELD_ID.to_owned())
     } else {
-        focused
+        focused.clone()
     };
     if let Some(element) = focus_id.as_deref().and_then(field) {
         // Keep the portrait preview pinned in view: never scroll the portrait out of view when
@@ -674,6 +782,11 @@ pub(super) fn draw_into(
             let _ =
                 js_sys::Reflect::set(&opts, &JsValue::from_str("preventScroll"), &JsValue::TRUE);
             let _ = func.call1(&element, &opts);
+        }
+        if focus_id == focused
+            && let Some((start, end)) = selection
+        {
+            set_field_selection(&element, start, end);
         }
     }
     Ok(())

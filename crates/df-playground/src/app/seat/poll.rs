@@ -8,9 +8,10 @@ use super::events::join;
 use super::render::draw;
 use super::rpc::{apply, change_machine, get, post, refusal_words, settle};
 use super::state::{WS_LAST_PAGES_SYNC, WS_SEAT_HEALTHY, code_now, seat_key, seat_view, with_seat};
-use crate::app::frames::{wait_or_wake, wake};
+use crate::app::frames::{register_probe, seat_link_back, wait_or_wake, wake_waiters};
 use crate::backoff::retry_delay_ms;
 use crate::net::CallError;
+use crate::page_log;
 use crate::path::{
     PLAY_HELLO, PLAY_HEROES, PLAY_JOIN_STATUS, PLAY_ROOM, PLAY_SEAT_HOST, PLAY_SEAT_VIEW,
 };
@@ -19,6 +20,26 @@ use crate::seat::wire::{
     SeatPollDecision, SeatView, seat_background_poll_decision, seat_poll_wait_ms,
 };
 use crate::seat::{SeatEvent, SeatMachine, SeatPoll, SeatState};
+use crate::timeline::ErrorSource;
+
+fn warn_seat_conn(message: &str) {
+    web_sys::console::warn_1(&wasm_bindgen::JsValue::from_str(message));
+}
+
+fn note_seat_conn_error(message: &str) {
+    warn_seat_conn(message);
+    page_log::note_error(ErrorSource::Net, message);
+}
+
+fn url_path_only(url: &str) -> &str {
+    let no_query = url.split_once(['?', '#']).map_or(url, |(head, _)| head);
+    if let Some(after_scheme) = no_query.split_once("://").map(|(_, rest)| rest)
+        && let Some(slash) = after_scheme.find('/')
+    {
+        return &after_scheme[slash..];
+    }
+    no_query
+}
 
 /// The body of `PLAY_HELLO`: nothing but the key in its header.
 #[derive(Serialize)]
@@ -57,7 +78,13 @@ pub(in crate::app) fn host_restarted() {
 pub(super) async fn poll_once() -> bool {
     match with_seat(|page| page.machine.poll()).flatten() {
         Some(SeatPoll::Room) => {
-            if !settle(get::<RoomReply>(PLAY_ROOM).await, SeatEvent::RoomLoaded) {
+            let room = get::<RoomReply>(PLAY_ROOM).await;
+            if let Err(error) = &room {
+                warn_seat_conn(&format!(
+                    "[df-seat] poll_once_failed route={PLAY_ROOM} err={error}"
+                ));
+            }
+            if !settle(room, SeatEvent::RoomLoaded) {
                 return false;
             }
             let still_in_room = with_seat(|page| page.machine.poll() == Some(SeatPoll::Room));
@@ -65,6 +92,11 @@ pub(super) async fn poll_once() -> bool {
                 return true;
             }
             let hello = post::<_, HelloReply>(PLAY_HELLO, &HelloBody {}).await;
+            if let Err(error) = &hello {
+                warn_seat_conn(&format!(
+                    "[df-seat] poll_once_failed route={PLAY_HELLO} err={error}"
+                ));
+            }
             let settled = settle(hello, SeatEvent::HelloAnswered);
             // When launched from `/app/dashboard` with a signed `#account_token=DFACCT1:...`,
             // automatically join this session without asking the user to paste tokens or codes.
@@ -83,13 +115,24 @@ pub(super) async fn poll_once() -> bool {
             }
             settled
         }
-        Some(SeatPoll::JoinStatus) => settle(
-            get::<JoinStatus>(PLAY_JOIN_STATUS).await,
-            SeatEvent::JoinAnswered,
-        ),
-        Some(SeatPoll::Heroes) => settle(get::<HeroesReply>(PLAY_HEROES).await, |reply| {
-            SeatEvent::HeroesLoaded(reply.heroes)
-        }),
+        Some(SeatPoll::JoinStatus) => {
+            let status = get::<JoinStatus>(PLAY_JOIN_STATUS).await;
+            if let Err(error) = &status {
+                warn_seat_conn(&format!(
+                    "[df-seat] poll_once_failed route={PLAY_JOIN_STATUS} err={error}"
+                ));
+            }
+            settle(status, SeatEvent::JoinAnswered)
+        }
+        Some(SeatPoll::Heroes) => {
+            let heroes = get::<HeroesReply>(PLAY_HEROES).await;
+            if let Err(error) = &heroes {
+                warn_seat_conn(&format!(
+                    "[df-seat] poll_once_failed route={PLAY_HEROES} err={error}"
+                ));
+            }
+            settle(heroes, |reply| SeatEvent::HeroesLoaded(reply.heroes))
+        }
         Some(SeatPoll::SeatView) => {
             let reply = get::<SeatView>(PLAY_SEAT_VIEW).await;
             match &reply {
@@ -97,6 +140,9 @@ pub(super) async fn poll_once() -> bool {
                     with_seat(|page| page.seat_load_error = None);
                 }
                 Err(error) => {
+                    warn_seat_conn(&format!(
+                        "[df-seat] poll_once_failed route={PLAY_SEAT_VIEW} err={error}"
+                    ));
                     let reason = match error {
                         CallError::Refused(rejection) => {
                             let msg = rejection.message.trim();
@@ -180,8 +226,9 @@ async fn watch_seat_grpc() {
         .flatten();
         let Some(key) = ready else {
             if WS_SEAT_HEALTHY.replace(false) {
+                warn_seat_conn("[df-seat] ws_seat_healthy=false (left seated state)");
                 WS_LAST_PAGES_SYNC.set(None);
-                wake();
+                wake_waiters();
             }
             ws_failures = 0;
             gloo_timers::future::TimeoutFuture::new(500).await;
@@ -196,57 +243,112 @@ async fn watch_seat_grpc() {
             Some(format!("{scheme}://{host}{path}"))
         });
         let mut received_message = false;
-        if let Some(url) = url
-            && let Ok((_conn, channel)) = df_rpc_bridge::BrowserConnection::connect(&url).await
-        {
-            let mut client =
-                df_protocol::playground::playground_service_client::PlaygroundServiceClient::new(
-                    channel,
-                )
-                .max_decoding_message_size(4 * 1024 * 1024)
-                .max_encoding_message_size(4 * 1024 * 1024);
-            if let Ok(response) = client
-                .watch_seat(df_protocol::playground::WatchSeatRequest { seat_key: key })
-                .await
-            {
-                WS_SEAT_HEALTHY.set(true);
-                let mut stream = response.into_inner();
-                while let Ok(Some(event)) = stream.message().await {
-                    received_message = true;
-                    ws_failures = 0;
-                    #[derive(serde::Deserialize)]
-                    struct StreamMediaLinks {
-                        #[serde(default)]
-                        media_links: Option<String>,
-                    }
-                    if let Ok(extra) =
-                        serde_json::from_slice::<StreamMediaLinks>(&event.seat_view_json)
-                        && let Some(links) = extra.media_links.as_deref()
+        if let Some(url) = url {
+            let path = url_path_only(&url);
+            match df_rpc_bridge::BrowserConnection::connect(&url).await {
+                Ok((conn, channel)) => {
+                    let _probe_guard = register_probe(conn.probe_handle());
+                    let mut client =
+                        df_protocol::playground::playground_service_client::PlaygroundServiceClient::new(
+                            channel,
+                        )
+                        .max_decoding_message_size(4 * 1024 * 1024)
+                        .max_encoding_message_size(4 * 1024 * 1024);
+                    let started_ms = page_log::now_ms();
+                    match client
+                        .watch_seat(df_protocol::playground::WatchSeatRequest { seat_key: key })
+                        .await
                     {
-                        crate::path::remember_media_links(links);
-                    }
-                    if let Ok(view) = serde_json::from_slice::<SeatView>(&event.seat_view_json) {
-                        let fingerprint = (
-                            view.revision,
-                            view.story.as_ref().map_or(0, |story| story.lines.len()),
-                            view.active_battle.is_some(),
-                        );
-                        apply(SeatEvent::ViewLoaded(Box::new(view)));
-                        if WS_LAST_PAGES_SYNC.get() != Some(fingerprint)
-                            || waiting_for_initial_build()
-                        {
-                            WS_LAST_PAGES_SYNC.set(Some(fingerprint));
-                            sync_seat_side_pages().await;
+                        Ok(response) => {
+                            if !WS_SEAT_HEALTHY.replace(true) {
+                                warn_seat_conn("[df-seat] ws_seat_healthy=true");
+                            }
+                            let mut stream = response.into_inner();
+                            let mut received = 0_u64;
+                            loop {
+                                match stream.message().await {
+                                    Ok(Some(event)) => {
+                                        received = received.saturating_add(1);
+                                        received_message = true;
+                                        ws_failures = 0;
+                                        #[derive(serde::Deserialize)]
+                                        struct StreamMediaLinks {
+                                            #[serde(default)]
+                                            media_links: Option<String>,
+                                        }
+                                        if let Ok(extra) = serde_json::from_slice::<StreamMediaLinks>(
+                                            &event.seat_view_json,
+                                        ) && let Some(links) = extra.media_links.as_deref()
+                                        {
+                                            crate::path::remember_media_links(links);
+                                        }
+                                        if let Ok(view) = serde_json::from_slice::<SeatView>(
+                                            &event.seat_view_json,
+                                        ) {
+                                            seat_link_back();
+                                            let fingerprint = (
+                                                view.revision,
+                                                view.story
+                                                    .as_ref()
+                                                    .map_or(0, |story| story.lines.len()),
+                                                view.active_battle.is_some(),
+                                            );
+                                            apply(SeatEvent::ViewLoaded(Box::new(view)));
+                                            if WS_LAST_PAGES_SYNC.get() != Some(fingerprint)
+                                                || waiting_for_initial_build()
+                                            {
+                                                WS_LAST_PAGES_SYNC.set(Some(fingerprint));
+                                                sync_seat_side_pages().await;
+                                            }
+                                        }
+                                    }
+                                    Ok(None) => {
+                                        let elapsed_ms =
+                                            page_log::now_ms().saturating_sub(started_ms);
+                                        warn_seat_conn(&format!(
+                                            "[df-seat] watch_seat_stream_eof received={received} elapsed_ms={elapsed_ms}"
+                                        ));
+                                        break;
+                                    }
+                                    Err(status) => {
+                                        let elapsed_ms =
+                                            page_log::now_ms().saturating_sub(started_ms);
+                                        note_seat_conn_error(&format!(
+                                            "[df-seat] watch_seat_stream_error code={:?} msg={:?} received={received} elapsed_ms={elapsed_ms}",
+                                            status.code(),
+                                            status.message()
+                                        ));
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Err(status) => {
+                            note_seat_conn_error(&format!(
+                                "[df-seat] watch_seat_start_failed code={:?} msg={:?}",
+                                status.code(),
+                                status.message()
+                            ));
                         }
                     }
+                    drop(_probe_guard);
+                    drop(conn);
+                }
+                Err(error) => {
+                    note_seat_conn_error(&format!(
+                        "[df-seat] grpc_connect_failed path={path} failures={} err={error}",
+                        ws_failures.saturating_add(1)
+                    ));
                 }
             }
         }
         let was_healthy = WS_SEAT_HEALTHY.replace(false);
         WS_LAST_PAGES_SYNC.set(None);
         if was_healthy {
-            // Stream disconnected: wake `run()` immediately so REST fallback resumes without delay.
-            wake();
+            warn_seat_conn("[df-seat] ws_seat_healthy=false (falling back to HTTP polling)");
+            // Stream disconnected: wake `run()` immediately so REST fallback resumes without delay,
+            // without forcing a probe on the independent `follow_frames` tunnel.
+            wake_waiters();
         }
         ws_failures = if received_message {
             1

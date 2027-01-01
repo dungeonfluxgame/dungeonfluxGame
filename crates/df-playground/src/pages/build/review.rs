@@ -393,9 +393,9 @@ pub(crate) fn pack_gallery_blocks(
     use crate::phone_kit::page::StripItem;
     let specs = [
         ("Headshot", PackItem::Headshot),
-        ("Half portrait", PackItem::Portrait),
-        ("Ready stance", PackItem::Ready),
-        ("Reference sheet", PackItem::Sheet),
+        ("Portrait", PackItem::Portrait),
+        ("Stance", PackItem::Ready),
+        ("Full look", PackItem::Sheet),
     ];
     let mut ready_count = 0usize;
     let mut pending_count = 0usize;
@@ -434,14 +434,14 @@ pub(crate) fn pack_gallery_blocks(
     }
     if ready_count > 0 || pending_count > 0 {
         blocks.push(Block::Strip {
-            label: format!("Profile photos & reference sheet ({ready_count} of 4 ready)"),
+            label: format!("Hero portraits ({ready_count} of 4)"),
             items,
         });
     }
     if missing_count > 0 && pending_count == 0 {
         blocks.push(Block::Buttons {
             buttons: vec![button(
-                "Generate ref sheet & photos",
+                "Finish hero portraits",
                 ButtonKind::Secondary,
                 &BuildTap::GeneratePack,
                 !busy,

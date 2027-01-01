@@ -6,6 +6,7 @@ use crate::narrative::story_spine::{
 use crate::narrative::turn_loop::clues::{MAXIMUM_NPC_KNOWS, lead_stable_id};
 use crate::narrative::turn_loop::speech_timing::truncate_condition;
 use crate::speech::Speech;
+use df_playground::limits::MAXIMUM_SUGGESTED_CHOICES;
 use df_providers::{has_v3_audio_tags, strip_v3_audio_tags};
 use df_rules::roll::DiceExpression;
 use serde_json::Value;
@@ -110,7 +111,7 @@ pub(in crate::narrative) fn parse_turn_response(
             card.line = card.line.trim().to_owned();
             (!card.label.is_empty() && !card.line.is_empty()).then_some(card)
         })
-        .take(3)
+        .take(MAXIMUM_SUGGESTED_CHOICES)
         .collect();
     parsed.story_lead_update = parsed
         .story_lead_update
@@ -166,7 +167,7 @@ pub(in crate::narrative) fn parse_turn_response(
                     card.line = card.line.trim().to_owned();
                     (!card.label.is_empty() && !card.line.is_empty()).then_some(card)
                 })
-                .take(3)
+                .take(MAXIMUM_SUGGESTED_CHOICES)
                 .collect();
             (!draft.prompt.is_empty() || !draft.suggested_actions.is_empty()).then_some(draft)
         })

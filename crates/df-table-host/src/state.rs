@@ -24,7 +24,7 @@ pub use self::auth::{
 };
 pub(crate) use self::auth::{
     PrincipalTunnelGuard, PrincipalTunnelLimiter, constant_time_eq, cookie_value,
-    display_token_from_headers, seat_key_from_headers,
+    display_token_from_headers, seat_key_candidates, seat_key_from_headers,
 };
 #[cfg(all(test, feature = "dev-surfaces"))]
 pub(crate) use self::frame::BuiltFrame;

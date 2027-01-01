@@ -268,10 +268,10 @@ end
 --- Resolve the exact pose asset path for a staged figure via `rp.pose(...)`.
 local function resolve_figure_picture(fig, actor)
     local beat = 0
-    if type(actor) == "table" and actor.speech_beat ~= nil then
-        beat = util.to_non_negative_int(actor.speech_beat)
-    elseif fig.frame_index ~= nil then
+    if fig.frame_index ~= nil then
         beat = util.to_non_negative_int(fig.frame_index)
+    elseif type(actor) == "table" and actor.speech_beat ~= nil then
+        beat = util.to_non_negative_int(actor.speech_beat)
     end
 
     local picture = nil
@@ -728,12 +728,74 @@ function M.handle_event(event)
     end
 end
 
+--- Classify direct Storyteller/DM clarification, vocabulary, or general world-knowledge questions
+--- (e.g. `"what is a skiff?"`, `"what does X mean?"`, `"what is happening?"`, `"/dm ..."`) so they
+--- always receive a crisp Storyteller response instead of being hijacked by an NPC (`BL-27`).
+local function is_storyteller_clarification_question(raw_text, target)
+    local text = util.lower_str(util.trim(raw_text))
+    if text == "" then
+        return false
+    end
+    -- Explicit DM / OOC prefixes ALWAYS go straight to the Storyteller regardless of selected chip.
+    if text:match("^/dm%s+")
+        or text:match("^/ooc%s+")
+        or text:match("^dm:%s*")
+        or text:match("^storyteller[,:]%s*")
+        or text:match("^hey%s+dm%f[%W]")
+        or text:match("^hey%s+storyteller%f[%W]")
+    then
+        return true
+    end
+
+    -- Direct 2nd-person questions addressed to a present NPC stay in-character with that NPC
+    -- (e.g. "what do you know about the skiff?", "who are you?").
+    local asks_npc_directly = text:match("%f[%a]you%f[%A]") ~= nil
+        or text:match("%f[%a]your%f[%A]") ~= nil
+        or text:match("%f[%a]yours%f[%A]") ~= nil
+        or text:match("%f[%a]yourself%f[%A]") ~= nil
+
+    if not asks_npc_directly then
+        -- Pure definitional / vocabulary / rules / meta-confusion questions go to Storyteller
+        -- even if a previous NPC chip is still selected.
+        if text:match("^what%s+is%s+an?%s+")
+            or text:match("^what'?s%s+an?%s+")
+            or text:match("^what%s+are%s+")
+            or text:match("^what%s+does%s+.+%s+mean")
+            or text:match("^define%s+")
+            or text:match("^what%s+is%s+happening")
+            or text:match("^what'?s%s+happening")
+            or text:match("^what'?s%s+going%s+on")
+            or text:match("^what%s+is%s+going%s+on")
+            or text:match("^explain%s+")
+            or text:match("^how%s+does%s+.+%s+work")
+            or text:match("^where%s+are%s+we")
+            or text:match("^what%s+time%s+is%s+it")
+        then
+            return true
+        end
+        -- Broader world-knowledge / orientation questions when speaking to Everyone (`target == ""`).
+        if target == "" and (
+            text:match("^what%s+is%s+")
+            or text:match("^what'?s%s+")
+            or text:match("^who%s+is%s+")
+            or text:match("^who'?s%s+")
+            or text:match("^where%s+is%s+")
+            or text:match("^how%s+far%s+")
+            or text:match("^what%s+do%s+i%s+see")
+            or text:match("^what%s+do%s+we%s+see")
+        ) then
+            return true
+        end
+    end
+    return false
+end
+
 --- 7. Dialogue routing & DM direction policy (hot-reloadable in Lua).
 --- Decides whether an incoming player line should use the fast direct-NPC path,
---- ambiguous multi-NPC group direction, or full Storyteller narration.
+--- ambiguous multi-NPC group direction, direct Storyteller clarification, or full Storyteller narration.
 ---
---- @param input table|nil `{ is_admin_override, action_kind, target_npc, target_is_present, present_npc_count, pacing_directive }`
---- @return table `{ mode, use_direct_fast_path, is_ambiguous_group, suppress_dm_narration, clock_advance_minutes, max_speculative_npcs, max_exchange_beats }`
+--- @param input table|nil `{ is_admin_override, action_kind, target_npc, target_is_present, present_npc_count, pacing_directive, action_text }`
+--- @return table `{ mode, use_direct_fast_path, is_ambiguous_group, suppress_dm_narration, clock_advance_minutes, max_speculative_npcs, max_exchange_beats, is_storyteller_clarification }`
 function M.decide_dialogue_routing(input)
     input = util.as_table(input)
     local policy = util.as_table(config.dialogue_direction)
@@ -745,7 +807,7 @@ function M.decide_dialogue_routing(input)
     local pacing = util.lower_str(util.trim(input.pacing_directive))
     local pacing_blocks_fast_path = (pacing == "inject_world_move")
         or (pacing == "resolve_obstacle_now")
-    local configured_speculative = util.to_non_negative_int(policy.max_speculative_npcs or 2)
+    local configured_speculative = util.to_non_negative_int(policy.max_speculative_npcs or 1)
 
     if is_admin then
         return {
@@ -756,6 +818,20 @@ function M.decide_dialogue_routing(input)
             clock_advance_minutes = 0,
             max_speculative_npcs = 0,
             max_exchange_beats = 1,
+            is_storyteller_clarification = false,
+        }
+    end
+
+    if is_storyteller_clarification_question(input.action_text, target) then
+        return {
+            mode = "storyteller_clarification",
+            use_direct_fast_path = false,
+            is_ambiguous_group = false,
+            suppress_dm_narration = false,
+            clock_advance_minutes = 0,
+            max_speculative_npcs = 0,
+            max_exchange_beats = 0,
+            is_storyteller_clarification = true,
         }
     end
 
@@ -768,6 +844,7 @@ function M.decide_dialogue_routing(input)
             clock_advance_minutes = util.to_non_negative_int(policy.direct_npc_clock_advance_minutes or 1),
             max_speculative_npcs = 0,
             max_exchange_beats = 1,
+            is_storyteller_clarification = false,
         }
     end
 
@@ -780,7 +857,8 @@ function M.decide_dialogue_routing(input)
             suppress_dm_narration = false,
             clock_advance_minutes = 0,
             max_speculative_npcs = math.min(configured_speculative, npc_count),
-            max_exchange_beats = util.to_non_negative_int(policy.ambiguous_group_max_exchange_beats or 2),
+            max_exchange_beats = util.to_non_negative_int(policy.ambiguous_group_max_exchange_beats or 1),
+            is_storyteller_clarification = false,
         }
     end
 
@@ -794,6 +872,7 @@ function M.decide_dialogue_routing(input)
             and math.min(configured_speculative, npc_count)
             or 0,
         max_exchange_beats = 1,
+        is_storyteller_clarification = false,
     }
 end
 
@@ -803,15 +882,15 @@ end
 function M.eval_presentation_timing()
     local timing = util.as_table(config.presentation_timing)
     return {
-        dm_done_dwell_ms = util.to_non_negative_int(timing.dm_done_dwell_ms or 5000),
-        dm_speaker_dwell_ms = util.to_non_negative_int(timing.dm_speaker_dwell_ms or 2000),
-        min_player_bubble_dwell_ms = util.to_non_negative_int(timing.min_player_bubble_dwell_ms or 2400),
+        dm_done_dwell_ms = util.to_non_negative_int(timing.dm_done_dwell_ms or 6250),
+        dm_speaker_dwell_ms = util.to_non_negative_int(timing.dm_speaker_dwell_ms or 2500),
+        min_player_bubble_dwell_ms = util.to_non_negative_int(timing.min_player_bubble_dwell_ms or 3000),
         max_speech_queue_wait_ms = util.to_non_negative_int(timing.max_speech_queue_wait_ms or 45000),
-        max_npc_sequencing_delay_ms = util.to_non_negative_int(timing.max_npc_sequencing_delay_ms or 12000),
-        npc_exchange_breath_ms = util.to_non_negative_int(timing.npc_exchange_breath_ms or 300),
+        max_npc_sequencing_delay_ms = util.to_non_negative_int(timing.max_npc_sequencing_delay_ms or 15000),
+        npc_exchange_breath_ms = util.to_non_negative_int(timing.npc_exchange_breath_ms or 1200),
         grounded_speaker_zoom_percent = util.to_non_negative_int(timing.grounded_speaker_zoom_percent or 105),
         scenery_inspect_zoom_percent = util.to_non_negative_int(timing.scenery_inspect_zoom_percent or 104),
-        scenery_inspect_camera_ms = util.to_non_negative_int(timing.scenery_inspect_camera_ms or 2000),
+        scenery_inspect_camera_ms = util.to_non_negative_int(timing.scenery_inspect_camera_ms or 2500),
         private_speech_observer_template = util.non_empty_or(
             timing.private_speech_observer_template,
             "{speaker} answers quietly—only {hero} catches the words."

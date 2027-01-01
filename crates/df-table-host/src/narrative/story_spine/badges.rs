@@ -97,3 +97,39 @@ pub(crate) fn set_world_updating_badge(app: &AppState, active: bool, detail: Opt
         );
     }
 }
+
+/// Shows or clears a single non-spammy TV warning badge whenever the shared session compute pool
+/// runs dry (`BL-02`), guarded by [`crate::narrative::NarrativeDirector::swap_pool_empty_badge`].
+pub(crate) fn set_pool_empty_badge(app: &AppState, active: bool) {
+    if !app.narrative().swap_pool_empty_badge(active) {
+        return;
+    }
+    if active {
+        let label = "Session credit empty — add credit on phone".to_owned();
+        app.narrative()
+            .lua_runtime()
+            .apply_ui_crud_batch(vec![UiCrudRequest::CreateBlock(UiCustomBlock {
+                id: "session_pool_badge".to_owned(),
+                surface: UiSurface::Tv,
+                slot: UiMountSlot::TvHeading,
+                kind: UiBlockKind::Badge,
+                label: Some(label.clone()),
+                tone: Some("warn".to_owned()),
+                order: 6,
+                visible: true,
+                ..UiCustomBlock::default()
+            })]);
+        app.record_line(format!(
+            "NARRATIVE badge_state id=session_pool_badge visible=true label={label:?}"
+        ));
+    } else {
+        app.narrative()
+            .lua_runtime()
+            .apply_ui_crud_batch(vec![UiCrudRequest::DeleteBlock {
+                id: "session_pool_badge".to_owned(),
+            }]);
+        app.record_line(
+            "NARRATIVE badge_state id=session_pool_badge visible=false label=\"\"".to_owned(),
+        );
+    }
+}

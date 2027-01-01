@@ -124,6 +124,7 @@ struct FollowupDeliveryContext<'a> {
     party: &'a [PartyHeroSnapshot],
     action_seat: u64,
     actor_name: &'a str,
+    action_text: &'a str,
     action_target: Option<&'a str>,
     active_place_id: &'a str,
     room_blueprint: Option<RoomBlueprint>,
@@ -179,6 +180,34 @@ pub(in crate::narrative) async fn apply_storyteller_turn(
         earlier.abort();
     }
 
+    let is_clarification = super::lua_policy::decide_dialogue_routing_for_turn(
+        app.as_ref(),
+        super::card_history::parse_admin_directive(action_text).is_some(),
+        action_kind,
+        action_text,
+        action_target,
+        action_target.is_some(),
+        state.scene_npcs.len(),
+        "normal",
+    )
+    .is_storyteller_clarification;
+    if is_clarification {
+        // Fail-closed Storyteller clarification guard (`BL-27`): never hijack into NPC speech,
+        // never advance clocks or world danger, and ensure the Storyteller answers clearly.
+        turn.speaker = DEFAULT_SPEAKER.to_owned();
+        turn.speaker_kind = super::schema::SpeakerKind::Storyteller;
+        turn.npc_speech = None;
+        turn.time_advance_minutes = 0;
+        turn.roll_request = None;
+        turn.combat_trigger = None;
+        turn.clock_deltas.clear();
+        turn.spine_delta = None;
+        turn.render_scene_plate = false;
+        if turn.narration.trim().is_empty() {
+            turn.narration = format!("You pause to take stock of {}.", state.current_location);
+        }
+    }
+
     // Reconcile any placeholder NPC renames (`replaces_name` or inferred role/descriptor match)
     // across `WorldAtlas`, `PlateSlot` SAM3/portrait aliases, voice aliases, and `state.scene_npcs`
     // BEFORE applying room-state deltas so the renamed NPC never duplicates their placeholder entry
@@ -197,6 +226,17 @@ pub(in crate::narrative) async fn apply_storyteller_turn(
 
     state.last_music_mood = turn.music_mood;
     state.current_location = canonical_place_name;
+    // Dynamic world-clock time dilation (`BL-33`): heavy NPC interactions slow time to
+    // 30 real mins / in-game hour; high-pace action/travel/tension runs at 15 real mins / hour.
+    let pace_mode = match turn.music_mood {
+        MusicMood::Danger
+        | MusicMood::CombatStart
+        | MusicMood::Tension
+        | MusicMood::Exploration => "high_pace",
+        _ if !state.scene_npcs.is_empty() || turn.npc_speech.is_some() => "heavy_interaction",
+        _ => "high_pace",
+    };
+    app.narrative().set_clock_pace_mode(pace_mode);
 
     let SpineTurnStep {
         is_admin_override,
@@ -213,6 +253,7 @@ pub(in crate::narrative) async fn apply_storyteller_turn(
             active_place_id: &active_place_id,
             location_changed,
             edge_travel_minutes,
+            is_clarification,
             cached_plate: &mut cached_plate,
         },
     );
@@ -272,6 +313,7 @@ pub(in crate::narrative) async fn apply_storyteller_turn(
             updated_spine: &updated_spine,
             actual_delta_mins,
             is_admin_override,
+            is_clarification,
             has_narration,
             plate_slot,
             speculative_npc_reply,
@@ -362,6 +404,7 @@ pub(in crate::narrative) async fn apply_storyteller_turn(
             party,
             action_seat,
             actor_name,
+            action_text,
             action_target,
             active_place_id: &active_place_id,
             room_blueprint,
@@ -697,6 +740,7 @@ async fn deliver_primary_npc_and_followups(
         party,
         action_seat,
         actor_name,
+        action_text,
         action_target,
         active_place_id,
         room_blueprint,
@@ -950,6 +994,8 @@ async fn deliver_primary_npc_and_followups(
                 seat_ids,
                 party,
                 actor_name,
+                original_player_action: action_text,
+                pass1_narration: &turn.narration,
                 action_seat,
                 active_seat_asks: &[],
                 active_place_id,
@@ -998,6 +1044,8 @@ async fn deliver_primary_npc_and_followups(
                 seat_ids,
                 party,
                 actor_name,
+                original_player_action: action_text,
+                pass1_narration: &turn.narration,
                 action_seat,
                 active_seat_asks: &active_seat_asks,
                 active_place_id,
@@ -1055,6 +1103,7 @@ async fn deliver_primary_npc_and_followups(
             &state.scene_npcs,
             speaking_npc,
             speech_beat,
+            Some(turn.music_mood),
         )
         .await;
     }

@@ -201,6 +201,9 @@ pub struct LookPage {
     pub pending_action: Option<LookPendingAction>,
     /// The new hero's name as typed, so Start knows whether one is given.
     pub name: String,
+    /// The hero appearance / portrait-refinement prompt as typed, preserved across redraws and
+    /// optimistic pending states so typing or a failed request never loses it (`BL-17`).
+    pub prompt: String,
     /// A new roll over a kept look: the next picture is a new person from the base pose.
     pub fresh: bool,
     /// The picture open full screen, by its name in the media library.
@@ -239,32 +242,20 @@ fn model_block(studio: &LookStudioView, free: bool) -> Vec<Block> {
         return Vec::new();
     };
     let text = match stage {
-        HeroModelStage::Generating => "Making your hero's 3D figure for battle...",
-        HeroModelStage::Rigging => "Giving your hero's 3D figure a skeleton...",
-        HeroModelStage::FittingRig => "Fitting your hero's skeleton...",
-        HeroModelStage::AdvisingRigFit => {
-            "Still fitting your hero's skeleton; this one needs a closer look..."
-        }
-        HeroModelStage::Ready { fit: None } => "Your hero's 3D figure is ready.",
+        HeroModelStage::Generating
+        | HeroModelStage::Rigging
+        | HeroModelStage::FittingRig
+        | HeroModelStage::AdvisingRigFit => "Preparing your hero for battle…",
         HeroModelStage::Ready {
-            fit: Some(HeroModelFit::Fitted | HeroModelFit::Advised),
-        } => "Your hero's 3D figure is ready for battle.",
+            fit: None | Some(HeroModelFit::Fitted | HeroModelFit::Advised),
+        } => "Ready for battle.",
         HeroModelStage::Ready {
             fit: Some(HeroModelFit::FittedWithWarnings),
-        } => {
-            "Your hero's 3D figure is ready for battle. Its build is unusual, so a few moves \
-             may look a little off."
-        }
+        } => "Ready for battle.",
         HeroModelStage::Ready {
             fit: Some(HeroModelFit::FellBack),
-        } => {
-            "Your hero's 3D figure has no working skeleton, so your hero will appear as a \
-             standee in battle."
         }
-        HeroModelStage::Failed => {
-            "Your hero's 3D figure could not be made, so your hero will appear as a standee in \
-             battle."
-        }
+        | HeroModelStage::Failed => "Ready to enter battle as a painted standee.",
     };
     let mut blocks = vec![Block::Paragraph {
         text: text.to_owned(),
@@ -280,7 +271,7 @@ fn model_block(studio: &LookStudioView, free: bool) -> Vec<Block> {
             let preview = LookTap::PreviewModel3d(crate::path::MODEL_3D_GLB.to_owned());
             blocks.push(Block::Buttons {
                 buttons: vec![button(
-                    "Preview 3D Figure",
+                    "Preview Hero",
                     ButtonKind::Secondary,
                     free.then_some(&preview),
                 )],
@@ -292,7 +283,7 @@ fn model_block(studio: &LookStudioView, free: bool) -> Vec<Block> {
         } => {
             blocks.push(Block::Buttons {
                 buttons: vec![button(
-                    "Retry 3D Figure",
+                    "Retry Hero Model",
                     ButtonKind::Secondary,
                     free.then_some(&LookTap::RetryModel3d),
                 )],
@@ -405,25 +396,14 @@ fn expressions_block(expressions: Option<&ExpressionManifestView>) -> Vec<Block>
     }
     let complete = manifest.tier1_complete && manifest.tier2_complete;
     let summary = if complete {
-        let poses: usize = manifest
-            .sets
-            .values()
-            .filter(|entry| entry.status == ExpressionSetStatusView::Ready)
-            .map(|entry| entry.frames.len())
-            .sum();
-        format!("Expressions & Talking Pack ready ({ready}/{total} sets — {poses} full-body poses)")
-    } else if manifest.tier1_complete {
-        format!(
-            "Expressions & Talking Pack: {ready}/{total} sets ready \
-             (Tier 1 complete, Tier 2 in background)"
-        )
+        format!("Hero expressions ready ({ready}/{total})")
     } else {
-        format!("Expressions & Talking Pack: {ready}/{total} sets ready (Tier 1 core + talking)")
+        format!("Hero expressions ({ready}/{total})")
     };
     let caption = if complete {
-        "Tap any pose to inspect full screen."
+        "Tap any pose to view."
     } else {
-        "Generating expressions in background — you can continue"
+        "More poses arriving in the background."
     };
     let items: Vec<StripItem> = ordered_expression_entries(manifest)
         .into_iter()
@@ -635,6 +615,7 @@ impl LookPage {
     /// Builds the refine request from the current draft and any custom appearance text typed in
     /// either the custom prompt box or "Details in your words".
     pub fn refine_ask(&self, refine_prompt: Option<&str>, words: Option<&str>) -> LookRefineAsk {
+        let effective_refine = refine_prompt.or(Some(self.prompt.as_str()));
         LookRefineAsk {
             draft: self.draft.clone(),
             kept: self
@@ -642,7 +623,7 @@ impl LookPage {
                 .as_ref()
                 .and_then(|studio| studio.kept)
                 .filter(|_| !self.fresh),
-            prompt: combine_refine_prompt(refine_prompt, words),
+            prompt: combine_refine_prompt(effective_refine, words),
         }
     }
 
@@ -789,7 +770,7 @@ impl LookPage {
         let ready = missing.is_none() && !self.sending;
         let mut blocks = vec![Block::Field {
             label: "Name".to_owned(),
-            value: String::new(),
+            value: self.name.clone(),
             placeholder: "Your hero's name".to_owned(),
             message: None,
             tall: false,
@@ -864,21 +845,18 @@ impl LookPage {
             newest(studio).is_some_and(|fresh| matches!(fresh.state, VersionState::Failed { .. }));
         let (state, caption) = match (self.pending_action, phase) {
             (Some(LookPendingAction::GeneratingPortrait), _) => {
-                (StageState::Generating, "Crafting your portrait… (~25–45s)")
+                (StageState::Generating, "Painting your portrait…")
             }
             (Some(LookPendingAction::RefiningPortrait), _) => {
-                (StageState::Generating, "Refining your portrait… (~20–40s)")
+                (StageState::Generating, "Refining your portrait…")
             }
-            (Some(LookPendingAction::LockingLook), _) => (
-                StageState::Generating,
-                "Building turnaround reference sheet… (~20–35s)",
-            ),
+            (Some(LookPendingAction::LockingLook), _) => {
+                (StageState::Generating, "Finishing your hero…")
+            }
             (_, LookPhase::Refining(_)) if kept.is_none() => {
-                (StageState::Generating, "Crafting your portrait… (~25–45s)")
+                (StageState::Generating, "Painting your portrait…")
             }
-            (_, LookPhase::Refining(_)) => {
-                (StageState::Generating, "Refining your portrait… (~20–40s)")
-            }
+            (_, LookPhase::Refining(_)) => (StageState::Generating, "Refining your portrait…"),
             _ if failed => (
                 StageState::Failed,
                 "That picture could not be made; your look is as it was.",
@@ -959,8 +937,6 @@ impl LookPage {
             });
         }
         blocks.extend(no_picture_block(studio));
-        blocks.push(self.stage(studio, phase));
-        blocks.extend(Self::strip(studio));
         let optimistic_generating = matches!(
             self.pending_action,
             Some(
@@ -969,13 +945,26 @@ impl LookPage {
                     | LookPendingAction::LockingLook
             )
         );
+        let stage_block = self.stage(studio, phase);
+        let stage_failed = matches!(
+            stage_block,
+            Block::Stage {
+                state: StageState::Failed,
+                ..
+            }
+        );
         let editing_existing = !optimistic_generating
+            && !stage_failed
             && !matches!(phase, LookPhase::Refining(_) | LookPhase::Comparing(_))
             && studio.kept.is_some()
             && !self.fresh;
         let pinned_portrait = editing_existing
             .then(|| version(studio, studio.kept).and_then(|kept| kept.picture.clone()))
             .flatten();
+        if pinned_portrait.is_none() {
+            blocks.push(stage_block);
+        }
+        blocks.extend(Self::strip(studio));
         if !optimistic_generating
             && !matches!(phase, LookPhase::Refining(_) | LookPhase::Comparing(_))
         {
@@ -983,7 +972,7 @@ impl LookPage {
             if anew {
                 blocks.push(Block::Field {
                     label: "Describe your hero's look".to_owned(),
-                    value: String::new(),
+                    value: self.prompt.clone(),
                     placeholder: concat!(
                         "Face, clothing, vibe, scars, accessories — ",
                         "e.g. braided silver hair, weathered cloak, warm smile"
@@ -1022,7 +1011,7 @@ impl LookPage {
             } else {
                 blocks.push(Block::Field {
                     label: "What should change on this picture?".to_owned(),
-                    value: String::new(),
+                    value: self.prompt.clone(),
                     placeholder: "Give them a braided beard, warmer smile, weathered cloak..."
                         .to_owned(),
                     message: Some(
@@ -1139,23 +1128,13 @@ impl LookPage {
 
     fn locked_screen(&self, studio: &LookStudioView, phase: LookPhase) -> LookScreen {
         let (picture, caption, ready) = match studio.lock.as_ref().map(|lock| &lock.state) {
-            Some(LockState::Locked { portrait, sheet }) => (
-                portrait.clone(),
-                if sheet.is_some() {
-                    "Ready. Your hero is locked in."
-                } else if studio.no_picture.is_some() {
-                    "Ready. Your hero is locked in; it shows as text until a picture exists."
-                } else {
-                    "Ready. Your hero is locked in; the reference sheet comes later."
-                },
-                true,
-            ),
-            Some(LockState::Sheet { portrait }) => (
-                portrait.clone(),
-                "Building turnaround reference sheet… (~20–35s)",
-                false,
-            ),
-            _ => (None, "Crafting your portrait… (~25–45s)", false),
+            Some(LockState::Locked { portrait, .. }) => {
+                (portrait.clone(), "Your hero is ready.", true)
+            }
+            Some(LockState::Sheet { portrait }) => {
+                (portrait.clone(), "Finishing your hero…", false)
+            }
+            _ => (None, "Painting your portrait…", false),
         };
         let sheet = match studio.lock.as_ref().map(|lock| &lock.state) {
             Some(LockState::Locked {
@@ -1164,22 +1143,19 @@ impl LookPage {
             _ => None,
         };
         let pair = sheet.map(|sheet| Block::Strip {
-            label: "Your hero, to open full screen".to_owned(),
-            items: [
-                (picture.clone(), "Portrait"),
-                (Some(sheet), "Reference sheet"),
-            ]
-            .into_iter()
-            .filter_map(|(picture, label)| {
-                let picture = picture?;
-                Some(StripItem {
-                    label: label.to_owned(),
-                    action: Some(LookTap::View(picture.clone()).action()),
-                    picture: Some(picture),
-                    selected: false,
+            label: "Hero gallery".to_owned(),
+            items: [(picture.clone(), "Portrait"), (Some(sheet), "Full look")]
+                .into_iter()
+                .filter_map(|(picture, label)| {
+                    let picture = picture?;
+                    Some(StripItem {
+                        label: label.to_owned(),
+                        action: Some(LookTap::View(picture.clone()).action()),
+                        picture: Some(picture),
+                        selected: false,
+                    })
                 })
-            })
-            .collect(),
+                .collect(),
         });
         LookScreen {
             step: 2,
@@ -1271,7 +1247,7 @@ impl LookPage {
         {
             items.push(ViewItem {
                 picture: sheet.clone(),
-                label: "Reference sheet".to_owned(),
+                label: "Full look".to_owned(),
                 buttons: Vec::new(),
             });
         }
@@ -1349,7 +1325,7 @@ impl LookPage {
                 blocks: vec![Block::Stage {
                     picture: None,
                     state: StageState::Generating,
-                    caption: "Opening the look studio…".to_owned(),
+                    caption: "Opening Look Studio…".to_owned(),
                     action: None,
                     words: None,
                 }],

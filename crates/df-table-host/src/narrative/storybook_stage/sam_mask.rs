@@ -105,12 +105,18 @@ fn rasterize_figure_sam_region(
                                 (draw_top.floor() as isize).clamp(0, (h - 1) as isize) as usize;
                             let y1 = (draw_top + draw_h).ceil().clamp(0.0, hf) as usize;
 
+                            let flipped = placement.facing.eq_ignore_ascii_case("left");
                             for my in y0..y1 {
                                 let v = ((my as f32 + 0.5 - draw_top) / draw_h).clamp(0.0, 0.9999);
                                 let sy = (v * src_h as f32) as usize;
                                 for mx in x0..x1 {
-                                    let u =
+                                    let raw_u =
                                         ((mx as f32 + 0.5 - draw_left) / draw_w).clamp(0.0, 0.9999);
+                                    let u = if flipped {
+                                        (1.0 - raw_u).clamp(0.0, 0.9999)
+                                    } else {
+                                        raw_u
+                                    };
                                     let sx = (u * src_w as f32) as usize;
                                     let src_idx = (sy * src_w + sx) * bpp;
                                     let alpha = match bpp {

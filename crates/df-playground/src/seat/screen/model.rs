@@ -143,7 +143,7 @@ fn hero_pictures(hero: &TableHero) -> Vec<(String, &'static str)> {
         (hero.pack.portrait.picture(), "Portrait"),
         (hero.portrait.as_deref(), "Kept look"),
         (hero.pack.headshot.picture(), "Headshot"),
-        (hero.pack.sheet.picture(), "Reference sheet"),
+        (hero.pack.sheet.picture(), "Full look"),
     ]
     .into_iter()
     .filter_map(|(picture, label)| Some((picture?.to_owned(), label)))

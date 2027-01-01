@@ -1,6 +1,7 @@
 //! Narrative Engine v2 bridge: Pass-1 Storyteller LLM calls with CanonGate & pacing guards,
 //! spatial update resilience, Pass-2 v2 context enrichment, and atomic v2 turn-effect commits.
 
+use crate::narrative::MusicMood;
 use crate::narrative::engine_v2::{
     HarvestTurnInput, HeroSnapshot, NarrativeV2State, Pass1ContextInput, Pass2NpcContextInput,
     SemanticVerdict, build_pass1_v2_facts, build_pass2_v2_npc_facts, spawn_canon_harvester,
@@ -665,6 +666,98 @@ pub(super) fn enrich_pass2_facts_from_v2(
     if let Some(dossiers) = v2_obj.get("dossiers") {
         obj.insert("dossiers".to_owned(), dossiers.clone());
     }
+}
+
+/// Infers a fallback [`NpcEmotionShiftDraft`] from an NPC's voice `delivery`, `spoken_performance`
+/// stage direction, or active tense/dangerous `music_mood` whenever the model omits an explicit
+/// `emotion_shift` block (`BL-39`). Ensures stressed, urgent, or angry NPCs never remain stuck in
+/// a relaxed `Calm` sprite pose.
+pub(super) fn infer_npc_emotion_shift_from_delivery(
+    delivery: df_providers::VoiceDelivery,
+    spoken_performance: Option<&str>,
+    music_mood: Option<MusicMood>,
+) -> Option<NpcEmotionShiftDraft> {
+    let perf = spoken_performance.unwrap_or("").to_ascii_lowercase();
+    let (primary, intensity) = if perf.contains("panic")
+        || perf.contains("frantic")
+        || perf.contains("terror")
+        || perf.contains("fright")
+    {
+        ("frightened", 80)
+    } else if perf.contains("stress")
+        || perf.contains("anxious")
+        || perf.contains("nervous")
+        || perf.contains("trembl")
+        || perf.contains("breathless")
+        || perf.contains("tense")
+        || perf.contains("strain")
+        || perf.contains("worried")
+        || perf.contains("rattled")
+        || perf.contains("desperat")
+        || perf.contains("urgent")
+    {
+        ("anxious", 74)
+    } else if perf.contains("furious")
+        || perf.contains("snarl")
+        || perf.contains("snap")
+        || perf.contains("angry")
+        || perf.contains("heated")
+        || perf.contains("sharp")
+        || perf.contains("bark")
+    {
+        ("angry", 74)
+    } else if perf.contains("griev")
+        || perf.contains("sorrow")
+        || perf.contains("weary")
+        || perf.contains("exhaust")
+        || perf.contains("somber")
+        || perf.contains("heavy")
+    {
+        ("weary", 64)
+    } else if perf.contains("gasp")
+        || perf.contains("shock")
+        || perf.contains("startl")
+        || perf.contains("awestruck")
+    {
+        ("awestruck", 70)
+    } else if perf.contains("defiant") || perf.contains("fierce") || perf.contains("proud") {
+        ("defiant", 68)
+    } else if perf.contains("amus") || perf.contains("chuckl") || perf.contains("smirk") {
+        ("amused", 58)
+    } else if perf.contains("warm") || perf.contains("gentl") || perf.contains("reliev") {
+        ("warm", 58)
+    } else {
+        match delivery {
+            df_providers::VoiceDelivery::Frightened => ("frightened", 78),
+            df_providers::VoiceDelivery::Urgent => ("anxious", 75),
+            df_providers::VoiceDelivery::Whisper | df_providers::VoiceDelivery::Hushed => {
+                ("guarded", 65)
+            }
+            df_providers::VoiceDelivery::Angry | df_providers::VoiceDelivery::Shouting => {
+                ("angry", 78)
+            }
+            df_providers::VoiceDelivery::Weary | df_providers::VoiceDelivery::Solemn => {
+                ("weary", 65)
+            }
+            df_providers::VoiceDelivery::Amused | df_providers::VoiceDelivery::Sarcastic => {
+                ("amused", 60)
+            }
+            df_providers::VoiceDelivery::Warm => ("warm", 60),
+            df_providers::VoiceDelivery::Neutral => match music_mood {
+                Some(MusicMood::Danger | MusicMood::CombatStart) => ("frightened", 70),
+                Some(MusicMood::Tension) => ("anxious", 64),
+                _ => return None,
+            },
+        }
+    };
+    Some(NpcEmotionShiftDraft {
+        primary_emotion: primary.to_owned(),
+        intensity,
+        underlying_feeling: None,
+        triggered_by: Some("live_scene_delivery".to_owned()),
+        rapport_delta: 0,
+        hero_feeling: None,
+    })
 }
 
 /// Persists an NPC's emitted [`NpcEmotionShiftDraft`] via `FactDelta::UpdateEntityEmotion` into

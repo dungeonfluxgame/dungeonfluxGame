@@ -2,6 +2,7 @@
 
 use crate::seat::talk::Asking;
 use crate::state::AppState;
+use df_playground::limits::MAXIMUM_SUGGESTED_CHOICES;
 use df_playground::seat::wire::{AskKind, SuggestedLine};
 
 use super::facts::PartyHeroSnapshot;
@@ -15,27 +16,63 @@ pub(in crate::narrative) fn asking_from_turn(
         .suggested_actions
         .iter()
         .filter(|card| !card.label.trim().is_empty() && !card.line.trim().is_empty())
-        .take(3)
+        .take(MAXIMUM_SUGGESTED_CHOICES)
         .cloned()
         .collect();
     let cards = if contextual.is_empty() {
-        vec![
-            SuggestedLine {
-                label: "Take a closer look".to_owned(),
-                line: "I study the scene closely for details, exits, or hidden threats.".to_owned(),
-                thing: None,
-            },
-            SuggestedLine {
-                label: "Speak up".to_owned(),
-                line: "I address the nearest figure and press for answers.".to_owned(),
-                thing: None,
-            },
-            SuggestedLine {
-                label: "Press forward".to_owned(),
-                line: "I steady myself and act decisively on what just happened.".to_owned(),
-                thing: None,
-            },
-        ]
+        let place = turn.location.trim();
+        let place_phrase = if place.is_empty() { "the room" } else { place };
+        if let Some(npc) = turn.scene_npcs.first() {
+            let npc_name = npc.name.trim();
+            let first_word = npc_name.split_whitespace().next().unwrap_or("them");
+            vec![
+                SuggestedLine {
+                    label: format!("Call {first_word}'s bluff"),
+                    line: format!(
+                        "I step in close and press {npc_name} on what they are leaving unsaid."
+                    ),
+                    thing: None,
+                },
+                SuggestedLine {
+                    label: "Work the room".to_owned(),
+                    line: format!(
+                        "I shift to a sharper vantage in {place_phrase}, testing a prop, latch, or exit everyone else is ignoring."
+                    ),
+                    thing: None,
+                },
+                SuggestedLine {
+                    label: "Strike a deal".to_owned(),
+                    line: format!(
+                        "I drop the pleasantries and put a concrete offer, coin, or ultimatum on the table for {npc_name}."
+                    ),
+                    thing: None,
+                },
+            ]
+        } else {
+            vec![
+                SuggestedLine {
+                    label: "Test the scene".to_owned(),
+                    line: format!(
+                        "I put hands on the sharpest oddity in {place_phrase} to see what gives or who reacts."
+                    ),
+                    thing: None,
+                },
+                SuggestedLine {
+                    label: "Hunt fresh tracks".to_owned(),
+                    line: format!(
+                        "I sweep {place_phrase} for fresh prints, hidden catches, or a trail someone tried to mask."
+                    ),
+                    thing: None,
+                },
+                SuggestedLine {
+                    label: "Seize a vantage".to_owned(),
+                    line: format!(
+                        "I slip into cover overlooking {place_phrase} and pick my moment before anyone else takes control."
+                    ),
+                    thing: None,
+                },
+            ]
+        }
     } else {
         contextual
     };
@@ -165,12 +202,12 @@ pub(in crate::narrative) fn resolve_seat_asks(
                     && !card.line.trim().is_empty()
                     && !card_references_own_hero(&card.line, hero_name)
             })
-            .take(3)
+            .take(MAXIMUM_SUGGESTED_CHOICES)
             .cloned()
             .collect();
         let has_tailored = !draft.prompt.trim().is_empty() || !cards.is_empty();
         for fallback_card in &shared.cards {
-            if cards.len() >= 3 {
+            if cards.len() >= MAXIMUM_SUGGESTED_CHOICES {
                 break;
             }
             if card_references_own_hero(&fallback_card.line, hero_name) {

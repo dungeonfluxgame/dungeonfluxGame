@@ -788,6 +788,15 @@ fn signed_media_url(app: &AppState, media_name: &str) -> Option<String> {
     }
 }
 
+fn signed_portrait_thumbnail_url(app: &AppState, media_name: &str) -> Option<String> {
+    let base = signed_media_url(app, media_name)?;
+    if base.contains('?') {
+        Some(format!("{base}&w=256"))
+    } else {
+        Some(format!("{base}?w=256"))
+    }
+}
+
 fn first_existing_media(media_dir: &Path, candidates: &[Option<&str>]) -> Option<String> {
     for candidate in candidates.iter().flatten() {
         let trimmed = candidate.trim();
@@ -889,29 +898,44 @@ pub(super) async fn collect_hero_and_npc_visuals(
         let pack_portrait = sheet_pack
             .and_then(|pack| pack.portrait.picture())
             .map(ToOwned::to_owned);
+        let pack_ready = sheet_pack
+            .and_then(|pack| pack.ready.picture())
+            .map(ToOwned::to_owned);
         let pack_sheet = sheet_pack
             .and_then(|pack| pack.sheet.picture())
             .map(ToOwned::to_owned);
+        let approved_portrait = if let Some(num) = hero_num {
+            app.seats()
+                .open()
+                .await
+                .ok()
+                .and_then(|mut open| open.books().hero(num).and_then(|h| h.portrait.clone()))
+        } else {
+            None
+        };
 
         let num_head = hero_num.map(|n| format!("head-{n}.png"));
         let num_portrait = hero_num.map(|n| format!("portrait-{n}.png"));
+        let num_ready = hero_num.map(|n| format!("ready-{n}.png"));
         let num_ref = hero_num.map(|n| format!("ref-{n}.png"));
         let id_head = format!("head-{hero_id}.png");
         let id_portrait = format!("portrait-{hero_id}.png");
         let id_ref = format!("ref-{hero_id}.png");
 
+        // Never use multi-view turnaround reference sheets (`ref-*` / `pack.sheet`) for circular
+        // portraits or minimap tokens (`BL-13`); keep turnaround sheets strictly for standees.
         let portrait_file = first_existing_media(
             &media_dir,
             &[
                 pack_head.as_deref(),
-                pack_portrait.as_deref(),
                 num_head.as_deref(),
-                num_portrait.as_deref(),
                 Some(id_head.as_str()),
+                pack_portrait.as_deref(),
+                approved_portrait.as_deref(),
+                num_portrait.as_deref(),
                 Some(id_portrait.as_str()),
-                pack_sheet.as_deref(),
-                num_ref.as_deref(),
-                Some(id_ref.as_str()),
+                pack_ready.as_deref(),
+                num_ready.as_deref(),
             ],
         );
 
@@ -927,6 +951,7 @@ pub(super) async fn collect_hero_and_npc_visuals(
             &media_dir,
             &[
                 pack_portrait.as_deref(),
+                approved_portrait.as_deref(),
                 num_portrait.as_deref(),
                 Some(id_portrait.as_str()),
                 pack_head.as_deref(),
@@ -951,7 +976,7 @@ pub(super) async fn collect_hero_and_npc_visuals(
 
         let portrait_url = portrait_file
             .as_deref()
-            .and_then(|portrait_name| signed_media_url(app, portrait_name));
+            .and_then(|portrait_name| signed_portrait_thumbnail_url(app, portrait_name));
         if portrait_url.is_some()
             || class_id.is_some()
             || species_id.is_some()

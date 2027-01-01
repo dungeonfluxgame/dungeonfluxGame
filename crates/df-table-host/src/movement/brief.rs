@@ -282,14 +282,16 @@ impl Default for BriefStyle {
             // Every rule in few words: the Forge studio takes 4000 characters of text in all, and
             // a room plate also carries its scene, its things and the references' lines.
             direction: concat!(
-                "Unretouched photo, live-action medieval TV drama set, 35mm f/4, ISO 800; candid ",
+                "Unretouched photorealistic 35mm cinema film still, live-action dark-fantasy ",
+                "practical set, 35mm cinema lens f/4, natural film grain, ISO 800; candid ",
                 "mid-scene, on the main faces and reactions, people turned to each other or their ",
                 "task. Real skin: pores, fine hairs, stubble, blemishes, wrinkles, uneven tone. ",
-                "Worn wool, linen, fur, mail, leather, weave and dirt showing; timber, plaster, ",
-                "stone; only the place's daylight, candle or fire. Natural lens sharpness and ",
-                "contrast; fine grain; TV depth of field; neutral grade. Metal and wet stone ",
-                "dull; skin, cloth, wood, leather, vellum, paper matte and dry; only water and ",
-                "what it wets look wet. Plain, worn, everyday things of the time. A still of"
+                "Practical costume and set design: weathered leather, worn wool, rough linen, fur, ",
+                "mail, weave and dirt showing; wet timber, plaster, damp stone; naturalistic moody ",
+                "practical daylight, candle or fire. Natural lens sharpness and contrast; fine ",
+                "grain; cinema depth of field; neutral grade. Metal and wet stone dull; skin, ",
+                "cloth, wood, leather, vellum, paper matte and dry; only water and what it wets ",
+                "look wet. Plain, worn, everyday things of the time. A still of"
             )
             .to_owned(),
             writing: concat!(
@@ -299,9 +301,19 @@ impl Default for BriefStyle {
             .to_owned(),
             avoid: [
                 "painting",
+                "oil painting",
+                "painterly",
                 "brushwork",
+                "brushstrokes",
                 "illustration",
+                "storybook illustration",
+                "digital painting",
                 "digital art",
+                "digital-painting gloss",
+                "heavy ink outlines",
+                "comic",
+                "anime",
+                "cartoon",
                 "3D render",
                 "airbrushed, waxy, plastic or glowing skin",
                 "HDR",

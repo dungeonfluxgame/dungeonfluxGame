@@ -502,12 +502,27 @@ impl NarrativeDirector {
                 layout: None,
                 plate: PlateKind::Room,
             },
-            // Never leave `tv-lobby-hall.png` (moonlit indoor hall) visible while narrating a
-            // fresh opening location; clear to a neutral atmospheric transition backdrop until
-            // the opening plate finishes painting (`#15`).
-            None => SceneChange::ClearImage {
-                slot: ImageSlot::TvBackdrop,
-            },
+            // Show a curated establishing vista while the location's custom plate paints so the
+            // living-room TV never flashes an empty blue screen (`BL-01`), falling back to clear
+            // only if the curated vista file is absent.
+            None => {
+                const CURATED_FALLBACK_BACKDROP: &str = "adventure-citadel-waterfall.webp";
+                if media_dir.join(CURATED_FALLBACK_BACKDROP).is_file() {
+                    SceneChange::Image {
+                        slot: ImageSlot::TvBackdrop,
+                        media: CURATED_FALLBACK_BACKDROP.to_owned(),
+                        caption: None,
+                        rotation_degrees: 0,
+                        slide: None,
+                        layout: None,
+                        plate: PlateKind::Room,
+                    }
+                } else {
+                    SceneChange::ClearImage {
+                        slot: ImageSlot::TvBackdrop,
+                    }
+                }
+            }
         };
 
         let mut changes = vec![
@@ -1091,6 +1106,7 @@ impl NarrativeDirector {
             scene_npcs,
             None,
             speech_beat,
+            None,
         )
         .await;
     }

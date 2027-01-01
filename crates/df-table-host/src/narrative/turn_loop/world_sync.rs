@@ -39,6 +39,7 @@ pub(super) struct SpineUpdateContext<'a> {
     pub(super) active_place_id: &'a str,
     pub(super) location_changed: bool,
     pub(super) edge_travel_minutes: u16,
+    pub(super) is_clarification: bool,
     pub(super) cached_plate: &'a mut Option<CachedPlate>,
 }
 
@@ -268,6 +269,7 @@ pub(super) fn apply_spine_and_clock_updates(
         active_place_id,
         location_changed,
         edge_travel_minutes,
+        is_clarification,
         cached_plate,
     } = ctx;
 
@@ -288,10 +290,13 @@ pub(super) fn apply_spine_and_clock_updates(
     } else {
         None
     };
-    let effective_minutes = turn
-        .time_advance_minutes
-        .max(edge_travel_minutes)
-        .min(MAXIMUM_TIME_ADVANCE_MINUTES);
+    let effective_minutes = if is_clarification {
+        0
+    } else {
+        turn.time_advance_minutes
+            .max(edge_travel_minutes)
+            .min(MAXIMUM_TIME_ADVANCE_MINUTES)
+    };
     let (
         period_changed,
         actual_delta_mins,
@@ -300,7 +305,9 @@ pub(super) fn apply_spine_and_clock_updates(
         next_arc_rollover,
         admin_overdue_cues,
     ) = app.narrative().with_spine_mut(|spine| {
-        let (period_changed, actual_delta) = if let Some((h, m)) = admin_clock_target {
+        let (period_changed, actual_delta) = if is_clarification {
+            (false, 0)
+        } else if let Some((h, m)) = admin_clock_target {
             spine
                 .world_clock
                 .set_clock(h, m, turn.weather_update.as_deref())
@@ -315,28 +322,33 @@ pub(super) fn apply_spine_and_clock_updates(
         } else {
             Vec::new()
         };
-        let report = turn
-            .spine_delta
-            .as_ref()
-            .map(|delta| {
-                apply_spine_turn_updates(
-                    spine,
-                    delta,
-                    state.turn_number,
-                    active_place_id,
-                    &state.current_location,
-                    &hero_names_by_seat,
-                )
-            })
-            .unwrap_or_default();
-        spine.pacing.advance(PacingAdvance {
-            current_turn: state.turn_number,
-            location_changed,
-            milestone_advanced: report.milestones_changed > 0,
-            world_move_injected: report.world_move_injected,
-            obstacle_key: turn.active_obstacle_key.as_deref(),
-            rolled_check: turn.roll_request.is_some(),
-        });
+        let report = if is_clarification {
+            Default::default()
+        } else {
+            turn.spine_delta
+                .as_ref()
+                .map(|delta| {
+                    apply_spine_turn_updates(
+                        spine,
+                        delta,
+                        state.turn_number,
+                        active_place_id,
+                        &state.current_location,
+                        &hero_names_by_seat,
+                    )
+                })
+                .unwrap_or_default()
+        };
+        if !is_clarification {
+            spine.pacing.advance(PacingAdvance {
+                current_turn: state.turn_number,
+                location_changed,
+                milestone_advanced: report.milestones_changed > 0,
+                world_move_injected: report.world_move_injected,
+                obstacle_key: turn.active_obstacle_key.as_deref(),
+                rolled_check: turn.roll_request.is_some(),
+            });
+        }
         let rollover = (state.adventure_mode == AdventureMode::FreeRoam
             && spine.spine.ready_for_arc_rollover())
         .then(|| spine.archive_completed_arc(state.turn_number));

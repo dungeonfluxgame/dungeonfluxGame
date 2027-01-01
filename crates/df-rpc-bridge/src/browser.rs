@@ -21,7 +21,25 @@ use http_body_util::BodyExt;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tower_service::Service;
 use wasm_bindgen::{JsCast, closure::Closure};
-use web_sys::{Event, MessageEvent, WebSocket};
+use web_sys::{CloseEvent, Event, MessageEvent, WebSocket};
+
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console, js_name = warn)]
+    fn console_warn(message: &str);
+}
+
+/// Strips origin, userinfo, query parameters, and fragments from a WebSocket URL before logging so
+/// logs identify the endpoint path without leaking secrets.
+fn sanitized_ws_path(url: &str) -> String {
+    let no_query = url.split_once(['?', '#']).map_or(url, |(head, _)| head);
+    if let Some(after_scheme) = no_query.split_once("://").map(|(_, rest)| rest)
+        && let Some(slash) = after_scheme.find('/')
+    {
+        return after_scheme[slash..].to_owned();
+    }
+    no_query.to_owned()
+}
 
 use crate::{
     CONCURRENT_STREAMS, ConnectionMetrics, ConnectionSnapshot, FRAME_BYTES, MESSAGE_BYTES,
@@ -47,6 +65,9 @@ struct ReceiveState {
     open: bool,
     closed: bool,
     failed: bool,
+    close_code: Option<u16>,
+    close_was_clean: bool,
+    close_reason: String,
     waker: Option<Waker>,
     read_budget: usize,
     read_wakeup_pending: bool,
@@ -81,15 +102,18 @@ struct WebSocketIo {
     state: Rc<RefCell<ReceiveState>>,
     _message: Closure<dyn FnMut(MessageEvent)>,
     _open: Closure<dyn FnMut(Event)>,
-    _close: Closure<dyn FnMut(Event)>,
+    _close: Closure<dyn FnMut(CloseEvent)>,
     _error: Closure<dyn FnMut(Event)>,
     write_wakeup: Option<Timeout>,
     metrics: Arc<ConnectionMetrics>,
 }
 impl WebSocketIo {
     async fn connect(url: &str, metrics: Arc<ConnectionMetrics>) -> io::Result<Self> {
-        let socket =
-            WebSocket::new(url).map_err(|_| io::Error::other("WebSocket creation failed"))?;
+        let log_path = sanitized_ws_path(url);
+        let socket = WebSocket::new(url).map_err(|_| {
+            console_warn(&format!("[df-rpc-bridge] ws_create_failed path={log_path}"));
+            io::Error::other("WebSocket creation failed")
+        })?;
         socket.set_binary_type(web_sys::BinaryType::Arraybuffer);
         let state = Rc::new(RefCell::new(ReceiveState {
             messages: VecDeque::new(),
@@ -97,6 +121,9 @@ impl WebSocketIo {
             open: false,
             closed: false,
             failed: false,
+            close_code: None,
+            close_was_clean: false,
+            close_reason: String::new(),
             waker: None,
             read_budget: 64 * 1024,
             read_wakeup_pending: false,
@@ -104,9 +131,13 @@ impl WebSocketIo {
         let message_metrics = metrics.clone();
         let message_state = state.clone();
         let message_socket = socket.clone();
+        let message_path = log_path.clone();
         let message = Closure::wrap(Box::new(move |event: MessageEvent| {
             let mut state = message_state.borrow_mut();
             let Ok(array) = event.data().dyn_into::<js_sys::ArrayBuffer>() else {
+                console_warn(&format!(
+                    "[df-rpc-bridge] ws_non_binary_frame path={message_path}"
+                ));
                 message_metrics.reject();
                 state.failed = true;
                 state.wake();
@@ -116,6 +147,9 @@ impl WebSocketIo {
             };
             let size = array.byte_length() as usize;
             if message_metrics.socket_receive(size, true).is_err() {
+                console_warn(&format!(
+                    "[df-rpc-bridge] ws_receive_accounting_failed path={message_path} bytes={size}"
+                ));
                 state.failed = true;
                 state.wake();
                 // Best-effort socket close after receive accounting failure.
@@ -135,6 +169,11 @@ impl WebSocketIo {
                 || state.bytes.saturating_add(size) > RECEIVE_BYTES
                 || state.messages.len() >= 256
             {
+                console_warn(&format!(
+                    "[df-rpc-bridge] ws_receive_bound_exceeded path={message_path} bytes={size} queued_bytes={} queued_msgs={}",
+                    state.bytes,
+                    state.messages.len()
+                ));
                 message_metrics.reject();
                 state.failed = true;
                 state.clear_queued(&message_metrics);
@@ -146,6 +185,9 @@ impl WebSocketIo {
             let copied = match message_metrics.browser_callback_from_vec(bytes) {
                 Ok(copied) => copied,
                 Err(_) => {
+                    console_warn(&format!(
+                        "[df-rpc-bridge] ws_callback_copy_failed path={message_path} bytes={size}"
+                    ));
                     message_metrics.reject();
                     state.failed = true;
                     state.clear_queued(&message_metrics);
@@ -155,6 +197,10 @@ impl WebSocketIo {
                 }
             };
             if message_metrics.queue(copied.len(), true, false).is_err() {
+                console_warn(&format!(
+                    "[df-rpc-bridge] ws_queue_accounting_failed path={message_path} bytes={}",
+                    copied.len()
+                ));
                 message_metrics.reject();
                 state.failed = true;
                 state.clear_queued(&message_metrics);
@@ -175,17 +221,39 @@ impl WebSocketIo {
         }) as Box<dyn FnMut(Event)>);
         socket.set_onopen(Some(open.as_ref().unchecked_ref()));
         let close_state = state.clone();
-        let close = Closure::wrap(Box::new(move |_: Event| {
-            let mut state = close_state.borrow_mut();
-            state.closed = true;
-            state.wake();
-        }) as Box<dyn FnMut(Event)>);
+        let close_path = log_path.clone();
+        let close = Closure::wrap(Box::new(move |event: CloseEvent| {
+            let code = event.code();
+            let was_clean = event.was_clean();
+            let reason = event.reason();
+            let was_open = {
+                let mut state = close_state.borrow_mut();
+                state.closed = true;
+                state.close_code = Some(code);
+                state.close_was_clean = was_clean;
+                state.close_reason.clone_from(&reason);
+                state.wake();
+                state.open
+            };
+            console_warn(&format!(
+                "[df-rpc-bridge] ws_close path={close_path} code={code} clean={was_clean} was_open={was_open} reason={reason:?}"
+            ));
+        }) as Box<dyn FnMut(CloseEvent)>);
         socket.set_onclose(Some(close.as_ref().unchecked_ref()));
         let error_state = state.clone();
+        let error_socket = socket.clone();
+        let error_path = log_path.clone();
         let error = Closure::wrap(Box::new(move |_: Event| {
-            let mut state = error_state.borrow_mut();
-            state.failed = true;
-            state.wake();
+            let ready_state = error_socket.ready_state();
+            let was_open = {
+                let mut state = error_state.borrow_mut();
+                state.failed = true;
+                state.wake();
+                state.open
+            };
+            console_warn(&format!(
+                "[df-rpc-bridge] ws_error path={error_path} ready_state={ready_state} was_open={was_open}"
+            ));
         }) as Box<dyn FnMut(Event)>);
         socket.set_onerror(Some(error.as_ref().unchecked_ref()));
         let io = Self {
@@ -198,11 +266,22 @@ impl WebSocketIo {
             write_wakeup: None,
             metrics,
         };
-        const CONNECTION_TIMEOUT_MS: u32 = 5_000;
+        const CONNECTION_TIMEOUT_MS: u32 = 10_000;
         let wait_for_open = poll_fn(|context| {
             let mut state = io.state.borrow_mut();
             if state.failed || state.closed {
-                return Poll::Ready(Err(io::Error::other("WebSocket admission failed")));
+                let detail = match state.close_code {
+                    Some(code) if !state.close_reason.is_empty() => format!(
+                        "WebSocket admission failed (code={code} clean={} reason={:?})",
+                        state.close_was_clean, state.close_reason
+                    ),
+                    Some(code) => format!(
+                        "WebSocket admission failed (code={code} clean={})",
+                        state.close_was_clean
+                    ),
+                    None => "WebSocket admission failed".to_owned(),
+                };
+                return Poll::Ready(Err(io::Error::other(detail)));
             }
             if state.open {
                 return Poll::Ready(Ok(()));
@@ -215,6 +294,9 @@ impl WebSocketIo {
         match futures::future::select(wait_for_open, deadline).await {
             futures::future::Either::Left((result, _)) => result?,
             futures::future::Either::Right(((), _)) => {
+                console_warn(&format!(
+                    "[df-rpc-bridge] ws_connect_timeout path={log_path} timeout_ms={CONNECTION_TIMEOUT_MS}"
+                ));
                 // Best-effort close on connection timeout; returning TimedOut next.
                 let _ = io.socket.close();
                 return Err(io::Error::new(
@@ -427,8 +509,10 @@ impl AsyncWrite for WebSocketIo {
 const BROWSER_PING_INTERVAL_MS: u32 = 20_000;
 /// Maximum wait for an HTTP/2 PONG after a periodic ping (20s + 15s = 35s total dead-socket bound).
 const BROWSER_PONG_TIMEOUT_MS: u32 = 15_000;
-/// Short deadline for an on-demand liveness probe triggered by `online` or `visibilitychange`.
-const BROWSER_PROBE_TIMEOUT_MS: u32 = 2_000;
+/// Deadline for an on-demand liveness probe triggered by `online` or `visibilitychange`.
+/// Gives waking mobile radios and TLS sessions enough headroom without waiting 35s for a
+/// periodic keepalive timeout.
+const BROWSER_PROBE_TIMEOUT_MS: u32 = 5_000;
 
 struct ProbeState {
     pending: bool,
@@ -452,7 +536,7 @@ impl BrowserProbe {
         }
     }
 
-    /// Requests an immediate HTTP/2 PING probe; silently dead sockets tear down within 2 seconds.
+    /// Requests an immediate HTTP/2 PING probe; silently dead sockets tear down within 5 seconds.
     pub fn probe(&self) {
         let mut state = self.state.borrow_mut();
         state.pending = true;
@@ -462,7 +546,11 @@ impl BrowserProbe {
     }
 }
 
-async fn run_browser_watchdog(ping_pong: &mut h2::PingPong, probe: BrowserProbe) -> io::Result<()> {
+async fn run_browser_watchdog(
+    ping_pong: &mut h2::PingPong,
+    probe: BrowserProbe,
+    log_path: &str,
+) -> io::Result<()> {
     loop {
         let wait_timer =
             gloo_timers::future::TimeoutFuture::new(BROWSER_PING_INTERVAL_MS).boxed_local();
@@ -476,21 +564,30 @@ async fn run_browser_watchdog(ping_pong: &mut h2::PingPong, probe: BrowserProbe)
             Poll::Pending
         })
         .boxed_local();
-        let pong_timeout_ms = match futures::future::select(wait_timer, wait_probe).await {
-            futures::future::Either::Left(((), _)) => BROWSER_PONG_TIMEOUT_MS,
-            futures::future::Either::Right(((), _)) => BROWSER_PROBE_TIMEOUT_MS,
+        let (kind, pong_timeout_ms) = match futures::future::select(wait_timer, wait_probe).await {
+            futures::future::Either::Left(((), _)) => ("periodic", BROWSER_PONG_TIMEOUT_MS),
+            futures::future::Either::Right(((), _)) => ("probe", BROWSER_PROBE_TIMEOUT_MS),
         };
-        ping_pong
-            .send_ping(h2::Ping::opaque())
-            .map_err(io::Error::other)?;
+        if let Err(error) = ping_pong.send_ping(h2::Ping::opaque()) {
+            console_warn(&format!(
+                "[df-rpc-bridge] h2_ping_send_failed path={log_path} kind={kind} err={error}"
+            ));
+            return Err(io::Error::other(error));
+        }
         let pong = poll_fn(|context| ping_pong.poll_pong(context)).boxed_local();
         let deadline = gloo_timers::future::TimeoutFuture::new(pong_timeout_ms).boxed_local();
         match futures::future::select(pong, deadline).await {
             futures::future::Either::Left((Ok(_), _)) => {}
             futures::future::Either::Left((Err(error), _)) => {
+                console_warn(&format!(
+                    "[df-rpc-bridge] h2_pong_error path={log_path} kind={kind} err={error}"
+                ));
                 return Err(io::Error::other(error));
             }
             futures::future::Either::Right(((), _)) => {
+                console_warn(&format!(
+                    "[df-rpc-bridge] h2_ping_timeout path={log_path} kind={kind} timeout_ms={pong_timeout_ms}"
+                ));
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "browser HTTP/2 keepalive ping timed out",
@@ -522,6 +619,7 @@ impl Drop for BrowserConnection {
 impl BrowserConnection {
     /// Connect one HTTP/2 session with bounded frame, header, DATA credit and concurrency.
     pub async fn connect(url: &str) -> io::Result<(Self, BrowserChannel)> {
+        let log_path = sanitized_ws_path(url);
         let metrics = Arc::new(ConnectionMetrics::new(true));
         let socket = WebSocketIo::connect(url, metrics.clone()).await?;
         let (sender, mut connection) = h2::client::Builder::new()
@@ -534,7 +632,12 @@ impl BrowserConnection {
             .enable_push(false)
             .handshake(socket)
             .await
-            .map_err(io::Error::other)?;
+            .map_err(|error| {
+                console_warn(&format!(
+                    "[df-rpc-bridge] h2_handshake_failed path={log_path} err={error}"
+                ));
+                io::Error::other(error)
+            })?;
         let ping_pong = connection.ping_pong();
         let probe = BrowserProbe::new();
         let watchdog_probe = probe.clone();
@@ -542,6 +645,7 @@ impl BrowserConnection {
         let driver_metrics = metrics.clone();
         let cancellation = Rc::new(ConnectionCancellation::new());
         let driver_cancellation = cancellation.clone();
+        let driver_path = log_path;
         let context = df_observe::OperationContext {
             trace_parent: String::new(),
             build: option_env!("DF_FIXTURE_BUILD")
@@ -550,11 +654,12 @@ impl BrowserConnection {
         };
         let mut span = df_observe::begin(&context, "bridge.driver");
         wasm_bindgen_futures::spawn_local(async move {
+            let watchdog_path = driver_path.clone();
             let driven = async move {
                 let Some(mut ping_pong) = ping_pong else {
                     return connection.await.map_err(io::Error::other);
                 };
-                let watchdog = run_browser_watchdog(&mut ping_pong, watchdog_probe);
+                let watchdog = run_browser_watchdog(&mut ping_pong, watchdog_probe, &watchdog_path);
                 match futures::future::select(connection.boxed_local(), watchdog.boxed_local())
                     .await
                 {
@@ -565,8 +670,18 @@ impl BrowserConnection {
             let result = Abortable::new(driven, registration).await;
             driver_cancellation.cancel();
             let status = match &result {
-                Ok(Ok(())) => "closed",
-                Ok(Err(_)) => "failed",
+                Ok(Ok(())) => {
+                    console_warn(&format!(
+                        "[df-rpc-bridge] driver_ended path={driver_path} status=closed"
+                    ));
+                    "closed"
+                }
+                Ok(Err(error)) => {
+                    console_warn(&format!(
+                        "[df-rpc-bridge] driver_ended path={driver_path} status=failed err={error}"
+                    ));
+                    "failed"
+                }
                 Err(_) => "cancelled",
             };
             driver_metrics.driver_finished(matches!(result, Ok(Err(_))));
@@ -906,6 +1021,9 @@ mod tests {
             open: true,
             closed: true,
             failed: false,
+            close_code: None,
+            close_was_clean: false,
+            close_reason: String::new(),
             waker: Some(Waker::from(Arc::clone(&woke))),
             read_budget: 0,
             read_wakeup_pending: true,

@@ -42,7 +42,10 @@
   animation: ph-scene-out 1.2s ease-in-out forwards;
 }
 @keyframes ph-scene-out { to { opacity: 0; } }
-.ph-screen button { font-family: var(--ui-font-sans); }
+.ph-screen button { font-family: var(--ui-font-sans); -webkit-tap-highlight-color: transparent; }
+/* The same keyboard focus ring as the battle hand (`.bh-screen button:focus-visible`); `:where`
+   keeps it at the lowest weight, so a component's own focus style still wins. */
+:where(.ph-screen) button:focus-visible { outline: 2px solid var(--ui-focus-ring); outline-offset: 3px; }
 .ph-screen [hidden], .ph-link[hidden] { display: none; }
 
 /* Glass surfaces: clean 12px-radius obsidian glass with luminous 1px rims.
@@ -155,6 +158,9 @@
   color: var(--p-ink); font: 600 12.5px/1.25 var(--ui-font-sans); white-space: nowrap;
 }
 .ph-pill > span { min-width: 0; overflow-wrap: anywhere; }
+/* A status line is a sentence, not a tag: it wraps inside the card instead of running past it. */
+.ph-status .ph-pill { align-items: flex-start; padding: 5px 12px; border-radius: 12px; white-space: normal; text-wrap: pretty; }
+.ph-status .ph-pill-glyph { margin-top: 1px; }
 .ph-pill-glyph { width: 14px; height: 14px; flex: 0 0 auto; }
 .ph-pill-good { --p-ink: var(--ui-ready); }
 .ph-pill-warn { --p-ink: var(--ui-warn); }
@@ -439,6 +445,42 @@
 .ph-screen .composer-who {
   display: flex; align-items: center; gap: 8px; color: var(--ui-muted-warm); font: 500 13px/1.2 var(--ui-font-sans);
 }
+.ph-screen .composer-who-picker {
+  display: block;
+}
+.ph-screen .composer-who-chip {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 5px 14px 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--ui-brass) 40%, transparent);
+  border-radius: 999px;
+  background: #101729;
+  color: var(--ui-text-strong);
+  font: 500 13.5px/1.2 var(--ui-font-sans);
+  cursor: pointer;
+}
+.ph-screen .composer-who-chip::-webkit-details-marker { display: none; }
+.ph-screen .composer-who-chip::after {
+  content: "";
+  width: 10px;
+  height: 10px;
+  margin-left: 2px;
+  background: var(--ph-chevron) center / contain no-repeat;
+  opacity: 0.78;
+}
+.ph-screen .composer-who-picker[open] > .composer-who-chip {
+  border-color: var(--ui-brass-hi);
+  background: #162038;
+}
+.ph-screen .composer-who-picker[open] > .composer-who-chip::after {
+  transform: rotate(180deg);
+}
+.ph-screen .composer-who-strip {
+  margin-top: 8px;
+}
 .ph-screen .composer-who select {
   -webkit-appearance: none; appearance: none; min-height: 44px; padding: 6px 30px 6px 12px;
   border: 1px solid color-mix(in srgb, var(--ui-brass) 40%, transparent); border-radius: 999px;
@@ -452,7 +494,7 @@
 .ph-screen .composer-rec-dot { background: var(--ui-danger); box-shadow: 0 0 8px var(--ui-danger); }
 .ph-screen .composer-level { flex: 0 0 64px; height: 8px; background: #05070fb3; }
 .ph-screen .composer-level i { background: linear-gradient(90deg, var(--ui-brass), var(--ui-brass-hi)); transition: width .12s linear; }
-.ph-screen .composer-cancel { min-height: 40px; padding: 0 12px; border: 1px solid #8fb4e055; border-radius: 10px; background: #121a2d; color: var(--ui-text-strong); font: 500 14px/1 var(--ui-font-sans); }
+.ph-screen .composer-cancel { min-height: 44px; padding: 0 12px; border: 1px solid #8fb4e055; border-radius: 10px; background: #121a2d; color: var(--ui-text-strong); font: 500 14px/1 var(--ui-font-sans); }
 .ph-screen .composer-note { color: var(--ph-danger-soft-ink); font: 400 13px/1.3 var(--ui-font-sans); }
 .ph-screen .composer-note[data-hint] { color: var(--ph-off-ink); font: 400 13px/1.3 var(--ui-font-sans); }
 .ph-screen .composer-row { display: flex; gap: 6px; align-items: stretch; }
@@ -462,6 +504,9 @@
   border: 1px solid color-mix(in srgb, var(--ui-brass) 35%, #8fb4e048); border-radius: 12px;
   background: #0d1322; color: var(--ui-text-strong); font: 400 15px/1.25 var(--ui-font-sans);
 }
+/* The clear button keeps its small disc but takes a 44px touch area; the text stops short of it. */
+.ph-screen .composer-field-wrap[data-has-clear] .composer-field { padding-right: 46px; }
+.ph-screen .composer-clear::after { content: ""; position: absolute; inset: -9px; border-radius: 50%; }
 .ph-screen .composer-field::placeholder { color: var(--ph-off-ink); text-overflow: ellipsis; }
 .ph-screen .composer-field:focus { outline: 0; border-color: var(--ui-brass-hi); box-shadow: 0 0 0 2px #f1c46a33; }
 .ph-screen .composer-mic, .ph-screen .composer-send {
@@ -919,7 +964,7 @@
   padding: 26px 20px;
 }
 .ph-join-room { --fill: var(--ph-glass-fill); display: flex; flex-direction: column; gap: 8px; padding: 14px; }
-.ph-join-room-picture { display: block; width: 100%; height: min(180px, 24dvh); object-fit: cover; border: 1px solid color-mix(in srgb, var(--ui-brass) 40%, transparent); border-radius: 8px; }
+.ph-join-room-picture { display: block; width: 100%; height: min(180px, 24dvh); object-fit: cover; object-position: 50% 14%; border: 1px solid color-mix(in srgb, var(--ui-brass) 40%, transparent); border-radius: 8px; }
 .ph-join-room-title { margin: 0; font: italic 600 var(--ph-t-title)/1.2 var(--ui-font); color: var(--ui-brass-hi); overflow-wrap: anywhere; }
 .ph-join-room-players { margin: 0; font: italic var(--ph-t-small)/1.3 var(--ui-font); color: var(--ui-muted-warm); }
 .ph-join-heading { margin: 0; font: 600 18.5px/1.25 var(--ui-font); color: var(--ui-text-strong); text-align: left; }
@@ -957,6 +1002,7 @@
 .ph-join-body-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .ph-join-body-actions .ph-btn { --ph-cut: 12px; min-width: 0; max-width: 100%; min-height: 46px; padding: 8px 14px; font-size: 15px; overflow: hidden; text-overflow: ellipsis; }
 .ph-join-dock { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 10px 14px max(12px, env(safe-area-inset-bottom)); background: #070b14f5; border-top: 1px solid color-mix(in srgb, var(--ui-brass) 28%, transparent); }
+.ph-join-dock > .ph-dock-notice { grid-column: 1 / -1; order: 0; }
 .ph-join-dock > * { order: 1; grid-column: span 1; min-width: 0; }
 .ph-join-dock > *:has(.ph-btn-primary),
 .ph-join-dock > *:only-child,
@@ -1020,6 +1066,9 @@
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.ph-look-dock-bar:has(> :nth-child(3)) {
+  flex-wrap: wrap;
 }
 .ph-look-dock-bar > .ph-button-wrap {
   flex: 1 1 0;
@@ -1351,7 +1400,7 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  object-position: 50% 15%;
+  object-position: 50% 6%;
   display: block;
 }
 .ph-showcase-caption {
@@ -2983,6 +3032,9 @@ button.ph-cr-skill-row {
   grid-column: auto !important;
   min-width: 0;
 }
+.ph-dock-lobby-split > .ph-dock-overflow {
+  grid-column: 2 !important;
+}
 .ph-dock-lobby-split .ph-btn {
   width: 100%;
   min-height: 52px;
@@ -3107,4 +3159,167 @@ button.ph-cr-skill-row {
   font-size: 14px;
   line-height: 1.4;
   opacity: 0.74;
+}
+
+/* === 4-Step Character Creation Progress Bar (`BL-06`) === */
+.ph-cr-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(16, 22, 38, 0.88), rgba(10, 15, 28, 0.94));
+  border: 1px solid color-mix(in srgb, var(--ui-brass) 28%, transparent);
+}
+.ph-cr-steps-count {
+  font: 600 11.5px/1 var(--ui-font-sans);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ui-brass-hi);
+}
+.ph-cr-steps-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.ph-cr-steps-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 4px;
+  border-radius: 9px;
+  background: rgba(8, 12, 22, 0.7);
+  border: 1px solid rgba(143, 180, 224, 0.16);
+  text-align: center;
+  min-width: 0;
+}
+.ph-cr-steps-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font: 700 11.5px/1 var(--ui-font-sans);
+  background: rgba(143, 180, 224, 0.14);
+  color: var(--ui-muted-warm);
+}
+.ph-cr-steps-label {
+  font: 600 11.5px/1.15 var(--ui-font-sans);
+  color: var(--ui-muted-warm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.ph-cr-steps-item.is-done {
+  border-color: color-mix(in srgb, var(--ui-ready) 50%, transparent);
+  background: color-mix(in srgb, var(--ui-ready) 12%, rgba(8, 12, 22, 0.8));
+}
+.ph-cr-steps-item.is-done .ph-cr-steps-num {
+  background: var(--ui-ready);
+  color: var(--ui-ink);
+}
+.ph-cr-steps-item.is-done .ph-cr-steps-label {
+  color: var(--ui-text);
+}
+.ph-cr-steps-item.is-active {
+  border-color: var(--ui-brass-hi);
+  background: color-mix(in srgb, var(--ui-brass) 16%, rgba(12, 18, 32, 0.92));
+  box-shadow: 0 0 12px color-mix(in srgb, var(--ui-brass) 24%, transparent);
+}
+.ph-cr-steps-item.is-active .ph-cr-steps-num {
+  background: var(--ui-brass-hi);
+  color: var(--ui-ink);
+}
+.ph-cr-steps-item.is-active .ph-cr-steps-label {
+  color: var(--ui-text-strong);
+}
+
+/* === Session Compute Pool Banner & Amount Presets (`BL-02`) === */
+.ph-pool-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ui-warn) 16%, #0c1222f2);
+  border: 1px solid color-mix(in srgb, var(--ui-warn) 68%, transparent);
+}
+.ph-pool-banner-text {
+  font: 600 12.5px/1.3 var(--ui-font-sans);
+  color: var(--ui-text-strong);
+  min-width: 0;
+}
+.ph-pool-banner .ph-btn {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 6px 14px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.ph-confirm-presets {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  margin: 6px 0 8px;
+}
+.ph-confirm-presets .ph-btn {
+  min-height: 44px;
+  padding: 6px 4px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.ph-confirm-presets .ph-btn.is-selected {
+  border-color: var(--ui-brass-hi);
+  background: color-mix(in srgb, var(--ui-brass) 24%, #141c30);
+  color: var(--ui-brass-hi);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ui-brass-hi) 45%, transparent);
+}
+
+/* === Look Studio Compact Pinned Portrait Header (`BL-18` #3) === */
+.ph-look-pinned-preview {
+  flex: 0 0 auto;
+  padding: 8px 14px 4px;
+}
+.ph-look-pinned-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--ui-brass) 34%, transparent);
+  background: linear-gradient(180deg, rgba(16, 22, 38, 0.92), rgba(10, 15, 28, 0.96));
+  color: var(--ui-text-strong);
+  text-align: left;
+  cursor: pointer;
+}
+.ph-look-pinned-thumb {
+  width: 56px;
+  height: 56px;
+  flex: 0 0 56px;
+  border-radius: 9px;
+  object-fit: cover;
+  object-position: 50% 15%;
+  border: 1px solid color-mix(in srgb, var(--ui-brass) 45%, transparent);
+}
+.ph-look-pinned-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ph-look-pinned-title {
+  font: 600 14px/1.25 var(--ui-font-sans);
+  color: var(--ui-text-strong);
+}
+.ph-look-pinned-sub {
+  font: 400 12.5px/1.3 var(--ui-font-sans);
+  color: var(--ui-muted-warm);
 }

@@ -16,6 +16,15 @@ pub const CONFIRM_LEAVE_ACTION: &str = "more-confirm-leave";
 pub const CONFIRM_COMPUTE_ACTION: &str = "more-confirm-compute";
 /// The action that dismisses an open confirmation sheet without acting.
 pub const CANCEL_CONFIRM_ACTION: &str = "more-confirm-cancel";
+/// Prefix of an action that selects the Shared Session Compute Authorization amount (in cents).
+const SELECT_COMPUTE_PREFIX: &str = "more-compute-cents:";
+/// Selectable Shared Session Compute Authorization presets (in USD cents): $5, $10, $25, $50, $100.
+pub const SESSION_COMPUTE_PRESET_CENTS: [u64; 5] = [500, 1_000, 2_500, 5_000, 10_000];
+
+/// The action that selects `cents` inside the Shared Session Compute Authorization sheet.
+pub fn select_compute_action(cents: u64) -> String {
+    format!("{SELECT_COMPUTE_PREFIX}{cents}")
+}
 
 /// A high-stakes action from the More sheet currently awaiting explicit user confirmation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +47,7 @@ pub enum NavAction {
     CloseMore,
     AskLeave,
     AskCompute,
+    SelectComputeCents(u64),
     CancelConfirm,
 }
 
@@ -59,6 +69,12 @@ impl NavAction {
         if action == CANCEL_CONFIRM_ACTION {
             return Some(Self::CancelConfirm);
         }
+        if let Some(raw) = action.strip_prefix(SELECT_COMPUTE_PREFIX)
+            && let Ok(cents) = raw.parse::<u64>()
+            && SESSION_COMPUTE_PRESET_CENTS.contains(&cents)
+        {
+            return Some(Self::SelectComputeCents(cents));
+        }
         match action.strip_prefix(PAGE_PREFIX)? {
             BACK_PAGE => Some(Self::Back),
             page if !page.is_empty() => Some(Self::Go(page.to_owned())),
@@ -74,6 +90,7 @@ pub struct PhoneNav {
     history: Vec<String>,
     pub more_open: bool,
     pub confirm: Option<MoreConfirm>,
+    pub compute_cents: u64,
 }
 
 impl PhoneNav {
@@ -83,6 +100,7 @@ impl PhoneNav {
             history: Vec::new(),
             more_open: false,
             confirm: None,
+            compute_cents: SESSION_COMPUTE_PRESET_CENTS[0],
         }
     }
 
@@ -120,6 +138,9 @@ impl PhoneNav {
             NavAction::AskCompute => {
                 self.more_open = false;
                 self.confirm = Some(MoreConfirm::ComputeAuth);
+            }
+            NavAction::SelectComputeCents(cents) => {
+                self.compute_cents = cents;
             }
             NavAction::CancelConfirm => {
                 self.confirm = None;

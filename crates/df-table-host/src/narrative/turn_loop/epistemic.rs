@@ -13,6 +13,7 @@ use crate::world::atlas::{PartyStaging, RoomBlueprint, RoomState};
 use df_ai::text::{TextPurpose, TextRequest};
 use df_knowledge::memory::FactKind;
 use df_narrative::engine::NpcBeatIntent;
+use df_playground::limits::MAXIMUM_SUGGESTED_CHOICES;
 use df_playground::seat::wire::SuggestedLine;
 use df_providers::{has_v3_audio_tags, strip_v3_audio_tags};
 use serde::Deserialize;
@@ -200,7 +201,7 @@ pub(in crate::narrative) fn parse_npc_dialogue_reply(
             card.thing = None;
             (!card.label.is_empty() && !card.line.is_empty()).then_some(card)
         })
-        .take(3)
+        .take(MAXIMUM_SUGGESTED_CHOICES)
         .collect();
     Ok(parsed)
 }
@@ -404,21 +405,32 @@ pub(in crate::narrative) fn apply_pass2_grounded_asks(
         }
     }
 
-    let witness_prompt = format!("How do you respond after {acting_label} spoke up?");
+    let witness_prompt = format!("How do you play off {acting_label}'s move?");
+    let acting_first = acting_label
+        .split_whitespace()
+        .next()
+        .unwrap_or("your ally");
+    let npc_first = npc_label.split_whitespace().next().unwrap_or("them");
     let witness_cards = vec![
         SuggestedLine {
-            label: format!("Back up {acting_label}"),
-            line: format!("I step beside {acting_label} to back up what they just said."),
+            label: format!("Back {acting_first}'s play"),
+            line: format!(
+                "I step up beside {acting_label}, backing their play and daring {npc_label} to push back."
+            ),
             thing: None,
         },
         SuggestedLine {
-            label: format!("Challenge {npc_label} directly"),
-            line: format!("I cut in and press {npc_label} for a straight answer myself."),
+            label: format!("Corner {npc_first} now"),
+            line: format!(
+                "I cut in before {npc_label} can recover and press the weakest part of their story."
+            ),
             thing: None,
         },
         SuggestedLine {
-            label: "Steer the conversation back".to_owned(),
-            line: "I redirect the conversation back to what we need to learn right now.".to_owned(),
+            label: "Flank for leverage".to_owned(),
+            line: format!(
+                "While {npc_label} focuses on {acting_label}, I shift to a sharper angle to watch their hands, hidden tells, and the nearest exit."
+            ),
             thing: None,
         },
     ];

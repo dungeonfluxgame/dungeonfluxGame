@@ -90,8 +90,10 @@ struct DirectorState {
     harvester_task: Option<JoinHandle<()>>,
     world_atlas: Option<crate::world::atlas::WorldAtlas>,
     story_spine: StorySpineState,
-    /// Explicit state machine governing when the 6× real-time world clock may tick.
+    /// Explicit state machine governing when the dilated real-time world clock may tick.
     world_clock_phase: WorldClockPhase,
+    /// Dynamic time-dilation pace mode (`"heavy_interaction"` = 30m/hr, `"high_pace"` = 15m/hr).
+    clock_pace_mode: Option<String>,
     /// Guarded background ticker advancing the dilated world clock in real time while `Running`.
     world_clock_ticker_task: Option<JoinHandle<()>>,
     prewarm_scheduler: Option<Arc<prewarm::LocationPrewarmScheduler>>,
@@ -107,11 +109,21 @@ struct DirectorState {
 #[derive(Debug, Default)]
 pub struct NarrativeDirector {
     state: Mutex<DirectorState>,
+    pool_empty_badge_active: std::sync::atomic::AtomicBool,
 }
 
 impl NarrativeDirector {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Atomically updates the TV session-pool-empty badge guard and returns `true` only when the
+    /// visibility state actually changed so repeated `InsufficientPool` refusals never spam UI
+    /// updates.
+    pub(crate) fn swap_pool_empty_badge(&self, active: bool) -> bool {
+        self.pool_empty_badge_active
+            .swap(active, std::sync::atomic::Ordering::AcqRel)
+            != active
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, DirectorState> {

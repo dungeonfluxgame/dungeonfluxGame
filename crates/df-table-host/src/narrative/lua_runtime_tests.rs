@@ -595,6 +595,7 @@ fn batched_ui_crud_and_policy_methods_execute_cleanly() {
                 period: "dusk".to_owned(),
                 weather: "rain".to_owned(),
                 role: Some("guard".to_owned()),
+                pace_mode: None,
             })
             .is_some()
     );

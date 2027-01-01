@@ -881,7 +881,10 @@ pub fn build_part(
             })
             .transpose(),
         Part::TvGrid => controls.show_grid.then(|| grid(document)).transpose(),
-        Part::TvAnchors => crate::view::roleplay::anchored(document, scene),
+        Part::TvAnchors => {
+            sync_cue_speaking_figures(document, scene.roleplay.as_ref());
+            crate::view::roleplay::anchored(document, scene)
+        }
         Part::TvSam => match scene.backdrop_layout() {
             Some(layout) if controls.show_sam => {
                 crate::view::sam::layer(document, layout).map(Some)
@@ -913,6 +916,42 @@ pub fn build_part(
             "{} is not a piece of the shared screen",
             other.dom_marker()
         ))),
+    }
+}
+
+/// Syncs `data-cue-speaking="true"` on staged `.figure` nodes whose `data-id` matches an active
+/// non-thought speech bubble in `roleplay`, bringing any speaking character to the front (`BL-23`).
+fn sync_cue_speaking_figures(
+    document: &Document,
+    roleplay: Option<&crate::lobby::model::RoleplayScene>,
+) {
+    let Ok(nodes) = document.query_selector_all(".tv-figures .figure[data-id]") else {
+        return;
+    };
+    let active: Vec<&str> = roleplay
+        .map(|card| {
+            card.bubbles
+                .iter()
+                .filter(|bubble| bubble.tone != crate::lobby::model::BubbleTone::Thought)
+                .filter_map(|bubble| bubble.anchor.as_ref().map(|anchor| anchor.region.as_str()))
+                .collect()
+        })
+        .unwrap_or_default();
+    for index in 0..nodes.length() {
+        let Some(node) = nodes.item(index) else {
+            continue;
+        };
+        let Ok(el) = node.dyn_into::<Element>() else {
+            continue;
+        };
+        let is_speaking = el
+            .get_attribute("data-id")
+            .is_some_and(|id| active.iter().any(|region| region.eq_ignore_ascii_case(&id)));
+        if is_speaking {
+            let _ = el.set_attribute("data-cue-speaking", "true");
+        } else if el.has_attribute("data-cue-speaking") {
+            let _ = el.remove_attribute("data-cue-speaking");
+        }
     }
 }
 

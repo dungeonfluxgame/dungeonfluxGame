@@ -2217,7 +2217,8 @@ async fn live_session_mints_unique_session_ids_and_strictly_scoped_tv_and_player
         first.join_url,
         format!("{}/s/{}/play", super::fixtures::ORIGIN, first.session_id)
     );
-    verify_display(SECRET, display_token, &first.session_id, 0).expect("display token valid");
+    let display_claims =
+        verify_display(SECRET, display_token, &first.session_id, 0).expect("display token valid");
     assert!(
         verify_display(SECRET, display_token, &second.session_id, 0).is_err(),
         "display token from session A must fail on session B"
@@ -2232,6 +2233,16 @@ async fn live_session_mints_unique_session_ids_and_strictly_scoped_tv_and_player
         acct_claims.account_balance_micro_usd,
         Some(10_000_000),
         "verified host with $10 trial carries real available balance"
+    );
+    assert_eq!(
+        display_claims.host_account_id.as_deref(),
+        Some(acct_claims.account_id.as_str()),
+        "display token carries host account id for automatic pool opening"
+    );
+    assert_eq!(
+        display_claims.host_account_balance_micro_usd,
+        Some(10_000_000),
+        "display token carries host verified available balance"
     );
 
     // 3. Stranger cannot start a live session for a campaign session they do not manage.

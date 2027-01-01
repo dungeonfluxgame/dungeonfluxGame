@@ -635,13 +635,13 @@ async fn a_seat_says_a_line_only_when_asked_and_the_runner_takes_it_as_written()
         )
         .await;
     }
-    claim_host(&running, &phone).await;
+    claim_host(&running, &key(21)).await;
     let start = action(r#"{"action":"lobby","step":"start"}"#);
     let (_, started) = call(
         &running,
         "POST",
         PLAY_SEAT_ACTION,
-        Some(&phone),
+        Some(&key(21)),
         Some(&start),
     )
     .await;
@@ -1111,7 +1111,7 @@ async fn a_day_that_ended_puts_the_table_back_in_the_lobby_with_nobody_ready() {
     let phone = key(42);
     join_as_guest(&running, &key(43), "Danny").await;
     join_as_guest(&running, &phone, "Mara").await;
-    claim_host(&running, &phone).await;
+    claim_host(&running, &key(43)).await;
     for seat_key in [key(43), phone.clone()] {
         choose_lobby_hero(&running, &seat_key).await;
         call(
@@ -1127,7 +1127,7 @@ async fn a_day_that_ended_puts_the_table_back_in_the_lobby_with_nobody_ready() {
         &running,
         "POST",
         PLAY_SEAT_ACTION,
-        Some(&phone),
+        Some(&key(43)),
         Some(&action(r#"{"action":"lobby","step":"start"}"#)),
     )
     .await;
@@ -2342,9 +2342,10 @@ async fn the_host_key_makes_a_seat_the_host_once_and_a_wrong_key_is_slowed_like_
     let (first, second) = (key(150), key(151));
     join_as_guest(&running, &first, "Mara").await;
     join_as_guest(&running, &second, "Danny").await;
+    // First seated player automatically claims host (`BL-19`).
     let (_, view) = call(&running, "GET", PLAY_SEAT_VIEW, Some(&first), None).await;
-    assert_eq!(view["value"]["is_host"], false, "{view}");
-    assert!(view["value"]["host_name"].is_null(), "{view}");
+    assert_eq!(view["value"]["is_host"], true, "{view}");
+    assert_eq!(view["value"]["host_name"], "Mara", "{view}");
 
     let wrong = r#"{"key":"NOTTHEKEY"}"#;
     let (status, refused) = call(&running, "POST", PLAY_SEAT_HOST, Some(&first), Some(wrong)).await;

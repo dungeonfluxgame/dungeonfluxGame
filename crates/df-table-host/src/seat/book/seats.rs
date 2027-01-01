@@ -108,6 +108,12 @@ impl Books {
         self.seats.iter().find(|record| &record.key == key)
     }
 
+    pub(crate) fn seat_of_account(&self, account_id: &str) -> Option<&SeatRecord> {
+        self.seats
+            .iter()
+            .find(|record| record.account_id.as_deref() == Some(account_id))
+    }
+
     pub(crate) fn record_at(&self, seat: u64) -> Option<&SeatRecord> {
         self.seats.iter().find(|record| record.seat == seat)
     }
@@ -182,7 +188,9 @@ impl Books {
     }
 
     /// Seats a signed-in account caller and binds `account_id` to their seat record so all
-    /// heroes owned by that account across devices are immediately accessible.
+    /// heroes owned by that account across devices are immediately accessible. When the same
+    /// account already holds `seat` under another browser's phone key, rebinds that seat to `key`
+    /// while preserving `joined_ms`, `hero`, and `persona` (`BL-10`).
     pub(crate) fn seat_with_account(
         &mut self,
         key: &KeyHash,
@@ -191,6 +199,32 @@ impl Books {
         account_id: String,
         now_ms: u64,
     ) -> SeatCard {
+        if let Some(existing) = self
+            .seats
+            .iter()
+            .find(|record| {
+                record.seat == seat && record.account_id.as_deref() == Some(account_id.as_str())
+            })
+            .cloned()
+        {
+            self.seats
+                .retain(|record| &record.key != key && record.seat != seat);
+            let record = SeatRecord {
+                key: key.clone(),
+                seat,
+                holder: Holder::Guest,
+                name: name.to_owned(),
+                joined_ms: existing.joined_ms,
+                last_seen_ms: now_ms,
+                hero: existing.hero,
+                persona: existing.persona,
+                account_id: Some(account_id),
+            };
+            let card = self.card_of(&record);
+            self.seats.push(record);
+            self.seats.sort_by_key(|record| record.seat);
+            return card;
+        }
         let _ = self.seat(key, seat, Holder::Guest, name, now_ms);
         if let Some(record) = self.seats.iter_mut().find(|record| &record.key == key) {
             record.account_id = Some(account_id);

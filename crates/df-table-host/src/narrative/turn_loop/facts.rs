@@ -15,7 +15,7 @@ use crate::state::AppState;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-use super::card_history::parse_admin_directive;
+use super::card_history::{attach_previous_suggested_labels, parse_admin_directive};
 use super::clues::MAXIMUM_PROMPT_ACTIVE_LEADS;
 use super::inventory_spells::attach_timed_spell_facts;
 use super::prompts::DEFAULT_SPEAKER;
@@ -549,5 +549,6 @@ pub(in crate::narrative) fn build_turn_facts_with_spine(
     let mut facts = Value::Object(root);
     let current_world_min = spine.map(|s| s.world_clock.total_minutes());
     attach_timed_spell_facts(&mut facts, &state.active_timed_spells, current_world_min);
+    attach_previous_suggested_labels(&mut facts, &state.adventure_title, current_place_id);
     facts
 }

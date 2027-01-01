@@ -739,14 +739,14 @@ async fn account_grant_seeds_balance_auto_funds_host_pool_and_respects_fincen_ca
     )
     .await;
     assert_eq!(join_resp.status(), StatusCode::OK);
-    // Host auto-funds $2.00 (2_000_000 micro-USD) into pool, leaving $8.00 in account.
-    assert_eq!(state.spend().pool_balance_micro_usd(), 2_000_000);
+    // Host auto-funds $5.00 (5_000_000 micro-USD) into pool, leaving $5.00 in account.
+    assert_eq!(state.spend().pool_balance_micro_usd(), 5_000_000);
     assert_eq!(
         state.spend().account_balance("acct_alpha_host"),
-        Some(8_000_000)
+        Some(5_000_000)
     );
 
-    // Subsequent "Add $5 to session pool" (500 cents) -> 200 OK (pool $7.00, account $3.00).
+    // Subsequent "Add $5 to session pool" (500 cents) -> 200 OK (pool $10.00, account $0.00).
     let add5 = super::seat_pool_contribute(
         State(Arc::clone(state)),
         headers.clone(),
@@ -754,13 +754,13 @@ async fn account_grant_seeds_balance_auto_funds_host_pool_and_respects_fincen_ca
     )
     .await;
     assert_eq!(add5.status(), StatusCode::OK);
-    assert_eq!(state.spend().pool_balance_micro_usd(), 7_000_000);
+    assert_eq!(state.spend().pool_balance_micro_usd(), 10_000_000);
     assert_eq!(
         state.spend().account_balance("acct_alpha_host"),
-        Some(3_000_000)
+        Some(0)
     );
 
-    // Trying to add another $5 with only $3.00 left returns 409 with a clear credit message.
+    // Trying to add another $5 with $0.00 left returns 409 with a clear credit message.
     let over = super::seat_pool_contribute(
         State(Arc::clone(state)),
         headers.clone(),
@@ -774,11 +774,11 @@ async fn account_grant_seeds_balance_auto_funds_host_pool_and_respects_fincen_ca
     let over_json: Value = serde_json::from_slice(&over_bytes).unwrap();
     assert_eq!(
         over_json["message"],
-        "Insufficient account credit ($3.00 available) â€” add credit on your dashboard.",
+        "Insufficient account credit ($0.00 available) â€” add credit on your dashboard.",
         "{over_json}"
     );
 
-    // Re-joining with the same grant preserves the debited $3.00 balance (no double-fund).
+    // Re-joining with the same grant preserves the debited $0.00 balance (no double-fund).
     let rejoin_resp = super::join(
         State(Arc::clone(state)),
         None,
@@ -787,10 +787,10 @@ async fn account_grant_seeds_balance_auto_funds_host_pool_and_respects_fincen_ca
     )
     .await;
     assert_eq!(rejoin_resp.status(), StatusCode::OK);
-    assert_eq!(state.spend().pool_balance_micro_usd(), 7_000_000);
+    assert_eq!(state.spend().pool_balance_micro_usd(), 10_000_000);
     assert_eq!(
         state.spend().account_balance("acct_alpha_host"),
-        Some(3_000_000)
+        Some(0)
     );
 
     // FinCEN closed-loop cap check: a grant claiming > $500 ($9,999) is strictly clamped to
